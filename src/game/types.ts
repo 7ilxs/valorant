@@ -459,6 +459,8 @@ export interface HudSnapshot {
   driveMapActive?: boolean;
   driveMapSourceName?: string | null;
   driveMapLoadingStatus?: string | null;
+  driveMapLoadingProgress?: number | null;
+  driveMapError?: { url: string; status: number | null; detail: string } | null;
   practiceStats?: PracticeStats;
   practiceConfig?: PracticeConfig;
   customConfig?: CustomMatchConfig | null;

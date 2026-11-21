@@ -61,6 +61,7 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
     {}
   );
   const [unassignedFiles, setUnassignedFiles] = useState<ImportedAudioCandidate[]>([]);
+  const [exportProgress, setExportProgress] = useState<{ msg: string; pct: number } | null>(null);
   const [statusMessage, setStatusMessage] = useState<{
     tone: 'info' | 'success' | 'error';
     text: string;
@@ -353,6 +354,40 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
       tone: 'info',
       text: 'IndexedDBに保存されたカスタム音声を全てリセットしました。',
     });
+  }, []);
+
+  const handleExportDeployZip = useCallback(async () => {
+    setBusySlotId('all');
+    setExportProgress({ msg: 'エクスポート準備中...', pct: 1 });
+    try {
+      const result = await audioEngine.exportAllSoundsForDeploy((msg, pct) => {
+        setExportProgress({ msg, pct });
+      });
+
+      const url = URL.createObjectURL(result.blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = result.fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+
+      setStatusMessage({
+        tone: 'success',
+        text: `本番デプロイ用ZIP「${result.fileName}」をダウンロードしました（${result.slotCount}スロット · ${result.sampleRate}Hz モノラルWAV · 合計 ${formatBytes(
+          result.totalBytes
+        )}）。ZIPを展開して中身の sounds/ フォルダをリポジトリの public/ 配下へ配置してデプロイすると、公開URLの全プレイヤーに初回から実音声が自動反映されます。`,
+      });
+    } catch (err) {
+      setStatusMessage({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'ZIPエクスポートに失敗しました。',
+      });
+    } finally {
+      setBusySlotId(null);
+      setExportProgress(null);
+    }
   }, []);
 
   const handleToggleKillStreakTest = () => {
@@ -726,17 +761,28 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
                 サウンドマネージャー
               </h2>
               <span className="font-mono-tabular text-xs text-[#9fb2c5]">
-                武器別 <strong className="text-[#00F5D4]">{summary.weaponSaved}</strong>/37 · キル/HS{' '}
-                <strong className="text-amber-300">{summary.commonSaved}</strong>/6 · IndexedDB保存{' '}
-                <strong className="text-white">{summary.indexeddb}</strong>/{summary.total}
+                武器別 <strong className="text-[#00F5D4]">{summary.weaponSaved}</strong>/37 · キル音{' '}
+                <strong className="text-amber-300">{summary.commonSaved}</strong>/5 · 実音声{' '}
+                <strong className="text-white">{summary.indexeddb + summary.local}</strong>/{summary.total}
               </span>
             </div>
             <p className="mt-1 text-xs text-[#9fb2c5]">
-              全19種の実在武器ごとの発砲音・リロード音と共通キル/HS音をIndexedDBへ永久保存 · 装備武器に応じて遅延ゼロ自動切替
+              全19種の実在武器ごとの発砲音・リロード音と1st〜5th Kill音をIndexedDBへ永久保存 · 装備武器に応じて遅延ゼロ自動切替
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busySlotId !== null || summary.indexeddb + summary.local === 0}
+              onClick={() => void handleExportDeployZip()}
+              className="cursor-pointer border border-amber-400/70 bg-amber-400/18 px-3.5 py-2 text-xs font-bold tracking-wider text-amber-200 transition-colors hover:bg-amber-400/30 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+              title="トリミング適用済みの全音声を軽量モノラルWAV + sounds_manifest.json のZIP (10MB以下) にまとめてダウンロードします"
+            >
+              {exportProgress
+                ? `ZIP生成中 ${exportProgress.pct}%`
+                : '本番デプロイ用に一括エクスポート (ZIP)'}
+            </button>
             <button
               type="button"
               onClick={() => setGuideOpen(true)}
@@ -790,9 +836,9 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
                 <p className="mt-1 text-xs leading-relaxed text-[#9fb2c5]">
                   フォルダを選択またはドロップすると、ファイル名やサブフォルダ名（例:{' '}
                   <span className="font-mono-tabular text-[#ECE8E1]">
-                    vandal_fire.mp3 / phantom_reload.mp3 / sheriff.wav / operator_fire.mp3 / melee.mp3 / kill_1〜5 / headshot
+                    vandal_fire.mp3 / phantom_reload.mp3 / sheriff.wav / operator_fire.mp3 / melee.mp3 / kill_1〜5
                   </span>
-                  ）から該当する武器スロットおよび共通効果音スロットへ自動で振り分けてIndexedDBへ永久保存します。
+                  ）から該当する武器スロットおよびキル効果音スロットへ自動で振り分けてIndexedDBへ永久保存します。
                 </p>
               </div>
 
@@ -870,6 +916,22 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
             </div>
           </section>
 
+          {/* Export Progress Bar */}
+          {exportProgress && (
+            <div className="border border-amber-400/50 bg-[#1a160c] px-4 py-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2 text-amber-200">
+                <span className="font-bold">{exportProgress.msg}</span>
+                <span className="font-mono-tabular font-bold">{exportProgress.pct}%</span>
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden bg-white/10">
+                <div
+                  className="h-full bg-amber-400 transition-all duration-150"
+                  style={{ width: `${Math.min(100, Math.max(2, exportProgress.pct))}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           {/* Status Feedback Line */}
           {statusMessage && (
             <div
@@ -933,7 +995,7 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
                       className="cursor-pointer border border-[#00F5D4]/45 bg-[#0a1119] px-2 py-1 text-[11px] text-[#00F5D4]"
                     >
                       <option value="">スロットへ割り当て...</option>
-                      <optgroup label="共通効果音 (HS / Kill)">
+                      <optgroup label="キル効果音 (1st〜5th Kill / ACE)">
                         {COMMON_SOUND_SLOT_SPECS.map((sp) => (
                           <option key={sp.id} value={sp.id}>
                             {sp.label}
@@ -1023,7 +1085,7 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
             </div>
 
             {/* One-Click Soundboard Buttons */}
-            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
               <button
                 type="button"
                 onClick={() => audioEngine.previewSlot(selectedFireSlotId)}
@@ -1067,17 +1129,6 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
                     ? '未登録(仮音)'
                     : '実音声再生'}
                 </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => audioEngine.previewSlot('headshot')}
-                className="cursor-pointer border border-white/15 bg-[#121f2c] px-3 py-2 text-left transition-colors hover:border-amber-400 hover:bg-[#192938]"
-              >
-                <div className="text-xs font-bold text-amber-300 whitespace-nowrap">
-                  ヘッドショット
-                </div>
-                <div className="mt-0.5 text-[10px] text-[#9fb2c5]">クリティカルdink</div>
               </button>
 
               <button
@@ -1154,7 +1205,7 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
             {(
               [
                 { id: 'all', label: `すべて (${summary.total})` },
-                { id: 'common', label: `キル・HS (${summary.commonSaved}/6)` },
+                { id: 'common', label: `キル音 (${summary.commonSaved}/5)` },
                 ...VALORANT_WEAPON_SOUND_GROUPS.map((g) => ({
                   id: g.category as FilterTab,
                   label: `${g.labelJa} (${categoryRegisteredCounts[g.category]}/${
@@ -1181,18 +1232,18 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
             })}
           </div>
 
-          {/* Section 4A: Common SFX Slots (Headshot + 1st-5th Kill / ACE) */}
+          {/* Section 4A: Kill SFX Slots (1st-5th Kill / ACE) */}
           {showCommonSection && (
             <section className="border border-[#ECE8E1]/15 bg-[#0b131c]">
               <div className="flex items-center justify-between border-b border-white/10 bg-[#0a1119] px-3.5 py-2">
                 <div className="flex items-center gap-2">
                   <span className="h-2.5 w-1 bg-amber-400" />
                   <h3 className="font-valorant text-lg font-bold tracking-wider text-white">
-                    共通効果音（ヘッドショット・1st〜5th Kill / ACE）
+                    キル効果音（1st〜5th Kill / ACE）
                   </h3>
                 </div>
                 <span className="font-mono-tabular text-[11px] text-[#9fb2c5]">
-                  登録済 <strong className="text-amber-300">{summary.commonSaved}</strong> / 6
+                  登録済 <strong className="text-amber-300">{summary.commonSaved}</strong> / 5
                 </span>
               </div>
 
@@ -1413,7 +1464,7 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
                         「音声フォルダを一括読み込み」からフォルダを選択（または丸ごとドロップ）します。
                       </li>
                       <li>
-                        各武器の発砲・リロードスロット、ヘッドショット、1st〜5th Killへ自動振り分け＆IndexedDB永久保存されます。
+                        各武器の発砲・リロードスロット、1st〜5th Killへ自動振り分け＆IndexedDB永久保存されます。
                       </li>
                     </ol>
                   </div>

@@ -19,7 +19,9 @@ import {
 import { CUSTOM_ABILITY_CONFIG, CustomAbilityManager } from './customAbilities';
 import {
   buildCustomGlbCombatArena,
+  DRIVE_GLB_MAP_IDS,
   DriveMapArena,
+  DriveMapErrorInfo,
   loadDriveMapArena,
   loadValTrainerCombatArena,
 } from './driveMapArena';
@@ -374,10 +376,12 @@ export class TacticalGameEngine {
   private mouseDownLeft = false;
   private pointerLocked = false;
 
-  // Real Google Drive 3D combat arena overlay (replaces blocky fallback with authentic .blend->.glb map)
+  // Real 3D .glb combat arena overlay (replaces blocky fallback with authentic .glb map)
   private driveArena: DriveMapArena | null = null;
   private driveMapLoadToken = 0;
   private driveMapLoadingStatus: string | null = null;
+  private driveMapLoadingProgress: number | null = null;
+  private driveMapError: DriveMapErrorInfo | null = null;
 
   // Settings
   private settings: GameSettings = {
@@ -619,8 +623,9 @@ export class TacticalGameEngine {
     this.onRoomSnapshotCallback = onRoomSnapshot;
     this.initScene();
     this.bindEvents();
-    this.setupSoloMatch('tactical', 'jett', 'attackers', true);
-    this.startLoop();
+    audioEngine.setMatchAudioSuppressed(true);
+    this.running = false;
+    this.emitHud();
   }
 
   private onWeaponSkinChanged = () => {
@@ -707,7 +712,7 @@ export class TacticalGameEngine {
 
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.90;
+    this.renderer.toneMappingExposure = 0.96;
     this.renderer.setPixelRatio(
       Math.min(window.devicePixelRatio || 1, qualityCfg.maxPixelRatio)
     );
@@ -728,11 +733,11 @@ export class TacticalGameEngine {
     this.scene = new THREE.Scene();
     const skyColor = new THREE.Color(0xcbdced);
     this.scene.background = skyColor;
-    this.scene.fog = new THREE.FogExp2(0xcbdced, 0.0068);
+    this.scene.fog = new THREE.FogExp2(0xcbdced, 0.0052);
 
     this.studioEnv = createStudioEnvironment(this.renderer);
     this.scene.environment = this.studioEnv.envMap;
-    this.scene.environmentIntensity = 0.52 * qualityCfg.envIntensityMultiplier;
+    this.scene.environmentIntensity = 0.58 * qualityCfg.envIntensityMultiplier;
 
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
@@ -745,28 +750,28 @@ export class TacticalGameEngine {
     this.weaponCameraGroup = new THREE.Group();
     this.camera.add(this.weaponCameraGroup);
 
-    // Warm sunlit sky + cool blue-tinted shadow bounce for authentic VALORANT contrast
-    const hemi = new THREE.HemisphereLight(0xbfe0ff, 0x42526e, 0.68);
+    // 3-Point Outdoor Lighting: Hemisphere sky/ground bounce + Warm Sunlight with Soft Shadows + Cool Rim Fill
+    const hemi = new THREE.HemisphereLight(0xd4ebff, 0x5c5349, 0.78);
     this.hemiLight = hemi;
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xffe7c2, 1.55);
-    sun.position.set(28, 46, 22);
+    const sun = new THREE.DirectionalLight(0xfff1d6, 1.75);
+    sun.position.set(36, 58, 28);
     sun.castShadow = qualityCfg.shadowsEnabled;
     sun.shadow.mapSize.set(qualityCfg.shadowMapSize, qualityCfg.shadowMapSize);
-    sun.shadow.camera.left = -45;
-    sun.shadow.camera.right = 45;
-    sun.shadow.camera.top = 45;
-    sun.shadow.camera.bottom = -45;
+    sun.shadow.camera.left = -65;
+    sun.shadow.camera.right = 65;
+    sun.shadow.camera.top = 65;
+    sun.shadow.camera.bottom = -65;
     sun.shadow.camera.near = 5;
-    sun.shadow.camera.far = 115;
-    sun.shadow.bias = -0.00045;
-    sun.shadow.normalBias = 0.024;
+    sun.shadow.camera.far = 165;
+    sun.shadow.bias = -0.00035;
+    sun.shadow.normalBias = 0.028;
     this.sunLight = sun;
     this.scene.add(sun);
 
-    const fill = new THREE.DirectionalLight(0x82b4f5, 0.34);
-    fill.position.set(-25, 20, -25);
+    const fill = new THREE.DirectionalLight(0x9bc5f8, 0.42);
+    fill.position.set(-30, 24, -28);
     this.fillLight = fill;
     this.scene.add(fill);
 
@@ -787,8 +792,8 @@ export class TacticalGameEngine {
     );
     this.textures = createProceduralTextures(maxAniso);
     this.map = buildTacticalMap(this.currentMapId, this.textures, this.isSoftwareGl);
+    this.map.group.visible = !DRIVE_GLB_MAP_IDS.has(this.currentMapId);
     this.scene.add(this.map.group);
-    this.loadDrive3DMapForCurrent(this.currentMapId);
 
     this.rebuildViewModels(this.playerAgent);
     // Pre-warm core high-poly weapon .vmesh geometries so 1P switching & 3P bots never flash simplified fallbacks
@@ -1016,8 +1021,10 @@ export class TacticalGameEngine {
     this.disposeDriveArena();
     this.driveArena = arena;
     this.driveMapLoadingStatus = null;
+    this.driveMapLoadingProgress = null;
+    this.driveMapError = null;
     if (this.map) {
-      // Hide procedural fallback boxes — render the real Google Drive 3D map architecture!
+      // Hide procedural fallback boxes — render the real 3D .glb map architecture!
       this.map.group.visible = false;
       this.map.attackerSpawns = arena.meta.attackerSpawns.map(
         (s) => new THREE.Vector3(s.x, s.y, s.z)
@@ -1046,13 +1053,28 @@ export class TacticalGameEngine {
     }
     if (arena.meta.skyHex !== undefined) {
       this.scene.background = new THREE.Color(arena.meta.skyHex);
-      this.scene.fog = new THREE.FogExp2(arena.meta.skyHex, 0.0042);
+      this.scene.fog = new THREE.FogExp2(arena.meta.skyHex, 0.0038);
     }
     this.scene.add(arena.group);
 
-    // If solo match is currently active (buy/combat/agentSelect), reposition onto the real 3D map spawns!
+    // Ensure shadows refresh cleanly over the newly mounted GLB architecture
+    if (this.renderer && this.sunLight) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+
+    // Reposition player & bots cleanly onto the ground-snapped 3D GLB spawns so nobody ever falls through floor
     if (!this.isMultiplayer && (this.phase === 'buy' || this.phase === 'combat')) {
       this.snapEntitiesToCurrentSpawns();
+    } else if (this.isMultiplayer && (this.phase === 'buy' || this.phase === 'combat')) {
+      const groundY = arena.physics.getGroundHeight(
+        this.playerPos.x,
+        this.playerPos.z,
+        this.playerPos.y
+      );
+      if (groundY !== null) {
+        this.playerPos.y = groundY;
+        this.playerVel.y = 0;
+      }
     }
     this.emitHud();
   }
@@ -1097,37 +1119,147 @@ export class TacticalGameEngine {
     if (!this.renderer || typeof window === 'undefined') return;
     const token = ++this.driveMapLoadToken;
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    const isValTrainerMap = VALTRAINER_MAP_CATALOG.some((m) => m.key === mapId);
-    this.driveMapLoadingStatus = isValTrainerMap
-      ? `実寸3Dマップ (${mapId.toUpperCase()}) を読み込み中...`
-      : `3Dマップ (${mapId.toUpperCase()}) を読み込み中...`;
-    this.emitHud();
+    const hasBundledGlb = DRIVE_GLB_MAP_IDS.has(mapId);
+    const isValTrainerMap = !hasBundledGlb && VALTRAINER_MAP_CATALOG.some((m) => m.key === mapId);
 
-    const loaderPromise = isValTrainerMap
-      ? loadValTrainerCombatArena(mapId, maxAniso, this.isSoftwareGl, (msg) => {
-          if (token !== this.driveMapLoadToken || this.disposed) return;
-          this.driveMapLoadingStatus = msg;
-          this.emitHud();
-        })
-      : loadDriveMapArena(mapId, maxAniso, this.isSoftwareGl, (msg) => {
-          if (token !== this.driveMapLoadToken || this.disposed) return;
-          this.driveMapLoadingStatus = msg;
-          this.emitHud();
-        });
+    this.driveMapError = null;
 
-    loaderPromise.then((arena) => {
-      if (token !== this.driveMapLoadToken || this.disposed) {
-        arena?.dispose();
-        return;
-      }
-      if (arena) {
-        this.applyDriveArenaToMap(arena);
-      } else {
-        this.driveMapLoadingStatus = null;
-        if (this.map) this.map.group.visible = true;
+    if (hasBundledGlb) {
+      // Keep procedural box fallback hidden until the authentic .glb finishes loading (never escape early!)
+      if (this.map) this.map.group.visible = false;
+      this.driveMapLoadingProgress = 0;
+      this.driveMapLoadingStatus = `3Dマップ (${mapId.toUpperCase()}) を読み込み中... 0%`;
+      this.emitHud();
+
+      loadDriveMapArena(mapId, maxAniso, this.isSoftwareGl, (msg, percent) => {
+        if (token !== this.driveMapLoadToken || this.disposed) return;
+        this.driveMapLoadingStatus = msg;
+        this.driveMapLoadingProgress = Math.max(0, Math.min(100, Math.round(percent)));
         this.emitHud();
+      }).then(({ arena, error }) => {
+        if (token !== this.driveMapLoadToken || this.disposed) {
+          arena?.dispose();
+          return;
+        }
+        if (arena) {
+          this.applyDriveArenaToMap(arena);
+        } else {
+          this.driveMapLoadingStatus = null;
+          this.driveMapLoadingProgress = null;
+          this.driveMapError = error ?? {
+            url: `${import.meta.env.BASE_URL || '/'}models/maps/drive_${mapId}.glb`,
+            status: null,
+            detail: '3Dマップモデルのデコードに失敗しました',
+          };
+          console.error('[engine] 3D GLB map load failed:', this.driveMapError);
+          this.emitHud();
+        }
+      });
+      return;
+    }
+
+    if (isValTrainerMap) {
+      if (this.map) this.map.group.visible = false;
+      this.driveMapLoadingProgress = 10;
+      this.driveMapLoadingStatus = `実寸3Dマップ (${mapId.toUpperCase()}) を読み込み中...`;
+      this.emitHud();
+
+      loadValTrainerCombatArena(mapId, maxAniso, this.isSoftwareGl, (msg) => {
+        if (token !== this.driveMapLoadToken || this.disposed) return;
+        this.driveMapLoadingStatus = msg;
+        this.driveMapLoadingProgress = 65;
+        this.emitHud();
+      }).then((arena) => {
+        if (token !== this.driveMapLoadToken || this.disposed) {
+          arena?.dispose();
+          return;
+        }
+        if (arena) {
+          this.applyDriveArenaToMap(arena);
+        } else {
+          this.driveMapLoadingStatus = null;
+          this.driveMapLoadingProgress = null;
+          if (this.map) this.map.group.visible = true;
+          this.emitHud();
+        }
+      });
+      return;
+    }
+
+    this.driveMapLoadingStatus = null;
+    this.driveMapLoadingProgress = null;
+    if (this.map) this.map.group.visible = true;
+    this.emitHud();
+  }
+
+  public retryDriveMapLoad() {
+    this.driveMapError = null;
+    this.loadDrive3DMapForCurrent(this.currentMapId);
+  }
+
+  /**
+   * Complete Match Termination & Resource Cleanup when returning to the Lobby from any mode
+   * (Practice Range / Unrated / Deathmatch / Custom).
+   * Cancels rAF/timers, stops & silences ALL audio, disconnects P2P/multiplayer, and disposes active match 3D assets.
+   */
+  public exitMatchToLobby() {
+    this.running = false;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    this.frameId = 0;
+
+    if (this.deathmatchRespawnTimer !== null) {
+      window.clearTimeout(this.deathmatchRespawnTimer);
+      this.deathmatchRespawnTimer = null;
+    }
+
+    // Abort any in-flight 3D map or viewmodel async loads
+    this.driveMapLoadToken++;
+    this.driveMapLoadingStatus = null;
+    this.driveMapLoadingProgress = null;
+    this.driveMapError = null;
+    this.viewModelLoadController?.abort();
+    this.viewModelLoadController = null;
+
+    // Disconnect multiplayer P2P / WebSocket & stop practice bots
+    this.disconnectMultiplayer();
+    this.practiceController.stop();
+
+    // Release pointer & clear all input flags
+    this.keys = {};
+    this.mouseDownLeft = false;
+    this.isAds = false;
+    this.isScoped = false;
+    this.unlockPointer();
+
+    // Dispose dynamic 3D match entities, projectiles, smokes, decals, pings, and loaded 3D arena
+    this.clearDynamicRoundEffects();
+    this.clearActors();
+    this.clearAllPingMeshes();
+    this.disposeDriveArena();
+    if (this.spikeMesh) {
+      this.spikeMesh.visible = false;
+    }
+    if (this.map) {
+      this.map.group.visible = false;
+    }
+
+    // Clear WebGL framebuffer so no stale match frame lingers behind lobby
+    if (this.renderer && !this.contextLost) {
+      try {
+        this.renderer.clear();
+      } catch {
+        // ignore
       }
-    });
+    }
+
+    // Immediately stop & silence all match audio (BGM, gunshots, footsteps, reverb tails, ambient, DOM <audio>)
+    audioEngine.stopAllSounds(true);
+
+    this.phase = 'lobby';
+    this.roundBanner = null;
+    this.killStreakBanner = null;
+    this.emitHud();
   }
 
   public async launchCustomGlbCombat(
@@ -1142,10 +1274,14 @@ export class TacticalGameEngine {
     this.myRole = 'player';
     this.running = true;
     this.lastTime = performance.now();
+    audioEngine.setMatchAudioSuppressed(false);
     audioEngine.unlock();
     this.unlockPointer();
+    this.ensureLoopRunning();
 
     const token = ++this.driveMapLoadToken;
+    this.driveMapError = null;
+    this.driveMapLoadingProgress = 35;
     this.driveMapLoadingStatus = `3Dマップ (${label}) の衝突判定を構築中...`;
     this.setupSoloMatch(mode, this.playerAgent, team, false);
 
@@ -1158,8 +1294,14 @@ export class TacticalGameEngine {
       }
       this.applyDriveArenaToMap(arena);
     } catch (err) {
-      console.warn('[engine] Custom GLB combat load failed:', err);
+      console.error('[engine] Custom GLB combat load failed:', err);
       this.driveMapLoadingStatus = null;
+      this.driveMapLoadingProgress = null;
+      this.driveMapError = {
+        url: label,
+        status: null,
+        detail: err instanceof Error ? err.message : String(err),
+      };
       this.emitHud();
     }
   }
@@ -1175,14 +1317,14 @@ export class TacticalGameEngine {
     }
     this.currentMapId = resolved;
     this.map = buildTacticalMap(resolved, this.textures, this.isSoftwareGl);
+    this.map.group.visible = !DRIVE_GLB_MAP_IDS.has(resolved);
     this.scene.add(this.map.group);
 
     const theme = this.map.definition.theme;
     this.scene.background = new THREE.Color(theme.skyHex);
-    this.scene.fog = new THREE.FogExp2(theme.fogHex, theme.fogDensity * 0.65);
+    this.scene.fog = new THREE.FogExp2(theme.fogHex, theme.fogDensity * 0.55);
     if (this.hemiLight) {
-      // Blend map sky gently with neutral white so agent skin/clothes keep exact Sketchfab colors on every map
-      const neutralSky = new THREE.Color(0xf2f6fb).lerp(new THREE.Color(theme.ambientHex), 0.30);
+      const neutralSky = new THREE.Color(0xf2f6fb).lerp(new THREE.Color(theme.ambientHex), 0.28);
       const neutralGround = new THREE.Color(0x6c635b).lerp(new THREE.Color(theme.floorHex), 0.25);
       this.hemiLight.color.copy(neutralSky);
       this.hemiLight.groundColor.copy(neutralGround);
@@ -1192,7 +1334,7 @@ export class TacticalGameEngine {
       this.sunLight.color.copy(neutralSun);
     }
     if (this.fillLight) {
-      const neutralFill = new THREE.Color(0xdbeafe).lerp(new THREE.Color(theme.accentHex), 0.12);
+      const neutralFill = new THREE.Color(0xdbeafe).lerp(new THREE.Color(theme.accentHex), 0.14);
       this.fillLight.color.copy(neutralFill);
     }
 
@@ -1234,9 +1376,11 @@ export class TacticalGameEngine {
     if (chosenMap !== this.currentMapId || !this.driveArena) {
       this.switchMap(chosenMap);
     }
+    audioEngine.setMatchAudioSuppressed(false);
     audioEngine.unlock();
     this.unlockPointer();
     this.setupSoloMatch(mode, agent, team, false);
+    this.ensureLoopRunning();
   }
 
   // --- Custom Match Launcher ---
@@ -1257,9 +1401,11 @@ export class TacticalGameEngine {
     if (chosenMap !== this.currentMapId || !this.driveArena) {
       this.switchMap(chosenMap);
     }
+    audioEngine.setMatchAudioSuppressed(false);
     audioEngine.unlock();
     this.unlockPointer();
     this.setupSoloMatch(config.mode, agent, team, false);
+    this.ensureLoopRunning();
   }
 
   // --- Practice Range Launcher & Controls ---
@@ -1282,13 +1428,15 @@ export class TacticalGameEngine {
     if (agentId !== this.viewModelAgentId) {
       this.rebuildViewModels(agentId);
     }
-    if (mapId !== this.currentMapId) {
+    if (mapId !== this.currentMapId || !this.driveArena) {
       this.switchMap(mapId);
     }
 
+    audioEngine.setMatchAudioSuppressed(false);
     audioEngine.unlock();
     this.practiceController.start(config);
     this.setupPracticeArena();
+    this.ensureLoopRunning();
     this.emitHud();
   }
 
@@ -1472,6 +1620,7 @@ export class TacticalGameEngine {
     hostPeerId?: string;
     preferHost?: boolean;
     autoStartAgentSelect?: boolean;
+    partyId?: string;
   }) {
     this.disconnectMultiplayer();
     this.isMultiplayer = true;
@@ -1498,7 +1647,10 @@ export class TacticalGameEngine {
     this.clearActors();
     this.clearDynamicRoundEffects();
     this.running = true;
+    this.lastTime = performance.now();
+    audioEngine.setMatchAudioSuppressed(false);
     audioEngine.unlock();
+    this.ensureLoopRunning();
 
     this.netClient = new TacticalNetClient({
       onWelcome: (clientId, snapshot) => {
@@ -1644,6 +1796,14 @@ export class TacticalGameEngine {
     }
     if (this.phase !== 'agentSelect') return;
     if (this.playerAgentLocked) return;
+    // Prevent selecting or locking an agent already taken by an ally bot on the same team
+    const takenByAlly = this.actors.some(
+      (a) => a.team === this.playerTeam && a.agentId === agentId
+    );
+    if (takenByAlly) {
+      audioEngine.playUiClick(false);
+      return;
+    }
     this.playerAgent = agentId;
     this.playerAgentLocked = lock;
     if (agentId !== this.viewModelAgentId) {
@@ -1756,7 +1916,14 @@ export class TacticalGameEngine {
   }
 
   private applyRoomSnapshot(snap: RoomSnapshot) {
-    if (snap.mapId && snap.mapId !== this.currentMapId) {
+    if (
+      snap.mapId &&
+      (snap.mapId !== this.currentMapId ||
+        (!this.driveArena &&
+          !this.driveMapLoadingStatus &&
+          !this.driveMapError &&
+          DRIVE_GLB_MAP_IDS.has(snap.mapId)))
+    ) {
       this.switchMap(snap.mapId);
     }
     this.roomId = snap.roomId;
@@ -2413,18 +2580,23 @@ export class TacticalGameEngine {
       }
     }
 
+    const usedAllyAgents = new Set<AgentId>([this.playerAgent]);
     for (let idx = 0; idx < allyCount; idx++) {
       const name = allyNamePool[idx % allyNamePool.length];
-      const ag = allyPool[idx % allyPool.length];
+      const ag =
+        allyPool.find((candidate) => !usedAllyAgents.has(candidate)) ||
+        AGENT_IDS.find((candidate) => !usedAllyAgents.has(candidate)) ||
+        'sova';
+      usedAllyAgents.add(ag);
       const model = buildAgentModel(this.playerTeam, ag, this.textures, {
         textureScope: 'match',
         priority: AssetPriority.HIGH,
       });
       this.tintActorByPerspective(model, this.playerTeam);
       this.scene.add(model.root);
-      this.actors.push(
-        this.makeActorEntity(`ally_${idx}`, name, this.playerTeam, ag, true, model)
-      );
+      const entity = this.makeActorEntity(`ally_${idx}`, name, this.playerTeam, ag, true, model);
+      entity.agentLocked = true;
+      this.actors.push(entity);
     }
 
     for (let idx = 0; idx < enemyCount; idx++) {
@@ -4969,11 +5141,25 @@ export class TacticalGameEngine {
     return Math.hypot(this.playerPos.x - this.spikePos.x, this.playerPos.z - this.spikePos.z) <= 2.8;
   }
 
+  private ensureLoopRunning() {
+    if (this.disposed || this.contextLost || !this.running) return;
+    if (this.frameId === 0) {
+      this.lastTime = performance.now();
+      this.startLoop();
+    }
+  }
+
   private startLoop() {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.frameId = 0;
+    if (this.disposed || this.contextLost || !this.running) return;
+
     const tick = () => {
-      if (this.disposed || this.contextLost) return;
+      if (this.disposed || this.contextLost || !this.running) {
+        this.frameId = 0;
+        return;
+      }
       const now = performance.now();
       const rawMs = Math.max(1, now - this.lastTime);
       const dt = Math.min(0.05, rawMs / 1000);
@@ -4990,6 +5176,11 @@ export class TacticalGameEngine {
         if (autoNext) {
           this.applyResolvedGraphicsQuality(autoNext);
         }
+      }
+
+      if (!this.running || this.disposed || this.contextLost) {
+        this.frameId = 0;
+        return;
       }
 
       if (isHidden || this.renderPaused) {
@@ -5094,6 +5285,16 @@ export class TacticalGameEngine {
       }
       this.hudAccum += dt;
       if (this.hudAccum >= 0.05) {
+        this.hudAccum = 0;
+        this.emitHud();
+      }
+      return;
+    }
+
+    // Hold gameplay physics, movement, and AI while the real 3D .glb map is loading or showing an error
+    if (this.driveMapLoadingStatus !== null || this.driveMapError !== null) {
+      this.hudAccum += dt;
+      if (this.hudAccum >= 0.08) {
         this.hudAccum = 0;
         this.emitHud();
       }
@@ -7984,6 +8185,8 @@ export class TacticalGameEngine {
       driveMapActive: Boolean(this.driveArena),
       driveMapSourceName: this.driveArena?.meta.sourceBlend ?? null,
       driveMapLoadingStatus: this.driveMapLoadingStatus,
+      driveMapLoadingProgress: this.driveMapLoadingProgress,
+      driveMapError: this.driveMapError,
       practiceStats: this.mode === 'practice' ? this.practiceController.getStats() : undefined,
       practiceConfig: this.mode === 'practice' ? this.practiceController.getConfig() : undefined,
       customConfig: this.customMatchConfig,

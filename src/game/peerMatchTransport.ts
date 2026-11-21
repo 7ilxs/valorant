@@ -54,6 +54,8 @@ export interface PeerJoinOptions {
   preferHost?: boolean;
   /** Jump directly into Agent Select instead of waiting in Custom Lobby (used by Auto-Matchmaking). */
   autoStartAgentSelect?: boolean;
+  /** Party identifier so party members are automatically placed on the same team. */
+  partyId?: string;
 }
 
 type PeerPacket =
@@ -177,6 +179,7 @@ export class PeerMatchTransport {
   private hostState: HostRoomState | null = null;
   private hostTickInterval: number | null = null;
   private pingInterval: number | null = null;
+  private pendingTimers = new Set<number>();
   private lastTickMs = 0;
 
   // Network telemetry
@@ -255,10 +258,12 @@ export class PeerMatchTransport {
 
     // Timeout safety: if PeerJS signaling server is unreachable, still run local host match seamlessly
     const openTimeout = window.setTimeout(() => {
+      this.pendingTimers.delete(openTimeout);
       if (settled || this.manualClose) return;
       settled = true;
       this.startLocalHostState(hostId, opts);
     }, 4500);
+    this.pendingTimers.add(openTimeout);
 
     peer.on('open', (assignedId) => {
       if (this.manualClose) return;
@@ -302,6 +307,7 @@ export class PeerMatchTransport {
     let connectedToHost = false;
 
     const connectTimeout = window.setTimeout(() => {
+      this.pendingTimers.delete(connectTimeout);
       if (connectedToHost || this.manualClose) return;
       // Host unavailable -> gracefully promote to local host with AI bots so user is never stuck
       this.callbacks.onError?.('ホストに接続できなかったため、新規ホストとしてルームを起動します');
@@ -313,6 +319,7 @@ export class PeerMatchTransport {
       this.peer = null;
       this.startLocalHostState(`local-host-${Date.now().toString(36)}`, opts);
     }, 6500);
+    this.pendingTimers.add(connectTimeout);
 
     peer.on('open', (myId) => {
       if (this.manualClose) return;
@@ -340,6 +347,7 @@ export class PeerMatchTransport {
             fillBots: opts.fillBots,
             mapPref: opts.mapPref,
             customConfig: opts.customConfig,
+            partyId: opts.partyId,
           },
         });
 
@@ -478,6 +486,7 @@ export class PeerMatchTransport {
       fillBots: opts.fillBots,
       mapPref,
       customConfig,
+      partyId: opts.partyId,
     });
 
     if (opts.autoStartAgentSelect) {
@@ -600,25 +609,40 @@ export class PeerMatchTransport {
     this.broadcastAll({ type: 'room:snapshot', snapshot: this.buildSnapshot() });
   }
 
-  private chooseBalancedTeam(pref: TeamPreference): Team {
+  private chooseBalancedTeam(pref: TeamPreference, partyId?: string): Team {
     if (pref === 'attackers' || pref === 'defenders') return pref;
     const r = this.hostState!;
+    const teamLimit = Math.max(1, Math.min(5, r.customConfig.teamSize || 5));
+
     let atk = 0;
     let def = 0;
+    let partyTeam: Team | null = null;
     r.players.forEach((p) => {
       if (!p.isBot && p.role === 'player') {
         if (p.team === 'attackers') atk++;
         else def++;
+        if (partyId && p.partyId && p.partyId === partyId && !partyTeam) {
+          partyTeam = p.team;
+        }
       }
     });
+
+    // Always place party members on the same team whenever there is space
+    if (partyTeam) {
+      if (partyTeam === 'attackers' && atk < teamLimit) return 'attackers';
+      if (partyTeam === 'defenders' && def < teamLimit) return 'defenders';
+    }
+
     return atk <= def ? 'attackers' : 'defenders';
   }
 
-  private pickUnusedAgent(team: Team, preferred?: AgentId): AgentId {
+  private pickUnusedAgent(team: Team, preferred?: AgentId, excludePlayerId?: string): AgentId {
     const r = this.hostState!;
     const used = new Set<AgentId>();
     r.players.forEach((p) => {
-      if (p.role === 'player' && p.team === team && p.agentLocked) used.add(p.agentId);
+      if (p.id !== excludePlayerId && p.role === 'player' && p.team === team) {
+        used.add(p.agentId);
+      }
     });
     if (preferred && !used.has(preferred) && AGENTS[preferred]) return preferred;
     for (const id of AGENT_IDS) {
@@ -937,8 +961,9 @@ export class PeerMatchTransport {
           };
         } else {
           // Respawn dead player after 2.2s in Deathmatch
-          window.setTimeout(() => {
-            if (!this.hostState || this.hostState.phase !== 'combat') return;
+          const respawnTimer = window.setTimeout(() => {
+            this.pendingTimers.delete(respawnTimer);
+            if (!this.hostState || this.hostState.phase !== 'combat' || this.manualClose) return;
             const target = this.hostState.players.get(victim.id);
             if (!target) return;
             const sp = getSpawnPoint(this.hostState.mapId, target.team, Math.floor(Math.random() * 5));
@@ -950,6 +975,7 @@ export class PeerMatchTransport {
             target.z = sp.z;
             this.broadcastSnapshot();
           }, 2200);
+          this.pendingTimers.add(respawnTimer);
         }
       } else {
         this.checkTacticalRoundEnd();
@@ -963,7 +989,7 @@ export class PeerMatchTransport {
     if (!r) return;
 
     if (msg.type === 'room:join') {
-      const team = this.chooseBalancedTeam(msg.team);
+      const team = this.chooseBalancedTeam(msg.team, msg.partyId);
       const sp = getSpawnPoint(r.mapId, team, r.players.size);
       const existing = r.players.get(senderId);
       const player: NetPlayerState = existing || {
@@ -971,9 +997,10 @@ export class PeerMatchTransport {
         name: (msg.name || 'AGENT').trim().slice(0, 16) || 'AGENT',
         role: msg.role || 'player',
         team,
-        agentId: this.pickUnusedAgent(team, msg.agentId),
+        agentId: this.pickUnusedAgent(team, msg.agentId, senderId),
         agentLocked: false,
         isBot: false,
+        partyId: msg.partyId,
         alive: true,
         hp: 100,
         maxHp: 100,
@@ -995,6 +1022,9 @@ export class PeerMatchTransport {
         blindTimer: 0,
         reconTimer: 0,
       };
+      if (existing && msg.partyId) {
+        existing.partyId = msg.partyId;
+      }
       r.players.set(senderId, player);
       if (r.phase !== 'lobby') {
         this.syncBotsIfNeeded();
@@ -1029,7 +1059,10 @@ export class PeerMatchTransport {
         if (r.phase !== 'lobby') return;
         sender.role = msg.role;
         sender.team = msg.team;
-        sender.agentId = msg.agentId;
+        sender.agentId =
+          msg.role === 'player'
+            ? this.pickUnusedAgent(msg.team, msg.agentId, sender.id)
+            : msg.agentId;
         this.broadcastSnapshot();
         break;
       }
@@ -1042,6 +1075,27 @@ export class PeerMatchTransport {
 
       case 'room:selectAgent': {
         if (r.phase !== 'agentSelect') return;
+        if (sender.agentLocked) return;
+        // Strictly prevent same-team duplicate agents (humans AND ally bots)
+        let takenByTeammate = false;
+        r.players.forEach((other) => {
+          if (
+            other.id !== sender.id &&
+            other.role === 'player' &&
+            other.team === sender.team &&
+            other.agentId === msg.agentId
+          ) {
+            takenByTeammate = true;
+          }
+        });
+        if (takenByTeammate) {
+          this.sendToClient(sender.id, {
+            type: 'room:error',
+            message: 'そのエージェントはすでに味方が選択・ロックしています',
+          });
+          this.broadcastSnapshot();
+          return;
+        }
         sender.agentId = msg.agentId;
         sender.agentLocked = msg.lock;
         // Check if all human players are locked
@@ -1422,6 +1476,10 @@ export class PeerMatchTransport {
       window.clearInterval(this.pingInterval);
       this.pingInterval = null;
     }
+    this.pendingTimers.forEach((timerId) => {
+      window.clearTimeout(timerId);
+    });
+    this.pendingTimers.clear();
     if (this.hostConn) {
       try {
         this.hostConn.close();

@@ -20,6 +20,11 @@ import {
   saveSoundSlotToIndexedDb,
   updateSoundSlotTrimInIndexedDb,
 } from './soundStore';
+import {
+  ExportableSoundSlot,
+  SoundExportResult,
+  exportSoundBankToDeployZip,
+} from './soundExporter';
 
 export interface FolderImportSummary {
   assignedSlots: { slotId: SoundSlotId; fileName: string; trimmed: boolean }[];
@@ -427,6 +432,7 @@ const WEAPON_AUDIO_PROFILES: Record<WeaponId, WeaponAudioProfile> = {
 class TacticalAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private matchBus: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private reverbNode: ConvolverNode | null = null;
   private reverbReturn: GainNode | null = null;
@@ -436,6 +442,10 @@ class TacticalAudioEngine {
   private pinkNoiseBuffer: AudioBuffer | null = null;
   private muzzleTransientBuffer: AudioBuffer | null = null;
   private stepParity = 0;
+  private matchAudioSuppressed = false;
+  private previewBypassDepth = 0;
+  private activeSourceNodes = new Set<AudioScheduledSourceNode>();
+  private activePreviewTimers = new Set<number>();
 
   // Zero-latency in-RAM decoded Web Audio buffers (IndexedDB + /public/sounds/)
   private decodedBuffers = new Map<SoundSlotId, AudioBuffer>();
@@ -539,15 +549,7 @@ class TacticalAudioEngine {
       comp.connect(ctx.destination);
       this.masterGain = master;
 
-      // Short tactical arena impulse response for realistic reflections & kill-chime air
-      const convolver = ctx.createConvolver();
-      convolver.buffer = this.createArenaImpulse(ctx, 0.92, 2.6);
-      const revReturn = ctx.createGain();
-      revReturn.gain.value = 0.36;
-      convolver.connect(revReturn);
-      revReturn.connect(master);
-      this.reverbNode = convolver;
-      this.reverbReturn = revReturn;
+      this.rebuildMatchAudioGraph(ctx, master);
 
       this.noiseBuffer = this.createWhiteNoiseBuffer(ctx);
       this.pinkNoiseBuffer = this.createPinkNoiseBuffer(ctx);
@@ -556,6 +558,110 @@ class TacticalAudioEngine {
       return ctx;
     } catch {
       return null;
+    }
+  }
+
+  private rebuildMatchAudioGraph(ctx: AudioContext, master: GainNode) {
+    try {
+      this.matchBus?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      this.reverbNode?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      this.reverbReturn?.disconnect();
+    } catch {
+      // ignore
+    }
+
+    const matchBus = ctx.createGain();
+    matchBus.gain.value = 1.0;
+    matchBus.connect(master);
+    this.matchBus = matchBus;
+
+    // Short tactical arena impulse response routed through matchBus so stopAllSounds cuts reverb immediately
+    const convolver = ctx.createConvolver();
+    convolver.buffer = this.createArenaImpulse(ctx, 0.92, 2.6);
+    const revReturn = ctx.createGain();
+    revReturn.gain.value = 0.36;
+    convolver.connect(revReturn);
+    revReturn.connect(matchBus);
+    this.reverbNode = convolver;
+    this.reverbReturn = revReturn;
+  }
+
+  private trackSource<T extends AudioScheduledSourceNode>(node: T): T {
+    this.activeSourceNodes.add(node);
+    node.onended = () => {
+      this.activeSourceNodes.delete(node);
+    };
+    return node;
+  }
+
+  public setMatchAudioSuppressed(suppressed: boolean) {
+    this.matchAudioSuppressed = suppressed;
+    if (suppressed) {
+      this.stopAllSounds(true);
+    }
+  }
+
+  /**
+   * Immediately terminates ALL active Web Audio sources, reverb tails, scheduled timers,
+   * and HTML <audio> elements (called when returning to Lobby so zero match sound leaks).
+   */
+  public stopAllSounds(keepSuppressed = true) {
+    if (keepSuppressed) {
+      this.matchAudioSuppressed = true;
+    }
+
+    for (const timerId of this.activePreviewTimers) {
+      window.clearTimeout(timerId);
+    }
+    this.activePreviewTimers.clear();
+
+    for (const node of Array.from(this.activeSourceNodes)) {
+      try {
+        node.onended = null;
+        node.stop();
+      } catch {
+        // already stopped
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.activeSourceNodes.clear();
+
+    if (this.ctx && this.masterGain) {
+      const now = this.ctx.currentTime;
+      if (this.matchBus) {
+        try {
+          this.matchBus.gain.cancelScheduledValues(now);
+          this.matchBus.gain.setValueAtTime(0, now);
+          this.matchBus.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      this.rebuildMatchAudioGraph(this.ctx, this.masterGain);
+    }
+
+    if (typeof document !== 'undefined') {
+      const mediaEls = document.querySelectorAll('audio');
+      mediaEls.forEach((el) => {
+        try {
+          el.pause();
+          el.currentTime = 0;
+        } catch {
+          // ignore
+        }
+      });
     }
   }
 
@@ -643,20 +749,46 @@ class TacticalAudioEngine {
     try {
       const res = await fetch(entry.url, { cache: 'force-cache' });
       if (!res.ok) return false;
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('text/html')) return false;
       const buf = await res.arrayBuffer();
-      if (!buf || buf.byteLength === 0) return false;
+      if (!buf || buf.byteLength < 44) return false;
+
+      const mimeType =
+        ct.startsWith('audio/') || ct === 'application/ogg'
+          ? ct
+          : entry.fileName.toLowerCase().endsWith('.wav')
+          ? 'audio/wav'
+          : entry.fileName.toLowerCase().endsWith('.ogg')
+          ? 'audio/ogg'
+          : 'audio/mpeg';
+      const nowMs = Date.now();
+
+      // Auto-cache into IndexedDB so first-visit users on the public URL immediately have
+      // persistent "実音声アクティブ" without needing any manual setup!
+      const cached = await saveSoundSlotToIndexedDb({
+        slotId,
+        fileName: entry.fileName,
+        mimeType,
+        arrayBuffer: buf.slice(0),
+        sizeBytes: buf.byteLength,
+        updatedAt: nowMs,
+        trimStartSec: 0,
+        trimDurationSec: null,
+      });
+
       this.pendingRawBuffers.set(slotId, buf.slice(0));
       this.slotTrims.set(slotId, { startSec: 0, durationSec: null });
       this.slotStates[slotId] = {
         slotId,
-        source: 'local',
+        source: cached ? 'indexeddb' : 'local',
         fileName: entry.fileName,
         sizeBytes: entry.sizeBytes || buf.byteLength,
         durationSec: null,
         trimStartSec: 0,
         trimDurationSec: null,
         decodedReady: false,
-        updatedAt: null,
+        updatedAt: cached ? nowMs : null,
       };
       return true;
     } catch {
@@ -1180,6 +1312,69 @@ class TacticalAudioEngine {
   }
 
   /**
+   * Exports all registered sounds (with per-slot trim Start/Duration baked in) as a compact
+   * mono WAV + sounds_manifest.json ZIP archive (<= 10 MB) ready to drop into `/public/`.
+   */
+  public async exportAllSoundsForDeploy(
+    onProgress?: (msg: string, pct: number) => void
+  ): Promise<SoundExportResult> {
+    this.unlock();
+    onProgress?.('登録済み音声をデコード確認中...', 2);
+    if (this.pendingRawBuffers.size > 0) {
+      await this.flushPendingDecodes();
+    }
+
+    const ctx = this.initContextNodes();
+    if (!ctx) {
+      throw new Error('Web Audio API を初期化できませんでした');
+    }
+
+    // Ensure every IndexedDB slot is decoded even if it was still pending
+    const dbRecords = await loadAllSoundSlotsFromIndexedDb();
+    for (const rec of dbRecords) {
+      if (!isValidSoundSlotId(rec.slotId)) continue;
+      if (!this.decodedBuffers.has(rec.slotId) && rec.arrayBuffer?.byteLength) {
+        try {
+          const decoded = await ctx.decodeAudioData(rec.arrayBuffer.slice(0));
+          this.decodedBuffers.set(rec.slotId, decoded);
+          this.slotTrims.set(rec.slotId, {
+            startSec: Math.max(0, rec.trimStartSec ?? 0),
+            durationSec:
+              rec.trimDurationSec !== undefined &&
+              rec.trimDurationSec !== null &&
+              rec.trimDurationSec > 0
+                ? rec.trimDurationSec
+                : null,
+          });
+        } catch {
+          // skip undecodable slot
+        }
+      }
+    }
+
+    const items: ExportableSoundSlot[] = [];
+    for (const slotId of ALL_SOUND_SLOT_IDS) {
+      const buf = this.decodedBuffers.get(slotId);
+      if (!buf) continue;
+      const trim = this.slotTrims.get(slotId);
+      const st = this.slotStates[slotId];
+      items.push({
+        slotId,
+        buffer: buf,
+        trimStartSec: trim?.startSec ?? st?.trimStartSec ?? 0,
+        trimDurationSec: trim?.durationSec ?? st?.trimDurationSec ?? null,
+        fileName: st?.fileName ?? null,
+      });
+    }
+
+    if (items.length === 0) {
+      throw new Error('エクスポート可能な登録済み音声がまだありません');
+    }
+
+    return exportSoundBankToDeployZip(items, onProgress);
+  }
+
+  /**
    * Zero-latency polyphonic playback from a pre-decoded in-RAM AudioBuffer with optional Start/Duration trim.
    * Always spawns a fresh AudioBufferSourceNode so rapid full-auto shots, reload,
    * headshot dinks, and kill chimes layer seamlessly without cutting off each other.
@@ -1210,7 +1405,7 @@ class TacticalAudioEngine {
         ? Math.min(trim.durationSec, remainingSec)
         : null;
 
-    const src = ctx.createBufferSource();
+    const src = this.trackSource(ctx.createBufferSource());
     src.buffer = buffer;
     const rate = opts?.playbackRate && Math.abs(opts.playbackRate - 1) > 0.001 ? opts.playbackRate : 1;
     if (rate !== 1) {
@@ -1267,27 +1462,30 @@ class TacticalAudioEngine {
    */
   public previewSlot(slotId: SoundSlotId) {
     this.unlock();
-    const weaponSlot = parseWeaponSoundSlot(slotId);
-    if (weaponSlot) {
-      if (weaponSlot.action === 'fire') {
-        this.playGunshot(weaponSlot.weaponId, 0, 0, false);
-      } else {
-        this.playReload(weaponSlot.weaponId);
+    this.previewBypassDepth++;
+    try {
+      const weaponSlot = parseWeaponSoundSlot(slotId);
+      if (weaponSlot) {
+        if (weaponSlot.action === 'fire') {
+          this.playGunshot(weaponSlot.weaponId, 0, 0, false);
+        } else {
+          this.playReload(weaponSlot.weaponId);
+        }
+        return;
       }
-      return;
-    }
-    if (slotId === 'headshot') {
-      this.playHitmarker(true);
-    } else if (slotId === 'kill_1') {
-      this.playKillChime(1, false, false);
-    } else if (slotId === 'kill_2') {
-      this.playKillChime(2, false, false);
-    } else if (slotId === 'kill_3') {
-      this.playKillChime(3, false, false);
-    } else if (slotId === 'kill_4') {
-      this.playKillChime(4, false, false);
-    } else if (slotId === 'kill_5') {
-      this.playKillChime(5, true, true);
+      if (slotId === 'kill_1') {
+        this.playKillChime(1, false, false);
+      } else if (slotId === 'kill_2') {
+        this.playKillChime(2, false, false);
+      } else if (slotId === 'kill_3') {
+        this.playKillChime(3, false, false);
+      } else if (slotId === 'kill_4') {
+        this.playKillChime(4, false, false);
+      } else if (slotId === 'kill_5') {
+        this.playKillChime(5, true, true);
+      }
+    } finally {
+      this.previewBypassDepth = Math.max(0, this.previewBypassDepth - 1);
     }
   }
 
@@ -1304,12 +1502,22 @@ class TacticalAudioEngine {
     const timers: number[] = [];
     for (let i = 0; i < shots; i++) {
       const id = window.setTimeout(() => {
-        this.playGunshot(weaponId, 0, 0, false);
+        this.activePreviewTimers.delete(id);
+        this.previewBypassDepth++;
+        try {
+          this.playGunshot(weaponId, 0, 0, false);
+        } finally {
+          this.previewBypassDepth = Math.max(0, this.previewBypassDepth - 1);
+        }
       }, i * intervalMs);
       timers.push(id);
+      this.activePreviewTimers.add(id);
     }
     return () => {
-      for (const id of timers) window.clearTimeout(id);
+      for (const id of timers) {
+        window.clearTimeout(id);
+        this.activePreviewTimers.delete(id);
+      }
     };
   }
 
@@ -1324,19 +1532,31 @@ class TacticalAudioEngine {
 
     for (let k = 1; k <= 5; k++) {
       const id = window.setTimeout(() => {
+        this.activePreviewTimers.delete(id);
         onStep?.(k);
-        this.playKillChime(k, k === 5, k === 5);
+        this.previewBypassDepth++;
+        try {
+          this.playKillChime(k, k === 5, k === 5);
+        } finally {
+          this.previewBypassDepth = Math.max(0, this.previewBypassDepth - 1);
+        }
       }, (k - 1) * stepDelayMs);
       timers.push(id);
+      this.activePreviewTimers.add(id);
     }
 
     const doneId = window.setTimeout(() => {
+      this.activePreviewTimers.delete(doneId);
       onStep?.(null);
     }, 5 * stepDelayMs + 550);
     timers.push(doneId);
+    this.activePreviewTimers.add(doneId);
 
     return () => {
-      for (const id of timers) window.clearTimeout(id);
+      for (const id of timers) {
+        window.clearTimeout(id);
+        this.activePreviewTimers.delete(id);
+      }
       onStep?.(null);
     };
   }
@@ -1448,15 +1668,21 @@ class TacticalAudioEngine {
     return curve;
   }
 
-  private ensureReady(): { ctx: AudioContext; out: GainNode } | null {
-    if (!this.ctx || !this.masterGain) {
+  private ensureReady(allowWhenSuppressed = false): { ctx: AudioContext; out: GainNode } | null {
+    if (this.matchAudioSuppressed && !allowWhenSuppressed && this.previewBypassDepth === 0) {
+      return null;
+    }
+    if (!this.ctx || !this.masterGain || !this.matchBus) {
       this.unlock();
     }
-    if (!this.ctx || !this.masterGain) return null;
+    if (!this.ctx || !this.masterGain || !this.matchBus) return null;
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
-    return { ctx: this.ctx, out: this.masterGain };
+    return {
+      ctx: this.ctx,
+      out: allowWhenSuppressed ? this.masterGain : this.matchBus,
+    };
   }
 
   private createSpatialDest(ctx: AudioContext, out: GainNode, pan: number): AudioNode {
@@ -1850,14 +2076,6 @@ class TacticalAudioEngine {
    * vs tight body armor impact thud.
    */
   public playHitmarker(headshot: boolean) {
-    if (headshot && this.isSlotRegistered('headshot')) {
-      if (this.decodedBuffers.has('headshot')) {
-        this.playBufferSlot('headshot', { gain: 1.02 });
-      } else if (this.pendingRawBuffers.has('headshot')) {
-        void this.flushPendingDecodes();
-      }
-      return;
-    }
     const ready = this.ensureReady();
     if (!ready || !this.noiseBuffer) return;
     const { ctx, out } = ready;
@@ -2535,7 +2753,7 @@ class TacticalAudioEngine {
   }
 
   public playUiClick(positive = true) {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(true);
     if (!ready) return;
     const { ctx, out } = ready;
     const now = ctx.currentTime;

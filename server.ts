@@ -1732,7 +1732,6 @@ async function bootstrap() {
       'odin',
     ];
     const validSlots = new Set<string>([
-      'headshot',
       'kill_1',
       'kill_2',
       'kill_3',

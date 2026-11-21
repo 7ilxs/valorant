@@ -107,7 +107,7 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
             <p className="mt-1 text-xs text-[#9fb2c5]">
               MAP: {mapDef.codename} ({mapDef.nameJa}) ·{' '}
               {snapshot.mapPref === 'random' ? 'ランダム選出' : '固定マップ'} ·
-              別ブラウザや別タブから同じルームIDで対戦・観戦が可能
+              パーティーメンバーもカスタム対戦では攻撃・防衛・観戦を自由に切替可能
             </p>
           </div>
 
@@ -202,6 +202,11 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
                           <span className="font-bold text-white">
                             {p.name} {p.id === snapshot.hostId ? '(HOST)' : ''}
                           </span>
+                          {me?.partyId && p.partyId === me.partyId && (
+                            <span className="border border-[#65e8cb]/40 bg-[#65e8cb]/15 px-1.5 py-0.2 text-[9px] font-bold text-[#65e8cb]">
+                              PARTY
+                            </span>
+                          )}
                         </div>
                         <span className="text-[#4fd1c5]">{AGENTS[p.agentId].nameJa}</span>
                       </div>
@@ -239,6 +244,11 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
                           <span className="font-bold text-white">
                             {p.name} {p.id === snapshot.hostId ? '(HOST)' : ''}
                           </span>
+                          {me?.partyId && p.partyId === me.partyId && (
+                            <span className="border border-[#65e8cb]/40 bg-[#65e8cb]/15 px-1.5 py-0.2 text-[9px] font-bold text-[#65e8cb]">
+                              PARTY
+                            </span>
+                          )}
                         </div>
                         <span className="text-[#ff4655]">{AGENTS[p.agentId].nameJa}</span>
                       </div>

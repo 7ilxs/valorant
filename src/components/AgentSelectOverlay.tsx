@@ -159,14 +159,19 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
 
   const myTeam = hud.playerTeam;
   const teammates = hud.scoreboard.filter((s) => s.team === myTeam);
-  const lockedByTeammates = new Set<AgentId>(
-    teammates
-      .filter((t) => !t.isPlayer && t.agentLocked && !t.isBot)
-      .map((t) => t.agentId)
-  );
+  const takenByTeammates = new Map<AgentId, { name: string; locked: boolean; isBot: boolean }>();
+  teammates.forEach((t) => {
+    if (!t.isPlayer) {
+      takenByTeammates.set(t.agentId, {
+        name: t.name,
+        locked: Boolean(t.agentLocked),
+        isBot: Boolean(t.isBot),
+      });
+    }
+  });
 
   const activeAgent = AGENTS[hud.playerAgent] || AGENTS.jett;
-  const isTakenByLockedTeammate = lockedByTeammates.has(hud.playerAgent);
+  const isTakenByLockedTeammate = takenByTeammates.has(hud.playerAgent);
 
   // Arrange 5 horizontal player slots in authentic VALORANT bottom-bar order (Player 2 / Self in center-left slot)
   const fiveSlots = useMemo(() => {
@@ -765,7 +770,8 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
         <div className="grid grid-cols-4 gap-1.5">
           {pagedAgents.map((ag) => {
             const isSelected = hud.playerAgent === ag.id;
-            const taken = lockedByTeammates.has(ag.id);
+            const takenInfo = takenByTeammates.get(ag.id);
+            const taken = Boolean(takenInfo);
             const disabled = hud.myRole !== 'player' || hud.playerAgentLocked || taken;
 
             return (
@@ -773,14 +779,19 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                 key={ag.id}
                 type="button"
                 disabled={disabled}
-                title={`${ag.nameJa} (${ag.roleJa})`}
+                title={
+                  takenInfo
+                    ? `${ag.nameJa} (${takenInfo.name} が${takenInfo.locked ? 'ロック済' : '選択中'})`
+                    : `${ag.nameJa} (${ag.roleJa})`
+                }
                 onClick={() => {
+                  if (taken) return;
                   setHasInteractedWithAgent(true);
                   onSelectAgent(ag.id, false);
                 }}
                 className={`group relative aspect-square overflow-hidden border transition-all ${
                   taken
-                    ? 'cursor-not-allowed border-white/15 bg-transparent opacity-35'
+                    ? 'cursor-not-allowed border-white/15 bg-[#090d14]/65 opacity-35 grayscale'
                     : isSelected
                     ? 'cursor-pointer border-[#a5f3fc] bg-[#2c5270]/35 ring-2 ring-[#a5f3fc]/80 backdrop-blur-[2px]'
                     : hud.playerAgentLocked || hud.myRole !== 'player'
@@ -795,8 +806,8 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                   className="h-full w-full object-contain object-bottom drop-shadow-[0_2px_6px_rgba(0,0,0,0.55)] transition-transform duration-150 group-hover:scale-105"
                 />
                 {taken && (
-                  <span className="absolute inset-x-0 bottom-0 bg-[#090d14]/85 py-0.5 text-center text-[9px] font-bold text-[#ff4655]">
-                    選択済
+                  <span className="absolute inset-x-0 bottom-0 bg-[#090d14]/90 py-0.5 text-center text-[9px] font-bold text-[#ff4655]">
+                    {takenInfo?.locked ? '味方ロック済' : '味方選択中'}
                   </span>
                 )}
               </button>
@@ -892,7 +903,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                       return `${activeAgent.nameJa} 確定済 — 他プレイヤー待機中 (${lockedCount}/${humanPlayers.length})`;
                     })()
                   : isTakenByLockedTeammate
-                  ? '他プレイヤーがロック済'
+                  ? '味方がすでに選択中'
                   : `${activeAgent.nameJa} をロックイン（確定）`}
               </span>
             </div>
@@ -914,10 +925,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
         {fiveSlots.map((slot, idx) => {
           const member = slot.member;
           const ag = member ? AGENTS[member.agentId] || AGENTS.jett : null;
-          // Show portrait for players who have locked or selected, while unpicked bot slots show the 3-diamond state until locked/selected
-          const showPortrait = Boolean(
-            ag && (slot.isSelf || member?.agentLocked || idx === 1)
-          );
+          const showPortrait = Boolean(ag && member);
 
           return (
             <div key={member?.id || `slot-${idx}`} className="flex w-[112px] flex-col items-center">

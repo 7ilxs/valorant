@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { MapId } from './types';
 import {
   VALTRAINER_MAP_CATALOG,
@@ -8,6 +9,33 @@ import {
   loadValTrainerMapData,
 } from './valTrainerLoader';
 import { disposeObject3D } from './webglUtils';
+
+/** Maps that ship real pre-compiled .glb + .meta.json files under public/models/maps/ */
+export const DRIVE_GLB_MAP_IDS: ReadonlySet<string> = new Set(['ascent', 'bind']);
+
+export interface DriveMapErrorInfo {
+  url: string;
+  status: number | null;
+  detail: string;
+}
+
+export interface DriveMapLoadResult {
+  arena: DriveMapArena | null;
+  error?: DriveMapErrorInfo;
+}
+
+export function withBaseUrl(relOrAbsPath: string): string {
+  const rawBase =
+    (typeof import.meta !== 'undefined' &&
+      (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL) ||
+    '/';
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  const trimmed = (relOrAbsPath || '').trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith(base)) return trimmed;
+  if (trimmed.startsWith('/')) return `${base}${trimmed.slice(1)}`;
+  return `${base}${trimmed}`;
+}
 
 export interface DriveMapMeta {
   mapId: string;
@@ -603,9 +631,25 @@ function pickArchitecturalFallbackStyle(matName: string): {
   return { hex: 0x847c70, roughness: 0.88, metalness: 0.05 };
 }
 
+function configureHighQualityTexture(
+  tex: THREE.Texture | null | undefined,
+  maxAniso: number,
+  isColorTexture: boolean
+): void {
+  if (!tex) return;
+  tex.colorSpace = isColorTexture ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.anisotropy = Math.max(1, maxAniso);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+}
+
 /**
- * Sanitizes a loaded 3D map material so blown-out white placeholder textures,
- * emissive leaks, and Blender's blinding [0.8, 0.8, 0.8] linear gray never cause whiteout.
+ * Optimizes a loaded 3D map material for crisp high-fidelity PBR rendering:
+ * - SRGBColorSpace on albedo (map) & emissiveMap
+ * - Full hardware anisotropic filtering + LinearMipmapLinearFilter on ALL texture channels
+ * - Balanced roughness / metalness / envMapIntensity (prevents whiteout, dark crush, or plastic glare)
  */
 export function sanitizeDriveMapMaterial(
   mat: THREE.Material,
@@ -614,21 +658,43 @@ export function sanitizeDriveMapMaterial(
 ): void {
   mat.side = THREE.DoubleSide;
   if (mat instanceof THREE.MeshStandardMaterial) {
-    // Strip emissive glow & clamp IBL to prevent whiteout under sunlight + RoomEnvironment
-    mat.emissive.setHex(0x000000);
-    mat.emissiveMap = null;
-    mat.emissiveIntensity = 0;
-    mat.envMapIntensity = 0.24;
+    // Configure non-color data maps with full anisotropy & mipmaps
+    configureHighQualityTexture(mat.normalMap, maxAniso, false);
+    configureHighQualityTexture(mat.roughnessMap, maxAniso, false);
+    configureHighQualityTexture(mat.metalnessMap, maxAniso, false);
+    configureHighQualityTexture(mat.aoMap, maxAniso, false);
+
+    // Preserve legitimate emissive maps in sRGB; strip blown-white masks or leaked emissives
+    if (mat.emissiveMap && !isBlownWhiteTexture(mat.emissiveMap)) {
+      configureHighQualityTexture(mat.emissiveMap, maxAniso, true);
+      mat.emissiveIntensity = Math.min(Math.max(0.25, mat.emissiveIntensity || 0.7), 0.9);
+    } else {
+      if (mat.emissiveMap) {
+        mat.emissiveMap.dispose();
+        mat.emissiveMap = null;
+      }
+      mat.emissive.setHex(0x000000);
+      mat.emissiveIntensity = 0;
+    }
+
+    // Balanced PMREM IBL intensity for natural sky/ground reflection without washing out shadows
+    mat.envMapIntensity = 0.58;
 
     const hasValidTexture = Boolean(mat.map) && !isBlownWhiteTexture(mat.map);
     if (hasValidTexture && mat.map) {
-      mat.map.colorSpace = THREE.SRGBColorSpace;
-      mat.map.anisotropy = Math.min(8, maxAniso);
-      mat.map.needsUpdate = true;
-      // Gentle albedo damping so sunlit plaster & stone textures never clip to pure white
-      mat.color.setHex(0xdad6ce);
-      mat.roughness = Math.max(0.76, Math.min(0.95, mat.roughness || 0.86));
-      mat.metalness = Math.min(0.22, mat.metalness || 0.06);
+      configureHighQualityTexture(mat.map, maxAniso, true);
+      // Keep albedo vibrant and natural while preventing pure-white clipping under sunlight
+      const lum = mat.color.r * 0.299 + mat.color.g * 0.587 + mat.color.b * 0.114;
+      if (lum > 0.94) {
+        mat.color.setHex(0xedeae2);
+      }
+      // Keep architectural surfaces crisp & realistic without plastic glare
+      if (mat.roughnessMap) {
+        mat.roughness = Math.max(0.55, Math.min(1.0, mat.roughness || 0.9));
+      } else {
+        mat.roughness = Math.max(0.52, Math.min(0.92, mat.roughness > 0 ? mat.roughness : 0.8));
+      }
+      mat.metalness = Math.max(0, Math.min(0.58, Number.isFinite(mat.metalness) ? mat.metalness : 0.08));
     } else {
       if (mat.map) {
         mat.map.dispose();
@@ -640,6 +706,10 @@ export function sanitizeDriveMapMaterial(
       mat.metalness = style.metalness;
     }
     mat.needsUpdate = true;
+  } else if ('map' in mat && (mat as THREE.MeshBasicMaterial).map) {
+    const bm = mat as THREE.MeshBasicMaterial;
+    configureHighQualityTexture(bm.map, maxAniso, true);
+    bm.needsUpdate = true;
   }
 }
 
@@ -658,7 +728,7 @@ function buildInstancedSceneGroup(
 
   const buckets = new Map<
     string,
-    { geo: THREE.BufferGeometry; mat: THREE.Material; matrices: THREE.Matrix4[] }
+    { geo: THREE.BufferGeometry; mat: THREE.Material; matrices: THREE.Matrix4[]; castShadow: boolean }
   >();
 
   const tunedMats = new Set<THREE.Material>();
@@ -673,16 +743,24 @@ function buildInstancedSceneGroup(
       sanitizeDriveMapMaterial(mat, obj.name || '', maxAniso);
     }
 
+    if (!obj.geometry.boundingBox) {
+      obj.geometry.computeBoundingBox();
+    }
+    const geoSize = obj.geometry.boundingBox
+      ? obj.geometry.boundingBox.getSize(new THREE.Vector3())
+      : null;
+    const isStructuralCaster = Boolean(geoSize && geoSize.y > 0.55 && Math.max(geoSize.x, geoSize.z) < 95);
+
     const key = `${obj.geometry.uuid}_${mat.uuid}`;
     let bucket = buckets.get(key);
     if (!bucket) {
-      bucket = { geo: obj.geometry, mat, matrices: [] };
+      bucket = { geo: obj.geometry, mat, matrices: [], castShadow: isStructuralCaster };
       buckets.set(key, bucket);
     }
     bucket.matrices.push(obj.matrixWorld.clone());
   });
 
-  buckets.forEach(({ geo, mat, matrices }) => {
+  buckets.forEach(({ geo, mat, matrices, castShadow }) => {
     if (matrices.length === 1) {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.applyMatrix4(matrices[0]);
@@ -690,7 +768,7 @@ function buildInstancedSceneGroup(
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       mesh.receiveShadow = !isSoftwareGl;
-      mesh.castShadow = false;
+      mesh.castShadow = !isSoftwareGl && castShadow;
       outGroup.add(mesh);
     } else {
       const im = new THREE.InstancedMesh(geo, mat, matrices.length);
@@ -703,7 +781,7 @@ function buildInstancedSceneGroup(
       im.matrixAutoUpdate = false;
       im.updateMatrix();
       im.receiveShadow = !isSoftwareGl;
-      im.castShadow = false;
+      im.castShadow = !isSoftwareGl && castShadow && matrices.length <= 160;
       outGroup.add(im);
     }
   });
@@ -753,51 +831,169 @@ function createGltfLoader(): { loader: GLTFLoader; draco: DRACOLoader } {
   const draco = new DRACOLoader();
   draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
   loader.setDRACOLoader(draco);
+  loader.setMeshoptDecoder(MeshoptDecoder);
   return { loader, draco };
 }
 
+async function fetchBinaryWithProgress(
+  url: string,
+  onDownloadRatio: (ratio: number, loadedBytes: number, totalBytes: number) => void
+): Promise<{ buffer: ArrayBuffer; status: number }> {
+  const res = await fetch(url, { cache: 'default' });
+  const status = res.status;
+  if (!res.ok) {
+    throw Object.assign(new Error(`HTTP ${status} ${res.statusText || 'Failed'}`), {
+      httpStatus: status,
+      requestUrl: url,
+    });
+  }
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw Object.assign(
+      new Error(`GLBファイルではなくHTMLが返却されました (Content-Type: ${contentType})`),
+      { httpStatus: status, requestUrl: url }
+    );
+  }
+
+  const totalBytes = Number(res.headers.get('content-length') || '0');
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const buffer = await res.arrayBuffer();
+    onDownloadRatio(1, buffer.byteLength, buffer.byteLength);
+    return { buffer, status };
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loadedBytes = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loadedBytes += value.byteLength;
+      const ratio = totalBytes > 0 ? Math.min(1, loadedBytes / totalBytes) : Math.min(0.95, loadedBytes / (18 * 1024 * 1024));
+      onDownloadRatio(ratio, loadedBytes, totalBytes);
+    }
+  }
+
+  const merged = new Uint8Array(loadedBytes);
+  let offset = 0;
+  for (const ch of chunks) {
+    merged.set(ch, offset);
+    offset += ch.byteLength;
+  }
+
+  // Verify GLB magic header ("glTF" = 0x46546C67)
+  if (merged.byteLength >= 4) {
+    const magic = new DataView(merged.buffer).getUint32(0, true);
+    if (magic !== 0x46546c67) {
+      throw Object.assign(
+        new Error('ダウンロードしたデータが有効なバイナリGLB形式ではありません（破損またはリダイレクトの可能性）'),
+        { httpStatus: status, requestUrl: url }
+      );
+    }
+  }
+
+  onDownloadRatio(1, loadedBytes, totalBytes || loadedBytes);
+  return { buffer: merged.buffer, status };
+}
+
 /**
- * Loads a real Google Drive 3D map (.glb + .meta.json) for direct FPS combat!
- * If the map isn't pre-compiled on disk yet, triggers `/api/drive-maps/compile/:mapId`
- * on the Express backend to download the real `.blend` from Google Drive and compile it automatically.
+ * Loads a real 3D map (.glb + .meta.json under public/models/maps/) for direct FPS combat!
+ * Reports 0–100% progress and returns concrete error metadata (URL, HTTP status, detail) on failure.
  */
 export async function loadDriveMapArena(
   mapId: MapId | string,
   maxAniso: number,
   isSoftwareGl: boolean,
-  onProgress?: (status: string) => void
-): Promise<DriveMapArena | null> {
+  onProgress?: (status: string, percent: number) => void
+): Promise<DriveMapLoadResult> {
   let draco: DRACOLoader | null = null;
+  const metaUrl = withBaseUrl(`models/maps/drive_${mapId}.meta.json`);
+  let activeUrl = metaUrl;
+
   try {
-    onProgress?.(`Google Drive 3Dマップ (${mapId.toUpperCase()}) を確認中...`);
+    onProgress?.(`3Dマップ (${mapId.toUpperCase()}) メタデータを読み込み中...`, 4);
     let meta: DriveMapMeta | null = null;
 
-    const metaRes = await fetch(`/models/maps/drive_${mapId}.meta.json`);
-    if (metaRes.ok) {
+    const metaRes = await fetch(metaUrl, { cache: 'default' });
+    const metaCt = (metaRes.headers.get('content-type') || '').toLowerCase();
+    if (metaRes.ok && !metaCt.includes('text/html')) {
       meta = (await metaRes.json()) as DriveMapMeta;
-    } else {
-      // Trigger automatic on-demand compilation directly from the user's Google Drive .blend!
-      onProgress?.(`Google Driveから ${mapId.toUpperCase()} (.blend) をダウンロード＆3D変換中... (初回のみ約40〜60秒)`);
-      const compRes = await fetch(`/api/drive-maps/compile/${encodeURIComponent(mapId)}`, {
-        method: 'POST',
-      });
+    } else if (!DRIVE_GLB_MAP_IDS.has(mapId)) {
+      // Optional on-demand backend compilation when running local Express server
+      onProgress?.(`3Dマップ (${mapId.toUpperCase()}) の変換を確認中...`, 8);
+      const compUrl = withBaseUrl(`api/drive-maps/compile/${encodeURIComponent(mapId)}`);
+      activeUrl = compUrl;
+      const compRes = await fetch(compUrl, { method: 'POST' });
       if (!compRes.ok) {
-        return null;
+        const detail = `メタデータが見つかりません (${metaUrl}: HTTP ${metaRes.status})`;
+        console.error('[driveMapArena] Meta fetch failed:', { mapId, url: metaUrl, status: metaRes.status, detail });
+        return { arena: null, error: { url: metaUrl, status: metaRes.status, detail } };
       }
       const compJson = (await compRes.json()) as { ok: boolean; meta?: DriveMapMeta };
-      if (!compJson.ok || !compJson.meta) return null;
+      if (!compJson.ok || !compJson.meta) {
+        const detail = `サーバーからのマップメタデータ生成に失敗しました (${mapId})`;
+        console.error('[driveMapArena] Compile failed:', { mapId, url: compUrl, status: compRes.status, detail });
+        return { arena: null, error: { url: compUrl, status: compRes.status, detail } };
+      }
       meta = compJson.meta;
+    } else {
+      const detail = `マップメタデータの読み込みに失敗しました (HTTP ${metaRes.status} / Content-Type: ${metaCt || 'unknown'})`;
+      console.error('[driveMapArena] Bundled GLB meta fetch failed:', {
+        mapId,
+        url: metaUrl,
+        status: metaRes.status,
+        detail,
+      });
+      return { arena: null, error: { url: metaUrl, status: metaRes.status, detail } };
     }
 
-    onProgress?.(`Google Drive 3Dマップ (${mapId.toUpperCase()}) ジオメトリ読込中...`);
+    const glbUrl = withBaseUrl(meta.glbUrl || `models/maps/drive_${mapId}.glb`);
+    activeUrl = glbUrl;
+    onProgress?.(`3Dマップ (${mapId.toUpperCase()}) GLBモデルをダウンロード中...`, 10);
+
+    const { buffer } = await fetchBinaryWithProgress(glbUrl, (ratio, loadedBytes, totalBytes) => {
+      const pct = 10 + Math.round(ratio * 66); // 10% -> 76%
+      const mbLoaded = (loadedBytes / (1024 * 1024)).toFixed(1);
+      const mbTotal = totalBytes > 0 ? ` / ${(totalBytes / (1024 * 1024)).toFixed(1)} MB` : ' MB';
+      onProgress?.(`3Dマップ (${mapId.toUpperCase()}) ダウンロード中 (${mbLoaded}${mbTotal})`, pct);
+    });
+
+    onProgress?.(`DRACO / Meshopt デコード＆テクスチャ最適化中...`, 80);
+    await MeshoptDecoder.ready;
     const created = createGltfLoader();
     draco = created.draco;
-    const gltf = await created.loader.loadAsync(meta.glbUrl);
+    const baseDir = glbUrl.slice(0, glbUrl.lastIndexOf('/') + 1);
+    const gltf = await created.loader.parseAsync(buffer, baseDir);
 
-    onProgress?.(`衝突判定 & ナビゲーション構築中 (${meta.placedObjects}オブジェクト)...`);
+    onProgress?.(`PBRマテリアル・異方性フィルタリング＆シャドウ最適化中...`, 88);
     const instancedGroup = buildInstancedSceneGroup(gltf.scene, maxAniso, isSoftwareGl);
+
+    // Ensure valid bounding box & floor grounding alignment
+    const worldBox = new THREE.Box3().setFromObject(instancedGroup);
+    if (!Number.isFinite(worldBox.min.y) || worldBox.isEmpty()) {
+      throw new Error('読み込んだGLB内に描画可能な3Dメッシュが見つかりませんでした');
+    }
+
+    onProgress?.(`衝突判定メッシュ & ナビゲーション構築中 (${meta.placedObjects}オブジェクト)...`, 94);
     const physics = new DriveMapPhysics(instancedGroup, meta.bounds);
-    addSiteMarkersToGroup(instancedGroup, meta);
+
+    // Ground-snap all spawn points onto exact walkable GLB triangles so players/bots never fall through the floor
+    const snapSpawn = (pt: { x: number; y: number; z: number }) => {
+      const gy = physics.getGroundHeight(pt.x, pt.z, pt.y + 1.8, 2.2);
+      return gy !== null ? { x: pt.x, y: gy + 0.08, z: pt.z } : pt;
+    };
+    const groundedMeta: DriveMapMeta = {
+      ...meta,
+      glbUrl,
+      attackerSpawns: meta.attackerSpawns.map(snapSpawn),
+      defenderSpawns: meta.defenderSpawns.map(snapSpawn),
+      deathmatchSpawns: meta.deathmatchSpawns.map(snapSpawn),
+    };
+
+    addSiteMarkersToGroup(instancedGroup, groundedMeta);
 
     // Subtle safety floor beneath the map bounds so nothing ever looks like a dark void under cracks
     const safetyFloor = new THREE.Mesh(
@@ -805,7 +1001,7 @@ export async function loadDriveMapArena(
       new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.95, metalness: 0.02 })
     );
     safetyFloor.rotation.x = -Math.PI / 2;
-    safetyFloor.position.y = meta.bounds.floorY - 10;
+    safetyFloor.position.y = groundedMeta.bounds.floorY - 10;
     safetyFloor.matrixAutoUpdate = false;
     safetyFloor.updateMatrix();
     instancedGroup.add(safetyFloor);
@@ -814,16 +1010,33 @@ export async function loadDriveMapArena(
       disposeObject3D(instancedGroup, { disposeShared: true });
     };
 
+    onProgress?.(`3Dマップ (${mapId.toUpperCase()}) ロード完了`, 100);
+
     return {
-      mapId,
-      meta,
-      group: instancedGroup,
-      physics,
-      dispose,
+      arena: {
+        mapId,
+        meta: groundedMeta,
+        group: instancedGroup,
+        physics,
+        dispose,
+      },
     };
   } catch (err) {
-    console.warn(`[driveMapArena] Failed to load Drive 3D map ${mapId}:`, err);
-    return null;
+    const anyErr = err as { httpStatus?: number; requestUrl?: string; message?: string };
+    const status = typeof anyErr?.httpStatus === 'number' ? anyErr.httpStatus : null;
+    const url = anyErr?.requestUrl || activeUrl;
+    const detail = err instanceof Error ? err.message : String(err || '不明なエラー');
+    console.error(`[driveMapArena] 3Dマップ読み込み失敗 (${mapId}):`, {
+      mapId,
+      url,
+      status,
+      detail,
+      err,
+    });
+    return {
+      arena: null,
+      error: { url, status, detail },
+    };
   } finally {
     draco?.dispose();
   }

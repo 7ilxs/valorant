@@ -117,6 +117,7 @@ export class TacticalNetClient {
       hostPeerId: joinMsg.hostPeerId,
       preferHost: joinMsg.preferHost,
       autoStartAgentSelect: joinMsg.autoStartAgentSelect,
+      partyId: joinMsg.partyId,
     };
     const transport = new PeerMatchTransport({
       onWelcome: (clientId, snap) => {

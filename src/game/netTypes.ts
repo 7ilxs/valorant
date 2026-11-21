@@ -26,6 +26,7 @@ export interface NetPlayerState {
   agentId: AgentId;
   agentLocked: boolean;
   isBot: boolean;
+  partyId?: string;
   alive: boolean;
   hp: number;
   maxHp: number;
@@ -99,6 +100,7 @@ export type ClientToServerMessage =
       fillBots: boolean;
       mapPref?: MapPreference;
       customConfig?: Partial<CustomMatchConfig>;
+      partyId?: string;
     }
   | {
       type: 'room:updateConfig';

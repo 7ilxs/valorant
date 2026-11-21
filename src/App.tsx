@@ -37,7 +37,9 @@ import {
   SupabaseMatchmaker,
   generateRoomCode,
   lookupOnlineCustomRoom,
+  publishOpenMatchRoom,
   registerOnlineCustomRoom,
+  unpublishOpenMatchRoom,
 } from './game/supabaseOnline';
 import {
   CustomMatchConfig,
@@ -215,6 +217,7 @@ export default function App() {
 
     return () => {
       mm.cancel();
+      unpublishOpenMatchRoom();
       matchmakerRef.current = null;
       client.dispose();
       socialClientRef.current = null;
@@ -258,6 +261,13 @@ export default function App() {
   const inLobby = Boolean(
     hasStarted && !menuOpen && roomSnapshot && roomSnapshot.phase === 'lobby' && myNetId
   );
+
+  // Unpublish open matchmade room once Agent Select ends or player returns to lobby
+  useEffect(() => {
+    if (menuOpen || !hasStarted || (roomSnapshot && roomSnapshot.phase !== 'agentSelect')) {
+      unpublishOpenMatchRoom();
+    }
+  }, [menuOpen, hasStarted, roomSnapshot?.phase]);
 
   // Pause main match WebGL rendering while full-screen Menu/AgentSelect/Lobby overlays occlude it
   // (frees GPU & prevents multi-context VRAM pressure with ModelPreview3D)
@@ -605,6 +615,9 @@ export default function App() {
       setPingWheelOpen(false);
       setHasStarted(true);
 
+      const resolvedPartyId =
+        socialClientRef.current?.getPartyState()?.partyId || socialState?.party?.partyId;
+
       engineRef.current?.joinMultiplayerRoom({
         roomId: cleanRoom,
         name: cleanName,
@@ -619,9 +632,10 @@ export default function App() {
         hostPeerId: params.hostPeerId,
         preferHost: params.preferHost,
         autoStartAgentSelect: params.autoStartAgentSelect,
+        partyId: resolvedPartyId,
       });
     },
-    [fillBots, playerName, roomId, selectedMap, selectedMode, selectedTeam]
+    [fillBots, playerName, roomId, selectedMap, selectedMode, selectedTeam, socialState?.party?.partyId]
   );
 
   useEffect(() => {
@@ -763,7 +777,7 @@ export default function App() {
       partyId: party?.partyId,
       mode: selectedMode,
       mapPref: selectedMap,
-      botBackfillTimeoutSec: 10,
+      botBackfillTimeoutSec: 14,
       onStatus: (st) => setMatchmakingStatus(st),
       onMatched: (res) => {
         if (res.fallbackToLocalSolo && !hasPartyMates) {
@@ -779,6 +793,19 @@ export default function App() {
           setHasStarted(true);
           engineRef.current?.startSoloMatch(res.mode, 'jett', selectedTeam, res.mapId);
           return;
+        }
+
+        if (res.isHost) {
+          // Advertise newly started matchmade room during Agent Select so online players join instead of starting Bot-only rooms
+          void publishOpenMatchRoom({
+            roomCode: res.roomCode,
+            hostUserId: identityRef.current.userId,
+            hostPeerId: res.hostPeerId,
+            mode: res.mode,
+            mapId: res.mapId,
+            partyId: party?.partyId,
+            createdAt: Date.now(),
+          });
         }
 
         if (res.isHost && hasPartyMates) {
@@ -893,19 +920,27 @@ export default function App() {
     });
   };
 
-  const handleLeaveRoom = () => {
+  const handleReturnToLobby = useCallback(() => {
     matchmakerRef.current?.cancel();
+    unpublishOpenMatchRoom();
     setMatchmakingStatus(null);
-    engineRef.current?.unlockPointer();
-    engineRef.current?.disconnectMultiplayer();
+    engineRef.current?.exitMatchToLobby();
     setRoomSnapshot(null);
     setMyNetId(null);
     setChatMessages([]);
     setBuyMenuOpen(false);
     setChatOpen(false);
+    setPauseMenuOpen(false);
+    setSettingsOpen(false);
+    setPracticeDrawerOpen(false);
+    setTacticalMapOpen(false);
+    setPingWheelOpen(false);
+    setShowScoreboard(false);
     setHasStarted(false);
     setMenuOpen(true);
-  };
+  }, []);
+
+  const handleLeaveRoom = handleReturnToLobby;
 
   const handleResume = () => {
     setMenuOpen(false);
@@ -1068,12 +1103,102 @@ export default function App() {
             }
           }}
           onSendChat={(text, channel) => engineRef.current?.sendChat(text, channel)}
-          onOpenMenu={() => {
-            engineRef.current?.unlockPointer();
-            setMenuOpen(true);
-          }}
+          onOpenMenu={handleReturnToLobby}
         />
       )}
+
+      {/* Blocking 3D Map (.glb) Loading Progress Overlay — waits until 100% loaded before entering arena */}
+      {hud &&
+        hasStarted &&
+        !menuOpen &&
+        !inLobby &&
+        !inAgentSelect &&
+        !waitingForRoom &&
+        !hud.webglError &&
+        hud.driveMapLoadingStatus && (
+          <div className="fixed inset-0 z-45 flex items-center justify-center bg-[#090f18]/92 p-6 backdrop-blur-md">
+            <div className="w-full max-w-md border border-[#65e8cb]/40 bg-[#0e1925] p-6 text-center shadow-2xl">
+              <div className="font-mono text-[10px] font-bold tracking-[0.26em] text-[#65e8cb] uppercase">
+                3D MAP LOADING · {MAPS_DATA[hud.mapId]?.codename || hud.mapId.toUpperCase()}
+              </div>
+              <div className="mt-2 font-valorant text-3xl font-bold tracking-wider text-white">
+                {MAPS_DATA[hud.mapId]?.nameJa || hud.mapId.toUpperCase()}
+              </div>
+              <p className="mt-2 text-xs text-slate-300">{hud.driveMapLoadingStatus}</p>
+
+              <div className="mt-4 h-2.5 w-full overflow-hidden border border-white/15 bg-slate-900">
+                <div
+                  className="h-full bg-gradient-to-r from-[#18e6b8] to-[#65e8cb] transition-all duration-150"
+                  style={{ width: `${Math.max(4, Math.min(100, hud.driveMapLoadingProgress ?? 10))}%` }}
+                />
+              </div>
+              <div className="mt-1.5 flex items-center justify-between font-mono text-[11px] font-bold text-[#65e8cb]">
+                <span>DRACO / MESHOPT / PBR TEXTURES</span>
+                <span>{Math.max(0, Math.min(100, hud.driveMapLoadingProgress ?? 0))}%</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleReturnToLobby}
+                className="mt-5 cursor-pointer border border-white/20 bg-white/5 px-4 py-1.5 text-xs font-bold text-slate-300 hover:bg-white/15 hover:text-white"
+              >
+                キャンセルしてロビーへ戻る
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* Detailed 3D Map Load Error Overlay (never silently drops into fake box map) */}
+      {hud &&
+        hasStarted &&
+        !menuOpen &&
+        !inLobby &&
+        !waitingForRoom &&
+        !hud.webglError &&
+        hud.driveMapError && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#090f18]/94 p-6">
+            <div className="w-full max-w-lg border border-[#ff4655] bg-[#101823] p-6 shadow-2xl">
+              <div className="font-mono text-[10px] font-bold tracking-[0.22em] text-[#ff4655] uppercase">
+                3D MAP LOAD ERROR
+              </div>
+              <h2 className="mt-1 font-valorant text-2xl font-bold text-white">
+                3Dマップモデルの読み込みに失敗しました
+              </h2>
+              <div className="mt-3 space-y-1.5 border border-white/10 bg-[#090f17] p-3 font-mono text-[11px] text-slate-300">
+                <div className="break-all">
+                  <span className="text-slate-500">URL: </span>
+                  <span className="text-[#65e8cb]">{hud.driveMapError.url}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500">STATUS: </span>
+                  <span className="text-amber-300">
+                    {hud.driveMapError.status !== null ? `HTTP ${hud.driveMapError.status}` : 'DECODE / NETWORK'}
+                  </span>
+                </div>
+                <div className="break-words">
+                  <span className="text-slate-500">DETAIL: </span>
+                  <span className="text-[#ff8a93]">{hud.driveMapError.detail}</span>
+                </div>
+              </div>
+              <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={handleReturnToLobby}
+                  className="cursor-pointer border border-white/20 bg-white/10 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-white/20"
+                >
+                  ロビーへ戻る
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.retryDriveMapLoad()}
+                  className="cursor-pointer bg-[#ff4655] px-5 py-2 text-xs font-bold tracking-wider text-white hover:bg-[#ff5d6b]"
+                >
+                  再読み込みを試す
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
       {/* Active HUD Overlay */}
       {hud &&
@@ -1105,10 +1230,7 @@ export default function App() {
                 setBuyMenuOpen(true);
               }
             }}
-            onOpenMenu={() => {
-              engineRef.current?.unlockPointer();
-              setMenuOpen(true);
-            }}
+            onOpenMenu={handleReturnToLobby}
             onOpenSettings={() => {
               engineRef.current?.unlockPointer();
               setSettingsOpen(true);
@@ -1163,10 +1285,7 @@ export default function App() {
             onToggleXray={() => engineRef.current?.toggleSpectateXray()}
             onRequestLock={() => engineRef.current?.lockPointer()}
             onSendChat={(text) => engineRef.current?.sendChat(text, 'all')}
-            onOpenMenu={() => {
-              engineRef.current?.unlockPointer();
-              setMenuOpen(true);
-            }}
+            onOpenMenu={handleReturnToLobby}
           />
         )}
 
@@ -1281,11 +1400,7 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setPauseMenuOpen(false);
-                    engineRef.current?.unlockPointer();
-                    setMenuOpen(true);
-                  }}
+                  onClick={handleReturnToLobby}
                   className="w-full cursor-pointer border border-[#FF4655]/45 bg-[#2a1218]/75 hover:bg-[#FF4655] py-2 font-display text-xs font-bold tracking-[0.14em] text-[#ffb3ba] hover:text-white uppercase transition-colors"
                 >
                   ロビーへ戻る
@@ -1405,11 +1520,7 @@ export default function App() {
         effectiveGraphicsQuality={hud?.effectiveGraphicsQuality}
         onUpdateSettings={handleUpdateSettings}
         onOpenSoundManager={() => setSoundManagerOpen(true)}
-        onOpenMainMenu={() => {
-          setSettingsOpen(false);
-          setPauseMenuOpen(false);
-          setMenuOpen(true);
-        }}
+        onOpenMainMenu={handleReturnToLobby}
         onClose={() => {
           setSettingsOpen(false);
           if (!hud?.spectating && hasStarted && !menuOpen && !pauseMenuOpen) {
