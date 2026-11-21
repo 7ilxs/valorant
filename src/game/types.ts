@@ -1,0 +1,491 @@
+export type WeaponId =
+  | 'classic'
+  | 'shorty'
+  | 'frenzy'
+  | 'ghost'
+  | 'sheriff'
+  | 'stinger'
+  | 'spectre'
+  | 'bucky'
+  | 'judge'
+  | 'bulldog'
+  | 'guardian'
+  | 'phantom'
+  | 'vandal'
+  | 'marshal'
+  | 'outlaw'
+  | 'operator'
+  | 'ares'
+  | 'odin'
+  | 'knife';
+
+export type WeaponCategory =
+  | 'sidearm'
+  | 'smg'
+  | 'shotgun'
+  | 'rifle'
+  | 'sniper'
+  | 'heavy'
+  | 'melee';
+
+export interface WeaponConfig {
+  id: WeaponId;
+  name: string;
+  nameJa: string;
+  category: WeaponCategory;
+  cost: number;
+  slot: 1 | 2 | 3; // 1 = primary, 2 = secondary, 3 = melee
+  fireMode: 'semi' | 'auto' | 'melee';
+  rpm: number;
+  magSize: number;
+  reserveAmmo: number;
+  reloadTime: number;
+  equipTime: number;
+  damageHead: number;
+  damageBody: number;
+  damageLeg: number;
+  falloffStart: number;
+  falloffMultiplier: number;
+  baseSpread: number;
+  moveSpread: number;
+  recoilPerShot: number;
+  maxRecoil: number;
+  recoilRecovery: number;
+  moveSpeedMultiplier: number;
+  baseMoveSpeed?: number; // Exact VALORANT m/s (e.g. Knife 6.73, Rifle 5.4, Operator 5.13)
+  recoilRecoverySec?: number; // Full recoil reset duration in seconds (Vandal 0.375s)
+  damageRanges?: Array<{ maxDist: number; head: number; body: number; leg: number }>;
+  hasScope?: boolean;
+  scopeZoomFov?: number;
+  scopeZoomMult?: number;
+  scopeZoomMultSecondary?: number;
+  adsZoomFov?: number;
+  adsZoomMult?: number;
+  hasBurst?: boolean;
+  altFireMode?: 'burst3' | 'burst4' | 'airburst' | 'ads' | 'scope' | 'heavyMelee';
+  pellets?: number;
+  penetration?: 'Low' | 'Medium' | 'High';
+  silenced?: boolean;
+  accentColor: string;
+}
+
+export type AgentId =
+  | 'jett'
+  | 'sova'
+  | 'sage'
+  | 'omen'
+  | 'phoenix'
+  | 'reyna'
+  | 'raze'
+  | 'breach'
+  | 'brimstone'
+  | 'cypher'
+  | 'viper'
+  | 'killjoy'
+  | 'skye'
+  | 'yoru'
+  | 'astra'
+  | 'kayo'
+  | 'chamber'
+  | 'neon'
+  | 'fade'
+  | 'harbor'
+  | 'gekko'
+  | 'deadlock'
+  | 'iso'
+  | 'clove'
+  | 'vyse'
+  | 'tejo'
+  | 'waylay'
+  | 'veto'
+  | 'miks'
+  | 'hush'
+  | 'oishi'
+  | 'ube'
+  | 'ito';
+
+export type AbilityKey = 'C' | 'Q' | 'E' | 'X';
+
+export type AbilityEffect =
+  | 'updraft'
+  | 'dash'
+  | 'smoke'
+  | 'damage'
+  | 'recon'
+  | 'flash'
+  | 'slow'
+  | 'heal'
+  | 'wall'
+  | 'overclock';
+
+export interface AbilityDef {
+  key: AbilityKey;
+  id: string;
+  name: string;
+  nameJa: string;
+  description: string;
+  iconUrl: string;
+  effect: AbilityEffect;
+  cooldown: number;
+  maxCharges: number;
+}
+
+export interface AgentConfig {
+  id: AgentId;
+  codename: string;
+  nameJa: string;
+  role: string;
+  roleJa: string;
+  accentHex: string;
+  iconUrl: string;
+  portraitUrl: string;
+  tagline: string;
+  abilities: AbilityDef[];
+}
+
+export type MapId =
+  | 'ascent'
+  | 'bind'
+  | 'haven'
+  | 'split'
+  | 'icebox'
+  | 'breeze'
+  | 'fracture'
+  | 'pearl'
+  | 'lotus'
+  | 'sunset'
+  | 'abyss'
+  | 'corrode'
+  | 'summit';
+export type MapPreference = MapId | 'random';
+export type SiteId = 'A' | 'B' | 'C';
+
+export type GameMode = 'tactical' | 'deathmatch' | 'practice';
+export type Team = 'attackers' | 'defenders';
+export type TeamPreference = Team | 'random';
+export type RoundPhase = 'agentSelect' | 'buy' | 'combat' | 'planted' | 'roundEnd' | 'matchEnd';
+
+export interface CrosshairSettings {
+  color: string;
+  size: number; // Inner line length (px)
+  thickness: number; // Inner line thickness (px)
+  gap: number; // Inner line offset (px)
+  dynamic: boolean; // Legacy master dynamic flag (kept synced with movementError || firingError)
+  innerOpacity?: number; // 0..1
+  centerDot?: boolean;
+  centerDotSize?: number; // 1..6 px
+  centerDotOpacity?: number; // 0..1
+  outlines?: boolean;
+  outlineOpacity?: number; // 0..1
+  outlineThickness?: number; // 1..2 px
+  movementError?: boolean;
+  firingError?: boolean;
+}
+
+export type GraphicsQuality = 'high' | 'balanced' | 'performance' | 'auto';
+export type ResolvedGraphicsQuality = 'high' | 'balanced' | 'performance';
+export type PerfMonitorMode = 'off' | 'simple' | 'detailed';
+
+export interface GameSettings {
+  sensitivity: number; // Exact VALORANT sensitivity (e.g., 0.300; deg = px * sens * 0.07)
+  adsSensitivityMultiplier?: number; // Scoped / ADS multiplier (e.g., 1.000)
+  rawInput?: boolean; // Unadjusted pointer movement
+  horizontalFov?: number; // Fixed 103 deg VALORANT horizontal FOV
+  volume: number;
+  crosshair: CrosshairSettings;
+  graphicsQuality?: GraphicsQuality;
+  perfMonitorMode?: PerfMonitorMode;
+}
+
+export type PracticeSubMode = 'aim' | 'tracking' | 'flick' | 'recoil' | 'headshot';
+export type PracticeBotMotion = 'static' | 'strafe' | 'random';
+export type PracticeDistance = 'close' | 'medium' | 'far';
+
+export interface PracticeConfig {
+  subMode: PracticeSubMode;
+  botCount: number;
+  botHp: number;
+  botSpeed: number;
+  botMotion: PracticeBotMotion;
+  infiniteAmmo: boolean;
+  godMode: boolean;
+  durationSec: number; // 0 = unlimited
+  targetDistance: PracticeDistance;
+  headshotOnly: boolean;
+}
+
+export interface PracticeStats {
+  active: boolean;
+  subMode: PracticeSubMode;
+  shotsFired: number;
+  shotsHit: number;
+  headshots: number;
+  kills: number;
+  accuracyPct: number;
+  headshotPct: number;
+  avgReactionMs: number | null;
+  elapsedSec: number;
+  remainingSec: number | null;
+  score: number;
+  lastDamage: number;
+  lastHitHeadshot: boolean;
+}
+
+export type BotDifficulty = 'easy' | 'normal' | 'hard';
+
+export interface CustomMatchConfig {
+  mapPref: MapPreference;
+  mode: 'tactical' | 'deathmatch';
+  maxRoundsToWin: number; // 1..13
+  teamSize: number; // 1..5
+  botCount: number; // 0..9
+  botDifficulty: BotDifficulty;
+  startCredits: number;
+  unrestrictedBuy: boolean;
+  friendlyFire: boolean;
+  infiniteAmmo: boolean;
+  infiniteAbilities: boolean;
+  roundTimeSec: number;
+  buyTimeSec: number;
+  deathmatchTarget: number;
+}
+
+export type PingType = 'enemy' | 'move' | 'defend' | 'attack' | 'caution' | 'regroup';
+
+export interface TacticalPing {
+  id: string;
+  type: PingType;
+  x: number;
+  y: number;
+  z: number;
+  senderId: string;
+  senderName: string;
+  team: Team;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface PerfTelemetry {
+  fps: number;
+  avgFps: number;
+  onePercentLowFps: number;
+  frameTimeMs: number;
+  frameTimeJitterMs: number;
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  activeLoads: number;
+  cachedAssets: number;
+  jsHeapUsedMb: number | null;
+  jsHeapLimitMb: number | null;
+  webglStatus: 'active' | 'lost' | 'software' | 'unavailable';
+  effectiveQuality: ResolvedGraphicsQuality;
+  autoQualityEnabled: boolean;
+  networkPingMs: number | null;
+  bytesSentPerSec: number | null;
+  bytesRecvPerSec: number | null;
+  activeBallisticFx: number;
+}
+
+export interface KillFeedEntry {
+  id: number;
+  killerName: string;
+  killerTeam: Team;
+  victimName: string;
+  victimTeam: Team;
+  weaponId: WeaponId | 'ability' | 'spike';
+  headshot: boolean;
+  timestamp: number;
+}
+
+export interface ScoreboardEntry {
+  id: string;
+  name: string;
+  team: Team;
+  agentId: AgentId;
+  agentLocked?: boolean;
+  isPlayer: boolean;
+  isBot?: boolean;
+  alive: boolean;
+  hp: number;
+  shield: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  acs?: number;
+  pingMs?: number;
+  credits: number;
+  weaponId: WeaponId;
+  ultPoints?: number;
+  ultMaxPoints?: number;
+}
+
+export interface RoundHistoryEntry {
+  round: number;
+  winner: Team;
+  reason: 'elim' | 'spike' | 'defuse' | 'time';
+}
+
+export interface RefundableBuyState {
+  primaryWeapon: WeaponId | null;
+  primaryCost?: number;
+  secondaryWeapon: WeaponId | null;
+  secondaryCost?: number;
+  shieldTier: 'light' | 'heavy' | null;
+  shieldCost?: number;
+}
+
+export interface MinimapEntity {
+  id: string;
+  x: number;
+  z: number;
+  yaw?: number;
+  team: Team;
+  isPlayer?: boolean;
+  visible: boolean;
+}
+
+export interface AbilityChargeState {
+  key: AbilityKey;
+  charges: number;
+  maxCharges: number;
+  cooldownRemaining: number;
+  active: boolean;
+}
+
+export interface HudSnapshot {
+  isMultiplayer: boolean;
+  roomId: string | null;
+  myClientId: string | null;
+  myRole: 'player' | 'spectator';
+  isHost: boolean;
+  spectating: boolean;
+  spectateTargetId: string | null;
+  spectateTargetName: string | null;
+  spectateTargetTeam: Team | null;
+  spectateTargetAgent: AgentId | null;
+  spectateTargetHp: number;
+  spectateTargetShield: number;
+  spectateTargetWeapon: WeaponId | null;
+  spectateTargetKills: number;
+  spectateTargetDeaths: number;
+  spectateCameraMode: 'pov' | 'third' | 'free' | 'siteA' | 'mid' | 'siteB' | 'siteC';
+  spectateXray: boolean;
+
+  mapId: MapId;
+  mode: GameMode;
+  phase: RoundPhase | 'lobby';
+  roundNumber: number;
+  maxRoundsToWin: number;
+  attackersScore: number;
+  defendersScore: number;
+  phaseTimer: number;
+  spikeState: 'carried' | 'dropped' | 'planted' | 'defused' | 'detonated';
+  spikePosition: { x: number; z: number } | null;
+  spikeSite: SiteId | null;
+  spikeFuseRemaining: number;
+  spikeHalfDefused: boolean;
+  spikeCarrierId: string | null;
+  actionProgress: number; // 0..1 when planting or defusing
+  actionLabel: string | null;
+  canPlant: boolean;
+  canDefuse: boolean;
+
+  playerTeam: Team;
+  playerAgent: AgentId;
+  playerAgentLocked: boolean;
+  playerAlive: boolean;
+  hp: number;
+  maxHp: number;
+  shield: number;
+  maxShield: number;
+  credits: number;
+  activeSlot: 1 | 2 | 3;
+  primaryWeapon: WeaponId | null;
+  secondaryWeapon: WeaponId;
+  currentWeapon: WeaponId;
+  ammoInMag: number;
+  ammoReserve: number;
+  isReloading: boolean;
+  reloadProgress: number;
+  isScoped: boolean;
+  isAds?: boolean;
+  scopeZoomLevel?: number;
+  isWalking: boolean;
+  isCrouching: boolean;
+  dynamicSpreadPx: number;
+  movementErrorPx?: number;
+  firingErrorPx?: number;
+  isStoppingAccurate?: boolean;
+  networkPingMs?: number;
+  hitmarker: 'none' | 'body' | 'head' | 'kill';
+  damageFlash: number;
+  blindFlash: number;
+  healFlash: number;
+  reconActive: boolean;
+  overclockActive: boolean;
+
+  abilities: AbilityChargeState[];
+  attackersAlive: number;
+  defendersAlive: number;
+  roundBanner: {
+    title: string;
+    subtitle: string;
+    tone: 'attackers' | 'defenders' | 'neutral';
+  } | null;
+
+  killStreakBanner: {
+    count: number;
+    headshot: boolean;
+    timestamp: number;
+    isFinalKill?: boolean;
+    victimName?: string;
+    weaponId?: WeaponId | 'ability' | 'spike';
+  } | null;
+
+  killFeed: KillFeedEntry[];
+  scoreboard: ScoreboardEntry[];
+  minimapEntities: MinimapEntity[];
+  pings: TacticalPing[];
+  playerPos: { x: number; z: number; yaw: number };
+  callout: string;
+  deathmatchKills: number;
+  deathmatchTarget: number;
+  pointerLocked: boolean;
+  webglError: string | null;
+  webglRecoverable?: boolean;
+  combatReport?: CombatReportEntry[];
+  driveMapActive?: boolean;
+  driveMapSourceName?: string | null;
+  driveMapLoadingStatus?: string | null;
+  practiceStats?: PracticeStats;
+  practiceConfig?: PracticeConfig;
+  customConfig?: CustomMatchConfig | null;
+  effectiveGraphicsQuality: ResolvedGraphicsQuality;
+  minimapJammed?: boolean;
+  disarmedToMelee?: boolean;
+  spreadDebuffActive?: boolean;
+  vulnerableActive?: boolean;
+  supportBuffActive?: boolean;
+  ultPoints?: number;
+  ultMaxPoints?: number;
+  fps?: number;
+  roundHistory?: RoundHistoryEntry[];
+  inSmokeIntensity?: number;
+  dashSpeedEffect?: number;
+  refundableBuy?: RefundableBuyState;
+}
+
+export interface CombatReportEntry {
+  opponentName: string;
+  opponentAgent: AgentId;
+  opponentTeam: Team;
+  dmgDealt: number;
+  hitsDealt: { head: number; body: number; leg: number };
+  dmgTaken: number;
+  hitsTaken: { head: number; body: number; leg: number };
+  weaponId: WeaponId | 'ability' | 'spike';
+  killedOpponent: boolean;
+  killedByOpponent: boolean;
+}

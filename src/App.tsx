@@ -1,0 +1,1430 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AgentSelectOverlay } from './components/AgentSelectOverlay';
+import { BuyMenu } from './components/BuyMenu';
+import { HudOverlay } from './components/HudOverlay';
+import { LobbyOverlay } from './components/LobbyOverlay';
+import { MenuOverlay } from './components/MenuOverlay';
+import { PerformanceOverlay } from './components/PerformanceOverlay';
+import { ProfileSetupModal } from './components/ProfileSetupModal';
+import { SettingsModal } from './components/SettingsModal';
+import { SocialPanel } from './components/SocialPanel';
+import { SoundManagerModal } from './components/SoundManagerModal';
+import { SpectatorOverlay } from './components/SpectatorOverlay';
+import { audioEngine } from './game/audio';
+import { TacticalGameEngine } from './game/engine';
+import { MAPS_DATA } from './game/mapsData';
+import { preloadValorantApiAssets } from './game/valorantApi';
+import type {
+  ChatMessage,
+  MatchmakingStatus,
+  ParticipantRole,
+  RoomInvite,
+  RoomSnapshot,
+  SocialStateSnapshot,
+} from './game/netTypes';
+import { loadSavedGraphicsPrefs, saveGraphicsPrefs } from './game/perfMonitor';
+import {
+  TacticalSocialClient,
+  getOrCreateLocalSocialIdentity,
+  saveLocalPlayerName,
+} from './game/socialClient';
+import {
+  SupabaseMatchmaker,
+  generateRoomCode,
+  lookupOnlineCustomRoom,
+  registerOnlineCustomRoom,
+} from './game/supabaseOnline';
+import {
+  CustomMatchConfig,
+  GameMode,
+  GameSettings,
+  HudSnapshot,
+  MapId,
+  MapPreference,
+  PingType,
+  PracticeConfig,
+  TeamPreference,
+  WeaponId,
+} from './game/types';
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<TacticalGameEngine | null>(null);
+  const socialClientRef = useRef<TacticalSocialClient | null>(null);
+  const matchmakerRef = useRef<SupabaseMatchmaker | null>(null);
+  const identityRef = useRef(getOrCreateLocalSocialIdentity());
+
+  const [hud, setHud] = useState<HudSnapshot | null>(null);
+  const [menuOpen, setMenuOpen] = useState(true);
+  const [buyMenuOpen, setBuyMenuOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [socialOpen, setSocialOpen] = useState(false);
+  const [soundManagerOpen, setSoundManagerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pauseMenuOpen, setPauseMenuOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(
+    () => !identityRef.current.profileConfigured
+  );
+  const [profileEditMode, setProfileEditMode] = useState(false);
+  const [matchmakingStatus, setMatchmakingStatus] = useState<MatchmakingStatus | null>(null);
+  const [socialState, setSocialState] = useState<SocialStateSnapshot | null>(null);
+  const [socialNotice, setSocialNotice] = useState<{
+    message: string;
+    tone: 'info' | 'success' | 'error';
+  } | null>(null);
+  const [showScoreboard, setShowScoreboard] = useState(false);
+  const [hasStarted, setHasStarted] = useState(false);
+  const wasPointerLockedRef = useRef(false);
+
+  const [playCategory, setPlayCategory] = useState<'solo' | 'multiplayer'>('solo');
+  const [playerName, setPlayerName] = useState(() => identityRef.current.savedName);
+  const [playerTag, setPlayerTag] = useState(() => identityRef.current.tag);
+  const [roomId, setRoomId] = useState('VAL-A01');
+  const [fillBots, setFillBots] = useState(true);
+
+  const [roomSnapshot, setRoomSnapshot] = useState<RoomSnapshot | null>(null);
+  const [myNetId, setMyNetId] = useState<string | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+
+  const [selectedMode, setSelectedMode] = useState<GameMode>('tactical');
+  const [selectedTeam, setSelectedTeam] = useState<TeamPreference>('random');
+  const [selectedMap, setSelectedMap] = useState<MapPreference>('ascent');
+  const [practiceDrawerOpen, setPracticeDrawerOpen] = useState(false);
+  const [tacticalMapOpen, setTacticalMapOpen] = useState(false);
+  const [pingWheelOpen, setPingWheelOpen] = useState(false);
+  const [settings, setSettings] = useState<GameSettings>(() => {
+    const saved = loadSavedGraphicsPrefs();
+    return {
+      sensitivity: 0.3,
+      adsSensitivityMultiplier: 1.0,
+      rawInput: true,
+      horizontalFov: 103,
+      volume: 0.68,
+      graphicsQuality: saved.graphicsQuality,
+      perfMonitorMode: saved.perfMonitorMode,
+      crosshair: {
+        color: '#00F5D4',
+        size: 5,
+        thickness: 2,
+        gap: 3,
+        innerOpacity: 0.95,
+        centerDot: false,
+        centerDotSize: 2,
+        centerDotOpacity: 1,
+        outlines: true,
+        outlineOpacity: 0.75,
+        movementError: true,
+        firingError: true,
+        dynamic: true,
+      },
+    };
+  });
+  const initialSettingsRef = useRef<GameSettings>(settings);
+
+  // Preload official valorant-api.com weapon & agent icons once on startup
+  useEffect(() => {
+    void preloadValorantApiAssets();
+  }, []);
+
+  // Mount Three.js WebGL engine once
+  useEffect(() => {
+    if (!mountRef.current) return;
+    const engine = new TacticalGameEngine(
+      mountRef.current,
+      (snapshot) => {
+        setHud(snapshot);
+      },
+      (chatMsg) => {
+        setChatMessages((prev) => [...prev.slice(-49), chatMsg]);
+      },
+      (snap, clientId) => {
+        setRoomSnapshot(snap);
+        setMyNetId(clientId);
+      }
+    );
+    engineRef.current = engine;
+    engine.updateSettings(initialSettingsRef.current);
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  const joinPeerMatchRef = useRef<
+    (params: {
+      roomCode: string;
+      hostPeerId: string;
+      mapId: MapId;
+      mode: GameMode;
+      autoStartAgentSelect: boolean;
+      preferHost?: boolean;
+      role?: ParticipantRole;
+      fillBots?: boolean;
+      customConfig?: Partial<CustomMatchConfig>;
+    }) => void
+  >(() => {});
+
+  // Connect persistent Supabase / Hybrid Friends, Party & Realtime Presence
+  useEffect(() => {
+    const id = identityRef.current;
+    const client = new TacticalSocialClient(
+      { userId: id.userId, tag: id.tag, name: id.savedName },
+      {
+        onState: (st) => setSocialState(st),
+        onNotice: (message, tone) => {
+          setSocialNotice({ message, tone });
+          window.setTimeout(() => {
+            setSocialNotice((cur) => (cur?.message === message ? null : cur));
+          }, 4200);
+        },
+        onInviteReceived: (inv) => {
+          setSocialNotice({
+            message:
+              inv.kind === 'party'
+                ? `${inv.fromDisplayTag} からパーティー招待が届きました`
+                : `${inv.fromDisplayTag} からルーム ${inv.roomId} への招待が届きました`,
+            tone: 'info',
+          });
+        },
+        onPartyMatchLaunch: (payload) => {
+          matchmakerRef.current?.cancel();
+          setMatchmakingStatus(null);
+          joinPeerMatchRef.current({
+            roomCode: payload.roomCode,
+            hostPeerId: payload.hostPeerId,
+            mapId: payload.mapId,
+            mode: payload.mode,
+            autoStartAgentSelect: payload.autoStartAgentSelect,
+            preferHost: false,
+            role: 'player',
+            fillBots: true,
+          });
+        },
+      }
+    );
+    socialClientRef.current = client;
+    client.connect();
+
+    const mm = new SupabaseMatchmaker();
+    matchmakerRef.current = mm;
+
+    return () => {
+      mm.cancel();
+      matchmakerRef.current = null;
+      client.dispose();
+      socialClientRef.current = null;
+    };
+  }, []);
+
+  // Sync player name & tag changes with persistent social profile & game engine career identity
+  useEffect(() => {
+    const clean = playerName.trim().slice(0, 16);
+    if (!clean) return;
+    saveLocalPlayerName(clean);
+    engineRef.current?.setPlayerIdentity({
+      userId: socialState?.me?.userId || identityRef.current.userId,
+      playerName: clean,
+      playerTag: socialState?.me?.displayTag || `${clean}#${playerTag}`,
+    });
+    const t = window.setTimeout(() => {
+      socialClientRef.current?.updateName(clean);
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [playerName, playerTag, socialState?.me?.userId, socialState?.me?.displayTag]);
+
+  // Sync live online / in_lobby / in_match presence
+  useEffect(() => {
+    const client = socialClientRef.current;
+    if (!client) return;
+    if (roomSnapshot) {
+      const st = roomSnapshot.phase === 'lobby' ? 'in_lobby' : 'in_match';
+      client.updatePresence(st, roomSnapshot.roomId, roomSnapshot.mapId, roomSnapshot.mode);
+    } else if (hasStarted && hud && hud.phase !== 'matchEnd') {
+      client.updatePresence('in_match', undefined, hud.mapId, hud.mode);
+    } else {
+      client.updatePresence('online');
+    }
+  }, [roomSnapshot?.roomId, roomSnapshot?.phase, roomSnapshot?.mapId, roomSnapshot?.mode, hasStarted, hud?.phase, hud?.mapId, hud?.mode]);
+
+  const isMatchEnd = hud?.phase === 'matchEnd';
+  const inAgentSelect = Boolean(
+    hasStarted && !menuOpen && hud?.phase === 'agentSelect'
+  );
+  const inLobby = Boolean(
+    hasStarted && !menuOpen && roomSnapshot && roomSnapshot.phase === 'lobby' && myNetId
+  );
+
+  // Pause main match WebGL rendering while full-screen Menu/AgentSelect/Lobby overlays occlude it
+  // (frees GPU & prevents multi-context VRAM pressure with ModelPreview3D)
+  useEffect(() => {
+    const occluded = Boolean(menuOpen || inAgentSelect || inLobby || isMatchEnd);
+    engineRef.current?.setRenderPaused(occluded);
+  }, [menuOpen, inAgentSelect, inLobby, isMatchEnd]);
+
+  // Release pointer lock and close buy/chat/tactical menus on matchEnd or agentSelect
+  useEffect(() => {
+    if (isMatchEnd || inAgentSelect) {
+      setBuyMenuOpen(false);
+      setChatOpen(false);
+      setPauseMenuOpen(false);
+      setPracticeDrawerOpen(false);
+      setTacticalMapOpen(false);
+      setPingWheelOpen(false);
+      engineRef.current?.unlockPointer();
+    }
+  }, [isMatchEnd, inAgentSelect]);
+
+  // Open Pause Menu ONLY when player explicitly exits pointer lock mid-match (e.g. pressing ESC in browser)
+  useEffect(() => {
+    const onPointerLockChange = () => {
+      const locked = Boolean(document.pointerLockElement);
+      const wasLocked = wasPointerLockedRef.current;
+      wasPointerLockedRef.current = locked;
+      if (locked) {
+        setPauseMenuOpen(false);
+        return;
+      }
+      if (
+        wasLocked &&
+        hasStarted &&
+        !menuOpen &&
+        !inLobby &&
+        !inAgentSelect &&
+        !isMatchEnd &&
+        !buyMenuOpen &&
+        !chatOpen &&
+        !settingsOpen &&
+        !socialOpen &&
+        !soundManagerOpen &&
+        !tacticalMapOpen &&
+        !pingWheelOpen &&
+        !practiceDrawerOpen &&
+        !hud?.spectating
+      ) {
+        setPauseMenuOpen(true);
+      }
+    };
+    document.addEventListener('pointerlockchange', onPointerLockChange);
+    return () => document.removeEventListener('pointerlockchange', onPointerLockChange);
+  }, [
+    hasStarted,
+    menuOpen,
+    inLobby,
+    inAgentSelect,
+    isMatchEnd,
+    buyMenuOpen,
+    chatOpen,
+    settingsOpen,
+    socialOpen,
+    soundManagerOpen,
+    tacticalMapOpen,
+    pingWheelOpen,
+    practiceDrawerOpen,
+    hud?.spectating,
+  ]);
+
+  // Global keyboard shortcuts for Buy Menu [B], Scoreboard [Tab], Menu [M], Chat [Enter], Practice [F2], Map [N], Ping Wheel [G]
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+
+      if (e.code === 'Escape') {
+        if (soundManagerOpen) {
+          e.preventDefault();
+          setSoundManagerOpen(false);
+          return;
+        }
+        if (settingsOpen) {
+          e.preventDefault();
+          setSettingsOpen(false);
+          return;
+        }
+        if (socialOpen) {
+          e.preventDefault();
+          setSocialOpen(false);
+          return;
+        }
+        if (buyMenuOpen) {
+          e.preventDefault();
+          setBuyMenuOpen(false);
+          return;
+        }
+        if (pingWheelOpen || tacticalMapOpen || practiceDrawerOpen) {
+          e.preventDefault();
+          setPingWheelOpen(false);
+          setTacticalMapOpen(false);
+          setPracticeDrawerOpen(false);
+          return;
+        }
+        if (hasStarted && !menuOpen && !inLobby && !inAgentSelect && !chatOpen && !isMatchEnd) {
+          e.preventDefault();
+          setPauseMenuOpen((prev) => {
+            const next = !prev;
+            if (next) engineRef.current?.unlockPointer();
+            return next;
+          });
+          return;
+        }
+      }
+
+      if (
+        e.code === 'F2' &&
+        hasStarted &&
+        !menuOpen &&
+        !inLobby &&
+        !inAgentSelect &&
+        hud?.mode === 'practice'
+      ) {
+        e.preventDefault();
+        const next = !practiceDrawerOpen;
+        setPracticeDrawerOpen(next);
+        if (next) {
+          setBuyMenuOpen(false);
+          setTacticalMapOpen(false);
+          setPingWheelOpen(false);
+          engineRef.current?.unlockPointer();
+        } else {
+          engineRef.current?.lockPointer();
+        }
+        return;
+      }
+
+      if (
+        e.code === 'KeyN' &&
+        hasStarted &&
+        !menuOpen &&
+        !inLobby &&
+        !inAgentSelect &&
+        !buyMenuOpen &&
+        !chatOpen &&
+        !isMatchEnd
+      ) {
+        e.preventDefault();
+        const next = !tacticalMapOpen;
+        setTacticalMapOpen(next);
+        if (next) {
+          setPingWheelOpen(false);
+          engineRef.current?.unlockPointer();
+        } else if (!hud?.spectating) {
+          engineRef.current?.lockPointer();
+        }
+        return;
+      }
+
+      if (
+        e.code === 'KeyG' &&
+        hasStarted &&
+        !menuOpen &&
+        !inLobby &&
+        !inAgentSelect &&
+        !buyMenuOpen &&
+        !chatOpen &&
+        !hud?.spectating &&
+        !isMatchEnd
+      ) {
+        e.preventDefault();
+        const next = !pingWheelOpen;
+        setPingWheelOpen(next);
+        if (next) {
+          setTacticalMapOpen(false);
+          engineRef.current?.unlockPointer();
+        } else {
+          engineRef.current?.lockPointer();
+        }
+        return;
+      }
+
+      if (e.code === 'Enter' && hasStarted && !menuOpen && !inLobby && !inAgentSelect && !buyMenuOpen && !hud?.spectating && !isMatchEnd) {
+        e.preventDefault();
+        engineRef.current?.unlockPointer();
+        setChatOpen(true);
+        return;
+      }
+
+      if (e.code === 'Tab') {
+        e.preventDefault();
+        if (!menuOpen && !buyMenuOpen && !inLobby && !inAgentSelect) {
+          setShowScoreboard(true);
+        }
+      }
+      if (
+        e.code === 'KeyB' &&
+        hasStarted &&
+        !menuOpen &&
+        !inLobby &&
+        !inAgentSelect &&
+        !hud?.spectating &&
+        !isMatchEnd
+      ) {
+        e.preventDefault();
+        setTacticalMapOpen(false);
+        setPingWheelOpen(false);
+        setPracticeDrawerOpen(false);
+        const next = !buyMenuOpen;
+        setBuyMenuOpen(next);
+        if (next) {
+          engineRef.current?.unlockPointer();
+        } else {
+          engineRef.current?.lockPointer();
+        }
+      }
+      if (e.code === 'KeyM' && hasStarted && !buyMenuOpen && !inLobby && !inAgentSelect) {
+        setTacticalMapOpen(false);
+        setPingWheelOpen(false);
+        setPracticeDrawerOpen(false);
+        const next = !menuOpen;
+        setMenuOpen(next);
+        if (next) engineRef.current?.unlockPointer();
+        else if (!hud?.spectating) engineRef.current?.resumeGame();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Tab') {
+        e.preventDefault();
+        setShowScoreboard(false);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [
+    hasStarted,
+    menuOpen,
+    buyMenuOpen,
+    chatOpen,
+    hud?.spectating,
+    hud?.mode,
+    isMatchEnd,
+    inLobby,
+    inAgentSelect,
+    pingWheelOpen,
+    tacticalMapOpen,
+    practiceDrawerOpen,
+    settingsOpen,
+    socialOpen,
+    soundManagerOpen,
+  ]);
+
+  const handleLaunchSolo = (overrideMap?: MapPreference) => {
+    const targetMap = overrideMap ?? selectedMap;
+    if (overrideMap) setSelectedMap(overrideMap);
+    setPlayCategory('solo');
+    setRoomSnapshot(null);
+    setMyNetId(null);
+    setChatMessages([]);
+    setMenuOpen(false);
+    setBuyMenuOpen(false);
+    setChatOpen(false);
+    setSocialOpen(false);
+    setSoundManagerOpen(false);
+    setPracticeDrawerOpen(false);
+    setTacticalMapOpen(false);
+    setPingWheelOpen(false);
+    setHasStarted(true);
+    engineRef.current?.startSoloMatch(selectedMode, 'jett', selectedTeam, targetMap);
+  };
+
+  const handleStartPracticeRange = (config?: Partial<PracticeConfig>, mapId: MapId = 'ascent') => {
+    setPlayCategory('solo');
+    setRoomSnapshot(null);
+    setMyNetId(null);
+    setChatMessages([]);
+    setMenuOpen(false);
+    setBuyMenuOpen(false);
+    setChatOpen(false);
+    setSocialOpen(false);
+    setSoundManagerOpen(false);
+    setPracticeDrawerOpen(false);
+    setTacticalMapOpen(false);
+    setPingWheelOpen(false);
+    setHasStarted(true);
+    engineRef.current?.startPracticeRange(config, mapId);
+  };
+
+  const handleStartCustomMatch = (config: CustomMatchConfig) => {
+    setPlayCategory('solo');
+    setSelectedMode(config.mode);
+    setSelectedMap(config.mapPref);
+    setRoomSnapshot(null);
+    setMyNetId(null);
+    setChatMessages([]);
+    setMenuOpen(false);
+    setBuyMenuOpen(false);
+    setChatOpen(false);
+    setSocialOpen(false);
+    setSoundManagerOpen(false);
+    setPracticeDrawerOpen(false);
+    setTacticalMapOpen(false);
+    setPingWheelOpen(false);
+    setHasStarted(true);
+    engineRef.current?.startCustomMatch(config, 'jett', selectedTeam);
+  };
+
+  const launchPeerMultiplayer = useCallback(
+    (params: {
+      roomCode: string;
+      hostPeerId?: string;
+      mapId?: MapId;
+      mapPref?: MapPreference;
+      mode?: GameMode;
+      autoStartAgentSelect?: boolean;
+      preferHost?: boolean;
+      role?: ParticipantRole;
+      fillBots?: boolean;
+      customConfig?: Partial<CustomMatchConfig>;
+    }) => {
+      const cleanRoom = (params.roomCode || roomId || 'VAL-A01').trim().toUpperCase() || 'VAL-A01';
+      const cleanName = playerName.trim() || 'AGENT';
+      const resolvedMode = params.mode ?? selectedMode;
+      const resolvedMapPref: MapPreference = params.mapId ?? params.mapPref ?? selectedMap;
+      const resolvedFillBots = params.fillBots ?? fillBots;
+
+      setPlayCategory('multiplayer');
+      setRoomId(cleanRoom);
+      setRoomSnapshot(null);
+      setMyNetId(null);
+      setChatMessages([]);
+      setMenuOpen(false);
+      setBuyMenuOpen(false);
+      setChatOpen(false);
+      setSocialOpen(false);
+      setSoundManagerOpen(false);
+      setPracticeDrawerOpen(false);
+      setTacticalMapOpen(false);
+      setPingWheelOpen(false);
+      setHasStarted(true);
+
+      engineRef.current?.joinMultiplayerRoom({
+        roomId: cleanRoom,
+        name: cleanName,
+        role: params.role ?? 'player',
+        team: selectedTeam,
+        agentId: 'jett',
+        mode: resolvedMode,
+        fillBots: resolvedFillBots,
+        mapPref: resolvedMapPref,
+        customConfig: params.customConfig,
+        transport: 'peerjs',
+        hostPeerId: params.hostPeerId,
+        preferHost: params.preferHost,
+        autoStartAgentSelect: params.autoStartAgentSelect,
+      });
+    },
+    [fillBots, playerName, roomId, selectedMap, selectedMode, selectedTeam]
+  );
+
+  useEffect(() => {
+    joinPeerMatchRef.current = (params) => {
+      launchPeerMultiplayer(params);
+    };
+  }, [launchPeerMultiplayer]);
+
+  const handleSaveProfile = useCallback((name: string, tag: string) => {
+    const cleanName = name.trim().slice(0, 16) || 'AGENT';
+    const cleanTag = tag
+      .trim()
+      .replace(/^#/, '')
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .toUpperCase()
+      .slice(0, 4) || 'JP1';
+    setPlayerName(cleanName);
+    setPlayerTag(cleanTag);
+    identityRef.current.savedName = cleanName;
+    identityRef.current.tag = cleanTag;
+    identityRef.current.profileConfigured = true;
+    socialClientRef.current?.updateProfile(cleanName, cleanTag);
+    setProfileModalOpen(false);
+    setProfileEditMode(false);
+  }, []);
+
+  const handleCreateOnlineCustomRoom = async (
+    targetRoomId: string,
+    config: CustomMatchConfig,
+    bots: boolean
+  ) => {
+    const cleanRoom = targetRoomId.trim().toUpperCase() || generateRoomCode('VAL');
+    const resolvedMapId: MapId =
+      config.mapPref !== 'random' && MAPS_DATA[config.mapPref] ? config.mapPref : 'ascent';
+    setSelectedMap(config.mapPref);
+    setSelectedMode(config.mode);
+    setFillBots(bots);
+    setRoomId(cleanRoom);
+
+    const registered = await registerOnlineCustomRoom({
+      roomCode: cleanRoom,
+      hostUserId: identityRef.current.userId,
+      hostDisplayTag: socialState?.me?.displayTag || `${playerName}#${playerTag}`,
+      mode: config.mode,
+      mapPref: config.mapPref,
+      mapId: resolvedMapId,
+      fillBots: bots,
+    });
+
+    const partyCount = socialState?.party?.members.length || 1;
+    if (partyCount > 1) {
+      socialClientRef.current?.broadcastPartyLaunch({
+        roomCode: cleanRoom,
+        hostPeerId: registered.hostPeerId,
+        mapId: resolvedMapId,
+        mode: config.mode,
+        autoStartAgentSelect: false,
+      });
+    }
+
+    launchPeerMultiplayer({
+      roomCode: cleanRoom,
+      hostPeerId: registered.hostPeerId,
+      mapPref: config.mapPref,
+      mode: config.mode,
+      fillBots: bots,
+      preferHost: true,
+      autoStartAgentSelect: false,
+      customConfig: config,
+    });
+  };
+
+  const handleJoinMultiplayer = async (
+    role: ParticipantRole,
+    targetRoomId?: string,
+    overrides?: {
+      mode?: GameMode;
+      fillBots?: boolean;
+      mapPref?: MapPreference;
+      customConfig?: Partial<CustomMatchConfig>;
+    }
+  ) => {
+    const cleanRoom = (targetRoomId || roomId || 'VAL-A01').trim().toUpperCase() || 'VAL-A01';
+    const resolvedMode = overrides?.mode ?? selectedMode;
+    const resolvedMapPref = overrides?.mapPref ?? selectedMap;
+    const resolvedFillBots = overrides?.fillBots ?? fillBots;
+    const resolvedMapId: MapId =
+      resolvedMapPref !== 'random' && MAPS_DATA[resolvedMapPref] ? resolvedMapPref : 'ascent';
+
+    const existing = await lookupOnlineCustomRoom(cleanRoom);
+    // Register room record in Supabase custom_rooms if joining via fresh/custom code as player
+    if (role === 'player' && !existing.mode) {
+      await registerOnlineCustomRoom({
+        roomCode: cleanRoom,
+        hostUserId: identityRef.current.userId,
+        hostDisplayTag: socialState?.me?.displayTag || `${playerName}#${playerTag}`,
+        mode: resolvedMode,
+        mapPref: resolvedMapPref,
+        mapId: resolvedMapId,
+        fillBots: resolvedFillBots,
+      });
+    }
+
+    const partyCount = socialState?.party?.members.length || 1;
+    if (role === 'player' && partyCount > 1) {
+      socialClientRef.current?.broadcastPartyLaunch({
+        roomCode: cleanRoom,
+        hostPeerId: existing.hostPeerId,
+        mapId: existing.mapId || resolvedMapId,
+        mode: existing.mode || resolvedMode,
+        autoStartAgentSelect: false,
+      });
+    }
+
+    launchPeerMultiplayer({
+      roomCode: cleanRoom,
+      hostPeerId: existing.hostPeerId,
+      mapPref: existing.mapPref ?? resolvedMapPref,
+      mode: existing.mode ?? resolvedMode,
+      fillBots: existing.fillBots ?? resolvedFillBots,
+      role,
+      autoStartAgentSelect: false,
+      customConfig: overrides?.customConfig,
+    });
+  };
+
+  const handleStartOnlineMatchmaking = useCallback(() => {
+    const mm = matchmakerRef.current;
+    if (!mm) return;
+    const displayTag = socialState?.me?.displayTag || `${playerName}#${playerTag}`;
+    const peerId = socialClientRef.current?.getPeerId() || `valp-${identityRef.current.userId.slice(-8)}`;
+    const party = socialClientRef.current?.getPartyState();
+    const hasPartyMates = (party?.members.length || 1) > 1;
+
+    void mm.startQueue({
+      userId: identityRef.current.userId,
+      displayTag,
+      peerId,
+      partyId: party?.partyId,
+      mode: selectedMode,
+      mapPref: selectedMap,
+      botBackfillTimeoutSec: 10,
+      onStatus: (st) => setMatchmakingStatus(st),
+      onMatched: (res) => {
+        if (res.fallbackToLocalSolo && !hasPartyMates) {
+          setPlayCategory('solo');
+          setRoomSnapshot(null);
+          setMyNetId(null);
+          setChatMessages([]);
+          setMenuOpen(false);
+          setBuyMenuOpen(false);
+          setChatOpen(false);
+          setSocialOpen(false);
+          setSoundManagerOpen(false);
+          setHasStarted(true);
+          engineRef.current?.startSoloMatch(res.mode, 'jett', selectedTeam, res.mapId);
+          return;
+        }
+
+        if (res.isHost && hasPartyMates) {
+          socialClientRef.current?.broadcastPartyLaunch({
+            roomCode: res.roomCode,
+            hostPeerId: res.hostPeerId,
+            mapId: res.mapId,
+            mode: res.mode,
+            autoStartAgentSelect: res.autoStartAgentSelect,
+          });
+        }
+
+        launchPeerMultiplayer({
+          roomCode: res.roomCode,
+          hostPeerId: res.hostPeerId,
+          mapId: res.mapId,
+          mode: res.mode,
+          fillBots: res.fillBots,
+          preferHost: res.isHost,
+          autoStartAgentSelect: res.autoStartAgentSelect,
+        });
+      },
+    });
+  }, [
+    launchPeerMultiplayer,
+    playerName,
+    playerTag,
+    selectedMap,
+    selectedMode,
+    selectedTeam,
+    socialState?.me?.displayTag,
+  ]);
+
+  const handleCancelMatchmaking = useCallback(() => {
+    matchmakerRef.current?.cancel();
+    setMatchmakingStatus(null);
+  }, []);
+
+  const handleForceStartMatchmakingWithBots = useCallback(() => {
+    matchmakerRef.current?.forceStartWithBots();
+  }, []);
+
+  const handleQuickMatch = async () => {
+    handleStartOnlineMatchmaking();
+  };
+
+  const handleInviteFriendToParty = useCallback(
+    (targetUserId: string) => {
+      const targetMapId: MapId =
+        selectedMap !== 'random' && MAPS_DATA[selectedMap] ? selectedMap : 'ascent';
+      socialClientRef.current?.inviteFriendToParty(targetUserId, selectedMode, targetMapId);
+    },
+    [selectedMap, selectedMode]
+  );
+
+  const handleInviteFriend = async (targetUserId: string) => {
+    let targetRoomId = roomSnapshot?.roomId || null;
+    const targetMode = roomSnapshot?.mode || selectedMode;
+    const targetMapId: MapId =
+      roomSnapshot?.mapId ||
+      (selectedMap !== 'random' && MAPS_DATA[selectedMap] ? selectedMap : 'ascent');
+
+    if (!targetRoomId) {
+      targetRoomId = generateRoomCode('VAL');
+      const registered = await registerOnlineCustomRoom({
+        roomCode: targetRoomId,
+        hostUserId: identityRef.current.userId,
+        hostDisplayTag: socialState?.me?.displayTag || `${playerName}#${playerTag}`,
+        mode: targetMode,
+        mapPref: selectedMap,
+        mapId: targetMapId,
+        fillBots,
+      });
+      launchPeerMultiplayer({
+        roomCode: targetRoomId,
+        hostPeerId: registered.hostPeerId,
+        mapId: targetMapId,
+        mode: targetMode,
+        fillBots,
+        preferHost: true,
+        autoStartAgentSelect: false,
+      });
+      socialClientRef.current?.inviteFriend(
+        targetUserId,
+        targetRoomId,
+        targetMode,
+        targetMapId,
+        registered.hostPeerId
+      );
+      return;
+    }
+
+    socialClientRef.current?.inviteFriend(targetUserId, targetRoomId, targetMode, targetMapId);
+  };
+
+  const handleAcceptInvite = (invite: RoomInvite) => {
+    if (invite.kind === 'party') {
+      socialClientRef.current?.acceptPartyInvite(invite);
+      return;
+    }
+    socialClientRef.current?.dismissInvite(invite.id);
+    setSelectedMode(invite.mode);
+    setSelectedMap(invite.mapId);
+    launchPeerMultiplayer({
+      roomCode: invite.roomId,
+      hostPeerId: invite.hostPeerId,
+      mapId: invite.mapId,
+      mode: invite.mode,
+      fillBots: true,
+      preferHost: false,
+      autoStartAgentSelect: false,
+    });
+  };
+
+  const handleLeaveRoom = () => {
+    matchmakerRef.current?.cancel();
+    setMatchmakingStatus(null);
+    engineRef.current?.unlockPointer();
+    engineRef.current?.disconnectMultiplayer();
+    setRoomSnapshot(null);
+    setMyNetId(null);
+    setChatMessages([]);
+    setBuyMenuOpen(false);
+    setChatOpen(false);
+    setHasStarted(false);
+    setMenuOpen(true);
+  };
+
+  const handleResume = () => {
+    setMenuOpen(false);
+    if (!hud?.spectating && hud?.phase !== 'agentSelect') {
+      engineRef.current?.resumeGame();
+    }
+  };
+
+  const handleUpdateSettings = useCallback((partial: Partial<GameSettings>) => {
+    setSettings((prev) => {
+      const next: GameSettings = {
+        ...prev,
+        ...partial,
+        crosshair: partial.crosshair
+          ? { ...prev.crosshair, ...partial.crosshair }
+          : prev.crosshair,
+      };
+      saveGraphicsPrefs({
+        graphicsQuality: next.graphicsQuality ?? 'high',
+        perfMonitorMode: next.perfMonitorMode ?? 'off',
+      });
+      audioEngine.setVolume(next.volume);
+      engineRef.current?.updateSettings(next);
+      return next;
+    });
+  }, []);
+
+  const getPerfTelemetry = useCallback(() => {
+    return engineRef.current?.getPerfTelemetry() ?? null;
+  }, []);
+
+  const handlePlacePing = useCallback((type: PingType, worldPos?: { x: number; z: number }) => {
+    engineRef.current?.placeTacticalPing(type, worldPos);
+  }, []);
+
+  const handleClearPings = useCallback(() => {
+    engineRef.current?.clearMyPings();
+  }, []);
+
+  const handleBuyWeapon = useCallback((id: WeaponId) => {
+    return engineRef.current?.buyWeapon(id) ?? { ok: false };
+  }, []);
+
+  const handleBuyShield = useCallback((tier: 'light' | 'heavy') => {
+    return engineRef.current?.buyShield(tier) ?? { ok: false };
+  }, []);
+
+  const handleRefundWeapon = useCallback((id: WeaponId) => {
+    return engineRef.current?.refundWeapon(id) ?? { ok: false };
+  }, []);
+
+  const handleRefundShield = useCallback(() => {
+    return engineRef.current?.refundShield() ?? { ok: false };
+  }, []);
+
+  const handleReinitializeWebGL = useCallback(() => {
+    engineRef.current?.reinitializeRenderer();
+  }, []);
+
+  const onlineFriends = useMemo(
+    () => (socialState?.friends || []).filter((f) => f.status !== 'offline'),
+    [socialState?.friends]
+  );
+
+  const waitingForRoom = Boolean(
+    playCategory === 'multiplayer' && hasStarted && !menuOpen && !roomSnapshot
+  );
+
+  return (
+    <div className="relative h-screen w-screen overflow-hidden bg-[#0b111a]">
+      {/* Isolated WebGL Viewport Container */}
+      <div ref={mountRef} className="fixed inset-0 z-0" />
+
+      {/* WebGL Error Fallback & State-Preserving Recovery */}
+      {hud?.webglError && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b111a]/95 p-6">
+          <div className="max-w-md border border-[#ff4655] bg-slate-900 p-6 text-center shadow-2xl">
+            <h2 className="font-display text-xl font-bold text-[#ff4655]">
+              3Dレンダリングを初期化できません
+            </h2>
+            <p className="mt-2 text-sm text-slate-300">{hud.webglError}</p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={handleReinitializeWebGL}
+                className="cursor-pointer bg-[#ff4655] px-4 py-2 text-xs font-bold tracking-wider text-white hover:bg-[#ff5d6b]"
+              >
+                3Dレンダリングを再初期化
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="cursor-pointer border border-white/25 bg-slate-800 px-4 py-2 text-xs font-bold tracking-wider text-slate-200 hover:bg-slate-700"
+              >
+                ページを再読み込み
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Connecting State */}
+      {waitingForRoom && !hud?.webglError && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center"
+          style={{ backgroundColor: 'rgba(8, 12, 20, 0.85)' }}
+        >
+          <div className="border border-slate-700 bg-[#0b111a] px-8 py-5 text-center">
+            <div className="font-display text-lg font-bold tracking-wider text-white">
+              ROOM {roomId} に接続中...
+            </div>
+            <button
+              onClick={handleLeaveRoom}
+              className="mt-4 cursor-pointer border border-slate-600 bg-slate-800 px-4 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+            >
+              キャンセル
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Custom Lobby Overlay */}
+      {inLobby && roomSnapshot && myNetId && !hud?.webglError && (
+        <LobbyOverlay
+          snapshot={roomSnapshot}
+          myClientId={myNetId}
+          chatMessages={chatMessages}
+          onlineFriends={onlineFriends}
+          socialUnreadCount={
+            (socialState?.incomingRequests.length || 0) +
+            (socialState?.pendingInvites.length || 0)
+          }
+          onInviteFriend={(uid) => void handleInviteFriend(uid)}
+          onOpenSocial={() => setSocialOpen(true)}
+          onSwitchRole={(role, team, agentId) =>
+            engineRef.current?.switchMultiplayerRole(role, team, agentId)
+          }
+          onUpdateConfig={(mode, bots, mapPref, customConfig) =>
+            engineRef.current?.updateRoomConfig(mode, bots, mapPref, customConfig)
+          }
+          onStartMatch={() => engineRef.current?.startMultiplayerMatch()}
+          onSendChat={(text) => engineRef.current?.sendChat(text, 'all')}
+          onLeave={handleLeaveRoom}
+        />
+      )}
+
+      {/* Valorant-Style Agent Select Phase */}
+      {inAgentSelect && hud && !inLobby && !waitingForRoom && !hud.webglError && (
+        <AgentSelectOverlay
+          hud={hud}
+          chatMessages={chatMessages}
+          onSelectAgent={(agentId, lock) => {
+            engineRef.current?.selectAgent(agentId, lock);
+            if (lock) {
+              setPauseMenuOpen(false);
+              setBuyMenuOpen(false);
+              setSettingsOpen(false);
+              setSocialOpen(false);
+              engineRef.current?.lockPointer();
+            }
+          }}
+          onSendChat={(text, channel) => engineRef.current?.sendChat(text, channel)}
+          onOpenMenu={() => {
+            engineRef.current?.unlockPointer();
+            setMenuOpen(true);
+          }}
+        />
+      )}
+
+      {/* Active HUD Overlay */}
+      {hud &&
+        hasStarted &&
+        !menuOpen &&
+        !inLobby &&
+        !inAgentSelect &&
+        !waitingForRoom &&
+        !hud.webglError && (
+          <HudOverlay
+            hud={hud}
+            crosshair={settings.crosshair}
+            showScoreboard={showScoreboard}
+            chatMessages={chatMessages}
+            chatOpen={chatOpen}
+            onOpenChat={() => {
+              engineRef.current?.unlockPointer();
+              setChatOpen(true);
+            }}
+            onCloseChat={() => {
+              setChatOpen(false);
+              if (!hud.spectating) engineRef.current?.lockPointer();
+            }}
+            onSendChat={(text, channel) => engineRef.current?.sendChat(text, channel)}
+            onRequestLock={() => engineRef.current?.lockPointer()}
+            onOpenBuyMenu={() => {
+              if (!hud.spectating) {
+                engineRef.current?.unlockPointer();
+                setBuyMenuOpen(true);
+              }
+            }}
+            onOpenMenu={() => {
+              engineRef.current?.unlockPointer();
+              setMenuOpen(true);
+            }}
+            onOpenSettings={() => {
+              engineRef.current?.unlockPointer();
+              setSettingsOpen(true);
+            }}
+            practiceDrawerOpen={practiceDrawerOpen}
+            onTogglePracticeDrawer={() => {
+              setPracticeDrawerOpen((prev) => {
+                const next = !prev;
+                if (next) engineRef.current?.unlockPointer();
+                else engineRef.current?.lockPointer();
+                return next;
+              });
+            }}
+            onUpdatePracticeConfig={(p) => engineRef.current?.updatePracticeConfig(p)}
+            onResetPractice={() => engineRef.current?.resetPracticeSession()}
+            onSelectPracticeWeapon={(w) => engineRef.current?.selectPracticeWeapon(w)}
+            onClearPracticeDecals={() => engineRef.current?.clearPracticeDecals()}
+            tacticalMapOpen={tacticalMapOpen}
+            onToggleTacticalMap={() => {
+              setTacticalMapOpen((prev) => {
+                const next = !prev;
+                if (next) engineRef.current?.unlockPointer();
+                else if (!hud.spectating) engineRef.current?.lockPointer();
+                return next;
+              });
+            }}
+            pingWheelOpen={pingWheelOpen}
+            onClosePingWheel={() => {
+              setPingWheelOpen(false);
+              if (!hud.spectating) engineRef.current?.lockPointer();
+            }}
+            onPlacePing={handlePlacePing}
+            onClearPings={handleClearPings}
+          />
+        )}
+
+      {/* Spectator Broadcast Console Overlay */}
+      {hud &&
+        hasStarted &&
+        !menuOpen &&
+        !inLobby &&
+        !inAgentSelect &&
+        !waitingForRoom &&
+        hud.spectating &&
+        !hud.webglError && (
+          <SpectatorOverlay
+            hud={hud}
+            chatMessages={chatMessages}
+            onSelectTarget={(id) => engineRef.current?.selectSpectateTarget(id)}
+            onCycleTarget={(delta) => engineRef.current?.cycleSpectateTarget(delta)}
+            onSetCameraMode={(mode) => engineRef.current?.setSpectateCameraMode(mode)}
+            onToggleXray={() => engineRef.current?.toggleSpectateXray()}
+            onRequestLock={() => engineRef.current?.lockPointer()}
+            onSendChat={(text) => engineRef.current?.sendChat(text, 'all')}
+            onOpenMenu={() => {
+              engineRef.current?.unlockPointer();
+              setMenuOpen(true);
+            }}
+          />
+        )}
+
+      {/* Buy Menu (Players only) */}
+      {hud &&
+        buyMenuOpen &&
+        !menuOpen &&
+        !inLobby &&
+        !inAgentSelect &&
+        !hud.spectating &&
+        !isMatchEnd && (
+          <BuyMenu
+            hud={hud}
+            onBuyWeapon={handleBuyWeapon}
+            onBuyShield={handleBuyShield}
+            onRefundWeapon={handleRefundWeapon}
+            onRefundShield={handleRefundShield}
+            onSkipBuy={() => engineRef.current?.skipBuyPhase()}
+            onSendChat={(text, channel) => engineRef.current?.sendChat(text, channel)}
+            onClose={() => {
+              setBuyMenuOpen(false);
+              engineRef.current?.lockPointer();
+            }}
+          />
+        )}
+
+      {/* In-Match ESC Pause Menu (Shown ONLY when ESC pressed / pointer unlocked mid-match) */}
+      {pauseMenuOpen &&
+        hasStarted &&
+        !menuOpen &&
+        !inLobby &&
+        !inAgentSelect &&
+        !isMatchEnd &&
+        !settingsOpen &&
+        !socialOpen &&
+        !soundManagerOpen &&
+        !buyMenuOpen && (
+          <div
+            className="fixed inset-0 z-40 flex items-center justify-center p-4"
+            style={{
+              backgroundColor: 'rgba(9, 14, 22, 0.62)',
+              backdropFilter: 'blur(6px)',
+              WebkitBackdropFilter: 'blur(6px)',
+            }}
+          >
+            <div className="w-full max-w-[360px] border border-white/15 bg-[#101924]/92 p-6 shadow-2xl">
+              <div className="mb-5 border-b border-white/12 pb-3 text-center">
+                <div className="font-mono text-[10px] font-bold tracking-[0.26em] text-[#18E6B8] uppercase">
+                  MATCH PAUSED
+                </div>
+                <div className="mt-1 font-valorant text-3xl font-bold tracking-[0.12em] text-[#ECE8E1]">
+                  ポーズメニュー
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPauseMenuOpen(false);
+                    engineRef.current?.resumeGame();
+                  }}
+                  className="w-full cursor-pointer bg-[#FF4655] hover:bg-[#ff5967] py-2.5 font-display text-sm font-bold tracking-[0.14em] text-white uppercase transition-colors"
+                >
+                  ゲームに戻る (FPS操作)
+                </button>
+
+                {!hud?.spectating && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPauseMenuOpen(false);
+                      setBuyMenuOpen(true);
+                    }}
+                    className="w-full cursor-pointer border border-white/18 bg-white/[0.06] hover:border-[#18E6B8] hover:text-[#18E6B8] py-2 font-display text-xs font-bold tracking-[0.14em] text-[#ECE8E1] uppercase transition-colors"
+                  >
+                    購入メニュー [B]
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsOpen(true);
+                  }}
+                  className="w-full cursor-pointer border border-white/18 bg-white/[0.06] hover:border-[#18E6B8] hover:text-[#18E6B8] py-2 font-display text-xs font-bold tracking-[0.14em] text-[#ECE8E1] uppercase transition-colors"
+                >
+                  設定 (感度・クロスヘア・オーディオ)
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSocialOpen(true);
+                  }}
+                  className="flex w-full cursor-pointer items-center justify-center gap-2 border border-white/18 bg-white/[0.06] hover:border-[#18E6B8] hover:text-[#18E6B8] py-2 font-display text-xs font-bold tracking-[0.14em] text-[#ECE8E1] uppercase transition-colors"
+                >
+                  <span>フレンド ({onlineFriends.length} オンライン)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSoundManagerOpen(true);
+                  }}
+                  className="w-full cursor-pointer border border-white/18 bg-white/[0.06] hover:border-[#18E6B8] hover:text-[#18E6B8] py-2 font-display text-xs font-bold tracking-[0.14em] text-[#ECE8E1] uppercase transition-colors"
+                >
+                  サウンドマネージャー
+                </button>
+
+                <div className="my-1.5 h-px bg-white/10" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPauseMenuOpen(false);
+                    engineRef.current?.unlockPointer();
+                    setMenuOpen(true);
+                  }}
+                  className="w-full cursor-pointer border border-[#FF4655]/45 bg-[#2a1218]/75 hover:bg-[#FF4655] py-2 font-display text-xs font-bold tracking-[0.14em] text-[#ffb3ba] hover:text-white uppercase transition-colors"
+                >
+                  ロビーへ戻る
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+      {/* Pre-Game / Pause / Match End Menu */}
+      {(menuOpen || isMatchEnd) && !hud?.webglError && (
+        <MenuOverlay
+          isMatchEnd={Boolean(isMatchEnd)}
+          hasStarted={hasStarted}
+          playCategory={playCategory}
+          playerName={playerName}
+          myDisplayTag={
+            socialState?.me?.displayTag || `${playerName}#${playerTag}`
+          }
+          myUserId={identityRef.current.userId}
+          partyMembers={socialState?.party?.members || []}
+          matchmakingStatus={matchmakingStatus}
+          onlineBackendMode={socialState?.backendMode || 'guest_offline'}
+          socialOnlineCount={onlineFriends.length}
+          socialUnreadCount={
+            (socialState?.incomingRequests.length || 0) +
+            (socialState?.pendingInvites.length || 0)
+          }
+          roomId={roomId}
+          fillBots={fillBots}
+          selectedMode={selectedMode}
+          selectedTeam={selectedTeam}
+          selectedMap={selectedMap}
+          settings={settings}
+          hud={hud}
+          onSelectPlayCategory={setPlayCategory}
+          onChangePlayerName={setPlayerName}
+          onChangeRoomId={setRoomId}
+          onChangeFillBots={setFillBots}
+          onSelectMode={setSelectedMode}
+          onSelectTeam={setSelectedTeam}
+          onSelectMap={setSelectedMap}
+          onUpdateSettings={handleUpdateSettings}
+          onLaunchSolo={handleLaunchSolo}
+          onStartPracticeRange={handleStartPracticeRange}
+          onStartCustomMatch={handleStartCustomMatch}
+          onCreateOnlineCustomRoom={(rId, cfg, fb) =>
+            void handleCreateOnlineCustomRoom(rId, cfg, fb)
+          }
+          onQuickMatch={handleQuickMatch}
+          onStartOnlineMatchmaking={handleStartOnlineMatchmaking}
+          onCancelMatchmaking={handleCancelMatchmaking}
+          onForceStartMatchmakingWithBots={handleForceStartMatchmakingWithBots}
+          onLeaveParty={() => socialClientRef.current?.leaveParty()}
+          onEditProfile={() => {
+            setProfileEditMode(true);
+            setProfileModalOpen(true);
+          }}
+          onJoinMultiplayer={(role, targetId) => void handleJoinMultiplayer(role, targetId)}
+          onOpenSocial={() => setSocialOpen(true)}
+          onOpenSoundManager={() => setSoundManagerOpen(true)}
+          onLeaveRoom={handleLeaveRoom}
+          onResume={handleResume}
+        />
+      )}
+
+      {/* FPS / GPU Load Performance Monitor Overlay (OFF / SIMPLE / DETAILED) */}
+      <PerformanceOverlay
+        mode={settings.perfMonitorMode ?? 'off'}
+        getTelemetry={getPerfTelemetry}
+      />
+
+      {/* Global Social / Friends Drawer & Real-Time Party/Room Invite Notifications */}
+      <SocialPanel
+        open={socialOpen}
+        onClose={() => {
+          setSocialOpen(false);
+        }}
+        socialState={socialState}
+        notice={socialNotice}
+        activeRoomId={roomSnapshot?.roomId || null}
+        onSendFriendRequest={(q) => socialClientRef.current?.sendFriendRequest(q)}
+        onRespondFriendRequest={(id, acc) =>
+          socialClientRef.current?.respondFriendRequest(id, acc)
+        }
+        onRemoveFriend={(uid) => socialClientRef.current?.removeFriend(uid)}
+        onInviteFriendToParty={handleInviteFriendToParty}
+        onInviteFriend={(uid) => void handleInviteFriend(uid)}
+        onJoinFriendRoom={(rId) => void handleJoinMultiplayer('player', rId)}
+        onAcceptInvite={handleAcceptInvite}
+        onDismissInvite={(invId) => socialClientRef.current?.dismissInvite(invId)}
+        onLeaveParty={() => socialClientRef.current?.leaveParty()}
+        onToggleAway={(away) => socialClientRef.current?.setManualAway(away)}
+        onEditProfile={() => {
+          setProfileEditMode(true);
+          setProfileModalOpen(true);
+        }}
+      />
+
+      {/* First-Launch / Editable VALORANT Player Name & 4-Char Tag Setup Modal */}
+      <ProfileSetupModal
+        open={profileModalOpen}
+        initialName={playerName}
+        initialTag={playerTag}
+        allowCancel={profileEditMode}
+        onSave={handleSaveProfile}
+        onClose={() => {
+          setProfileModalOpen(false);
+          setProfileEditMode(false);
+        }}
+      />
+
+      {/* Authentic VALORANT Esc Tabbed Settings Modal (General / Crosshair / Audio) */}
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        effectiveGraphicsQuality={hud?.effectiveGraphicsQuality}
+        onUpdateSettings={handleUpdateSettings}
+        onOpenSoundManager={() => setSoundManagerOpen(true)}
+        onOpenMainMenu={() => {
+          setSettingsOpen(false);
+          setPauseMenuOpen(false);
+          setMenuOpen(true);
+        }}
+        onClose={() => {
+          setSettingsOpen(false);
+          if (!hud?.spectating && hasStarted && !menuOpen && !pauseMenuOpen) {
+            engineRef.current?.lockPointer();
+          }
+        }}
+      />
+
+      {/* Zero-Latency Local Web Audio + IndexedDB Sound Manager & Soundboard */}
+      <SoundManagerModal
+        open={soundManagerOpen}
+        onClose={() => setSoundManagerOpen(false)}
+        volume={settings.volume}
+        onChangeVolume={(volume) => handleUpdateSettings({ volume })}
+      />
+    </div>
+  );
+}

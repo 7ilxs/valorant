@@ -1,0 +1,6 @@
+{
+  "name": "RADIANT POINT",
+  "description": "ブラウザで動作する3DタクティカルFPS。エージェント選択、バイメニュー、スパイク設置・解除、ヘッドショット判定を備えた本格タクティカルシューター。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,260 @@
+@import "tailwindcss";
+
+@theme {
+  --font-valorant: "Oswald", "Rajdhani", "Teko", "Chakra Petch", sans-serif;
+  --font-display: "Oswald", "Rajdhani", "Teko", "Chakra Petch", sans-serif;
+  --font-sans: "Rajdhani", "Noto Sans JP", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #0f1923;
+    color: #ece8e1;
+    font-family: var(--font-sans);
+  }
+}
+
+.font-valorant {
+  font-family: var(--font-valorant);
+  letter-spacing: 0.04em;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.val-lobby-bg {
+  background: radial-gradient(
+      ellipse at 50% 34%,
+      rgba(37, 89, 102, 0.92) 0%,
+      rgba(20, 38, 52, 0.96) 48%,
+      rgba(13, 21, 31, 0.99) 100%
+    );
+}
+
+.val-nav-play {
+  clip-path: polygon(0 0, 100% 0, 90% 100%, 10% 100%);
+}
+
+.val-card-tip {
+  clip-path: polygon(0 0, 100% 0, 100% 88%, 50% 100%, 0 88%);
+}
+
+.val-chamfer-sm {
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+}
+
+/* Official VALORANT Sharp Translucent Navy Panels (used in menus/modals only, not frameless HUD) */
+.val-hud-panel {
+  background-color: rgba(15, 25, 35, 0.85);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(236, 232, 225, 0.2);
+}
+
+/* Frameless HUD crisp drop-shadow matching real VALORANT HUD readability */
+.val-text-shadow {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.68), 0 0 8px rgba(0, 0, 0, 0.28);
+}
+
+.val-icon-shadow {
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.65));
+}
+
+.val-trapezoid-timer {
+  clip-path: polygon(0 0, 100% 0, 82% 100%, 18% 100%);
+}
+
+@keyframes valKillFeedSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateX(34px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.val-killfeed-enter {
+  animation: valKillFeedSlideIn 190ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes valKillBannerPop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 16px) scale(0.72);
+  }
+  28% {
+    opacity: 1;
+    transform: translate(-50%, -2px) scale(1.07);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.val-killbanner-enter {
+  animation: valKillBannerPop 280ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes valKillRingSpin {
+  0% {
+    transform: rotate(-42deg) scale(0.74);
+    opacity: 0.3;
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+.val-killring-enter {
+  animation: valKillRingSpin 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes valWingSpreadL {
+  0% {
+    opacity: 0;
+    transform: translateX(22px) scaleX(0.25);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scaleX(1);
+  }
+}
+
+@keyframes valWingSpreadR {
+  0% {
+    opacity: 0;
+    transform: translateX(-22px) scaleX(0.25);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scaleX(1);
+  }
+}
+
+.val-wing-l {
+  transform-origin: right center;
+  animation: valWingSpreadL 290ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.val-wing-r {
+  transform-origin: left center;
+  animation: valWingSpreadR 290ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes valSpeedlinePulse {
+  0% {
+    transform: scale(1.0);
+    opacity: 0.92;
+  }
+  100% {
+    transform: scale(1.12);
+    opacity: 0.55;
+  }
+}
+
+.val-speedlines-anim {
+  animation: valSpeedlinePulse 120ms ease-out infinite alternate;
+}
+
+.gsi-material-button {
+  -moz-user-select: none;
+  -webkit-user-select: none;
+  -ms-user-select: none;
+  -webkit-appearance: none;
+  background-color: #ffffff;
+  background-image: none;
+  border: 1px solid #747775;
+  -webkit-border-radius: 4px;
+  border-radius: 4px;
+  -webkit-box-sizing: border-box;
+  box-sizing: border-box;
+  color: #1f1f1f;
+  cursor: pointer;
+  font-family: "Roboto", arial, sans-serif;
+  font-size: 13px;
+  height: 36px;
+  letter-spacing: 0.25px;
+  outline: none;
+  overflow: hidden;
+  padding: 0 12px;
+  position: relative;
+  text-align: center;
+  -webkit-transition: background-color 0.218s, border-color 0.218s, box-shadow 0.218s;
+  transition: background-color 0.218s, border-color 0.218s, box-shadow 0.218s;
+  vertical-align: middle;
+  white-space: nowrap;
+  width: auto;
+  max-width: 400px;
+  min-width: min-content;
+}
+
+.gsi-material-button .gsi-material-button-icon {
+  height: 18px;
+  margin-right: 10px;
+  min-width: 18px;
+  width: 18px;
+}
+
+.gsi-material-button .gsi-material-button-content-wrapper {
+  -webkit-align-items: center;
+  align-items: center;
+  display: flex;
+  -webkit-flex-direction: row;
+  flex-direction: row;
+  -webkit-flex-wrap: nowrap;
+  flex-wrap: nowrap;
+  height: 100%;
+  justify-content: space-between;
+  position: relative;
+  width: 100%;
+}
+
+.gsi-material-button .gsi-material-button-contents {
+  -webkit-flex-grow: 1;
+  flex-grow: 1;
+  font-family: "Roboto", arial, sans-serif;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: top;
+}
+
+.gsi-material-button .gsi-material-button-state {
+  -webkit-transition: opacity 0.218s;
+  transition: opacity 0.218s;
+  bottom: 0;
+  left: 0;
+  opacity: 0;
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+
+.gsi-material-button:not(:disabled):hover {
+  -webkit-box-shadow: 0 1px 2px 0 rgba(60, 64, 67, 0.3), 0 1px 3px 1px rgba(60, 64, 67, 0.15);
+  box-shadow: 0 1px 2px 0 rgba(60, 64, 67, 0.3), 0 1px 3px 1px rgba(60, 64, 67, 0.15);
+}
+
+.gsi-material-button:not(:disabled):hover .gsi-material-button-state {
+  background-color: #303030;
+  opacity: 8%;
+}
+

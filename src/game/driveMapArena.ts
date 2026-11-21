@@ -1,0 +1,1289 @@
+import * as THREE from 'three';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MapId } from './types';
+import {
+  VALTRAINER_MAP_CATALOG,
+  buildValTrainerMapGroup,
+  loadValTrainerMapData,
+} from './valTrainerLoader';
+import { disposeObject3D } from './webglUtils';
+
+export interface DriveMapMeta {
+  mapId: string;
+  sourceBlend: string;
+  glbUrl: string;
+  uniqueMeshes: number;
+  placedObjects: number;
+  uniqueTriangles: number;
+  embeddedTextures: number;
+  skyHex?: number;
+  bounds: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    floorY: number;
+  };
+  attackerSpawns: Array<{ x: number; y: number; z: number }>;
+  defenderSpawns: Array<{ x: number; y: number; z: number }>;
+  deathmatchSpawns: Array<{ x: number; y: number; z: number }>;
+  sites: Array<{ id: 'A' | 'B' | 'C'; label: string; x: number; y: number; z: number; radius: number }>;
+  waypoints: Array<{ id: string; x: number; y: number; z: number; neighbors: string[] }>;
+}
+
+export interface DriveRaycastHit {
+  dist: number;
+  point: THREE.Vector3;
+  normal: THREE.Vector3;
+}
+
+// Triangle record layout inside Float32Array (stride = 14 floats):
+// [0..2]: A(x,y,z), [3..5]: B(x,y,z), [6..8]: C(x,y,z),
+// [9..11]: N(x,y,z), [12]: minY, [13]: maxY
+const TRI_STRIDE = 14;
+const CELL_SIZE = 2.5;
+
+const _vA = new THREE.Vector3();
+const _vB = new THREE.Vector3();
+const _vC = new THREE.Vector3();
+const _e1 = new THREE.Vector3();
+const _e2 = new THREE.Vector3();
+const _norm = new THREE.Vector3();
+const _mat4 = new THREE.Matrix4();
+
+function cellKey(cx: number, cz: number): number {
+  return ((cx + 4096) << 13) | (cz + 4096);
+}
+
+/**
+ * Spatial 2D grid triangle accelerator built directly from a real Google Drive 3D map (.glb).
+ * Powers 60 FPS floor/ramp walking, horizontal wall/crate sliding, and triangle-exact bullet raycasting.
+ */
+export class DriveMapPhysics {
+  private tris: Float32Array;
+  private triCount: number;
+  private floorCells = new Map<number, number[]>();
+  private wallCells = new Map<number, number[]>();
+  private allCells = new Map<number, number[]>();
+  private visitedStamp: Uint32Array;
+  private stampCounter = 1;
+  public readonly bounds: DriveMapMeta['bounds'];
+
+  constructor(root: THREE.Object3D, bounds: DriveMapMeta['bounds']) {
+    this.bounds = bounds;
+    root.updateMatrixWorld(true);
+
+    const triData: number[] = [];
+    const minPlayY = bounds.floorY - 6.0;
+    const maxPlayY = bounds.floorY + 12.0;
+    const maxHorizX = Math.max(Math.abs(bounds.minX), Math.abs(bounds.maxX)) + 16;
+    const maxHorizZ = Math.max(Math.abs(bounds.minZ), Math.abs(bounds.maxZ)) + 16;
+
+    const pushTriangle = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number) => {
+      const minY = Math.min(ay, by, cy);
+      const maxY = Math.max(ay, by, cy);
+      if (maxY < minPlayY || minY > maxPlayY) return;
+      if (
+        Math.abs(ax) > maxHorizX &&
+        Math.abs(bx) > maxHorizX &&
+        Math.abs(cx) > maxHorizX
+      ) {
+        return;
+      }
+      if (
+        Math.abs(az) > maxHorizZ &&
+        Math.abs(bz) > maxHorizZ &&
+        Math.abs(cz) > maxHorizZ
+      ) {
+        return;
+      }
+
+      const e1x = bx - ax;
+      const e1y = by - ay;
+      const e1z = bz - az;
+      const e2x = cx - ax;
+      const e2y = cy - ay;
+      const e2z = cz - az;
+      const nx = e1y * e2z - e1z * e2y;
+      const ny = e1z * e2x - e1x * e2z;
+      const nz = e1x * e2y - e1y * e2x;
+      const area2 = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      // Skip degenerate or tiny decorative micro-triangles (< 0.012 m^2)
+      if (area2 < 0.024) return;
+      const invLen = 1 / area2;
+      triData.push(
+        ax, ay, az,
+        bx, by, bz,
+        cx, cy, cz,
+        nx * invLen, ny * invLen, nz * invLen,
+        minY, maxY
+      );
+    };
+
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+      const posAttr = obj.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+      if (!posAttr) return;
+      const index = obj.geometry.getIndex();
+      const triTotal = index ? Math.floor(index.count / 3) : Math.floor(posAttr.count / 3);
+      if (triTotal === 0) return;
+
+      const isInstanced = obj instanceof THREE.InstancedMesh;
+      const instCount = isInstanced ? obj.count : 1;
+
+      for (let inst = 0; inst < instCount; inst++) {
+        if (isInstanced) {
+          obj.getMatrixAt(inst, _mat4);
+          _mat4.premultiply(obj.matrixWorld);
+        } else {
+          _mat4.copy(obj.matrixWorld);
+        }
+
+        // Skip huge high-poly decorative clutter props beyond 4000 tris per single instance
+        const step = triTotal > 4500 ? 3 : 1;
+        for (let t = 0; t < triTotal; t += step) {
+          const i0 = index ? index.getX(t * 3) : t * 3;
+          const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+          const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+          _vA.fromBufferAttribute(posAttr, i0).applyMatrix4(_mat4);
+          _vB.fromBufferAttribute(posAttr, i1).applyMatrix4(_mat4);
+          _vC.fromBufferAttribute(posAttr, i2).applyMatrix4(_mat4);
+          pushTriangle(_vA.x, _vA.y, _vA.z, _vB.x, _vB.y, _vB.z, _vC.x, _vC.y, _vC.z);
+        }
+      }
+    });
+
+    this.triCount = Math.floor(triData.length / TRI_STRIDE);
+    this.tris = new Float32Array(triData);
+    this.visitedStamp = new Uint32Array(this.triCount);
+
+    for (let t = 0; t < this.triCount; t++) {
+      const o = t * TRI_STRIDE;
+      const ax = this.tris[o], az = this.tris[o + 2];
+      const bx = this.tris[o + 3], bz = this.tris[o + 5];
+      const cx = this.tris[o + 6], cz = this.tris[o + 8];
+      const absNy = Math.abs(this.tris[o + 10]);
+
+      const minCx = Math.floor(Math.min(ax, bx, cx) / CELL_SIZE);
+      const maxCx = Math.floor(Math.max(ax, bx, cx) / CELL_SIZE);
+      const minCz = Math.floor(Math.min(az, bz, cz) / CELL_SIZE);
+      const maxCz = Math.floor(Math.max(az, bz, cz) / CELL_SIZE);
+
+      // Guard against runaway giant triangles spanning > 32 cells
+      if (maxCx - minCx > 32 || maxCz - minCz > 32) continue;
+
+      const isFloor = absNy >= 0.52;
+      const isWall = absNy <= 0.65;
+
+      for (let gx = minCx; gx <= maxCx; gx++) {
+        for (let gz = minCz; gz <= maxCz; gz++) {
+          const key = cellKey(gx, gz);
+          let allArr = this.allCells.get(key);
+          if (!allArr) {
+            allArr = [];
+            this.allCells.set(key, allArr);
+          }
+          allArr.push(t);
+
+          if (isFloor) {
+            let fArr = this.floorCells.get(key);
+            if (!fArr) {
+              fArr = [];
+              this.floorCells.set(key, fArr);
+            }
+            fArr.push(t);
+          }
+          if (isWall) {
+            let wArr = this.wallCells.get(key);
+            if (!wArr) {
+              wArr = [];
+              this.wallCells.set(key, wArr);
+            }
+            wArr.push(t);
+          }
+        }
+      }
+    }
+  }
+
+  public getTriangleCount(): number {
+    return this.triCount;
+  }
+
+  /**
+   * Samples exact walkable floor/ramp surface height beneath (x, z) within [footY - 6, footY + stepUp].
+   */
+  public getGroundHeight(x: number, z: number, footY: number, stepUp = 0.72): number | null {
+    const maxYAllowed = footY + stepUp;
+    const minYAllowed = footY - 8.0;
+    let bestY = -Infinity;
+
+    // Sample center + 4 tiny foot footprint points so stepping across triangle seams never dips
+    const sampleOffsets = [
+      [0, 0],
+      [0.16, 0],
+      [-0.16, 0],
+      [0, 0.16],
+      [0, -0.16],
+    ];
+
+    for (let s = 0; s < sampleOffsets.length; s++) {
+      const sx = x + sampleOffsets[s][0];
+      const sz = z + sampleOffsets[s][1];
+      const gx = Math.floor(sx / CELL_SIZE);
+      const gz = Math.floor(sz / CELL_SIZE);
+      const arr = this.floorCells.get(cellKey(gx, gz));
+      if (!arr) continue;
+
+      for (let i = 0; i < arr.length; i++) {
+        const o = arr[i] * TRI_STRIDE;
+        if (this.tris[o + 12] > maxYAllowed || this.tris[o + 13] < minYAllowed) continue;
+
+        const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+        const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+        const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
+
+        // 2D barycentric test in XZ plane
+        const v0x = cx - ax, v0z = cz - az;
+        const v1x = bx - ax, v1z = bz - az;
+        const v2x = sx - ax, v2z = sz - az;
+
+        const dot00 = v0x * v0x + v0z * v0z;
+        const dot01 = v0x * v1x + v0z * v1z;
+        const dot02 = v0x * v2x + v0z * v2z;
+        const dot11 = v1x * v1x + v1z * v1z;
+        const dot12 = v1x * v2x + v1z * v2z;
+        const denom = dot00 * dot11 - dot01 * dot01;
+        if (Math.abs(denom) < 1e-8) continue;
+
+        const invD = 1 / denom;
+        const u = (dot11 * dot02 - dot01 * dot12) * invD;
+        if (u < -0.005 || u > 1.005) continue;
+        const v = (dot00 * dot12 - dot01 * dot02) * invD;
+        if (v < -0.005 || u + v > 1.005) continue;
+
+        const hy = ay + u * (cy - ay) + v * (by - ay);
+        if (hy <= maxYAllowed && hy >= minYAllowed && hy > bestY) {
+          bestY = hy;
+        }
+      }
+      // If center hit cleanly, skip remaining samples for speed unless center missed
+      if (s === 0 && bestY > -Infinity) break;
+    }
+
+    return bestY > -Infinity ? bestY : null;
+  }
+
+  /**
+   * 2-pass cylinder-vs-wall-triangle horizontal sliding collision so players & bots never walk through walls.
+   */
+  public resolveHorizontalCollision(pos: THREE.Vector3, radius: number, height = 1.65): void {
+    const bodyMinY = pos.y + 0.52; // allow smooth stepping up stairs/ramps/curbs <= 0.52m
+    const bodyMaxY = pos.y + height;
+    const radSq = radius * radius;
+
+    for (let pass = 0; pass < 2; pass++) {
+      const minCx = Math.floor((pos.x - radius) / CELL_SIZE);
+      const maxCx = Math.floor((pos.x + radius) / CELL_SIZE);
+      const minCz = Math.floor((pos.z - radius) / CELL_SIZE);
+      const maxCz = Math.floor((pos.z + radius) / CELL_SIZE);
+
+      this.stampCounter++;
+      if (this.stampCounter >= 0xfffffffe) {
+        this.visitedStamp.fill(0);
+        this.stampCounter = 1;
+      }
+      const stamp = this.stampCounter;
+
+      for (let gx = minCx; gx <= maxCx; gx++) {
+        for (let gz = minCz; gz <= maxCz; gz++) {
+          const arr = this.wallCells.get(cellKey(gx, gz));
+          if (!arr) continue;
+
+          for (let i = 0; i < arr.length; i++) {
+            const tIdx = arr[i];
+            if (this.visitedStamp[tIdx] === stamp) continue;
+            this.visitedStamp[tIdx] = stamp;
+
+            const o = tIdx * TRI_STRIDE;
+            const triMinY = this.tris[o + 12];
+            const triMaxY = this.tris[o + 13];
+            if (triMaxY <= bodyMinY || triMinY >= bodyMaxY) continue;
+
+            const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+            const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+            const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
+
+            // Fast XZ AABB reject
+            if (
+              pos.x + radius < Math.min(ax, bx, cx) ||
+              pos.x - radius > Math.max(ax, bx, cx) ||
+              pos.z + radius < Math.min(az, bz, cz) ||
+              pos.z - radius > Math.max(az, bz, cz)
+            ) {
+              continue;
+            }
+
+            // Test closest point on triangle to player's chest height clamped to triangle Y span
+            const testY = Math.max(bodyMinY, Math.min(bodyMaxY, (triMinY + triMaxY) * 0.5));
+            const cp = closestPointOnTriangle(pos.x, testY, pos.z, ax, ay, az, bx, by, bz, cx, cy, cz);
+            if (cp[1] < bodyMinY - 0.15 || cp[1] > bodyMaxY + 0.15) continue;
+
+            const dx = pos.x - cp[0];
+            const dz = pos.z - cp[2];
+            const dSq = dx * dx + dz * dz;
+            if (dSq >= radSq) continue;
+
+            if (dSq > 1e-8) {
+              const dist = Math.sqrt(dSq);
+              const push = radius - dist;
+              pos.x += (dx / dist) * push;
+              pos.z += (dz / dist) * push;
+            } else {
+              // Exactly on triangle plane — push along horizontal face normal
+              const nx = this.tris[o + 9];
+              const nz = this.tris[o + 11];
+              const nl = Math.hypot(nx, nz) || 1;
+              pos.x += (nx / nl) * radius * 0.5;
+              pos.z += (nz / nl) * radius * 0.5;
+            }
+          }
+        }
+      }
+    }
+
+    pos.x = THREE.MathUtils.clamp(pos.x, this.bounds.minX + radius, this.bounds.maxX - radius);
+    pos.z = THREE.MathUtils.clamp(pos.z, this.bounds.minZ + radius, this.bounds.maxZ - radius);
+  }
+
+  /**
+   * 2D DDA grid raycast against all triangles of the real Google Drive 3D map.
+   */
+  public raycast(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): DriveRaycastHit | null {
+    const ox = origin.x, oy = origin.y, oz = origin.z;
+    const dx = dir.x, dy = dir.y, dz = dir.z;
+
+    let bestDist = maxDist;
+    let hitNx = 0, hitNy = 1, hitNz = 0;
+    let found = false;
+
+    this.stampCounter++;
+    if (this.stampCounter >= 0xfffffffe) {
+      this.visitedStamp.fill(0);
+      this.stampCounter = 1;
+    }
+    const stamp = this.stampCounter;
+
+    // 2D DDA in XZ plane
+    let cx = Math.floor(ox / CELL_SIZE);
+    let cz = Math.floor(oz / CELL_SIZE);
+    const stepX = dx >= 0 ? 1 : -1;
+    const stepZ = dz >= 0 ? 1 : -1;
+    const tDeltaX = Math.abs(dx) > 1e-7 ? CELL_SIZE / Math.abs(dx) : 1e9;
+    const tDeltaZ = Math.abs(dz) > 1e-7 ? CELL_SIZE / Math.abs(dz) : 1e9;
+    let tMaxX =
+      Math.abs(dx) > 1e-7
+        ? ((cx + (dx >= 0 ? 1 : 0)) * CELL_SIZE - ox) / dx
+        : 1e9;
+    let tMaxZ =
+      Math.abs(dz) > 1e-7
+        ? ((cz + (dz >= 0 ? 1 : 0)) * CELL_SIZE - oz) / dz
+        : 1e9;
+
+    const maxSteps = Math.min(180, Math.ceil(maxDist / CELL_SIZE) * 2 + 4);
+    let traveled = 0;
+
+    for (let step = 0; step < maxSteps; step++) {
+      if (traveled > bestDist) break;
+
+      const arr = this.allCells.get(cellKey(cx, cz));
+      if (arr) {
+        for (let i = 0; i < arr.length; i++) {
+          const tIdx = arr[i];
+          if (this.visitedStamp[tIdx] === stamp) continue;
+          this.visitedStamp[tIdx] = stamp;
+
+          const o = tIdx * TRI_STRIDE;
+          const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+          const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+          const cxp = this.tris[o + 6], cyp = this.tris[o + 7], czp = this.tris[o + 8];
+
+          // Möller–Trumbore double-sided ray-triangle intersection
+          const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+          const e2x = cxp - ax, e2y = cyp - ay, e2z = czp - az;
+          const px = dy * e2z - dz * e2y;
+          const py = dz * e2x - dx * e2z;
+          const pz = dx * e2y - dy * e2x;
+          const det = e1x * px + e1y * py + e1z * pz;
+          if (Math.abs(det) < 1e-7) continue;
+
+          const invDet = 1 / det;
+          const tx = ox - ax, ty = oy - ay, tz = oz - az;
+          const u = (tx * px + ty * py + tz * pz) * invDet;
+          if (u < 0 || u > 1) continue;
+
+          const qx = ty * e1z - tz * e1y;
+          const qy = tz * e1x - tx * e1z;
+          const qz = tx * e1y - ty * e1x;
+          const v = (dx * qx + dy * qy + dz * qz) * invDet;
+          if (v < 0 || u + v > 1) continue;
+
+          const tHit = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+          if (tHit > 0.02 && tHit < bestDist) {
+            bestDist = tHit;
+            hitNx = this.tris[o + 9];
+            hitNy = this.tris[o + 10];
+            hitNz = this.tris[o + 11];
+            if (det < 0) {
+              hitNx = -hitNx;
+              hitNy = -hitNy;
+              hitNz = -hitNz;
+            }
+            found = true;
+          }
+        }
+      }
+
+      if (tMaxX < tMaxZ) {
+        traveled = tMaxX;
+        tMaxX += tDeltaX;
+        cx += stepX;
+      } else {
+        traveled = tMaxZ;
+        tMaxZ += tDeltaZ;
+        cz += stepZ;
+      }
+    }
+
+    if (!found) return null;
+    return {
+      dist: bestDist,
+      point: new THREE.Vector3(ox + dx * bestDist, oy + dy * bestDist, oz + dz * bestDist),
+      normal: new THREE.Vector3(hitNx, hitNy, hitNz),
+    };
+  }
+}
+
+// Allocation-free scratch return for closestPointOnTriangle
+const _cpOut: [number, number, number] = [0, 0, 0];
+
+function closestPointOnTriangle(
+  px: number, py: number, pz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number
+): [number, number, number] {
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) {
+    _cpOut[0] = ax; _cpOut[1] = ay; _cpOut[2] = az;
+    return _cpOut;
+  }
+
+  const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) {
+    _cpOut[0] = bx; _cpOut[1] = by; _cpOut[2] = bz;
+    return _cpOut;
+  }
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    _cpOut[0] = ax + v * abx; _cpOut[1] = ay + v * aby; _cpOut[2] = az + v * abz;
+    return _cpOut;
+  }
+
+  const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) {
+    _cpOut[0] = cx; _cpOut[1] = cy; _cpOut[2] = cz;
+    return _cpOut;
+  }
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    _cpOut[0] = ax + w * acx; _cpOut[1] = ay + w * acy; _cpOut[2] = az + w * acz;
+    return _cpOut;
+  }
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+    _cpOut[0] = bx + w * (cx - bx); _cpOut[1] = by + w * (cy - by); _cpOut[2] = bz + w * (cz - bz);
+    return _cpOut;
+  }
+
+  const denom = 1 / (va + vb + vc);
+  const v = vb * denom;
+  const w = vc * denom;
+  _cpOut[0] = ax + abx * v + acx * w;
+  _cpOut[1] = ay + aby * v + acy * w;
+  _cpOut[2] = az + abz * v + acz * w;
+  return _cpOut;
+}
+
+export interface DriveMapArena {
+  mapId: string;
+  meta: DriveMapMeta;
+  group: THREE.Group;
+  physics: DriveMapPhysics;
+  dispose: () => void;
+}
+
+/**
+ * Checks whether an embedded GLB texture image is a solid-white/near-white placeholder mask
+ * (mean luminance > 0.87) that would cause blown-out white surfaces on the 3D map.
+ */
+function isBlownWhiteTexture(tex: THREE.Texture | null | undefined): boolean {
+  const img = tex?.image as
+    | HTMLImageElement
+    | ImageBitmap
+    | HTMLCanvasElement
+    | undefined;
+  if (!img || typeof document === 'undefined') return false;
+  try {
+    const c = document.createElement('canvas');
+    c.width = 8;
+    c.height = 8;
+    const ctx = c.getContext('2d');
+    if (!ctx) return false;
+    ctx.drawImage(img as CanvasImageSource, 0, 0, 8, 8);
+    const data = ctx.getImageData(0, 0, 8, 8).data;
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      sum += (data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114) / 255;
+    }
+    return sum / 64 > 0.87;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Picks grounded, non-blown-out VALORANT architectural PBR colors for untextured map materials
+ * based on Riot's material naming conventions (eliminates Blender's blinding default [0.8, 0.8, 0.8] linear gray).
+ */
+function pickArchitecturalFallbackStyle(matName: string): {
+  hex: number;
+  roughness: number;
+  metalness: number;
+} {
+  const n = (matName || '').toLowerCase();
+  if (/wood|plank|crate|door|beam|barrel|pole|boat|bench|railing/.test(n)) {
+    return { hex: 0x7a5c44, roughness: 0.86, metalness: 0.04 };
+  }
+  if (/terracotta|roof|clay|pot|brick|rust|copper|pig|red|crimson/.test(n)) {
+    return { hex: 0x995d46, roughness: 0.84, metalness: 0.06 };
+  }
+  if (/moss|vine|tree|foliage|leaf|leaves|grass|bush|plant|olive|hedge|ivy/.test(n)) {
+    return { hex: 0x4b6845, roughness: 0.9, metalness: 0.02 };
+  }
+  if (/metal|tech|generator|solar|pipe|iron|steel|vent|antenna|trim|gate|frame|radianite|kingdom|teleporter/.test(n)) {
+    return { hex: 0x525c68, roughness: 0.58, metalness: 0.34 };
+  }
+  if (/glass|window|stain|crystal|ice|snow|water|canal/.test(n)) {
+    return { hex: 0x4c6e7d, roughness: 0.38, metalness: 0.16 };
+  }
+  if (/tarp|fabric|cloth|banner|sack|laundry|awning|flag|canvas|sand|grain|desert/.test(n)) {
+    return { hex: 0x9e8868, roughness: 0.9, metalness: 0.02 };
+  }
+  if (/stone|cobble|tile|floor|pave|statue|marble|pillar|column|arch|wall|concrete|plaster|stucco/.test(n)) {
+    return { hex: 0x8e867a, roughness: 0.88, metalness: 0.04 };
+  }
+  return { hex: 0x847c70, roughness: 0.88, metalness: 0.05 };
+}
+
+/**
+ * Sanitizes a loaded 3D map material so blown-out white placeholder textures,
+ * emissive leaks, and Blender's blinding [0.8, 0.8, 0.8] linear gray never cause whiteout.
+ */
+export function sanitizeDriveMapMaterial(
+  mat: THREE.Material,
+  fallbackName = '',
+  maxAniso = 4
+): void {
+  mat.side = THREE.DoubleSide;
+  if (mat instanceof THREE.MeshStandardMaterial) {
+    // Strip emissive glow & clamp IBL to prevent whiteout under sunlight + RoomEnvironment
+    mat.emissive.setHex(0x000000);
+    mat.emissiveMap = null;
+    mat.emissiveIntensity = 0;
+    mat.envMapIntensity = 0.24;
+
+    const hasValidTexture = Boolean(mat.map) && !isBlownWhiteTexture(mat.map);
+    if (hasValidTexture && mat.map) {
+      mat.map.colorSpace = THREE.SRGBColorSpace;
+      mat.map.anisotropy = Math.min(8, maxAniso);
+      mat.map.needsUpdate = true;
+      // Gentle albedo damping so sunlit plaster & stone textures never clip to pure white
+      mat.color.setHex(0xdad6ce);
+      mat.roughness = Math.max(0.76, Math.min(0.95, mat.roughness || 0.86));
+      mat.metalness = Math.min(0.22, mat.metalness || 0.06);
+    } else {
+      if (mat.map) {
+        mat.map.dispose();
+        mat.map = null;
+      }
+      const style = pickArchitecturalFallbackStyle(mat.name || fallbackName);
+      mat.color.setHex(style.hex);
+      mat.roughness = style.roughness;
+      mat.metalness = style.metalness;
+    }
+    mat.needsUpdate = true;
+  }
+}
+
+/**
+ * Optimizes a loaded GLB scene by collapsing identical (geometry, material) Mesh nodes
+ * into THREE.InstancedMesh objects (~10x fewer WebGL draw calls -> smooth 60 FPS).
+ */
+function buildInstancedSceneGroup(
+  rawScene: THREE.Object3D,
+  maxAniso: number,
+  isSoftwareGl: boolean
+): THREE.Group {
+  rawScene.updateMatrixWorld(true);
+  const outGroup = new THREE.Group();
+  outGroup.name = 'DriveMapInstancedGroup';
+
+  const buckets = new Map<
+    string,
+    { geo: THREE.BufferGeometry; mat: THREE.Material; matrices: THREE.Matrix4[] }
+  >();
+
+  const tunedMats = new Set<THREE.Material>();
+
+  rawScene.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+    const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    if (!mat) return;
+
+    if (!tunedMats.has(mat)) {
+      tunedMats.add(mat);
+      sanitizeDriveMapMaterial(mat, obj.name || '', maxAniso);
+    }
+
+    const key = `${obj.geometry.uuid}_${mat.uuid}`;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { geo: obj.geometry, mat, matrices: [] };
+      buckets.set(key, bucket);
+    }
+    bucket.matrices.push(obj.matrixWorld.clone());
+  });
+
+  buckets.forEach(({ geo, mat, matrices }) => {
+    if (matrices.length === 1) {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.applyMatrix4(matrices[0]);
+      mesh.frustumCulled = true;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      mesh.receiveShadow = !isSoftwareGl;
+      mesh.castShadow = false;
+      outGroup.add(mesh);
+    } else {
+      const im = new THREE.InstancedMesh(geo, mat, matrices.length);
+      for (let i = 0; i < matrices.length; i++) {
+        im.setMatrixAt(i, matrices[i]);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingSphere();
+      im.frustumCulled = true;
+      im.matrixAutoUpdate = false;
+      im.updateMatrix();
+      im.receiveShadow = !isSoftwareGl;
+      im.castShadow = false;
+      outGroup.add(im);
+    }
+  });
+
+  return outGroup;
+}
+
+/**
+ * Adds subtle glowing VALORANT Site A / Site B ground boundary rings & pillars on the real Drive map.
+ */
+function addSiteMarkersToGroup(group: THREE.Group, meta: DriveMapMeta) {
+  for (const site of meta.sites) {
+    const color = site.id === 'A' ? 0x65e8cb : site.id === 'B' ? 0xff4655 : 0xfacc15;
+    const ringGeo = new THREE.RingGeometry(site.radius - 0.18, site.radius, 40);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.set(site.x, site.y + 0.08, site.z);
+    group.add(ring);
+
+    const discGeo = new THREE.CircleGeometry(site.radius - 0.2, 32);
+    discGeo.rotateX(-Math.PI / 2);
+    const discMat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.11,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const disc = new THREE.Mesh(discGeo, discMat);
+    disc.position.set(site.x, site.y + 0.06, site.z);
+    group.add(disc);
+  }
+}
+
+function createGltfLoader(): { loader: GLTFLoader; draco: DRACOLoader } {
+  const loader = new GLTFLoader();
+  const draco = new DRACOLoader();
+  draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+  loader.setDRACOLoader(draco);
+  return { loader, draco };
+}
+
+/**
+ * Loads a real Google Drive 3D map (.glb + .meta.json) for direct FPS combat!
+ * If the map isn't pre-compiled on disk yet, triggers `/api/drive-maps/compile/:mapId`
+ * on the Express backend to download the real `.blend` from Google Drive and compile it automatically.
+ */
+export async function loadDriveMapArena(
+  mapId: MapId | string,
+  maxAniso: number,
+  isSoftwareGl: boolean,
+  onProgress?: (status: string) => void
+): Promise<DriveMapArena | null> {
+  let draco: DRACOLoader | null = null;
+  try {
+    onProgress?.(`Google Drive 3Dマップ (${mapId.toUpperCase()}) を確認中...`);
+    let meta: DriveMapMeta | null = null;
+
+    const metaRes = await fetch(`/models/maps/drive_${mapId}.meta.json`);
+    if (metaRes.ok) {
+      meta = (await metaRes.json()) as DriveMapMeta;
+    } else {
+      // Trigger automatic on-demand compilation directly from the user's Google Drive .blend!
+      onProgress?.(`Google Driveから ${mapId.toUpperCase()} (.blend) をダウンロード＆3D変換中... (初回のみ約40〜60秒)`);
+      const compRes = await fetch(`/api/drive-maps/compile/${encodeURIComponent(mapId)}`, {
+        method: 'POST',
+      });
+      if (!compRes.ok) {
+        return null;
+      }
+      const compJson = (await compRes.json()) as { ok: boolean; meta?: DriveMapMeta };
+      if (!compJson.ok || !compJson.meta) return null;
+      meta = compJson.meta;
+    }
+
+    onProgress?.(`Google Drive 3Dマップ (${mapId.toUpperCase()}) ジオメトリ読込中...`);
+    const created = createGltfLoader();
+    draco = created.draco;
+    const gltf = await created.loader.loadAsync(meta.glbUrl);
+
+    onProgress?.(`衝突判定 & ナビゲーション構築中 (${meta.placedObjects}オブジェクト)...`);
+    const instancedGroup = buildInstancedSceneGroup(gltf.scene, maxAniso, isSoftwareGl);
+    const physics = new DriveMapPhysics(instancedGroup, meta.bounds);
+    addSiteMarkersToGroup(instancedGroup, meta);
+
+    // Subtle safety floor beneath the map bounds so nothing ever looks like a dark void under cracks
+    const safetyFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(420, 420),
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.95, metalness: 0.02 })
+    );
+    safetyFloor.rotation.x = -Math.PI / 2;
+    safetyFloor.position.y = meta.bounds.floorY - 10;
+    safetyFloor.matrixAutoUpdate = false;
+    safetyFloor.updateMatrix();
+    instancedGroup.add(safetyFloor);
+
+    const dispose = () => {
+      disposeObject3D(instancedGroup, { disposeShared: true });
+    };
+
+    return {
+      mapId,
+      meta,
+      group: instancedGroup,
+      physics,
+      dispose,
+    };
+  } catch (err) {
+    console.warn(`[driveMapArena] Failed to load Drive 3D map ${mapId}:`, err);
+    return null;
+  } finally {
+    draco?.dispose();
+  }
+}
+
+/**
+ * Loads ANY custom .glb/.gltf ArrayBuffer (e.g. uploaded locally or picked from Google Drive OAuth)
+ * directly into a live combat-ready DriveMapArena with automatic floor normalization,
+ * collision physics, spawns, sites, and bot waypoints!
+ */
+export async function buildCustomGlbCombatArena(
+  buffer: ArrayBuffer,
+  label: string,
+  maxAniso: number,
+  isSoftwareGl: boolean
+): Promise<DriveMapArena> {
+  const { loader, draco } = createGltfLoader();
+  let gltf;
+  try {
+    gltf = await loader.parseAsync(buffer, '');
+  } finally {
+    draco.dispose();
+  }
+  const rawRoot = gltf.scene;
+  rawRoot.updateMatrixWorld(true);
+
+  // Normalize custom GLB scale & center onto playable arena dimensions (~60-90m across, floor at Y=0)
+  const box = new THREE.Box3().setFromObject(rawRoot);
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+
+  const horizSpan = Math.max(size.x, size.z, 1);
+  let scaleFactor = 1.0;
+  if (horizSpan < 22) scaleFactor = 56 / horizSpan;
+  else if (horizSpan > 240) scaleFactor = 96 / horizSpan;
+
+  rawRoot.scale.multiplyScalar(scaleFactor);
+  rawRoot.position.set(
+    -center.x * scaleFactor,
+    -box.min.y * scaleFactor,
+    -center.z * scaleFactor
+  );
+  rawRoot.updateMatrixWorld(true);
+
+  const instancedGroup = buildInstancedSceneGroup(rawRoot, maxAniso, isSoftwareGl);
+  const finalBox = new THREE.Box3().setFromObject(instancedGroup);
+
+  const minX = Math.max(-68, finalBox.min.x + 2);
+  const maxX = Math.min(68, finalBox.max.x - 2);
+  const minZ = Math.max(-68, finalBox.min.z + 2);
+  const maxZ = Math.min(68, finalBox.max.z - 2);
+  const bounds = { minX, maxX, minZ, maxZ, floorY: 0 };
+
+  const physics = new DriveMapPhysics(instancedGroup, bounds);
+
+  // Sample grid to discover real walkable points inside the custom GLB
+  const walkable: Array<{ x: number; y: number; z: number }> = [];
+  const stepX = Math.max(2.5, (maxX - minX) / 20);
+  const stepZ = Math.max(2.5, (maxZ - minZ) / 20);
+  for (let x = minX + 2; x <= maxX - 2; x += stepX) {
+    for (let z = minZ + 2; z <= maxZ - 2; z += stepZ) {
+      const hy = physics.getGroundHeight(x, z, finalBox.max.y + 1, finalBox.max.y + 4);
+      if (hy !== null && hy < finalBox.min.y + (finalBox.max.y - finalBox.min.y) * 0.65) {
+        walkable.push({ x, y: hy + 0.12, z });
+      }
+    }
+  }
+  if (walkable.length < 6) {
+    walkable.push(
+      { x: 0, y: 0.2, z: 18 },
+      { x: -4, y: 0.2, z: 18 },
+      { x: 4, y: 0.2, z: 18 },
+      { x: 0, y: 0.2, z: -18 },
+      { x: -4, y: 0.2, z: -18 },
+      { x: 4, y: 0.2, z: -18 },
+      { x: -14, y: 0.2, z: 0 },
+      { x: 14, y: 0.2, z: 0 }
+    );
+  }
+
+  const byZ = [...walkable].sort((a, b) => a.z - b.z);
+  const byX = [...walkable].sort((a, b) => a.x - b.x);
+  const defSpawns = byZ.slice(0, 5);
+  const atkSpawns = byZ.slice(-5).reverse();
+  const siteAPt = byX[Math.floor(byX.length * 0.18)] || walkable[0];
+  const siteBPt = byX[Math.floor(byX.length * 0.82)] || walkable[walkable.length - 1];
+
+  const wpPool = walkable.slice(0, 14);
+  const waypoints = wpPool.map((p, i) => ({
+    id: `cwp_${i}`,
+    x: p.x,
+    y: p.y,
+    z: p.z,
+    neighbors: wpPool
+      .map((q, j) => ({ j, d: Math.hypot(p.x - q.x, p.z - q.z) }))
+      .filter((n) => n.j !== i)
+      .sort((a, b) => a.d - b.d)
+      .slice(0, 4)
+      .map((n) => `cwp_${n.j}`),
+  }));
+
+  const meta: DriveMapMeta = {
+    mapId: `custom_${Date.now()}`,
+    sourceBlend: label,
+    glbUrl: '',
+    uniqueMeshes: instancedGroup.children.length,
+    placedObjects: instancedGroup.children.length,
+    uniqueTriangles: physics.getTriangleCount(),
+    embeddedTextures: 0,
+    bounds,
+    attackerSpawns: atkSpawns,
+    defenderSpawns: defSpawns,
+    deathmatchSpawns: wpPool.slice(0, 8),
+    sites: [
+      { id: 'A', label: 'SITE A', x: siteAPt.x, y: siteAPt.y, z: siteAPt.z, radius: 5.5 },
+      { id: 'B', label: 'SITE B', x: siteBPt.x, y: siteBPt.y, z: siteBPt.z, radius: 5.5 },
+    ],
+    waypoints,
+  };
+
+  addSiteMarkersToGroup(instancedGroup, meta);
+
+  return {
+    mapId: meta.mapId,
+    meta,
+    group: instancedGroup,
+    physics,
+    dispose: () => {
+      disposeObject3D(instancedGroup, { disposeShared: true });
+    },
+  };
+}
+
+/**
+ * Loads any of the 11 ValTrainer true-scale 3D maps (Haven / Split / Ascent / Bind / Breeze /
+ * Icebox / Lotus / Sunset / Abyss / Corrode / Summit) directly into a live playable FPS combat
+ * arena with floor normalization (including Abyss), exact DriveMapPhysics collision/raycasting,
+ * ground-snapped team spawns, glowing bomb site, and connected bot navigation waypoints.
+ */
+export async function loadValTrainerCombatArena(
+  mapId: MapId | string,
+  maxAniso: number,
+  isSoftwareGl: boolean,
+  onProgress?: (status: string) => void
+): Promise<DriveMapArena | null> {
+  const entry = VALTRAINER_MAP_CATALOG.find((m) => m.key === mapId);
+  if (!entry) return null;
+
+  try {
+    onProgress?.(`実寸3Dマップ (${entry.map} / ${entry.labelJa}) を読み込み中...`);
+    let loaded;
+    try {
+      loaded = await loadValTrainerMapData(entry.key, 'local');
+    } catch {
+      loaded = await loadValTrainerMapData(entry.key, 'auto');
+    }
+    const data = loaded.data;
+
+    onProgress?.(`3Dマップ (${entry.map}) ジオメトリ＆衝突判定を構築中...`);
+    const built = buildValTrainerMapGroup(
+      data,
+      isSoftwareGl ? 2 : Math.min(8, maxAniso),
+      false
+    );
+
+    // Normalize Y so main playable floor sits cleanly at Y = 0 on ALL 11 maps (crucial for Abyss at Y=20)
+    const baseY = Math.min(data.startFeet[1], data.choke[1]);
+    built.root.position.y = -baseY;
+    built.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.receiveShadow = !isSoftwareGl;
+        obj.castShadow = !isSoftwareGl && obj.userData.surf !== 'floor';
+      }
+    });
+    built.root.updateMatrixWorld(true);
+
+    const worldBox = new THREE.Box3().setFromObject(built.root);
+    const bounds: DriveMapMeta['bounds'] = {
+      minX: worldBox.min.x + 0.4,
+      maxX: worldBox.max.x - 0.4,
+      minZ: worldBox.min.z + 0.4,
+      maxZ: worldBox.max.z - 0.4,
+      floorY: 0,
+    };
+
+    const physics = new DriveMapPhysics(built.root, bounds);
+
+    const startPt = {
+      x: data.startFeet[0],
+      y: data.startFeet[1] - baseY,
+      z: data.startFeet[2],
+    };
+    const chokePt = {
+      x: data.choke[0],
+      y: data.choke[1] - baseY,
+      z: data.choke[2],
+    };
+    const shiftedEnemies = data.enemies.map((e) => ({
+      name: e.name,
+      x: e.feet[0],
+      y: e.feet[1] - baseY,
+      z: e.feet[2],
+    }));
+
+    const snapSafe = (
+      x: number,
+      yHint: number,
+      z: number
+    ): { x: number; y: number; z: number } | null => {
+      const gy = physics.getGroundHeight(x, z, yHint + 1.4, 1.8);
+      if (gy === null) return null;
+      const v = new THREE.Vector3(x, gy + 0.06, z);
+      physics.resolveHorizontalCollision(v, 0.52, 1.65);
+      const gy2 = physics.getGroundHeight(v.x, v.z, v.y + 0.9, 1.2);
+      if (gy2 === null) return null;
+      return { x: v.x, y: gy2 + 0.06, z: v.z };
+    };
+
+    const safeStart = snapSafe(startPt.x, startPt.y, startPt.z) ?? {
+      x: startPt.x,
+      y: startPt.y + 0.06,
+      z: startPt.z,
+    };
+    const safeChoke = snapSafe(chokePt.x, chokePt.y, chokePt.z) ?? {
+      x: chokePt.x,
+      y: chokePt.y + 0.06,
+      z: chokePt.z,
+    };
+
+    // Build 5 Attacker spawns spread around StartFeet oriented perpendicular to the push lane
+    const fwdX = safeChoke.x - safeStart.x;
+    const fwdZ = safeChoke.z - safeStart.z;
+    const fwdLen = Math.hypot(fwdX, fwdZ) || 1;
+    const ux = fwdX / fwdLen;
+    const uz = fwdZ / fwdLen;
+    const rx = -uz;
+    const rz = ux;
+
+    const atkOffsets: Array<[number, number]> = [
+      [0, 0],
+      [1.35, -0.25],
+      [-1.35, -0.25],
+      [0.75, -1.45],
+      [-0.75, -1.45],
+      [2.1, -0.9],
+      [-2.1, -0.9],
+    ];
+    const attackerSpawns: Array<{ x: number; y: number; z: number }> = [];
+    for (const [side, back] of atkOffsets) {
+      if (attackerSpawns.length >= 5) break;
+      const cand = snapSafe(
+        safeStart.x + rx * side + ux * back,
+        safeStart.y,
+        safeStart.z + rz * side + uz * back
+      );
+      if (cand) attackerSpawns.push(cand);
+    }
+    while (attackerSpawns.length < 5) {
+      attackerSpawns.push({ ...safeStart });
+    }
+
+    // Build 5 Defender spawns from real ValTrainer enemy positions (preferring deeper site/backsite positions)
+    const snappedEnemies: Array<{ x: number; y: number; z: number; distFromAtk: number }> = [];
+    for (const e of shiftedEnemies) {
+      const s = snapSafe(e.x, e.y, e.z);
+      if (!s) continue;
+      snappedEnemies.push({
+        ...s,
+        distFromAtk: Math.hypot(s.x - safeStart.x, s.z - safeStart.z),
+      });
+    }
+    snappedEnemies.sort((a, b) => b.distFromAtk - a.distFromAtk);
+
+    const defenderSpawns: Array<{ x: number; y: number; z: number }> = [];
+    for (const e of snappedEnemies) {
+      if (defenderSpawns.length >= 5) break;
+      const tooClose = defenderSpawns.some((d) => Math.hypot(d.x - e.x, d.z - e.z) < 2.2);
+      if (!tooClose) {
+        defenderSpawns.push({ x: e.x, y: e.y, z: e.z });
+      }
+    }
+    for (const e of snappedEnemies) {
+      if (defenderSpawns.length >= 5) break;
+      defenderSpawns.push({ x: e.x, y: e.y, z: e.z });
+    }
+    while (defenderSpawns.length < 5) {
+      defenderSpawns.push({ ...safeChoke });
+    }
+
+    // Deathmatch spawns combining Start, Choke, and distinct Defender spots
+    const dmCandidates = [safeStart, safeChoke, ...snappedEnemies];
+    const deathmatchSpawns: Array<{ x: number; y: number; z: number }> = [];
+    for (const c of dmCandidates) {
+      if (deathmatchSpawns.length >= 12) break;
+      const tooClose = deathmatchSpawns.some((p) => Math.hypot(p.x - c.x, p.z - c.z) < 3.4);
+      if (!tooClose) {
+        deathmatchSpawns.push({ x: c.x, y: c.y, z: c.z });
+      }
+    }
+    if (deathmatchSpawns.length < 4) {
+      deathmatchSpawns.push(...attackerSpawns.slice(0, 2), ...defenderSpawns.slice(0, 2));
+    }
+
+    // Bomb Site placement (A / B / C parsed from ValTrainer drill route name)
+    const siteLetter: 'A' | 'B' | 'C' = /C\s*Site/i.test(data.name)
+      ? 'C'
+      : /B\s*Site/i.test(data.name)
+      ? 'B'
+      : 'A';
+
+    const groundEnemies = snappedEnemies.filter((e) => Math.abs(e.y - safeChoke.y) <= 1.8);
+    const sitePool = groundEnemies.length > 0 ? groundEnemies : snappedEnemies;
+    let sitePos = { ...safeChoke };
+    if (sitePool.length > 0) {
+      let sx = 0;
+      let sz = 0;
+      for (const e of sitePool) {
+        sx += e.x;
+        sz += e.z;
+      }
+      const cx = sx / sitePool.length;
+      const cz = sz / sitePool.length;
+      const snappedCentroid = snapSafe(cx, safeChoke.y, cz);
+      if (snappedCentroid) {
+        sitePos = snappedCentroid;
+      } else {
+        // Fallback to the ground enemy spot closest to centroid
+        let best = sitePool[0];
+        let bestD = Infinity;
+        for (const e of sitePool) {
+          const d = Math.hypot(e.x - cx, e.z - cz);
+          if (d < bestD) {
+            bestD = d;
+            best = e;
+          }
+        }
+        sitePos = { x: best.x, y: best.y, z: best.z };
+      }
+    }
+
+    // Connected Bot Navigation Waypoint Graph: Attacker Spawn -> Mid -> Choke -> Site -> Defender Angles
+    const wpNodes: Array<{ id: string; x: number; y: number; z: number; neighbors: string[] }> = [];
+    const addWp = (pt: { x: number; y: number; z: number }, force = false): string | null => {
+      if (!force && wpNodes.some((w) => Math.hypot(w.x - pt.x, w.z - pt.z) < 2.6)) {
+        return null;
+      }
+      const id = `vt_wp_${wpNodes.length}`;
+      wpNodes.push({ id, x: pt.x, y: pt.y, z: pt.z, neighbors: [] });
+      return id;
+    };
+
+    const wpStart = addWp(safeStart, true)!;
+    const midPt = snapSafe(
+      (safeStart.x + safeChoke.x) * 0.5,
+      (safeStart.y + safeChoke.y) * 0.5,
+      (safeStart.z + safeChoke.z) * 0.5
+    );
+    const wpMid = midPt ? addWp(midPt, true) : null;
+    const wpChoke = addWp(safeChoke, true)!;
+    const wpSite = addWp(sitePos, true)!;
+    for (const e of snappedEnemies.slice(0, 10)) {
+      addWp({ x: e.x, y: e.y, z: e.z });
+    }
+
+    const linkWp = (aId: string | null, bId: string | null) => {
+      if (!aId || !bId || aId === bId) return;
+      const a = wpNodes.find((w) => w.id === aId);
+      const b = wpNodes.find((w) => w.id === bId);
+      if (!a || !b) return;
+      if (!a.neighbors.includes(bId)) a.neighbors.push(bId);
+      if (!b.neighbors.includes(aId)) b.neighbors.push(aId);
+    };
+
+    // Guarantee primary tactical spine from Attacker Spawn -> Choke -> Bomb Site
+    if (wpMid) {
+      linkWp(wpStart, wpMid);
+      linkWp(wpMid, wpChoke);
+    } else {
+      linkWp(wpStart, wpChoke);
+    }
+    linkWp(wpChoke, wpSite);
+
+    // Connect each waypoint to its 4 nearest neighbors for smooth tactical flanking
+    for (let i = 0; i < wpNodes.length; i++) {
+      const p = wpNodes[i];
+      const nearest = wpNodes
+        .map((q, j) => ({ id: q.id, j, d: Math.hypot(p.x - q.x, p.z - q.z) }))
+        .filter((n) => n.j !== i)
+        .sort((a, b) => a.d - b.d)
+        .slice(0, 4);
+      for (const n of nearest) {
+        linkWp(p.id, n.id);
+      }
+    }
+
+    const meta: DriveMapMeta = {
+      mapId: entry.key,
+      sourceBlend: `ValTrainer (${entry.repoFile})`,
+      glbUrl: '',
+      uniqueMeshes: built.meshCount,
+      placedObjects: built.meshCount,
+      uniqueTriangles: physics.getTriangleCount(),
+      embeddedTextures: 5,
+      skyHex: built.skyColor.getHex(),
+      bounds,
+      attackerSpawns,
+      defenderSpawns,
+      deathmatchSpawns,
+      sites: [
+        {
+          id: siteLetter,
+          label: `SITE ${siteLetter}`,
+          x: sitePos.x,
+          y: sitePos.y,
+          z: sitePos.z,
+          radius: 5.2,
+        },
+      ],
+      waypoints: wpNodes,
+    };
+
+    const arenaGroup = new THREE.Group();
+    arenaGroup.name = `ValTrainerCombatArena_${entry.key}`;
+    arenaGroup.add(built.root);
+    addSiteMarkersToGroup(arenaGroup, meta);
+
+    // Subtle deep sub-floor under non-Abyss maps so nothing ever shows empty sky through cracks
+    let safetyFloorGeo: THREE.PlaneGeometry | null = null;
+    let safetyFloorMat: THREE.MeshStandardMaterial | null = null;
+    if (entry.key !== 'abyss') {
+      safetyFloorGeo = new THREE.PlaneGeometry(360, 360);
+      safetyFloorMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(data.palette.floor).multiplyScalar(0.55),
+        roughness: 0.96,
+        metalness: 0.02,
+      });
+      const safetyFloor = new THREE.Mesh(safetyFloorGeo, safetyFloorMat);
+      safetyFloor.rotation.x = -Math.PI / 2;
+      safetyFloor.position.y = bounds.floorY - 12;
+      safetyFloor.matrixAutoUpdate = false;
+      safetyFloor.updateMatrix();
+      arenaGroup.add(safetyFloor);
+    }
+
+    return {
+      mapId: entry.key,
+      meta,
+      group: arenaGroup,
+      physics,
+      dispose: () => {
+        built.dispose();
+        safetyFloorGeo?.dispose();
+        safetyFloorMat?.dispose();
+        disposeObject3D(arenaGroup, { disposeShared: false });
+      },
+    };
+  } catch (err) {
+    console.warn(`[driveMapArena] Failed to load ValTrainer 3D combat map ${mapId}:`, err);
+    return null;
+  }
+}
