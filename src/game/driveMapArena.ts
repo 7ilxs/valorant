@@ -492,6 +492,337 @@ export class DriveMapPhysics {
       normal: new THREE.Vector3(hitNx, hitNy, hitNz),
     };
   }
+
+  /**
+   * Raycasts straight down from (x, refY + 20m, z) to find the nearest walkable horizontal floor
+   * (|normal.y| >= 0.7) inside the playable vertical band (rejecting rooftops and underground voids).
+   * Returns groundY + 0.1m so character feet sit cleanly above the floor surface.
+   */
+  public findSafeGroundY(x: number, z: number, referenceY?: number): number | null {
+    const baseY = Number.isFinite(referenceY) ? (referenceY as number) : this.bounds.floorY;
+    const minPlayableY = this.bounds.floorY - 2.0;
+    const maxPlayableY = Math.min(this.bounds.floorY + 6.5, baseY + 3.4);
+    const hardMaxY = this.bounds.floorY + 7.0;
+    const castTopY = baseY + 20.0;
+
+    const sampleFloorInBand = (minBandY: number, maxBandY: number): number | null => {
+      const gx = Math.floor(x / CELL_SIZE);
+      const gz = Math.floor(z / CELL_SIZE);
+      const arr = this.floorCells.get(cellKey(gx, gz));
+      if (!arr) return null;
+
+      let bestY = -Infinity;
+      for (let i = 0; i < arr.length; i++) {
+        const o = arr[i] * TRI_STRIDE;
+        // Strict walkable horizontal surface: |normal.y| >= 0.7
+        if (Math.abs(this.tris[o + 10]) < 0.7) continue;
+        if (this.tris[o + 12] > maxBandY || this.tris[o + 13] < minBandY) continue;
+
+        const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+        const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+        const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
+
+        const v0x = cx - ax, v0z = cz - az;
+        const v1x = bx - ax, v1z = bz - az;
+        const v2x = x - ax, v2z = z - az;
+
+        const dot00 = v0x * v0x + v0z * v0z;
+        const dot01 = v0x * v1x + v0z * v1z;
+        const dot02 = v0x * v2x + v0z * v2z;
+        const dot11 = v1x * v1x + v1z * v1z;
+        const dot12 = v1x * v2x + v1z * v2z;
+        const denom = dot00 * dot11 - dot01 * dot01;
+        if (Math.abs(denom) < 1e-8) continue;
+
+        const invD = 1 / denom;
+        const u = (dot11 * dot02 - dot01 * dot12) * invD;
+        if (u < -0.002 || u > 1.002) continue;
+        const v = (dot00 * dot12 - dot01 * dot02) * invD;
+        if (v < -0.002 || u + v > 1.002) continue;
+
+        const hy = ay + u * (cy - ay) + v * (by - ay);
+        if (hy <= castTopY && hy >= minBandY && hy <= maxBandY && hy > bestY) {
+          bestY = hy;
+        }
+      }
+      return bestY > -Infinity ? bestY : null;
+    };
+
+    // First prefer floor near referenceY; fallback to entire playable elevation range
+    let groundY = sampleFloorInBand(minPlayableY, maxPlayableY);
+    if (groundY === null) {
+      groundY = sampleFloorInBand(minPlayableY, hardMaxY);
+    }
+    if (groundY === null) return null;
+
+    // Verify with a downward raycast from just above head height (groundY + 1.95m) so we don't pick
+    // a floor buried underneath a solid crate/ramp/building block sitting right on top of it
+    const downOrigin = new THREE.Vector3(x, groundY + 1.95, z);
+    const downDir = new THREE.Vector3(0, -1, 0);
+    const downHit = this.raycast(downOrigin, downDir, 2.2);
+    if (downHit) {
+      const hitY = downHit.point.y;
+      if (hitY > groundY + 0.28) {
+        // Something is covering this floor inside player body height!
+        if (Math.abs(downHit.normal.y) >= 0.7 && hitY <= maxPlayableY) {
+          groundY = hitY;
+        } else {
+          return null;
+        }
+      }
+    }
+
+    return groundY + 0.1;
+  }
+
+  /**
+   * Validates that a spawn point at (x, footY, z) has full physical clearance:
+   * - 8 horizontal directions (N/NE/E/SE/S/SW/W/NW) clear up to `radius` (0.8m) at heights 0.35m..1.75m
+   * - Upward headroom clear (>= 1.8m above feet) so characters never spawn inside low ceilings/roofs
+   * - No overlapping 3D map wall/obstacle triangles inside cylinder (radius 0.8m, Y in [footY+0.3, footY+1.8])
+   * - Not trapped inside a tiny enclosed hollow building/pillar interior
+   */
+  public isSpawnPositionClear(x: number, footY: number, z: number, radius = 0.8): boolean {
+    if (
+      x < this.bounds.minX + 1.0 ||
+      x > this.bounds.maxX - 1.0 ||
+      z < this.bounds.minZ + 1.0 ||
+      z > this.bounds.maxZ - 1.0
+    ) {
+      return false;
+    }
+
+    // 1. Upward ceiling raycast: require >= 1.85m clearance above feet
+    const upOrigin = new THREE.Vector3(x, footY + 0.25, z);
+    const upDir = new THREE.Vector3(0, 1, 0);
+    const upHit = this.raycast(upOrigin, upDir, 1.75);
+    if (upHit && upHit.dist < 1.65) {
+      return false;
+    }
+
+    // 2. 8-direction horizontal raycast clearance check across body heights [0.35m, 1.0m, 1.68m]
+    const dirs8: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+      [0.7071, 0.7071],
+      [0.7071, -0.7071],
+      [-0.7071, 0.7071],
+      [-0.7071, -0.7071],
+    ];
+    const checkHeights = [footY + 0.35, footY + 1.0, footY + 1.68];
+    const rayOrig = new THREE.Vector3();
+    const rayDir = new THREE.Vector3();
+    let cardinalTightHits = 0;
+
+    for (let h = 0; h < checkHeights.length; h++) {
+      const cy = checkHeights[h];
+      rayOrig.set(x, cy, z);
+      for (let d = 0; d < dirs8.length; d++) {
+        rayDir.set(dirs8[d][0], 0, dirs8[d][1]);
+        const hit = this.raycast(rayOrig, rayDir, h === 1 && d < 4 ? Math.max(radius + 0.05, 1.45) : radius + 0.05);
+        if (hit && hit.dist < radius) {
+          return false;
+        }
+        if (h === 1 && d < 4 && hit && hit.dist < 1.35) {
+          cardinalTightHits++;
+        }
+      }
+    }
+
+    // Reject hollow sealed box/pillar interiors where all 4 cardinal walls close in tightly
+    if (cardinalTightHits >= 4) {
+      const tallUpHit = this.raycast(upOrigin, upDir, 3.8);
+      if (tallUpHit) return false;
+    }
+
+    // 3. Direct triangle & bounding-box cylinder overlap check against wall/steep geometry
+    const bodyMinY = footY + 0.3;
+    const bodyMaxY = footY + 1.8;
+    const radSq = radius * radius;
+    const minCx = Math.floor((x - radius) / CELL_SIZE);
+    const maxCx = Math.floor((x + radius) / CELL_SIZE);
+    const minCz = Math.floor((z - radius) / CELL_SIZE);
+    const maxCz = Math.floor((z + radius) / CELL_SIZE);
+
+    this.stampCounter++;
+    if (this.stampCounter >= 0xfffffffe) {
+      this.visitedStamp.fill(0);
+      this.stampCounter = 1;
+    }
+    const stamp = this.stampCounter;
+
+    for (let gx = minCx; gx <= maxCx; gx++) {
+      for (let gz = minCz; gz <= maxCz; gz++) {
+        const arr = this.allCells.get(cellKey(gx, gz));
+        if (!arr) continue;
+
+        for (let i = 0; i < arr.length; i++) {
+          const tIdx = arr[i];
+          if (this.visitedStamp[tIdx] === stamp) continue;
+          this.visitedStamp[tIdx] = stamp;
+
+          const o = tIdx * TRI_STRIDE;
+          const triMinY = this.tris[o + 12];
+          const triMaxY = this.tris[o + 13];
+          if (triMaxY < bodyMinY || triMinY > bodyMaxY) continue;
+
+          const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+          const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+          const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
+
+          if (
+            x + radius < Math.min(ax, bx, cx) ||
+            x - radius > Math.max(ax, bx, cx) ||
+            z + radius < Math.min(az, bz, cz) ||
+            z - radius > Math.max(az, bz, cz)
+          ) {
+            continue;
+          }
+
+          // Sample at 3 heights inside the character capsule to catch both vertical walls & protruding shelves
+          const sampleYs = [
+            Math.max(bodyMinY, Math.min(bodyMaxY, footY + 0.45)),
+            Math.max(bodyMinY, Math.min(bodyMaxY, footY + 1.05)),
+            Math.max(bodyMinY, Math.min(bodyMaxY, footY + 1.65)),
+          ];
+          for (let sy = 0; sy < sampleYs.length; sy++) {
+            const cp = closestPointOnTriangle(x, sampleYs[sy], z, ax, ay, az, bx, by, bz, cx, cy, cz);
+            if (cp[1] < bodyMinY - 0.05 || cp[1] > bodyMaxY + 0.05) continue;
+            const dx = x - cp[0];
+            const dz = z - cp[2];
+            if (dx * dx + dz * dz < radSq) {
+              return false;
+            }
+          }
+        }
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Finds a verified, unobstructed, walkable floor spawn coordinate for `candidate`.
+   * - Snaps to safe walkable floor (|normal.y| >= 0.7) at groundY + 0.1m
+   * - Verifies 0.8m horizontal clearance (0.3m..1.8m height) + ceiling clearance
+   * - If blocked, spiral-searches radius 1m..8m (and extended 10m..16m fallback) for an open floor spot
+   * - Enforces >= minSpacing (1.5m) separation from all `occupiedPositions`
+   */
+  public findSafeSpawnPoint(
+    candidate: { x: number; y: number; z: number },
+    occupiedPositions: Array<{ x: number; y?: number; z: number }> = [],
+    options?: {
+      clearanceRadius?: number;
+      minSpacing?: number;
+      maxSearchRadius?: number;
+    }
+  ): { x: number; y: number; z: number } {
+    const clearanceRadius = options?.clearanceRadius ?? 0.8;
+    const minSpacing = options?.minSpacing ?? 1.5;
+    const maxSearchRadius = options?.maxSearchRadius ?? 8.0;
+
+    const isSpaced = (x: number, z: number, spacing: number): boolean => {
+      const spSq = spacing * spacing;
+      for (let i = 0; i < occupiedPositions.length; i++) {
+        const dx = x - occupiedPositions[i].x;
+        const dz = z - occupiedPositions[i].z;
+        if (dx * dx + dz * dz < spSq) return false;
+      }
+      return true;
+    };
+
+    const tryPoint = (
+      x: number,
+      z: number,
+      refY: number,
+      rad: number,
+      spacing: number
+    ): { x: number; y: number; z: number } | null => {
+      if (!isSpaced(x, z, spacing)) return null;
+      const gy = this.findSafeGroundY(x, z, refY);
+      if (gy === null) return null;
+      if (!this.isSpawnPositionClear(x, gy, z, rad)) return null;
+      return { x, y: gy, z };
+    };
+
+    // 1. Check original candidate coordinate first
+    const direct = tryPoint(candidate.x, candidate.z, candidate.y, clearanceRadius, minSpacing);
+    if (direct) return direct;
+
+    // 2. Spiral ring search from 1m up to maxSearchRadius (8m)
+    const rings: number[] = [];
+    for (let r = 1.0; r <= maxSearchRadius + 0.01; r += 0.9) {
+      rings.push(Math.min(maxSearchRadius, r));
+    }
+    const anglesPerRing = 16;
+
+    for (let ri = 0; ri < rings.length; ri++) {
+      const r = rings[ri];
+      const phase = (ri % 2) * (Math.PI / anglesPerRing);
+      for (let ai = 0; ai < anglesPerRing; ai++) {
+        const theta = phase + (ai / anglesPerRing) * Math.PI * 2;
+        const tx = candidate.x + Math.cos(theta) * r;
+        const tz = candidate.z + Math.sin(theta) * r;
+        const found = tryPoint(tx, tz, candidate.y, clearanceRadius, minSpacing);
+        if (found) return found;
+      }
+    }
+
+    // 3. Extended search 9m..16m (in case a raw coordinate was deep inside a large building)
+    for (let r = maxSearchRadius + 1.5; r <= 16.0; r += 1.8) {
+      for (let ai = 0; ai < 16; ai++) {
+        const theta = (ai / 16) * Math.PI * 2;
+        const tx = candidate.x + Math.cos(theta) * r;
+        const tz = candidate.z + Math.sin(theta) * r;
+        const found = tryPoint(tx, tz, candidate.y, clearanceRadius, minSpacing);
+        if (found) return found;
+      }
+    }
+
+    // 4. Last-resort fallback with slightly smaller clearance (0.58m) so character still spawns outside walls
+    for (let r = 0; r <= 12.0; r += 1.2) {
+      const count = r === 0 ? 1 : 12;
+      for (let ai = 0; ai < count; ai++) {
+        const theta = (ai / count) * Math.PI * 2;
+        const tx = candidate.x + Math.cos(theta) * r;
+        const tz = candidate.z + Math.sin(theta) * r;
+        const found = tryPoint(tx, tz, candidate.y, 0.58, Math.min(1.5, minSpacing));
+        if (found) return found;
+      }
+    }
+
+    // Absolute fallback: ground-snap + horizontal collision pushout
+    const fallbackY = this.findSafeGroundY(candidate.x, candidate.z, candidate.y) ?? this.bounds.floorY + 0.1;
+    const v = new THREE.Vector3(candidate.x, fallbackY, candidate.z);
+    this.resolveHorizontalCollision(v, 0.75, 1.8);
+    const snappedAfter = this.findSafeGroundY(v.x, v.z, v.y) ?? fallbackY;
+    return { x: v.x, y: snappedAfter, z: v.z };
+  }
+
+  /**
+   * Validates and auto-relocates an entire spawn list, ensuring every point has safe floor grounding,
+   * full wall/ceiling clearance, and >= minSpacing (1.5m) separation from all prior spawns.
+   */
+  public validateSpawnList(
+    spawns: Array<{ x: number; y: number; z: number }>,
+    alreadyOccupied: Array<{ x: number; y?: number; z: number }> = [],
+    minSpacing = 1.5
+  ): Array<{ x: number; y: number; z: number }> {
+    const occupied = [...alreadyOccupied];
+    const validated: Array<{ x: number; y: number; z: number }> = [];
+    for (let i = 0; i < spawns.length; i++) {
+      const safe = this.findSafeSpawnPoint(spawns[i], occupied, {
+        clearanceRadius: 0.8,
+        minSpacing,
+        maxSearchRadius: 8.0,
+      });
+      validated.push(safe);
+      occupied.push(safe);
+    }
+    return validated;
+  }
 }
 
 // Allocation-free scratch return for closestPointOnTriangle
@@ -980,17 +1311,16 @@ export async function loadDriveMapArena(
     onProgress?.(`衝突判定メッシュ & ナビゲーション構築中 (${meta.placedObjects}オブジェクト)...`, 94);
     const physics = new DriveMapPhysics(instancedGroup, meta.bounds);
 
-    // Ground-snap all spawn points onto exact walkable GLB triangles so players/bots never fall through the floor
-    const snapSpawn = (pt: { x: number; y: number; z: number }) => {
-      const gy = physics.getGroundHeight(pt.x, pt.z, pt.y + 1.8, 2.2);
-      return gy !== null ? { x: pt.x, y: gy + 0.08, z: pt.z } : pt;
-    };
+    // Validate & auto-relocate ALL spawn points (ground snap + 0.8m wall/ceiling clearance + >=1.5m spacing)
+    const safeAttackerSpawns = physics.validateSpawnList(meta.attackerSpawns, [], 1.75);
+    const safeDefenderSpawns = physics.validateSpawnList(meta.defenderSpawns, safeAttackerSpawns, 1.75);
+    const safeDeathmatchSpawns = physics.validateSpawnList(meta.deathmatchSpawns, [], 2.4);
     const groundedMeta: DriveMapMeta = {
       ...meta,
       glbUrl,
-      attackerSpawns: meta.attackerSpawns.map(snapSpawn),
-      defenderSpawns: meta.defenderSpawns.map(snapSpawn),
-      deathmatchSpawns: meta.deathmatchSpawns.map(snapSpawn),
+      attackerSpawns: safeAttackerSpawns,
+      defenderSpawns: safeDefenderSpawns,
+      deathmatchSpawns: safeDeathmatchSpawns,
     };
 
     addSiteMarkersToGroup(instancedGroup, groundedMeta);
@@ -1140,6 +1470,10 @@ export async function buildCustomGlbCombatArena(
       .map((n) => `cwp_${n.j}`),
   }));
 
+  const safeAtkSpawns = physics.validateSpawnList(atkSpawns, [], 1.75);
+  const safeDefSpawns = physics.validateSpawnList(defSpawns, safeAtkSpawns, 1.75);
+  const safeDmSpawns = physics.validateSpawnList(wpPool.slice(0, 8), [], 2.4);
+
   const meta: DriveMapMeta = {
     mapId: `custom_${Date.now()}`,
     sourceBlend: label,
@@ -1149,9 +1483,9 @@ export async function buildCustomGlbCombatArena(
     uniqueTriangles: physics.getTriangleCount(),
     embeddedTextures: 0,
     bounds,
-    attackerSpawns: atkSpawns,
-    defenderSpawns: defSpawns,
-    deathmatchSpawns: wpPool.slice(0, 8),
+    attackerSpawns: safeAtkSpawns,
+    defenderSpawns: safeDefSpawns,
+    deathmatchSpawns: safeDmSpawns,
     sites: [
       { id: 'A', label: 'SITE A', x: siteAPt.x, y: siteAPt.y, z: siteAPt.z, radius: 5.5 },
       { id: 'B', label: 'SITE B', x: siteBPt.x, y: siteBPt.y, z: siteBPt.z, radius: 5.5 },
@@ -1434,6 +1768,10 @@ export async function loadValTrainerCombatArena(
       }
     }
 
+    const validatedAtk = physics.validateSpawnList(attackerSpawns, [], 1.6);
+    const validatedDef = physics.validateSpawnList(defenderSpawns, validatedAtk, 1.6);
+    const validatedDm = physics.validateSpawnList(deathmatchSpawns, [], 2.4);
+
     const meta: DriveMapMeta = {
       mapId: entry.key,
       sourceBlend: `ValTrainer (${entry.repoFile})`,
@@ -1444,9 +1782,9 @@ export async function loadValTrainerCombatArena(
       embeddedTextures: 5,
       skyHex: built.skyColor.getHex(),
       bounds,
-      attackerSpawns,
-      defenderSpawns,
-      deathmatchSpawns,
+      attackerSpawns: validatedAtk,
+      defenderSpawns: validatedDef,
+      deathmatchSpawns: validatedDm,
       sites: [
         {
           id: siteLetter,

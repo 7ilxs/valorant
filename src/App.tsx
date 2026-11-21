@@ -17,6 +17,14 @@ import { SoundManagerModal } from './components/SoundManagerModal';
 import { SpectatorOverlay } from './components/SpectatorOverlay';
 import { audioEngine } from './game/audio';
 import { TacticalGameEngine } from './game/engine';
+import {
+  formatKeyCode,
+  isKeybindCaptureActive,
+  loadSavedKeybinds,
+  mouseButtonToCode,
+  normalizeKeybinds,
+  saveKeybinds,
+} from './game/keybinds';
 import { MAPS_DATA } from './game/mapsData';
 import { preloadValorantApiAssets } from './game/valorantApi';
 import type {
@@ -109,6 +117,7 @@ export default function App() {
       volume: 0.68,
       graphicsQuality: saved.graphicsQuality,
       perfMonitorMode: saved.perfMonitorMode,
+      keybinds: loadSavedKeybinds(),
       crosshair: {
         color: '#00F5D4',
         size: 5,
@@ -338,39 +347,41 @@ export default function App() {
     hud?.spectating,
   ]);
 
-  // Global keyboard shortcuts for Buy Menu [B], Scoreboard [Tab], Menu [M], Chat [Enter], Practice [F2], Map [N], Ping Wheel [G]
+  // Global keyboard & mouse shortcuts synchronized with custom keybinds
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const activeTag = document.activeElement?.tagName;
-      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+    const kb = normalizeKeybinds(settings.keybinds);
 
-      if (e.code === 'Escape') {
+    const handleUiActionDown = (code: string, e: Event) => {
+      if (isKeybindCaptureActive()) return;
+
+      // Menu / Escape (always allow physical Escape as safety valve for closing modals, plus custom menu key)
+      if (code === kb.menu || code === 'Escape') {
         if (soundManagerOpen) {
           e.preventDefault();
           setSoundManagerOpen(false);
-          return;
+          return true;
         }
         if (settingsOpen) {
           e.preventDefault();
           setSettingsOpen(false);
-          return;
+          return true;
         }
         if (socialOpen) {
           e.preventDefault();
           setSocialOpen(false);
-          return;
+          return true;
         }
         if (buyMenuOpen) {
           e.preventDefault();
           setBuyMenuOpen(false);
-          return;
+          return true;
         }
         if (pingWheelOpen || tacticalMapOpen || practiceDrawerOpen) {
           e.preventDefault();
           setPingWheelOpen(false);
           setTacticalMapOpen(false);
           setPracticeDrawerOpen(false);
-          return;
+          return true;
         }
         if (hasStarted && !menuOpen && !inLobby && !inAgentSelect && !chatOpen && !isMatchEnd) {
           e.preventDefault();
@@ -379,9 +390,51 @@ export default function App() {
             if (next) engineRef.current?.unlockPointer();
             return next;
           });
-          return;
+          return true;
         }
       }
+
+      if (code === kb.scoreboard) {
+        e.preventDefault();
+        if (!menuOpen && !buyMenuOpen && !inLobby && !inAgentSelect && !settingsOpen) {
+          setShowScoreboard(true);
+        }
+        return true;
+      }
+
+      if (
+        code === kb.buyMenu &&
+        hasStarted &&
+        !menuOpen &&
+        !inLobby &&
+        !inAgentSelect &&
+        !settingsOpen &&
+        !hud?.spectating &&
+        !isMatchEnd
+      ) {
+        e.preventDefault();
+        setTacticalMapOpen(false);
+        setPingWheelOpen(false);
+        setPracticeDrawerOpen(false);
+        const next = !buyMenuOpen;
+        setBuyMenuOpen(next);
+        if (next) {
+          engineRef.current?.unlockPointer();
+        } else {
+          engineRef.current?.lockPointer();
+        }
+        return true;
+      }
+
+      return false;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isKeybindCaptureActive()) return;
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+
+      if (handleUiActionDown(e.code, e)) return;
 
       if (
         e.code === 'F2' &&
@@ -427,8 +480,10 @@ export default function App() {
         return;
       }
 
+      // Ping Wheel moved to KeyV so default [G] Drop Weapon works cleanly without opening Ping Wheel
       if (
-        e.code === 'KeyG' &&
+        e.code === 'KeyV' &&
+        e.code !== kb.dropWeapon &&
         hasStarted &&
         !menuOpen &&
         !inLobby &&
@@ -457,34 +512,7 @@ export default function App() {
         return;
       }
 
-      if (e.code === 'Tab') {
-        e.preventDefault();
-        if (!menuOpen && !buyMenuOpen && !inLobby && !inAgentSelect) {
-          setShowScoreboard(true);
-        }
-      }
-      if (
-        e.code === 'KeyB' &&
-        hasStarted &&
-        !menuOpen &&
-        !inLobby &&
-        !inAgentSelect &&
-        !hud?.spectating &&
-        !isMatchEnd
-      ) {
-        e.preventDefault();
-        setTacticalMapOpen(false);
-        setPingWheelOpen(false);
-        setPracticeDrawerOpen(false);
-        const next = !buyMenuOpen;
-        setBuyMenuOpen(next);
-        if (next) {
-          engineRef.current?.unlockPointer();
-        } else {
-          engineRef.current?.lockPointer();
-        }
-      }
-      if (e.code === 'KeyM' && hasStarted && !buyMenuOpen && !inLobby && !inAgentSelect) {
+      if (e.code === 'KeyM' && hasStarted && !buyMenuOpen && !inLobby && !inAgentSelect && !settingsOpen) {
         setTacticalMapOpen(false);
         setPingWheelOpen(false);
         setPracticeDrawerOpen(false);
@@ -496,17 +524,40 @@ export default function App() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Tab') {
+      if (isKeybindCaptureActive()) return;
+      if (e.code === kb.scoreboard) {
         e.preventDefault();
+        setShowScoreboard(false);
+      }
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (isKeybindCaptureActive()) return;
+      const code = mouseButtonToCode(e.button);
+      if (!code) return;
+      // Only handle mouse buttons explicitly bound to UI actions (menu / scoreboard / buyMenu)
+      if (code === kb.menu || code === kb.scoreboard || code === kb.buyMenu) {
+        handleUiActionDown(code, e);
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (isKeybindCaptureActive()) return;
+      const code = mouseButtonToCode(e.button);
+      if (code && code === kb.scoreboard) {
         setShowScoreboard(false);
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
     };
   }, [
     hasStarted,
@@ -524,6 +575,7 @@ export default function App() {
     settingsOpen,
     socialOpen,
     soundManagerOpen,
+    settings.keybinds,
   ]);
 
   const handleLaunchSolo = (overrideMap?: MapPreference) => {
@@ -951,13 +1003,20 @@ export default function App() {
 
   const handleUpdateSettings = useCallback((partial: Partial<GameSettings>) => {
     setSettings((prev) => {
+      const nextKeybinds = partial.keybinds
+        ? normalizeKeybinds(partial.keybinds)
+        : prev.keybinds;
       const next: GameSettings = {
         ...prev,
         ...partial,
+        keybinds: nextKeybinds,
         crosshair: partial.crosshair
           ? { ...prev.crosshair, ...partial.crosshair }
           : prev.crosshair,
       };
+      if (partial.keybinds && nextKeybinds) {
+        saveKeybinds(nextKeybinds);
+      }
       saveGraphicsPrefs({
         graphicsQuality: next.graphicsQuality ?? 'high',
         perfMonitorMode: next.perfMonitorMode ?? 'off',
@@ -1211,6 +1270,7 @@ export default function App() {
           <HudOverlay
             hud={hud}
             crosshair={settings.crosshair}
+            keybinds={settings.keybinds}
             showScoreboard={showScoreboard}
             chatMessages={chatMessages}
             chatOpen={chatOpen}
@@ -1362,7 +1422,7 @@ export default function App() {
                     }}
                     className="w-full cursor-pointer border border-white/18 bg-white/[0.06] hover:border-[#18E6B8] hover:text-[#18E6B8] py-2 font-display text-xs font-bold tracking-[0.14em] text-[#ECE8E1] uppercase transition-colors"
                   >
-                    購入メニュー [B]
+                    購入メニュー [{formatKeyCode(normalizeKeybinds(settings.keybinds).buyMenu, true)}]
                   </button>
                 )}
 
@@ -1373,7 +1433,7 @@ export default function App() {
                   }}
                   className="w-full cursor-pointer border border-white/18 bg-white/[0.06] hover:border-[#18E6B8] hover:text-[#18E6B8] py-2 font-display text-xs font-bold tracking-[0.14em] text-[#ECE8E1] uppercase transition-colors"
                 >
-                  設定 (感度・クロスヘア・オーディオ)
+                  設定 (感度・キー配置・クロスヘア・オーディオ)
                 </button>
 
                 <button

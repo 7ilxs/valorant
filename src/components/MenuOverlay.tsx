@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { KeybindsEditor } from './KeybindsEditor';
 import { AGENT_IDS, AGENTS, WEAPONS } from '../game/constants';
 import {
   DRIVE_MAP_FOLDERS,
@@ -223,6 +224,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
 }) => {
   const allAgents = AGENT_IDS.map((id) => AGENTS[id]);
   const [navTab, setNavTab] = useState<MenuNavTab>('play');
+  const [lobbySettingsSubTab, setLobbySettingsSubTab] = useState<'general' | 'keybinds'>('general');
   const [focusedAgentId, setFocusedAgentId] = useState<string>('jett');
   const [focusedWeaponId, setFocusedWeaponId] = useState<WeaponId>('vandal');
   const [skinUpdateTick, setSkinUpdateTick] = useState<number>(0);
@@ -2443,9 +2445,52 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
         );
       })()}
 
-      {/* SETTINGS & CROSSHAIR TAB */}
+      {/* SETTINGS, KEYBINDS & CROSSHAIR TAB */}
       {navTab === 'settings' && (
-        <div className="mx-auto flex w-full max-w-4xl flex-1 items-center px-6 py-6">
+        <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-start px-6 py-5 overflow-y-auto">
+          <div className="mb-4 flex items-center justify-between border-b border-white/15 pb-3">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setLobbySettingsSubTab('general')}
+                className={`cursor-pointer border px-4 py-2 text-xs font-bold tracking-wider transition-colors ${
+                  lobbySettingsSubTab === 'general'
+                    ? 'border-[#FF4655] bg-[#FF4655]/15 text-white'
+                    : 'border-white/15 bg-[#0f1923] text-[#9fb2c5] hover:border-white/35 hover:text-white'
+                }`}
+              >
+                一般・クロスヘア・オーディオ
+              </button>
+              <button
+                type="button"
+                onClick={() => setLobbySettingsSubTab('keybinds')}
+                className={`cursor-pointer border px-4 py-2 text-xs font-bold tracking-wider transition-colors ${
+                  lobbySettingsSubTab === 'keybinds'
+                    ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-white'
+                    : 'border-white/15 bg-[#0f1923] text-[#9fb2c5] hover:border-white/35 hover:text-white'
+                }`}
+              >
+                操作・キー配置 (KEYBINDS)
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNavTab('play')}
+              className="cursor-pointer bg-[#65e8cb] px-4 py-1.5 font-valorant text-lg font-bold tracking-widest text-[#0f1923] hover:bg-[#84f3da]"
+            >
+              PLAY へ戻る
+            </button>
+          </div>
+
+          {lobbySettingsSubTab === 'keybinds' ? (
+            <div className="w-full border border-white/15 bg-[#0f1923] p-6">
+              <KeybindsEditor
+                keybinds={settings.keybinds}
+                onChangeKeybinds={(next) => onUpdateSettings({ keybinds: next })}
+                compact
+              />
+            </div>
+          ) : (
           <div className="grid w-full grid-cols-1 gap-6 border border-white/15 bg-[#0f1923] p-6 md:grid-cols-2">
             <div className="space-y-4">
               <div className="font-valorant text-3xl font-bold tracking-wider text-white">
@@ -2803,6 +2848,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
               </div>
             </div>
           </div>
+          )}
         </div>
       )}
 

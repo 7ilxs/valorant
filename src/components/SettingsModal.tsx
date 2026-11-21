@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { audioEngine } from '../game/audio';
 import { CrosshairSettings, GameSettings, PerfMonitorMode } from '../game/types';
+import { KeybindsEditor } from './KeybindsEditor';
 
 interface SettingsModalProps {
   open: boolean;
@@ -12,7 +13,7 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-type SettingsTab = 'general' | 'crosshair' | 'audio';
+type SettingsTab = 'general' | 'keybinds' | 'crosshair' | 'audio';
 
 const CROSSHAIR_COLOR_PRESETS = [
   { name: 'シアン', hex: '#00F5D4' },
@@ -241,6 +242,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {(
               [
                 { id: 'general', label: '一般', sub: 'GENERAL' },
+                { id: 'keybinds', label: '操作・キー配置', sub: 'KEYBINDS' },
                 { id: 'crosshair', label: 'クロスヘア', sub: 'CROSSHAIR' },
                 { id: 'audio', label: 'オーディオ', sub: 'AUDIO' },
               ] as const
@@ -908,6 +910,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
             </div>
+          )}
+
+          {/* TAB 4: KEYBINDS */}
+          {tab === 'keybinds' && (
+            <KeybindsEditor
+              keybinds={settings.keybinds}
+              onChangeKeybinds={(next) => onUpdateSettings({ keybinds: next })}
+            />
           )}
         </div>
       </div>

@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AGENTS, WEAPONS } from '../game/constants';
+import {
+  DEFAULT_KEYBINDS,
+  KeybindMap,
+  formatKeyCode,
+  normalizeKeybinds,
+} from '../game/keybinds';
 import { MAPS_DATA } from '../game/mapsData';
 import { ChatMessage } from '../game/netTypes';
 import {
@@ -25,6 +31,7 @@ import { ValorantCrosshairRenderer } from './SettingsModal';
 interface HudOverlayProps {
   hud: HudSnapshot;
   crosshair: CrosshairSettings;
+  keybinds?: KeybindMap;
   showScoreboard: boolean;
   chatMessages: ChatMessage[];
   chatOpen: boolean;
@@ -61,6 +68,7 @@ const PING_OPTIONS: Array<{ type: PingType; label: string; color: string; short:
 const HudOverlayInner: React.FC<HudOverlayProps> = ({
   hud,
   crosshair,
+  keybinds,
   showScoreboard,
   chatMessages,
   chatOpen,
@@ -88,6 +96,13 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
   const [chatChannel, setChatChannel] = useState<'team' | 'all'>('team');
   const [mapPingType, setMapPingType] = useState<PingType>('enemy');
   const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const kb = normalizeKeybinds(keybinds ?? DEFAULT_KEYBINDS);
+  const abilityKeyLabel = (slotKey: 'C' | 'Q' | 'E' | 'X') => {
+    if (slotKey === 'C') return formatKeyCode(kb.ability1, true);
+    if (slotKey === 'Q') return formatKeyCode(kb.ability2, true);
+    if (slotKey === 'E') return formatKeyCode(kb.signatureAbility, true);
+    return formatKeyCode(kb.ultimate, true);
+  };
 
   useEffect(() => {
     if (chatOpen) {
@@ -577,7 +592,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               className="border border-[#ff4655] px-4 py-1.5 text-xs font-bold text-[#ece8e1]"
               style={{ backgroundColor: 'rgba(13, 21, 31, 0.9)' }}
             >
-              [4] または [E] 長押しでスパイクを設置
+              [{formatKeyCode(kb.equipSpike, true)}] または [{formatKeyCode(kb.signatureAbility, true)}] 長押しでスパイクを設置
             </div>
           )}
 
@@ -586,7 +601,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               className="border border-[#4fd1c5] px-4 py-1.5 text-xs font-bold text-[#ece8e1]"
               style={{ backgroundColor: 'rgba(13, 21, 31, 0.9)' }}
             >
-              [E] 長押しでスパイクを解除 {hud.spikeHalfDefused ? '(ハーフ済 · 残り3.5s)' : ''}
+              [{formatKeyCode(kb.equipSpike, true)}] または [{formatKeyCode(kb.signatureAbility, true)}] 長押しでスパイクを解除 {hud.spikeHalfDefused ? '(ハーフ済 · 残り3.5s)' : ''}
             </div>
           )}
 
@@ -1050,7 +1065,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                       ))}
                     </div>
                     <span className="mt-0.5 px-1.5 py-[1px] font-mono text-[9px] font-bold tracking-wider text-white/85 bg-black/25">
-                      {ab.key}
+                      {abilityKeyLabel(ab.key as 'C' | 'Q' | 'E' | 'X')}
                     </span>
                   </div>
                 );
@@ -1118,7 +1133,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                             : 'bg-black/25 text-white/80'
                         }`}
                       >
-                        X
+                        {abilityKeyLabel('X')}
                       </span>
                     </div>
                   );
@@ -1200,12 +1215,17 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                     hud.activeSlot === 1 ? 'opacity-100' : 'opacity-35'
                   }`}
                 >
-                  <OfficialWeaponIcon
-                    weaponId={hud.primaryWeapon}
-                    variant="display"
-                    invertToWhite
-                    className="h-7 w-auto max-w-[116px] text-white val-icon-shadow"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <OfficialWeaponIcon
+                      weaponId={hud.primaryWeapon}
+                      variant="display"
+                      invertToWhite
+                      className="h-7 w-auto max-w-[116px] text-white val-icon-shadow"
+                    />
+                    <span className="font-mono text-[9px] font-bold text-white/75 bg-black/30 px-1 py-[1px]">
+                      {formatKeyCode(kb.equipPrimary, true)}
+                    </span>
+                  </div>
                   {hud.activeSlot === 1 && (
                     <span className="mt-0.5 font-display text-[10px] font-bold uppercase tracking-[0.18em] text-white/90">
                       {WEAPONS[hud.primaryWeapon].name}
@@ -1219,12 +1239,17 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   hud.activeSlot === 2 ? 'opacity-100' : 'opacity-35'
                 }`}
               >
-                <OfficialWeaponIcon
-                  weaponId={hud.secondaryWeapon}
-                  variant="display"
-                  invertToWhite
-                  className="h-6 w-auto max-w-[82px] text-white val-icon-shadow"
-                />
+                <div className="flex items-center gap-1.5">
+                  <OfficialWeaponIcon
+                    weaponId={hud.secondaryWeapon}
+                    variant="display"
+                    invertToWhite
+                    className="h-6 w-auto max-w-[82px] text-white val-icon-shadow"
+                  />
+                  <span className="font-mono text-[9px] font-bold text-white/75 bg-black/30 px-1 py-[1px]">
+                    {formatKeyCode(kb.equipSecondary, true)}
+                  </span>
+                </div>
                 {hud.activeSlot === 2 && (
                   <span className="mt-0.5 font-display text-[10px] font-bold uppercase tracking-[0.18em] text-white/90">
                     {WEAPONS[hud.secondaryWeapon].name}
@@ -1237,12 +1262,17 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   hud.activeSlot === 3 ? 'opacity-100' : 'opacity-35'
                 }`}
               >
-                <OfficialWeaponIcon
-                  weaponId="knife"
-                  variant="display"
-                  invertToWhite
-                  className="h-5 w-auto max-w-[74px] text-white val-icon-shadow"
-                />
+                <div className="flex items-center gap-1.5">
+                  <OfficialWeaponIcon
+                    weaponId="knife"
+                    variant="display"
+                    invertToWhite
+                    className="h-5 w-auto max-w-[74px] text-white val-icon-shadow"
+                  />
+                  <span className="font-mono text-[9px] font-bold text-white/75 bg-black/30 px-1 py-[1px]">
+                    {formatKeyCode(kb.equipMelee, true)}
+                  </span>
+                </div>
                 {hud.activeSlot === 3 && (
                   <span className="mt-0.5 font-display text-[10px] font-bold uppercase tracking-[0.18em] text-white/90">
                     MELEE
@@ -1254,6 +1284,9 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 <div className="flex items-center gap-1 text-[#ECE8A1]">
                   <SpikeIconSvg className="h-4 w-4 val-icon-shadow" />
                   <span className="font-display text-[10px] font-bold tracking-[0.16em]">SPIKE</span>
+                  <span className="font-mono text-[9px] font-bold text-[#ECE8A1] bg-black/30 px-1 py-[1px]">
+                    {formatKeyCode(kb.equipSpike, true)}
+                  </span>
                 </div>
               )}
             </div>

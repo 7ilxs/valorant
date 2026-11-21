@@ -1,3 +1,5 @@
+import type { KeybindMap } from './keybinds';
+
 export type WeaponId =
   | 'classic'
   | 'shorty'
@@ -195,6 +197,7 @@ export interface GameSettings {
   crosshair: CrosshairSettings;
   graphicsQuality?: GraphicsQuality;
   perfMonitorMode?: PerfMonitorMode;
+  keybinds?: KeybindMap;
 }
 
 export type PracticeSubMode = 'aim' | 'tracking' | 'flick' | 'recoil' | 'headshot';

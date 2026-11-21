@@ -26,6 +26,15 @@ import {
   loadValTrainerCombatArena,
 } from './driveMapArena';
 import { buildTacticalMap, MAP_BOUNDS, MapBuildResult, WaypointNode } from './map';
+import {
+  DEFAULT_KEYBINDS,
+  KeybindActionId,
+  KeybindMap,
+  isKeybindCaptureActive,
+  loadSavedKeybinds,
+  mouseButtonToCode,
+  normalizeKeybinds,
+} from './keybinds';
 import { MAPS_DATA, pickRandomMapId } from './mapsData';
 import { VALTRAINER_MAP_CATALOG } from './valTrainerLoader';
 import {
@@ -599,6 +608,7 @@ export class TacticalGameEngine {
   } = { primary: null, secondary: null, shield: null };
   private practiceOriginPos = new THREE.Vector3(0, 0, 20);
   private practiceForwardDir = new THREE.Vector3(0, 0, -1);
+  private keybinds: KeybindMap = loadSavedKeybinds();
   private customModsCache = {
     moveSpeedMult: 1,
     fireRateMult: 1,
@@ -1062,52 +1072,113 @@ export class TacticalGameEngine {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
-    // Reposition player & bots cleanly onto the ground-snapped 3D GLB spawns so nobody ever falls through floor
+    // Reposition player & bots cleanly onto validated, wall-free, spaced 3D GLB spawns
     if (!this.isMultiplayer && (this.phase === 'buy' || this.phase === 'combat')) {
-      this.snapEntitiesToCurrentSpawns();
-    } else if (this.isMultiplayer && (this.phase === 'buy' || this.phase === 'combat')) {
-      const groundY = arena.physics.getGroundHeight(
-        this.playerPos.x,
-        this.playerPos.z,
-        this.playerPos.y
-      );
-      if (groundY !== null) {
-        this.playerPos.y = groundY;
-        this.playerVel.y = 0;
+      if (this.mode === 'practice') {
+        const spCand = this.map.attackerSpawns[1] || this.map.attackerSpawns[0] || new THREE.Vector3(0, 0, 20);
+        const safePlayer = this.resolveSafeArenaSpawn(spCand, [], 1.5);
+        this.playerPos.copy(safePlayer);
+        this.playerVel.set(0, 0, 0);
+        this.practiceOriginPos.copy(safePlayer);
+        const defRef = this.map.defenderSpawns[0] || new THREE.Vector3(0, 0, 0);
+        this.playerYaw = Math.atan2(-(defRef.x - this.playerPos.x), -(defRef.z - this.playerPos.z));
+        this.practiceForwardDir.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+        this.rebuildPracticeBots();
+      } else {
+        this.snapEntitiesToCurrentSpawns();
       }
+    } else if (this.isMultiplayer && (this.phase === 'buy' || this.phase === 'combat')) {
+      const occupied = this.actors.filter((a) => a.alive).map((a) => ({ x: a.pos.x, y: a.pos.y, z: a.pos.z }));
+      const safe = this.resolveSafeArenaSpawn(this.playerPos, occupied, 1.5);
+      this.playerPos.copy(safe);
+      this.playerVel.y = 0;
     }
     this.emitHud();
+  }
+
+  /**
+   * Resolves a spawn candidate to a guaranteed walkable, wall-free, ceiling-clear floor coordinate
+   * separated by at least `minSpacing` meters from all `occupied` positions.
+   */
+  private resolveSafeArenaSpawn(
+    candidate: THREE.Vector3,
+    occupied: Array<{ x: number; y?: number; z: number }>,
+    minSpacing = 1.5
+  ): THREE.Vector3 {
+    if (this.driveArena) {
+      const safe = this.driveArena.physics.findSafeSpawnPoint(
+        { x: candidate.x, y: candidate.y, z: candidate.z },
+        occupied,
+        { clearanceRadius: 0.8, minSpacing, maxSearchRadius: 8.0 }
+      );
+      return new THREE.Vector3(safe.x, safe.y, safe.z);
+    }
+
+    // Procedural fallback map safety: enforce minimum spacing & ground height
+    const isFarEnough = (x: number, z: number) =>
+      occupied.every((o) => Math.hypot(x - o.x, z - o.z) >= minSpacing);
+
+    let px = candidate.x;
+    let pz = candidate.z;
+    if (!isFarEnough(px, pz)) {
+      let found = false;
+      for (let r = 1.6; r <= 8.0 && !found; r += 1.2) {
+        for (let a = 0; a < 12; a++) {
+          const theta = (a / 12) * Math.PI * 2;
+          const tx = THREE.MathUtils.clamp(candidate.x + Math.cos(theta) * r, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
+          const tz = THREE.MathUtils.clamp(candidate.z + Math.sin(theta) * r, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
+          if (isFarEnough(tx, tz)) {
+            px = tx;
+            pz = tz;
+            found = true;
+            break;
+          }
+        }
+      }
+    }
+    const gy = this.getSupportHeight(px, pz, candidate.y + 1.5, 0.42);
+    return new THREE.Vector3(px, gy + 0.1, pz);
   }
 
   private snapEntitiesToCurrentSpawns() {
     const attSpawns = this.map.attackerSpawns;
     const defSpawns = this.map.defenderSpawns;
+    const occupied: Array<{ x: number; y: number; z: number }> = [];
+
     if (this.mode === 'deathmatch' && this.map.deathmatchSpawns.length > 0) {
-      this.playerPos.copy(this.map.deathmatchSpawns[0]);
+      const safe = this.resolveSafeArenaSpawn(this.map.deathmatchSpawns[0], occupied, 1.8);
+      this.playerPos.copy(safe);
     } else if (this.playerTeam === 'attackers' && attSpawns.length > 0) {
-      this.playerPos.copy(attSpawns[Math.min(1, attSpawns.length - 1)]);
+      const safe = this.resolveSafeArenaSpawn(attSpawns[Math.min(1, attSpawns.length - 1)], occupied, 1.6);
+      this.playerPos.copy(safe);
       const defRef = defSpawns[0] || new THREE.Vector3(0, 0, 0);
       this.playerYaw = Math.atan2(-(defRef.x - this.playerPos.x), -(defRef.z - this.playerPos.z));
     } else if (defSpawns.length > 0) {
-      this.playerPos.copy(defSpawns[Math.min(1, defSpawns.length - 1)]);
+      const safe = this.resolveSafeArenaSpawn(defSpawns[Math.min(1, defSpawns.length - 1)], occupied, 1.6);
+      this.playerPos.copy(safe);
       const atkRef = attSpawns[0] || new THREE.Vector3(0, 0, 0);
       this.playerYaw = Math.atan2(-(atkRef.x - this.playerPos.x), -(atkRef.z - this.playerPos.z));
     }
+    occupied.push({ x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z });
     this.playerVel.set(0, 0, 0);
 
     let attIdx = 0;
     let defIdx = 0;
     this.actors.forEach((bot, idx) => {
+      let rawSpawn: THREE.Vector3 | null = null;
       if (this.mode === 'deathmatch' && this.map.deathmatchSpawns.length > 0) {
-        bot.pos.copy(this.map.deathmatchSpawns[(idx + 1) % this.map.deathmatchSpawns.length]);
+        rawSpawn = this.map.deathmatchSpawns[(idx + 1) % this.map.deathmatchSpawns.length];
       } else if (bot.team === 'attackers' && attSpawns.length > 0) {
-        const s = attSpawns[attIdx === 1 && this.playerTeam === 'attackers' ? 0 : attIdx % attSpawns.length];
+        rawSpawn = attSpawns[attIdx === 1 && this.playerTeam === 'attackers' ? 0 : attIdx % attSpawns.length];
         attIdx++;
-        bot.pos.copy(s);
       } else if (defSpawns.length > 0) {
-        const s = defSpawns[defIdx === 1 && this.playerTeam === 'defenders' ? 2 % defSpawns.length : defIdx % defSpawns.length];
+        rawSpawn = defSpawns[defIdx === 1 && this.playerTeam === 'defenders' ? 2 % defSpawns.length : defIdx % defSpawns.length];
         defIdx++;
-        bot.pos.copy(s);
+      }
+      if (rawSpawn) {
+        const safe = this.resolveSafeArenaSpawn(rawSpawn, occupied, 1.6);
+        bot.pos.copy(safe);
+        occupied.push({ x: safe.x, y: safe.y, z: safe.z });
       }
       bot.waypointTarget = null;
       bot.lastWaypointId = null;
@@ -1343,9 +1414,14 @@ export class TacticalGameEngine {
 
   public updateSettings(partial: Partial<GameSettings>) {
     const prevQuality = this.settings.graphicsQuality;
+    const nextKeybinds = partial.keybinds
+      ? normalizeKeybinds(partial.keybinds)
+      : this.keybinds;
+    this.keybinds = nextKeybinds;
     this.settings = {
       ...this.settings,
       ...partial,
+      keybinds: nextKeybinds,
       crosshair: partial.crosshair
         ? { ...this.settings.crosshair, ...partial.crosshair }
         : this.settings.crosshair,
@@ -1466,13 +1542,17 @@ export class TacticalGameEngine {
     this.ultPoints = this.getAgentUltMax(this.playerAgent);
     this.ultMaxPoints = this.getAgentUltMax(this.playerAgent);
 
-    const sp = this.map.attackerSpawns[1] || this.map.attackerSpawns[0] || new THREE.Vector3(0, 0, 20);
+    const rawSp = this.map.attackerSpawns[1] || this.map.attackerSpawns[0] || new THREE.Vector3(0, 0, 20);
+    const sp = this.resolveSafeArenaSpawn(rawSp, [], 1.5);
     this.playerPos.copy(sp);
-    this.playerYaw = 0;
+    const defRef = this.map.defenderSpawns[0] || new THREE.Vector3(0, 0, 0);
+    this.playerYaw = this.driveArena
+      ? Math.atan2(-(defRef.x - sp.x), -(defRef.z - sp.z))
+      : 0;
     this.playerPitch = 0;
     this.playerVel.set(0, 0, 0);
     this.practiceOriginPos.copy(sp);
-    this.practiceForwardDir.set(0, 0, -1);
+    this.practiceForwardDir.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
 
     this.resetLocalLoadoutForRound();
     this.rebuildPracticeBots();
@@ -1515,10 +1595,22 @@ export class TacticalGameEngine {
       totalSlots
     );
     const bnd = this.driveArena ? this.driveArena.meta.bounds : MAP_BOUNDS;
-    const x = THREE.MathUtils.clamp(raw.x, bnd.minX + 2.5, bnd.maxX - 2.5);
-    const z = THREE.MathUtils.clamp(raw.z, bnd.minZ + 2.5, bnd.maxZ - 2.5);
-    const y = this.getSupportHeight(x, z, 2.5, 0.42);
-    bot.pos.set(x, y, z);
+    const cx = THREE.MathUtils.clamp(raw.x, bnd.minX + 2.5, bnd.maxX - 2.5);
+    const cz = THREE.MathUtils.clamp(raw.z, bnd.minZ + 2.5, bnd.maxZ - 2.5);
+    const occupied: Array<{ x: number; y: number; z: number }> = [
+      { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
+    ];
+    for (const other of this.actors) {
+      if (other.id !== bot.id && other.alive) {
+        occupied.push({ x: other.pos.x, y: other.pos.y, z: other.pos.z });
+      }
+    }
+    const safe = this.resolveSafeArenaSpawn(
+      new THREE.Vector3(cx, this.practiceOriginPos.y, cz),
+      occupied,
+      1.6
+    );
+    bot.pos.copy(safe);
     bot.targetPos.copy(bot.pos);
     bot.hp = cfg.botHp;
     bot.maxHp = cfg.botHp;
@@ -1527,14 +1619,14 @@ export class TacticalGameEngine {
     bot.respawnTimer = 0;
     bot.blindTimer = 0;
     bot.reconTimer = 0;
-    bot.yaw = Math.atan2(-(this.playerPos.x - x), -(this.playerPos.z - z));
+    bot.yaw = Math.atan2(-(this.playerPos.x - safe.x), -(this.playerPos.z - safe.z));
     bot.targetYaw = bot.yaw;
     bot.flinchTimer = 0;
     bot.deathAnimTimer = 0;
     bot.model.root.position.copy(bot.pos);
     bot.model.root.rotation.set(0, bot.yaw, 0);
     bot.model.root.visible = true;
-    this.practiceController.registerTargetSpawn(bot.id, x, z);
+    this.practiceController.registerTargetSpawn(bot.id, safe.x, safe.z);
   }
 
   public updatePracticeConfig(partial: Partial<PracticeConfig>) {
@@ -2827,20 +2919,31 @@ export class TacticalGameEngine {
 
     const attSpawns = this.map.attackerSpawns;
     const defSpawns = this.map.defenderSpawns;
+    const occupiedSpawns: Array<{ x: number; y: number; z: number }> = [];
 
     if (this.mode === 'deathmatch') {
-      this.playerPos.copy(this.map.deathmatchSpawns[0]);
+      const safe = this.resolveSafeArenaSpawn(this.map.deathmatchSpawns[0], occupiedSpawns, 1.8);
+      this.playerPos.copy(safe);
       this.playerYaw = 0;
       this.playerPitch = 0;
     } else if (this.playerTeam === 'attackers') {
-      this.playerPos.copy(attSpawns[1]);
-      this.playerYaw = 0;
+      const safe = this.resolveSafeArenaSpawn(attSpawns[Math.min(1, attSpawns.length - 1)], occupiedSpawns, 1.6);
+      this.playerPos.copy(safe);
+      const defRef = defSpawns[0] || new THREE.Vector3(0, 0, 0);
+      this.playerYaw = this.driveArena
+        ? Math.atan2(-(defRef.x - safe.x), -(defRef.z - safe.z))
+        : 0;
       this.playerPitch = 0;
     } else {
-      this.playerPos.copy(defSpawns[1]);
-      this.playerYaw = Math.PI;
+      const safe = this.resolveSafeArenaSpawn(defSpawns[Math.min(1, defSpawns.length - 1)], occupiedSpawns, 1.6);
+      this.playerPos.copy(safe);
+      const atkRef = attSpawns[0] || new THREE.Vector3(0, 0, 0);
+      this.playerYaw = this.driveArena
+        ? Math.atan2(-(atkRef.x - safe.x), -(atkRef.z - safe.z))
+        : Math.PI;
       this.playerPitch = 0;
     }
+    occupiedSpawns.push({ x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z });
 
     this.spikeState = 'carried';
     this.spikeSite = null;
@@ -2878,7 +2981,9 @@ export class TacticalGameEngine {
 
       if (this.mode === 'deathmatch') {
         const sp = this.map.deathmatchSpawns[(idx + 1) % this.map.deathmatchSpawns.length];
-        bot.pos.copy(sp);
+        const safe = this.resolveSafeArenaSpawn(sp, occupiedSpawns, 1.8);
+        bot.pos.copy(safe);
+        occupiedSpawns.push({ x: safe.x, y: safe.y, z: safe.z });
         const dmPool: WeaponId[] = ['vandal', 'phantom', 'guardian', 'sheriff', 'operator', 'bulldog'];
         bot.weaponId = dmPool[idx % dmPool.length];
         bot.shield = 25;
@@ -2890,15 +2995,19 @@ export class TacticalGameEngine {
               attIdx === 1 && this.playerTeam === 'attackers' ? 0 : attIdx % attSpawns.length
             ];
           attIdx++;
-          bot.pos.copy(s);
+          const safe = this.resolveSafeArenaSpawn(s, occupiedSpawns, 1.6);
+          bot.pos.copy(safe);
+          occupiedSpawns.push({ x: safe.x, y: safe.y, z: safe.z });
           bot.yaw = (Math.random() - 0.5) * 0.45;
         } else {
           const s =
             defSpawns[
-              defIdx === 1 && this.playerTeam === 'defenders' ? 2 : defIdx % defSpawns.length
+              defIdx === 1 && this.playerTeam === 'defenders' ? 2 % defSpawns.length : defIdx % defSpawns.length
             ];
           defIdx++;
-          bot.pos.copy(s);
+          const safe = this.resolveSafeArenaSpawn(s, occupiedSpawns, 1.6);
+          bot.pos.copy(safe);
+          occupiedSpawns.push({ x: safe.x, y: safe.y, z: safe.z });
           bot.yaw = Math.PI + (Math.random() - 0.5) * 0.45;
         }
         if (this.roundNumber === 1 || isHalftime) {
@@ -3015,13 +3124,144 @@ export class TacticalGameEngine {
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
+    window.addEventListener('auxclick', this.onAuxClick);
     window.addEventListener('contextmenu', this.onContextMenu);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
   }
 
+  private onAuxClick = (e: MouseEvent) => {
+    if (this.pointerLocked) e.preventDefault();
+  };
+
   private onContextMenu = (e: MouseEvent) => {
     if (this.pointerLocked) e.preventDefault();
   };
+
+  private isActionHeld(action: KeybindActionId): boolean {
+    const code = this.keybinds[action] || DEFAULT_KEYBINDS[action];
+    if (!code) return false;
+    if (this.keys[code]) return true;
+    // Convenience fallback: allow Right Ctrl/Shift when default Left Ctrl/Shift is still bound
+    if (code === 'ControlLeft' && this.keys['ControlRight']) return true;
+    if (code === 'ShiftLeft' && this.keys['ShiftRight']) return true;
+    return false;
+  }
+
+  private matchesAction(code: string, action: KeybindActionId): boolean {
+    const bound = this.keybinds[action];
+    if (!bound) return false;
+    if (code === bound) return true;
+    if (bound === 'ControlLeft' && code === 'ControlRight') return true;
+    if (bound === 'ShiftLeft' && code === 'ShiftRight') return true;
+    return false;
+  }
+
+  private dropCurrentWeapon() {
+    if (!this.playerAlive) return;
+    if (this.activeSlot === 1 && this.primaryWeapon) {
+      this.primaryWeapon = null;
+      this.isReloading = false;
+      this.isScoped = false;
+      this.isAds = false;
+      this.scopeZoomLevel = 1;
+      this.updateCameraFov();
+      this.equipSlot(2);
+      audioEngine.playUiClick(false);
+      this.emitHud();
+    } else if (this.activeSlot === 2 && this.secondaryWeapon !== 'classic') {
+      this.secondaryWeapon = 'classic';
+      this.magAmmo.classic = WEAPONS.classic.magSize;
+      this.reserveAmmo.classic = WEAPONS.classic.reserveAmmo;
+      this.isReloading = false;
+      this.isScoped = false;
+      this.isAds = false;
+      this.scopeZoomLevel = 1;
+      this.updateCameraFov();
+      this.equipSlot(this.primaryWeapon ? 1 : 2);
+      audioEngine.playUiClick(false);
+      this.emitHud();
+    }
+  }
+
+  private triggerPrimaryFirePress() {
+    this.mouseDownLeft = true;
+    this.inspectTimer = 0;
+    if (this.playerAlive) {
+      const wId = this.getCurrentWeaponId();
+      const cfg = WEAPONS[wId];
+      const adsBurst = this.isAds && (cfg.altFireMode === 'burst3' || cfg.altFireMode === 'burst4');
+      this.tryPlayerFire(adsBurst, false);
+    }
+  }
+
+  private triggerAdsOrAltFirePress() {
+    this.inspectTimer = 0;
+    const wId = this.getCurrentWeaponId();
+    const cfg = WEAPONS[wId];
+    if (!this.playerAlive) return;
+
+    if (cfg.hasScope) {
+      if (!this.isScoped) {
+        this.isScoped = true;
+        this.scopeZoomLevel = cfg.scopeZoomMult || 2.5;
+      } else if (
+        cfg.scopeZoomMultSecondary &&
+        this.scopeZoomLevel < cfg.scopeZoomMultSecondary
+      ) {
+        this.scopeZoomLevel = cfg.scopeZoomMultSecondary;
+      } else {
+        this.isScoped = false;
+        this.scopeZoomLevel = 1;
+      }
+      this.isAds = false;
+      this.updateCameraFov();
+      audioEngine.playUiClick(true);
+    } else if (cfg.adsZoomMult || cfg.adsZoomFov) {
+      this.isAds = !this.isAds;
+      this.isScoped = false;
+      this.scopeZoomLevel = 1;
+      this.updateCameraFov();
+      audioEngine.playUiClick(true);
+    } else if (cfg.altFireMode === 'burst3' || cfg.hasBurst) {
+      this.tryPlayerFire(true, false);
+    } else if (cfg.altFireMode === 'airburst') {
+      this.tryPlayerFire(false, true);
+    } else if (cfg.altFireMode === 'heavyMelee') {
+      this.tryPlayerFire(false, true);
+    }
+  }
+
+  private dispatchBoundInputPress(code: string) {
+    if (this.matchesAction(code, 'fire')) {
+      this.triggerPrimaryFirePress();
+    }
+    if (this.matchesAction(code, 'ads')) {
+      this.triggerAdsOrAltFirePress();
+    }
+    if (this.matchesAction(code, 'equipPrimary')) this.equipSlot(1);
+    if (this.matchesAction(code, 'equipSecondary')) this.equipSlot(2);
+    if (this.matchesAction(code, 'equipMelee')) this.equipSlot(3);
+    if (this.matchesAction(code, 'equipSpike')) {
+      // Equip spike context: plays click feedback when carrying spike; holding plants/defuses in updateSpikeInteraction
+      if (this.spikeCarrierId === 'player' && this.spikeState === 'carried') {
+        audioEngine.playUiClick(true);
+      }
+    }
+    if (this.matchesAction(code, 'reload')) this.startReload();
+    if (this.matchesAction(code, 'dropWeapon')) this.dropCurrentWeapon();
+    if (this.matchesAction(code, 'ability1')) this.triggerAbility('C');
+    if (this.matchesAction(code, 'ability2')) this.triggerAbility('Q');
+    if (this.matchesAction(code, 'signatureAbility')) {
+      if (!this.canPlayerDefuse() && !this.canPlayerPlant()) {
+        this.triggerAbility('E');
+      }
+    }
+    if (this.matchesAction(code, 'ultimate')) this.triggerAbility('X');
+    if (this.matchesAction(code, 'jump') && this.playerGrounded && this.playerAlive) {
+      this.playerVel.y = JUMP_VELOCITY;
+      this.playerGrounded = false;
+    }
+  }
 
   private onPointerLockChange = () => {
     this.pointerLocked = document.pointerLockElement === this.renderer?.domElement;
@@ -3042,11 +3282,12 @@ export class TacticalGameEngine {
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
-    if (!this.running) return;
+    if (!this.running || isKeybindCaptureActive()) return;
     // Ignore hotkeys when typing in chat input
     const activeTag = document.activeElement?.tagName;
     if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
 
+    const alreadyDown = Boolean(this.keys[e.code]);
     this.keys[e.code] = true;
 
     // Spectator hotkeys work even without pointer lock
@@ -3072,34 +3313,25 @@ export class TacticalGameEngine {
 
     if (!this.pointerLocked) return;
 
-    if (e.code === 'Digit1') this.equipSlot(1);
-    if (e.code === 'Digit2') this.equipSlot(2);
-    if (e.code === 'Digit3') this.equipSlot(3);
-    if (e.code === 'KeyR') this.startReload();
+    if (!alreadyDown) {
+      this.dispatchBoundInputPress(e.code);
+    }
+
     if (e.code === 'KeyY' && this.playerAlive && !this.isReloading) {
       this.inspectTimer = 2.6;
       audioEngine.playUiClick(true);
     }
     if (e.code === 'KeyF' && this.phase === 'buy') this.skipBuyPhase();
-    if (e.code === 'KeyQ') this.triggerAbility('Q');
-    if (e.code === 'KeyE') {
-      if (!this.canPlayerDefuse() && !this.canPlayerPlant()) {
-        this.triggerAbility('E');
-      }
-    }
-    if (e.code === 'KeyC') this.triggerAbility('C');
-    if (e.code === 'KeyX') this.triggerAbility('X');
     if (e.code === 'KeyZ') {
       this.placeTacticalPing('caution');
-    }
-    if (e.code === 'Space' && this.playerGrounded && this.playerAlive) {
-      this.playerVel.y = JUMP_VELOCITY;
-      this.playerGrounded = false;
     }
   };
 
   private onKeyUp = (e: KeyboardEvent) => {
     this.keys[e.code] = false;
+    if (this.matchesAction(e.code, 'fire')) {
+      this.mouseDownLeft = false;
+    }
   };
 
   private onMouseMove = (e: MouseEvent) => {
@@ -3157,7 +3389,10 @@ export class TacticalGameEngine {
   };
 
   private onMouseDown = (e: MouseEvent) => {
-    if (!this.pointerLocked) return;
+    if (!this.pointerLocked || isKeybindCaptureActive()) return;
+    if (e.button === 3 || e.button === 4) {
+      e.preventDefault();
+    }
     audioEngine.unlock();
 
     if (this.isSpectating()) {
@@ -3166,60 +3401,23 @@ export class TacticalGameEngine {
       return;
     }
 
-    if (e.button === 0) {
-      this.mouseDownLeft = true;
-      this.inspectTimer = 0;
-      if (this.playerAlive) {
-        const wId = this.getCurrentWeaponId();
-        const cfg = WEAPONS[wId];
-        // Bulldog & Stinger fire accurate bursts when in ADS
-        const adsBurst = this.isAds && (cfg.altFireMode === 'burst3' || cfg.altFireMode === 'burst4');
-        this.tryPlayerFire(adsBurst, false);
-      }
-    } else if (e.button === 2) {
-      this.inspectTimer = 0;
-      const wId = this.getCurrentWeaponId();
-      const cfg = WEAPONS[wId];
-      if (!this.playerAlive) return;
-
-      if (cfg.hasScope) {
-        // Operator supports 2.5x -> 5.0x -> Off zoom cycle; Marshal/Outlaw toggle 3.5x
-        if (!this.isScoped) {
-          this.isScoped = true;
-          this.scopeZoomLevel = cfg.scopeZoomMult || 2.5;
-        } else if (
-          cfg.scopeZoomMultSecondary &&
-          this.scopeZoomLevel < cfg.scopeZoomMultSecondary
-        ) {
-          this.scopeZoomLevel = cfg.scopeZoomMultSecondary;
-        } else {
-          this.isScoped = false;
-          this.scopeZoomLevel = 1;
-        }
-        this.isAds = false;
-        this.updateCameraFov();
-        audioEngine.playUiClick(true);
-      } else if (cfg.adsZoomMult || cfg.adsZoomFov) {
-        this.isAds = !this.isAds;
-        this.isScoped = false;
-        this.scopeZoomLevel = 1;
-        this.updateCameraFov();
-        audioEngine.playUiClick(true);
-      } else if (cfg.altFireMode === 'burst3' || cfg.hasBurst) {
-        // Classic RMB 3-round fan burst
-        this.tryPlayerFire(true, false);
-      } else if (cfg.altFireMode === 'airburst') {
-        // Bucky RMB airburst shot
-        this.tryPlayerFire(false, true);
-      } else if (cfg.altFireMode === 'heavyMelee') {
-        // Knife RMB heavy slash
-        this.tryPlayerFire(false, true);
-      }
-    }
+    const mouseCode = mouseButtonToCode(e.button);
+    if (!mouseCode) return;
+    this.keys[mouseCode] = true;
+    this.dispatchBoundInputPress(mouseCode);
   };
 
   private onMouseUp = (e: MouseEvent) => {
-    if (e.button === 0) this.mouseDownLeft = false;
+    const mouseCode = mouseButtonToCode(e.button);
+    if (mouseCode) {
+      this.keys[mouseCode] = false;
+      if (this.matchesAction(mouseCode, 'fire')) {
+        this.mouseDownLeft = false;
+      }
+    }
+    if (e.button === 0 && !this.isActionHeld('fire')) {
+      this.mouseDownLeft = false;
+    }
   };
 
   private startReload() {
@@ -3339,8 +3537,8 @@ export class TacticalGameEngine {
       audioEngine.playAbility('shock');
     } else if (mech === 'dash') {
       if (isLocal) {
-        const moveX = (this.keys['KeyD'] ? 1 : 0) - (this.keys['KeyA'] ? 1 : 0);
-        const moveZ = (this.keys['KeyS'] ? 1 : 0) - (this.keys['KeyW'] ? 1 : 0);
+        const moveX = (this.isActionHeld('moveRight') ? 1 : 0) - (this.isActionHeld('moveLeft') ? 1 : 0);
+        const moveZ = (this.isActionHeld('moveBackward') ? 1 : 0) - (this.isActionHeld('moveForward') ? 1 : 0);
         _forward.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
         _right.set(Math.cos(this.playerYaw), 0, -Math.sin(this.playerYaw));
         this.dashVel.set(0, 0, 0);
@@ -4099,7 +4297,7 @@ export class TacticalGameEngine {
     }
 
     // Exact VALORANT recoil curves (Vandal: 1-4 vertical climb -> 5+ horizontal sway; Phantom: tighter climb)
-    const isCrouching = Boolean(this.keys['ControlLeft'] || this.keys['ControlRight']);
+    const isCrouching = this.isActionHeld('crouch');
     const crouchRecoilMult = isCrouching ? 0.78 : 1.0;
     const adsRecoilMult = this.isAds ? 0.85 : 1.0;
     const recoilScale = crouchRecoilMult * adsRecoilMult;
@@ -4292,7 +4490,7 @@ export class TacticalGameEngine {
       this.matchShotsFired += 1;
     }
 
-    const isCrouching = Boolean(this.keys['ControlLeft'] || this.keys['ControlRight']);
+    const isCrouching = this.isActionHeld('crouch');
     const { moveSpread } = this.computeMovementInaccuracy(wId);
     const scopedBonus =
       cfg.hasScope && this.isScoped
@@ -4918,9 +5116,11 @@ export class TacticalGameEngine {
   }
 
   private respawnPlayerDeathmatch() {
+    const occupied = this.actors.filter((a) => a.alive).map((a) => ({ x: a.pos.x, y: a.pos.y, z: a.pos.z }));
     const sp =
       this.map.deathmatchSpawns[Math.floor(Math.random() * this.map.deathmatchSpawns.length)];
-    this.playerPos.copy(sp);
+    const safe = this.resolveSafeArenaSpawn(sp, occupied, 1.8);
+    this.playerPos.copy(safe);
     this.playerVel.set(0, 0, 0);
     this.playerAlive = true;
     this.hp = 100;
@@ -5402,7 +5602,7 @@ export class TacticalGameEngine {
             z: this.playerPos.z,
             yaw: this.playerYaw,
             pitch: this.playerPitch,
-            crouching: Boolean(this.keys['ControlLeft'] || this.keys['ControlRight']),
+            crouching: this.isActionHeld('crouch'),
             walkPhase: this.weaponBobPhase,
             weaponId: this.getCurrentWeaponId(),
           });
@@ -5462,9 +5662,9 @@ export class TacticalGameEngine {
     }
 
     if (this.spectateCameraMode === 'free') {
-      const moveX = (this.keys['KeyD'] ? 1 : 0) - (this.keys['KeyA'] ? 1 : 0);
-      const moveZ = (this.keys['KeyS'] ? 1 : 0) - (this.keys['KeyW'] ? 1 : 0);
-      const moveY = (this.keys['Space'] ? 1 : 0) - (this.keys['ShiftLeft'] ? 1 : 0);
+      const moveX = (this.isActionHeld('moveRight') ? 1 : 0) - (this.isActionHeld('moveLeft') ? 1 : 0);
+      const moveZ = (this.isActionHeld('moveBackward') ? 1 : 0) - (this.isActionHeld('moveForward') ? 1 : 0);
+      const moveY = (this.isActionHeld('jump') ? 1 : 0) - (this.isActionHeld('walk') ? 1 : 0);
       _euler.set(this.freeCamPitch, this.freeCamYaw, 0, 'YXZ');
       _forward.set(0, 0, -1).applyEuler(_euler);
       _right.set(1, 0, 0).applyEuler(_euler);
@@ -5618,8 +5818,8 @@ export class TacticalGameEngine {
   private updatePlayerMovement(dt: number) {
     const wId = this.getCurrentWeaponId();
     const weaponCfg = WEAPONS[wId];
-    const isWalking = Boolean(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
-    const isCrouching = Boolean(this.keys['ControlLeft'] || this.keys['ControlRight']);
+    const isWalking = this.isActionHeld('walk');
+    const isCrouching = this.isActionHeld('crouch');
 
     const targetEye = isCrouching ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT;
     this.eyeHeight = THREE.MathUtils.damp(this.eyeHeight, targetEye, 14, dt);
@@ -5639,8 +5839,8 @@ export class TacticalGameEngine {
       this.playerVel.x = this.dashVel.x;
       this.playerVel.z = this.dashVel.z;
     } else {
-      const moveX = (this.keys['KeyD'] ? 1 : 0) - (this.keys['KeyA'] ? 1 : 0);
-      const moveZ = (this.keys['KeyS'] ? 1 : 0) - (this.keys['KeyW'] ? 1 : 0);
+      const moveX = (this.isActionHeld('moveRight') ? 1 : 0) - (this.isActionHeld('moveLeft') ? 1 : 0);
+      const moveZ = (this.isActionHeld('moveBackward') ? 1 : 0) - (this.isActionHeld('moveForward') ? 1 : 0);
 
       _forward.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
       _right.set(Math.cos(this.playerYaw), 0, -Math.sin(this.playerYaw));
@@ -6053,7 +6253,7 @@ export class TacticalGameEngine {
 
     if (this.activeViewModel) {
       const vm = this.activeViewModel;
-      const isWalking = Boolean(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
+      const isWalking = this.isActionHeld('walk');
       const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
       if (this.playerGrounded && horizSpeed > 0.35) {
         this.weaponBobPhase += dt * horizSpeed * (isWalking ? 1.25 : 1.72);
@@ -6211,7 +6411,8 @@ export class TacticalGameEngine {
 
   private updateSpikeInteraction(dt: number) {
     if (this.mode !== 'tactical') return;
-    const holdingInteract = Boolean(this.keys['Digit4'] || this.keys['KeyE']);
+    const holdingInteract =
+      this.isActionHeld('equipSpike') || this.isActionHeld('signatureAbility');
 
     if (holdingInteract && this.canPlayerPlant()) {
       this.actionLabel = 'スパイク設置中';
@@ -6395,7 +6596,14 @@ export class TacticalGameEngine {
           if (bot.respawnTimer <= 0) {
             const sp =
               this.map.deathmatchSpawns[Math.floor(Math.random() * this.map.deathmatchSpawns.length)];
-            bot.pos.copy(sp);
+            const occupied = [
+              ...(this.playerAlive ? [{ x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z }] : []),
+              ...this.actors
+                .filter((a) => a.id !== bot.id && a.alive)
+                .map((a) => ({ x: a.pos.x, y: a.pos.y, z: a.pos.z })),
+            ];
+            const safe = this.resolveSafeArenaSpawn(sp, occupied, 1.8);
+            bot.pos.copy(safe);
             bot.hp = 100;
             bot.shield = 25;
             bot.alive = true;
@@ -7981,8 +8189,8 @@ export class TacticalGameEngine {
   private emitHud() {
     const wId = this.getCurrentWeaponId();
     const cfg = WEAPONS[wId];
-    const isWalking = Boolean(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
-    const isCrouching = Boolean(this.keys['ControlLeft'] || this.keys['ControlRight']);
+    const isWalking = this.isActionHeld('walk');
+    const isCrouching = this.isActionHeld('crouch');
     const { moveSpread, isAccurate: isStoppingAccurate } = this.computeMovementInaccuracy(wId);
     const movementErrorPx = Math.round(moveSpread * 320);
     const firingErrorPx = Math.round(this.recoilSpread * 380);
@@ -8235,6 +8443,7 @@ export class TacticalGameEngine {
     window.removeEventListener('mousemove', this.onMouseMove);
     window.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mouseup', this.onMouseUp);
+    window.removeEventListener('auxclick', this.onAuxClick);
     window.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('val-weapon-skin-changed', this.onWeaponSkinChanged);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
