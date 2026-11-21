@@ -4,33 +4,41 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
  * ============================================================================
  * Supabase 接続設定（無料枠ハイブリッド・オンライン基盤）
  * ----------------------------------------------------------------------------
- * 下記の SUPABASE_URL / SUPABASE_ANON_KEY にプロジェクトの値を貼り付けるか、
- * 環境変数 VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY を設定すると、
- * 本格的なクラウドプロフィール・フレンド・Realtime Presence・自動マッチングが
- * 自動で有効になります。
- *
- * 未設定またはオフライン時は、自動的にローカルゲストモード＆AIボット戦
- * （およびPeerJSコード対戦）へ安全にフォールバックします。
+ * 環境変数 VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY が未設定の静的ホスティング
+ * 環境（Cloudflare Pages 等）でも確実にオンライン接続できるよう、本番プロジェクトの
+ * URL と Publishable (Anon) Key をコード内のフォールバック値として直接保持します。
  * ============================================================================
  */
+export const FALLBACK_SUPABASE_URL = 'https://qqskreitufdtrjoxllpk.supabase.co';
+export const FALLBACK_SUPABASE_ANON_KEY = 'sb_publishable_6X9LlT8J6qnWxDgGiu72SA_Rq5wMDvd';
+
+function resolveEnvValue(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (
+    !trimmed ||
+    trimmed.includes('ここに') ||
+    trimmed === 'YOUR_SUPABASE_URL' ||
+    trimmed === 'YOUR_SUPABASE_ANON_KEY'
+  ) {
+    return '';
+  }
+  return trimmed;
+}
+
+const envMeta =
+  typeof import.meta !== 'undefined' && import.meta.env
+    ? (import.meta.env as Record<string, unknown>)
+    : {};
+
 export const SUPABASE_URL: string =
-  (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ||
-  'https://qqskreitufdtrjoxllpk.supabase.co';
+  resolveEnvValue(envMeta.VITE_SUPABASE_URL) || FALLBACK_SUPABASE_URL;
 
 export const SUPABASE_ANON_KEY: string =
-  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ||
-  'sb_publishable_6X9LlT8J6qnWxDgGiu72SA_Rq5wMDvd';
+  resolveEnvValue(envMeta.VITE_SUPABASE_ANON_KEY) || FALLBACK_SUPABASE_ANON_KEY;
 
 export function isSupabaseConfigured(): boolean {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return false;
-  if (
-    SUPABASE_URL.includes('ここに') ||
-    SUPABASE_ANON_KEY.includes('ここに') ||
-    SUPABASE_URL === 'YOUR_SUPABASE_URL' ||
-    SUPABASE_ANON_KEY === 'YOUR_SUPABASE_ANON_KEY'
-  ) {
-    return false;
-  }
   try {
     const parsed = new URL(SUPABASE_URL);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
@@ -41,13 +49,24 @@ export function isSupabaseConfigured(): boolean {
 
 let cachedClient: SupabaseClient | null = null;
 let supabaseUnavailable = false;
+let dbTablesUnavailable = false;
 
 export function markSupabaseUnavailable(): void {
   supabaseUnavailable = true;
 }
 
+export function markSupabaseDbTablesUnavailable(): void {
+  dbTablesUnavailable = true;
+}
+
+export function isSupabaseDbTablesAvailable(): boolean {
+  return isSupabaseActive() && !dbTablesUnavailable;
+}
+
 export function isSupabaseActive(): boolean {
-  return isSupabaseConfigured() && !supabaseUnavailable;
+  if (!isSupabaseConfigured() || supabaseUnavailable) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  return true;
 }
 
 export function getSupabaseClient(): SupabaseClient | null {

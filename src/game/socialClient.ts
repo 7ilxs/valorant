@@ -173,6 +173,10 @@ export class TacticalSocialClient {
   public connect() {
     if (this.disposed) return;
 
+    if (isSupabaseActive()) {
+      this.backendMode = 'supabase';
+    }
+
     // Emit immediate baseline profile so UI renders Player#TAG right away even before network connects
     this.emitGuestFallbackState();
 
