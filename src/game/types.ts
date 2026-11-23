@@ -120,6 +120,22 @@ export type AbilityEffect =
   | 'wall'
   | 'overclock';
 
+export interface PassiveAbilityDef {
+  id: string;
+  name: string;
+  nameJa: string;
+  description: string;
+  cooldown?: number;
+}
+
+export type AbilityRechargeType =
+  | 'none'
+  | 'cooldown'
+  | 'kills'
+  | 'pickup'
+  | 'shared_soul'
+  | 'fuel';
+
 export interface AbilityDef {
   key: AbilityKey;
   id: string;
@@ -130,6 +146,13 @@ export interface AbilityDef {
   effect: AbilityEffect;
   cooldown: number;
   maxCharges: number;
+  isSignature?: boolean;
+  rechargeType?: AbilityRechargeType;
+  killsToRecharge?: number;
+  sharedPoolKey?: 'QE';
+  usableWhenDead?: boolean;
+  ultCost?: number;
+  creditCost?: number;
 }
 
 export interface AgentConfig {
@@ -142,6 +165,8 @@ export interface AgentConfig {
   iconUrl: string;
   portraitUrl: string;
   tagline: string;
+  ultPoints?: number;
+  passive?: PassiveAbilityDef;
   abilities: AbilityDef[];
 }
 
@@ -184,14 +209,21 @@ export interface CrosshairSettings {
   firingError?: boolean;
 }
 
-export type GraphicsQuality = 'high' | 'balanced' | 'performance' | 'auto';
-export type ResolvedGraphicsQuality = 'high' | 'balanced' | 'performance';
+export type ResolvedGraphicsQuality = 'very_low' | 'low' | 'medium' | 'high' | 'ultra';
+export type GraphicsQuality = 'auto' | ResolvedGraphicsQuality;
 export type PerfMonitorMode = 'off' | 'simple' | 'detailed';
+export type EnemyHighlightColorId =
+  | 'red'
+  | 'purple'
+  | 'yellow_protanopia'
+  | 'yellow_deuteranopia';
 
 export interface GameSettings {
   sensitivity: number; // Exact VALORANT sensitivity (e.g., 0.300; deg = px * sens * 0.07)
   adsSensitivityMultiplier?: number; // Scoped / ADS multiplier (e.g., 1.000)
   rawInput?: boolean; // Unadjusted pointer movement
+  mouseWheelWeaponSwitch?: boolean; // Switch primary/secondary/knife with mouse scroll wheel
+  enemyHighlightColor?: EnemyHighlightColorId; // VALORANT-style enemy outline/rim highlight color
   horizontalFov?: number; // Fixed 103 deg VALORANT horizontal FOV
   volume: number;
   crosshair: CrosshairSettings;
@@ -289,6 +321,11 @@ export interface PerfTelemetry {
   bytesSentPerSec: number | null;
   bytesRecvPerSec: number | null;
   activeBallisticFx: number;
+  horizontalSpeed?: number;
+  maxMoveSpeed?: number;
+  movementError?: number;
+  firingError?: number;
+  isStoppingAccurate?: boolean;
 }
 
 export interface KillFeedEntry {

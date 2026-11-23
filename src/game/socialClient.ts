@@ -9,8 +9,23 @@ import type {
   SocialStatus,
 } from './netTypes';
 import { isSupabaseActive } from './supabaseConfig';
-import { SupabaseSocialService } from './supabaseOnline';
+import {
+  DUPLICATE_USER_TAG_PAIR_ERROR,
+  hasDuplicateUserIdTagInList,
+  normalizeProfileName,
+  normalizeProfileTag,
+  type ProfileSaveResult,
+  SupabaseSocialService,
+  type UserIdTagEntry,
+} from './supabaseOnline';
 import type { GameMode, MapId } from './types';
+
+export {
+  DUPLICATE_USER_TAG_PAIR_ERROR,
+  hasDuplicateUserIdTagInList,
+  type ProfileSaveResult,
+  type UserIdTagEntry,
+};
 
 const STORAGE_ID_KEY = 'rp_social_user_id_v1';
 const STORAGE_TAG_KEY = 'rp_social_user_tag_v1';
@@ -18,13 +33,42 @@ const STORAGE_NAME_KEY = 'rp_social_player_name_v1';
 const STORAGE_PROFILE_SETUP_KEY = 'rp_social_profile_setup_done_v1';
 
 export function sanitizePlayerTag(rawTag: string): string {
-  const cleaned = rawTag
-    .trim()
-    .replace(/^#/, '')
-    .replace(/[^a-zA-Z0-9]/g, '')
-    .toUpperCase()
-    .slice(0, 4);
+  const cleaned = normalizeProfileTag(rawTag);
   return cleaned.length >= 2 ? cleaned : 'JP1';
+}
+
+export async function saveProfileToBackendApi(
+  userId: string,
+  name: string,
+  tag: string
+): Promise<ProfileSaveResult> {
+  try {
+    const res = await fetch('/api/social/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, name, tag }),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      // Static-only hosting (no Express backend) -> allow Supabase/local flow to proceed
+      return { ok: true };
+    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      code?: string;
+      message?: string;
+    };
+    if (res.status === 409 || data.ok === false) {
+      return {
+        ok: false,
+        error: data.message || DUPLICATE_USER_TAG_PAIR_ERROR,
+      };
+    }
+    return { ok: true };
+  } catch {
+    // Network/offline fallback when no local Express API is reachable
+    return { ok: true };
+  }
 }
 
 export function getOrCreateLocalSocialIdentity(): {
@@ -123,6 +167,7 @@ export class TacticalSocialClient {
   private reconnectTimer: number | null = null;
   private visibilityListener: (() => void) | null = null;
   private localPartyMembers: PartyMember[] = [];
+  private knownUsers: UserIdTagEntry[] = [];
   private manualAway = false;
 
   constructor(
@@ -135,6 +180,21 @@ export class TacticalSocialClient {
     this.peerId = `valp-${identity.userId.replace(/[^a-zA-Z0-9]/g, '').slice(-12)}`;
     this.callbacks = callbacks;
     this.localPartyMembers = [this.buildSelfPartyMember()];
+  }
+
+  private captureKnownUsers(state: SocialStateSnapshot) {
+    const map = new Map<string, UserIdTagEntry>();
+    for (const u of [...state.onlineUsers, ...state.friends]) {
+      if (u.userId) {
+        map.set(u.userId, { userId: u.userId, name: u.name, tag: u.tag });
+      }
+    }
+    for (const m of state.party?.members || []) {
+      if (m.userId) {
+        map.set(m.userId, { userId: m.userId, name: m.name, tag: m.tag });
+      }
+    }
+    this.knownUsers = Array.from(map.values());
   }
 
   private buildSelfPartyMember(): PartyMember {
@@ -206,6 +266,7 @@ export class TacticalSocialClient {
       {
         onState: (st) => {
           this.backendMode = 'supabase';
+          this.captureKnownUsers(st);
           this.callbacks.onState(st);
         },
         onNotice: (m, t) => this.callbacks.onNotice?.(m, t),
@@ -292,6 +353,7 @@ export class TacticalSocialClient {
           return;
         }
         if (msg.type === 'social:state') {
+          this.captureKnownUsers(msg.state);
           this.callbacks.onState({
             ...msg.state,
             party: msg.state.party || this.getPartyState(),
@@ -301,6 +363,8 @@ export class TacticalSocialClient {
           this.callbacks.onNotice?.(msg.message, msg.tone || 'info');
         } else if (msg.type === 'social:inviteReceived') {
           this.callbacks.onInviteReceived?.(msg.invite);
+        } else if (msg.type === 'social:profileResult' && !msg.ok && msg.message) {
+          this.callbacks.onNotice?.(msg.message, 'error');
         }
       };
 
@@ -323,35 +387,46 @@ export class TacticalSocialClient {
     }
   }
 
-  public updateName(name: string) {
-    const clean = name.trim().slice(0, 16) || 'AGENT';
-    if (clean === this.name) return;
-    this.name = clean;
-    saveLocalPlayerName(clean);
-    if (this.supabaseSocial) {
-      void this.supabaseSocial.updateProfile(this.name, this.tag);
-      return;
-    }
-    this.sendWs({
-      type: 'social:auth',
-      userId: this.userId,
-      name: this.name,
-      tag: this.tag,
-    });
-    if (this.backendMode === 'guest_offline') {
-      this.emitGuestFallbackState();
-    }
+  public async updateName(name: string): Promise<ProfileSaveResult> {
+    const clean = normalizeProfileName(name) || 'AGENT';
+    if (clean === this.name) return { ok: true };
+    return this.updateProfile(clean, this.tag);
   }
 
-  public updateProfile(name: string, tag: string) {
-    const { cleanName, cleanTag } = saveLocalPlayerProfile(name, tag);
+  public async updateProfile(name: string, tag: string): Promise<ProfileSaveResult> {
+    const cleanName = normalizeProfileName(name) || 'AGENT';
+    const cleanTag = sanitizePlayerTag(tag);
+
+    // 1. クライアント側で既に把握している他ユーザーとの完全一致ペアチェック
+    if (hasDuplicateUserIdTagInList(this.knownUsers, this.userId, cleanName, cleanTag)) {
+      this.callbacks.onNotice?.(DUPLICATE_USER_TAG_PAIR_ERROR, 'error');
+      return { ok: false, error: DUPLICATE_USER_TAG_PAIR_ERROR };
+    }
+
+    // 2. バックエンド／Supabase側で保存直前の重複チェックを実行（重複時は保存を中断）
+    if (this.supabaseSocial) {
+      const supRes = await this.supabaseSocial.updateProfile(cleanName, cleanTag);
+      if (!supRes.ok) {
+        return supRes;
+      }
+      saveLocalPlayerProfile(cleanName, cleanTag);
+      this.name = cleanName;
+      this.tag = cleanTag;
+      this.callbacks.onNotice?.(`プロフィールを ${cleanName}#${cleanTag} に保存しました`, 'success');
+      return { ok: true };
+    }
+
+    const apiRes = await saveProfileToBackendApi(this.userId, cleanName, cleanTag);
+    if (!apiRes.ok) {
+      const errMsg = apiRes.error || DUPLICATE_USER_TAG_PAIR_ERROR;
+      this.callbacks.onNotice?.(errMsg, 'error');
+      return { ok: false, error: errMsg };
+    }
+
+    // 3. 重複がないことが確認できた場合のみローカル設定へ保存・反映
+    saveLocalPlayerProfile(cleanName, cleanTag);
     this.name = cleanName;
     this.tag = cleanTag;
-    if (this.supabaseSocial) {
-      void this.supabaseSocial.updateProfile(cleanName, cleanTag);
-      this.callbacks.onNotice?.(`プロフィールを ${cleanName}#${cleanTag} に保存しました`, 'success');
-      return;
-    }
     this.sendWs({
       type: 'social:auth',
       userId: this.userId,
@@ -360,6 +435,7 @@ export class TacticalSocialClient {
     });
     this.emitGuestFallbackState();
     this.callbacks.onNotice?.(`プロフィールを ${cleanName}#${cleanTag} に設定しました`, 'success');
+    return { ok: true };
   }
 
   public setManualAway(away: boolean) {

@@ -4,16 +4,30 @@ import type { GraphicsQuality, ResolvedGraphicsQuality } from './types';
 
 export interface QualityPresetConfig {
   id: ResolvedGraphicsQuality;
+  level: 0 | 1 | 2 | 3 | 4;
   label: string;
+  labelJa: string;
+  /** Target pixel ratio multiplier (1.0 / 0.85 / 0.70 / 0.58) */
+  pixelRatioScale: number;
   maxPixelRatio: number;
   shadowsEnabled: boolean;
   shadowMapSize: number;
+  shadowType: THREE.ShadowMapType;
   anisotropyCap: number;
   envIntensityMultiplier: number;
   maxTracers: number;
   maxImpacts: number;
+  enableDecorEffects: boolean;
   antialiasPreferred: boolean;
 }
+
+export const GRAPHICS_QUALITY_LABELS_JA: Record<ResolvedGraphicsQuality, string> = {
+  ultra: '最高品質',
+  high: '高品質',
+  medium: '中品質',
+  low: '低品質',
+  very_low: '最低品質',
+};
 
 export function getQualityConfig(
   quality: GraphicsQuality | undefined,
@@ -21,46 +35,100 @@ export function getQualityConfig(
 ): QualityPresetConfig {
   const mode: ResolvedGraphicsQuality =
     !quality || quality === 'auto' ? 'high' : quality;
-  if (mode === 'performance') {
-    return {
-      id: 'performance',
-      label: 'PERFORMANCE',
-      maxPixelRatio: isSoftwareGl ? 1.0 : 1.15,
-      shadowsEnabled: false,
-      shadowMapSize: 512,
-      anisotropyCap: 2,
-      envIntensityMultiplier: 0.85,
-      maxTracers: 14,
-      maxImpacts: 12,
-      antialiasPreferred: false,
-    };
+
+  switch (mode) {
+    case 'very_low':
+      return {
+        id: 'very_low',
+        level: 0,
+        label: 'VERY LOW',
+        labelJa: '最低品質',
+        pixelRatioScale: 0.58,
+        maxPixelRatio: 0.58,
+        shadowsEnabled: false,
+        shadowMapSize: 256,
+        shadowType: THREE.BasicShadowMap,
+        anisotropyCap: 1,
+        envIntensityMultiplier: 0.75,
+        maxTracers: 8,
+        maxImpacts: 4,
+        enableDecorEffects: false,
+        antialiasPreferred: false,
+      };
+    case 'low':
+      return {
+        id: 'low',
+        level: 1,
+        label: 'LOW',
+        labelJa: '低品質',
+        pixelRatioScale: 0.7,
+        maxPixelRatio: 0.7,
+        shadowsEnabled: false,
+        shadowMapSize: 512,
+        shadowType: THREE.BasicShadowMap,
+        anisotropyCap: 1,
+        envIntensityMultiplier: 0.82,
+        maxTracers: 12,
+        maxImpacts: 8,
+        enableDecorEffects: false,
+        antialiasPreferred: false,
+      };
+    case 'medium':
+      return {
+        id: 'medium',
+        level: 2,
+        label: 'MEDIUM',
+        labelJa: '中品質',
+        pixelRatioScale: 0.85,
+        maxPixelRatio: 0.85,
+        shadowsEnabled: !isSoftwareGl,
+        shadowMapSize: 512,
+        shadowType: THREE.BasicShadowMap,
+        anisotropyCap: 2,
+        envIntensityMultiplier: 0.9,
+        maxTracers: 18,
+        maxImpacts: 14,
+        enableDecorEffects: true,
+        antialiasPreferred: false,
+      };
+    case 'ultra':
+      return {
+        id: 'ultra',
+        level: 4,
+        label: 'ULTRA',
+        labelJa: '最高品質',
+        pixelRatioScale: 1.0,
+        maxPixelRatio: isSoftwareGl ? 1.0 : 1.5,
+        shadowsEnabled: !isSoftwareGl,
+        shadowMapSize: 2048,
+        shadowType: THREE.PCFSoftShadowMap,
+        anisotropyCap: 8,
+        envIntensityMultiplier: 1.0,
+        maxTracers: 36,
+        maxImpacts: 28,
+        enableDecorEffects: true,
+        antialiasPreferred: !isSoftwareGl,
+      };
+    case 'high':
+    default:
+      return {
+        id: 'high',
+        level: 3,
+        label: 'HIGH',
+        labelJa: '高品質',
+        pixelRatioScale: 1.0,
+        maxPixelRatio: 1.0,
+        shadowsEnabled: !isSoftwareGl,
+        shadowMapSize: 1024,
+        shadowType: THREE.PCFShadowMap,
+        anisotropyCap: 4,
+        envIntensityMultiplier: 0.96,
+        maxTracers: 26,
+        maxImpacts: 20,
+        enableDecorEffects: true,
+        antialiasPreferred: !isSoftwareGl,
+      };
   }
-  if (mode === 'balanced') {
-    return {
-      id: 'balanced',
-      label: 'BALANCED',
-      maxPixelRatio: isSoftwareGl ? 1.0 : 1.5,
-      shadowsEnabled: !isSoftwareGl,
-      shadowMapSize: 1024,
-      anisotropyCap: 4,
-      envIntensityMultiplier: 0.95,
-      maxTracers: 22,
-      maxImpacts: 20,
-      antialiasPreferred: !isSoftwareGl,
-    };
-  }
-  return {
-    id: 'high',
-    label: 'HIGH',
-    maxPixelRatio: isSoftwareGl ? 1.0 : 2.0,
-    shadowsEnabled: !isSoftwareGl,
-    shadowMapSize: 2048,
-    anisotropyCap: 8,
-    envIntensityMultiplier: 1.0,
-    maxTracers: 32,
-    maxImpacts: 28,
-    antialiasPreferred: !isSoftwareGl,
-  };
 }
 
 export interface SafeRendererOptions {

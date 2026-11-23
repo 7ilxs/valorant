@@ -247,24 +247,44 @@ export class BallisticEffectsManager {
   }
 
   public applyQuality(quality: ResolvedGraphicsQuality): void {
-    if (quality === 'performance') {
-      this.maxShells = 10;
-      this.maxParticles = 28;
-      this.maxDecals = 30;
-      this.particlesPerImpact = 4;
-      this.maxFxDistanceSq = 48 * 48;
-    } else if (quality === 'balanced') {
-      this.maxShells = 20;
-      this.maxParticles = 52;
-      this.maxDecals = 52;
-      this.particlesPerImpact = 6;
-      this.maxFxDistanceSq = 68 * 68;
-    } else {
-      this.maxShells = 30;
-      this.maxParticles = 84;
-      this.maxDecals = 76;
-      this.particlesPerImpact = 8;
-      this.maxFxDistanceSq = 92 * 92;
+    switch (quality) {
+      case 'very_low':
+        // Emergency lightweight mode: disable decorative shells/particles/decals while keeping combat gameplay intact
+        this.maxShells = 0;
+        this.maxParticles = 0;
+        this.maxDecals = 0;
+        this.particlesPerImpact = 0;
+        this.maxFxDistanceSq = 24 * 24;
+        break;
+      case 'low':
+        this.maxShells = 6;
+        this.maxParticles = 14;
+        this.maxDecals = 18;
+        this.particlesPerImpact = 2;
+        this.maxFxDistanceSq = 40 * 40;
+        break;
+      case 'medium':
+        this.maxShells = 16;
+        this.maxParticles = 40;
+        this.maxDecals = 42;
+        this.particlesPerImpact = 5;
+        this.maxFxDistanceSq = 62 * 62;
+        break;
+      case 'ultra':
+        this.maxShells = 36;
+        this.maxParticles = 96;
+        this.maxDecals = 88;
+        this.particlesPerImpact = 9;
+        this.maxFxDistanceSq = 100 * 100;
+        break;
+      case 'high':
+      default:
+        this.maxShells = 26;
+        this.maxParticles = 68;
+        this.maxDecals = 64;
+        this.particlesPerImpact = 7;
+        this.maxFxDistanceSq = 82 * 82;
+        break;
     }
     this.trimToCaps();
   }

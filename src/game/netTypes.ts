@@ -330,5 +330,6 @@ export type SocialClientMessage =
 export type SocialServerMessage =
   | { type: 'social:state'; state: SocialStateSnapshot }
   | { type: 'social:notice'; message: string; tone?: 'info' | 'success' | 'error' }
-  | { type: 'social:inviteReceived'; invite: RoomInvite };
+  | { type: 'social:inviteReceived'; invite: RoomInvite }
+  | { type: 'social:profileResult'; ok: boolean; message?: string };
 

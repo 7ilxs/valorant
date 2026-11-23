@@ -944,7 +944,7 @@ float rpFaceMask = 0.0;
 vec3 rpFacePhotoRgb = vec3(0.0);
 {
   // Dual-zone calibrated projection: dedicated 512x512 sharpened face map + full-body photo map
-  float headBand = smoothstep(uRpZMin + 0.255, uRpZMin + 0.195, vRpLocalPos.z);
+  float headBand = 1.0 - smoothstep(uRpZMin + 0.195, uRpZMin + 0.255, vRpLocalPos.z);
   vec2 bodyUv = vec2(
     uRpProjParams.x + vRpLocalPos.x * uRpProjParams.y,
     uRpProjParams.z + vRpLocalPos.z * uRpProjParams.w
@@ -1334,7 +1334,8 @@ export async function instantiateCustomGlbAgent(
 
   cloned.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
-      obj.frustumCulled = true;
+      obj.visible = true;
+      obj.frustumCulled = false;
       obj.castShadow = true;
       obj.receiveShadow = true;
       if (Array.isArray(obj.material)) {

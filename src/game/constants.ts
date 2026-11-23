@@ -1,5 +1,5 @@
 import { AGENT_IDS, AGENTS_DATA } from './agentsData';
-import { AgentConfig, AgentId, WeaponConfig, WeaponId } from './types';
+import { AgentConfig, AgentId, EnemyHighlightColorId, WeaponConfig, WeaponId } from './types';
 
 /**
  * Exact VALORANT weapon specifications:
@@ -788,3 +788,47 @@ export function getFreeRoundAbilityCharges(
   return 0;
 }
 
+export interface EnemyHighlightPreset {
+  id: EnemyHighlightColorId;
+  labelJa: string;
+  subLabelJa: string;
+  hex: string;
+  hexNum: number;
+}
+
+/** Authentic VALORANT 4-color Enemy Highlight Presets (Red / Purple / Yellow Protanopia / Yellow Deuteranopia) */
+export const ENEMY_HIGHLIGHT_OPTIONS: readonly EnemyHighlightPreset[] = [
+  {
+    id: 'red',
+    labelJa: 'レッド (デフォルト)',
+    subLabelJa: 'Red / 標準',
+    hex: '#ff2a2a',
+    hexNum: 0xff2a2a,
+  },
+  {
+    id: 'purple',
+    labelJa: 'パープル',
+    subLabelJa: 'Purple / 高視認性',
+    hex: '#c832ff',
+    hexNum: 0xc832ff,
+  },
+  {
+    id: 'yellow_protanopia',
+    labelJa: 'イエロー (第一色覚)',
+    subLabelJa: 'Yellow / Protanopia',
+    hex: '#ffff00',
+    hexNum: 0xffff00,
+  },
+  {
+    id: 'yellow_deuteranopia',
+    labelJa: 'イエロー (第二色覚)',
+    subLabelJa: 'Yellow / Deuteranopia',
+    hex: '#ffe600',
+    hexNum: 0xffe600,
+  },
+] as const;
+
+export function resolveEnemyHighlightHex(id?: EnemyHighlightColorId): string {
+  const found = ENEMY_HIGHLIGHT_OPTIONS.find((opt) => opt.id === id);
+  return found ? found.hex : ENEMY_HIGHLIGHT_OPTIONS[0].hex;
+}

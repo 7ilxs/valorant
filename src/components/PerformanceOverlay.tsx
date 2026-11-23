@@ -7,9 +7,11 @@ interface PerformanceOverlayProps {
 }
 
 const QUALITY_LABELS: Record<PerfTelemetry['effectiveQuality'], string> = {
-  high: 'HIGH',
-  balanced: 'BALANCED',
-  performance: 'PERFORMANCE',
+  ultra: '最高品質',
+  high: '高品質',
+  medium: '中品質',
+  low: '低品質',
+  very_low: '最低品質',
 };
 
 export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
@@ -39,6 +41,9 @@ export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
     data.fps >= 55 ? 'text-emerald-300' : data.fps >= 35 ? 'text-amber-300' : 'text-rose-400';
 
   if (mode === 'simple') {
+    const spd = data.horizontalSpeed ?? 0;
+    const movErr = data.movementError ?? 0;
+    const stopOk = data.isStoppingAccurate ?? movErr === 0;
     return (
       <div className="pointer-events-none fixed right-3 top-3 z-[85] border border-white/15 bg-[#0b121c]/82 px-3 py-1.5 font-mono text-[11px] tabular-nums text-white/90 backdrop-blur-sm">
         <div className="flex items-center gap-3">
@@ -47,13 +52,27 @@ export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
           </span>
           <span className="text-white/55">AVG {data.avgFps}</span>
           <span className="text-white/55">{data.frameTimeMs.toFixed(1)}ms</span>
+          <span className="text-white/75">
+            SPD {spd.toFixed(2)}m/s
+          </span>
+          <span className={stopOk ? 'text-emerald-300 font-bold' : 'text-amber-300'}>
+            ERR {movErr.toFixed(3)} {stopOk ? 'STOP' : 'MOVE'}
+          </span>
           <span className="text-cyan-300">
-            {data.autoQualityEnabled ? `AUTO:${QUALITY_LABELS[data.effectiveQuality]}` : QUALITY_LABELS[data.effectiveQuality]}
+            {data.autoQualityEnabled
+              ? `オート（現在：${QUALITY_LABELS[data.effectiveQuality]} / ${data.avgFps} FPS）`
+              : QUALITY_LABELS[data.effectiveQuality]}
           </span>
         </div>
       </div>
     );
   }
+
+  const spd = data.horizontalSpeed ?? 0;
+  const maxSpd = data.maxMoveSpeed ?? 5.4;
+  const movErr = data.movementError ?? 0;
+  const fireErr = data.firingError ?? 0;
+  const stopOk = data.isStoppingAccurate ?? movErr === 0;
 
   return (
     <div className="pointer-events-none fixed right-3 top-3 z-[85] w-[268px] border border-white/15 bg-[#0b121c]/88 p-3 font-mono text-[11px] tabular-nums text-white/90 shadow-lg backdrop-blur-sm">
@@ -61,8 +80,10 @@ export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
         <span className="text-[10px] font-bold tracking-[0.2em] text-cyan-300">
           PERF TELEMETRY
         </span>
-        <span className="text-[10px] text-white/60">
-          {data.autoQualityEnabled ? `AUTO (${QUALITY_LABELS[data.effectiveQuality]})` : QUALITY_LABELS[data.effectiveQuality]}
+        <span className="text-[10px] text-white/75">
+          {data.autoQualityEnabled
+            ? `オート（${QUALITY_LABELS[data.effectiveQuality]} / ${data.avgFps}FPS）`
+            : QUALITY_LABELS[data.effectiveQuality]}
         </span>
       </div>
 
@@ -92,6 +113,37 @@ export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
           <span className={data.webglStatus === 'active' ? 'text-emerald-300' : 'text-amber-300'}>
             {data.webglStatus.toUpperCase()}
           </span>
+        </div>
+      </div>
+
+      <div className="my-2 border-t border-white/10 pt-2">
+        <div className="mb-1 flex items-center justify-between text-[10px]">
+          <span className="font-bold tracking-wider text-cyan-300">STOPPING DEBUG</span>
+          <span className={stopOk ? 'font-bold text-emerald-300' : 'font-bold text-amber-300'}>
+            {stopOk ? 'STOP OK (0 ERR)' : 'MOVING'}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+          <div className="flex justify-between">
+            <span className="text-white/55">H-SPD</span>
+            <span>
+              {spd.toFixed(2)}/{maxSpd.toFixed(1)}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-white/55">MOV ERR</span>
+            <span className={movErr === 0 ? 'text-emerald-300 font-bold' : 'text-amber-300'}>
+              {movErr.toFixed(4)}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-white/55">FIRE ERR</span>
+            <span>{fireErr.toFixed(4)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-white/55">RATIO</span>
+            <span>{Math.round((spd / Math.max(0.01, maxSpd)) * 100)}%</span>
+          </div>
         </div>
       </div>
 

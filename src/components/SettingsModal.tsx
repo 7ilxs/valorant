@@ -1,12 +1,21 @@
 import React, { useState } from 'react';
 import { audioEngine } from '../game/audio';
-import { CrosshairSettings, GameSettings, PerfMonitorMode } from '../game/types';
+import { ENEMY_HIGHLIGHT_OPTIONS } from '../game/constants';
+import { GRAPHICS_QUALITY_LABELS_JA } from '../game/webglUtils';
+import {
+  CrosshairSettings,
+  GameSettings,
+  GraphicsQuality,
+  PerfMonitorMode,
+  ResolvedGraphicsQuality,
+} from '../game/types';
 import { KeybindsEditor } from './KeybindsEditor';
 
 interface SettingsModalProps {
   open: boolean;
   settings: GameSettings;
-  effectiveGraphicsQuality?: string;
+  effectiveGraphicsQuality?: ResolvedGraphicsQuality;
+  currentFps?: number;
   onUpdateSettings: (partial: Partial<GameSettings>) => void;
   onOpenSoundManager: () => void;
   onOpenMainMenu: () => void;
@@ -201,6 +210,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   settings,
   effectiveGraphicsQuality,
+  currentFps,
   onUpdateSettings,
   onOpenSoundManager,
   onOpenMainMenu,
@@ -410,6 +420,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </span>
                   </div>
                 </div>
+
+                {/* Mouse Wheel Weapon / Knife Switch */}
+                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3 transition-colors hover:border-[#00F5D4]/40">
+                  <div>
+                    <div className="text-xs font-bold text-[#ECE8E1]">
+                      マウスホイールで武器・ナイフ切替
+                    </div>
+                    <div className="text-[10px] text-[#ECE8E1]/55">
+                      スクロール上下でプライマリ武器・サイドアーム・ナイフを循環切替
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.mouseWheelWeaponSwitch !== false}
+                    onChange={(e) =>
+                      onUpdateSettings({ mouseWheelWeaponSwitch: e.target.checked })
+                    }
+                    className="h-4 w-4 accent-[#00F5D4]"
+                  />
+                </label>
+
+                {/* VALORANT Enemy Highlight Color (4 Accessibility Presets) */}
+                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
+                  <div className="mb-2 flex items-center justify-between">
+                    <div>
+                      <div className="text-xs font-bold text-[#ECE8E1]">
+                        敵のハイライトカラー (ENEMY HIGHLIGHT COLOR)
+                      </div>
+                      <div className="text-[10px] text-[#ECE8E1]/55">
+                        敵チームの輪郭発光カラーをリアルタイム切替（味方には非表示）
+                      </div>
+                    </div>
+                    <span
+                      className="h-3.5 w-3.5 shrink-0 border border-white/50 shadow-sm"
+                      style={{
+                        backgroundColor:
+                          ENEMY_HIGHLIGHT_OPTIONS.find(
+                            (o) => o.id === (settings.enemyHighlightColor || 'red')
+                          )?.hex || '#ff2a2a',
+                      }}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {ENEMY_HIGHLIGHT_OPTIONS.map((opt) => {
+                      const active = (settings.enemyHighlightColor || 'red') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ enemyHighlightColor: opt.id })}
+                          className={`flex cursor-pointer items-center gap-2 border px-2.5 py-2 text-left transition-colors ${
+                            active
+                              ? 'border-[#00F5D4] bg-[#00F5D4]/12 text-[#ECE8E1]'
+                              : 'border-[#ECE8E1]/15 bg-[#121e2b] text-[#ECE8E1]/70 hover:border-[#ECE8E1]/40 hover:text-[#ECE8E1]'
+                          }`}
+                        >
+                          <span
+                            className="h-4 w-4 shrink-0 border border-white/40"
+                            style={{ backgroundColor: opt.hex }}
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate text-[11px] font-bold leading-tight">
+                              {opt.labelJa}
+                            </div>
+                            <div className="truncate font-mono text-[9px] opacity-65">
+                              {opt.subLabelJa}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
 
               {/* Graphics & Telemetry Column */}
@@ -424,37 +507,63 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div className="mb-2 flex items-center justify-between text-xs font-bold">
-                    <span>描画品質プリセット</span>
-                    <span className="font-mono text-[10px] text-[#00F5D4]">
-                      {(settings.graphicsQuality || 'high').toUpperCase()}
-                      {settings.graphicsQuality === 'auto' && effectiveGraphicsQuality
-                        ? ` (${effectiveGraphicsQuality.toUpperCase()})`
-                        : ''}
+                  <div className="mb-2 flex items-center justify-between gap-2 text-xs font-bold">
+                    <span>グラフィック品質 (60FPS 自動最適化対応)</span>
+                    <span className="font-mono text-[10px] text-[#00F5D4] tabular-nums">
+                      {(settings.graphicsQuality || 'auto') === 'auto'
+                        ? `オート（現在：${
+                            GRAPHICS_QUALITY_LABELS_JA[effectiveGraphicsQuality || 'high']
+                          }${typeof currentFps === 'number' && currentFps > 0 ? ` / ${currentFps} FPS` : ''}）`
+                        : GRAPHICS_QUALITY_LABELS_JA[
+                            (settings.graphicsQuality || 'high') as ResolvedGraphicsQuality
+                          ]}
                     </span>
                   </div>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ graphicsQuality: 'auto' })}
+                    className={`mb-2 flex w-full cursor-pointer items-center justify-between border px-3 py-2 text-left transition-colors ${
+                      (settings.graphicsQuality || 'auto') === 'auto'
+                        ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#ECE8E1]'
+                        : 'border-[#ECE8E1]/15 bg-[#121d29] text-[#ECE8E1]/75 hover:border-[#ECE8E1]/40'
+                    }`}
+                  >
+                    <div>
+                      <div className="font-mono text-xs font-bold tracking-wider text-[#00F5D4]">
+                        AUTO（オート · 目標60FPS自動調整）
+                      </div>
+                      <div className="text-[10px] text-[#ECE8E1]/60">
+                        55FPS未満で段階的に軽量化 / 59FPS以上維持で自動復元
+                      </div>
+                    </div>
+                    <span className="font-mono text-[10px] font-bold text-[#00F5D4]">
+                      {(settings.graphicsQuality || 'auto') === 'auto' ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                  <div className="grid grid-cols-5 gap-1.5">
                     {(
                       [
-                        { id: 'high', label: 'HIGH' },
-                        { id: 'balanced', label: 'BALANCED' },
-                        { id: 'performance', label: 'PERF' },
-                        { id: 'auto', label: 'AUTO' },
-                      ] as const
+                        { id: 'ultra', label: '最高', sub: 'Lv.4' },
+                        { id: 'high', label: '高', sub: 'Lv.3' },
+                        { id: 'medium', label: '中', sub: 'Lv.2' },
+                        { id: 'low', label: '低', sub: 'Lv.1' },
+                        { id: 'very_low', label: '最低', sub: 'Lv.0' },
+                      ] as Array<{ id: GraphicsQuality; label: string; sub: string }>
                     ).map((p) => {
-                      const active = (settings.graphicsQuality || 'high') === p.id;
+                      const active = (settings.graphicsQuality || 'auto') === p.id;
                       return (
                         <button
                           key={p.id}
                           type="button"
                           onClick={() => onUpdateSettings({ graphicsQuality: p.id })}
-                          className={`cursor-pointer border py-2 font-mono text-[11px] font-bold transition-colors ${
+                          className={`cursor-pointer border py-1.5 text-center transition-colors ${
                             active
                               ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]'
                               : 'border-[#ECE8E1]/15 bg-[#121d29] text-[#ECE8E1]/70 hover:border-[#ECE8E1]/40'
                           }`}
                         >
-                          {p.label}
+                          <div className="text-[11px] font-bold">{p.label}</div>
+                          <div className="font-mono text-[9px] opacity-65">{p.sub}</div>
                         </button>
                       );
                     })}

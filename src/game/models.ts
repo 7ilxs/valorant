@@ -35,11 +35,14 @@ import {
 } from './assetManager';
 import {
   attachCharacterAnimShaderToMaterial,
+  attachEnemyHighlightShaderToHierarchy,
+  attachEnemyHighlightShaderToMaterial,
   CHARACTER_IDENTITY_MAT4,
   CharacterActionKind,
   CharacterAnimationController,
   CharacterAnimInput,
   CharacterAnimState,
+  createEnemyHighlightUniforms,
   measureModelArmRelaxAngle,
 } from './characterAnimator';
 
@@ -2976,7 +2979,8 @@ export interface AgentModelBundle {
   weaponGroup: THREE.Group;
   reconOutlineMat: THREE.MeshBasicMaterial;
   reconShell: THREE.Group;
-  setTeamPerspective?: (isBlueTeam: boolean) => void;
+  setTeamPerspective?: (isBlueTeam: boolean, enemyHighlightHex?: string) => void;
+  setEnemyHighlightColor?: (hexColor: string) => void;
   setWeapon?: (weaponId: WeaponId) => void;
   updateLocomotion?: (params: AgentLocomotionParams) => void;
   getAnimState?: () => CharacterAnimState;
@@ -2986,6 +2990,7 @@ export interface BuildAgentOptions {
   hideWeapon?: boolean;
   hideBadge?: boolean;
   isShowcase?: boolean;
+  enemyHighlightColor?: string;
   textureScope?: string;
   anisotropy?: number;
   priority?: AssetPriority;
@@ -3022,7 +3027,12 @@ export function buildAgentModel(
   const texAnisotropy = options?.anisotropy ?? 8;
 
   const isEnemy = team === 'defenders';
-  const outlineHex = isEnemy ? 0xff4655 : 0x38bdf8;
+  const initialHighlightHex = options?.enemyHighlightColor || '#ff2a2a';
+  const outlineHex = isEnemy ? new THREE.Color(initialHighlightHex).getHex() : 0x38bdf8;
+  const highlightUniforms = createEnemyHighlightUniforms(
+    isEnemy && !options?.isShowcase,
+    initialHighlightHex
+  );
 
   const outfitTex = getAgentOutfitTexture(agentId, traits);
   if (outfitTex) outfitTex.userData.sharedCache = true;
@@ -3120,6 +3130,23 @@ export function buildAgentModel(
     metalness: 0.02,
     envMapIntensity: 0.24,
   });
+
+  if (!options?.isShowcase) {
+    for (const pm of [
+      trouserMat,
+      jacketMat,
+      solidJacketMat,
+      secondaryMat,
+      sleeveMat,
+      gloveMat,
+      vestMat,
+      skinMat,
+      bareSkinMat,
+      hairMat,
+    ]) {
+      attachEnemyHighlightShaderToMaterial(pm, highlightUniforms);
+    }
+  }
 
   const signatureGlowMat = new THREE.MeshStandardMaterial({
     color: traits.signatureGlowHex,
@@ -3847,12 +3874,12 @@ export function buildAgentModel(
   reconShell.add(rBody);
   reconShell.visible = false;
 
-  // 8b. VALORANT Enemy Visibility Red Outline / Rimlight Halo (BackSide expanded silhouette)
+  // 8b. Procedural fallback Enemy Rimlight Halo (hidden once high-poly .vmesh/.glb Fresnel shader mounts)
   const enemyOutlineMat = new THREE.MeshBasicMaterial({
-    color: 0xff3044,
+    color: initialHighlightHex,
     side: THREE.BackSide,
     transparent: true,
-    opacity: 0.68,
+    opacity: 0.62,
     depthWrite: false,
   });
   const enemyRimShell = new THREE.Group();
@@ -3866,7 +3893,7 @@ export function buildAgentModel(
   rimLegR.position.x = 0.115;
   enemyRimShell.add(rimHead, rimTorso, rimLegL, rimLegR);
   enemyRimShell.traverse((o) => disableRaycast(o));
-  enemyRimShell.visible = isEnemy;
+  enemyRimShell.visible = isEnemy && !options?.isShowcase;
 
   root.add(
     leftLeg,
@@ -3939,6 +3966,9 @@ export function buildAgentModel(
       });
       root.add(customModelGroup);
       animController.bindModel(root, customModelGroup, driveModelOverride.animations);
+      if (!options?.isShowcase) {
+        attachEnemyHighlightShaderToHierarchy(customModelGroup, highlightUniforms);
+      }
       root.userData.isHighPolyVmesh = true;
 
       const keepSet = new Set<THREE.Object3D>([
@@ -3958,7 +3988,7 @@ export function buildAgentModel(
       }
       options?.onModelReady?.();
     } else if (isCustomGlbAgent(agentId)) {
-      // On-demand official custom GLB character (大石 / 宇部 / 伊藤) — loaded via AssetManager ONLY when requested
+      // On-demand official custom GLB character (ユリ / ウベ / シンペイ) — loaded via AssetManager ONLY when requested
       const keepSet = new Set<THREE.Object3D>([
         leftLeg,
         rightLeg,
@@ -4005,31 +4035,52 @@ export function buildAgentModel(
           options?.onModelError?.();
           return;
         }
-        const glbGroup = await instantiateCustomGlbAgent(loaded);
-        if (root.userData.disposed || loadSignal?.aborted) return;
-        glbGroup.name = 'customGlbAgentModel';
-        glbGroup.traverse((o) => {
-          if (o instanceof THREE.Mesh) {
-            disableRaycast(o);
+        try {
+          const glbGroup = await instantiateCustomGlbAgent(loaded);
+          if (root.userData.disposed || loadSignal?.aborted) return;
+          glbGroup.name = 'customGlbAgentModel';
+          glbGroup.visible = true;
+          glbGroup.traverse((o) => {
+            if (o instanceof THREE.Mesh) {
+              o.visible = true;
+              o.frustumCulled = false;
+              disableRaycast(o);
+            }
+          });
+          assetManager.pin(assetKey);
+          const prevDispose = root.userData.onDispose;
+          root.userData.onDispose = () => {
+            assetManager.unpin(assetKey);
+            if (typeof prevDispose === 'function') prevDispose();
+          };
+          root.add(glbGroup);
+          try {
+            animController.bindModel(root, glbGroup, loaded.animations);
+          } catch (bindErr) {
+            console.warn('[AgentModel] Failed to bind custom GLB animation shader, rendering static fallback:', bindErr);
           }
-        });
-        assetManager.pin(assetKey);
-        const prevDispose = root.userData.onDispose;
-        root.userData.onDispose = () => {
-          assetManager.unpin(assetKey);
-          if (typeof prevDispose === 'function') prevDispose();
-        };
-        root.add(glbGroup);
-        animController.bindModel(root, glbGroup, loaded.animations);
-        root.userData.isHighPolyVmesh = true;
-        options?.onModelReady?.();
+          if (!options?.isShowcase) {
+            attachEnemyHighlightShaderToHierarchy(glbGroup, highlightUniforms);
+          }
+          root.userData.isHighPolyVmesh = true;
+          options?.onModelReady?.();
+        } catch (mountErr) {
+          console.warn('[AgentModel] Failed to mount custom GLB agent:', agentId, mountErr);
+          options?.onModelError?.();
+        }
       };
 
       const syncGlb = getCachedCustomGlbAgentSync(agentId);
       if (syncGlb) {
-        mountCustomGlb(syncGlb);
+        void mountCustomGlb(syncGlb);
       } else {
-        loadCustomGlbAgent(agentId, loadPriority, loadSignal).then(mountCustomGlb);
+        loadCustomGlbAgent(agentId, loadPriority, loadSignal)
+          .then(mountCustomGlb)
+          .catch(() => {
+            if (!root.userData.disposed && !loadSignal?.aborted) {
+              options?.onModelError?.();
+            }
+          });
       }
     } else {
       const buildPbrSlotMaterial = (
@@ -4351,8 +4402,7 @@ export function buildAgentModel(
         while (leftLeg.children.length > 0) leftLeg.remove(leftLeg.children[0]);
         while (rightLeg.children.length > 0) rightLeg.remove(rightLeg.children[0]);
 
-        // Attach smooth GPU animation state-machine shader in BOTH active matches & showcases
-        // so every character immediately releases A-pose and breathes/moves naturally everywhere.
+        // Attach smooth GPU animation state-machine shader + VALORANT enemy Fresnel highlight shader
         for (const mat of multiMats) {
           attachCharacterAnimShaderToMaterial(
             mat,
@@ -4360,6 +4410,9 @@ export function buildAgentModel(
             CHARACTER_IDENTITY_MAT4,
             CHARACTER_IDENTITY_MAT4
           );
+          if (!options?.isShowcase && !mat.transparent) {
+            attachEnemyHighlightShaderToMaterial(mat, highlightUniforms);
+          }
         }
 
         // Render full high-poly .vmesh as a single seamless visual mesh (zero leg/hip seam cracking + 4x fewer draw calls)
@@ -4558,11 +4611,32 @@ export function buildAgentModel(
   }
 
   let currentBlueState = !isEnemy;
-  const setTeamPerspective = (isBlueTeam: boolean) => {
-    const c = isBlueTeam ? 0x38bdf8 : 0xff4655;
+  let currentEnemyHighlightHex = initialHighlightHex;
+
+  const setEnemyHighlightColor = (hexColor: string) => {
+    currentEnemyHighlightHex = hexColor || '#ff2a2a';
+    highlightUniforms.uRpHighlightColor.value.set(currentEnemyHighlightHex);
+    enemyOutlineMat.color.set(currentEnemyHighlightHex);
+    if (!currentBlueState) {
+      const hexNum = highlightUniforms.uRpHighlightColor.value.getHex();
+      rimHighlightMat.color.setHex(hexNum);
+      rimHighlightMat.emissive.setHex(hexNum);
+    }
+  };
+
+  const setTeamPerspective = (isBlueTeam: boolean, enemyHighlightHex?: string) => {
+    if (enemyHighlightHex) {
+      currentEnemyHighlightHex = enemyHighlightHex;
+    }
+    const enemyHexNum = new THREE.Color(currentEnemyHighlightHex).getHex();
+    const c = isBlueTeam ? 0x38bdf8 : enemyHexNum;
     rimHighlightMat.color.setHex(c);
     rimHighlightMat.emissive.setHex(c);
-    enemyRimShell.visible = !isBlueTeam;
+    highlightUniforms.uRpHighlightColor.value.set(currentEnemyHighlightHex);
+    highlightUniforms.uRpHighlightStrength.value = !isBlueTeam && !options?.isShowcase ? 1.0 : 0.0;
+    enemyOutlineMat.color.set(currentEnemyHighlightHex);
+    enemyRimShell.visible = !isBlueTeam && !options?.isShowcase && !root.userData.isHighPolyVmesh;
+    // Recon scan shell stays completely independent of enemy highlight color/visibility
     reconOutlineMat.color.setHex(team === 'attackers' ? 0x38bdf8 : 0xff4655);
     if (isBlueTeam !== currentBlueState) {
       currentBlueState = isBlueTeam;
@@ -4662,6 +4736,7 @@ export function buildAgentModel(
     reconOutlineMat,
     reconShell,
     setTeamPerspective,
+    setEnemyHighlightColor,
     setWeapon,
     updateLocomotion,
     getAnimState: () => animController.getState(),

@@ -2450,6 +2450,137 @@ async function bootstrap() {
     }
   }
 
+  const DUPLICATE_USER_TAG_PAIR_ERROR =
+    'このユーザーIDとタグの組み合わせはすでに登録されています';
+
+  function normalizeSocialUserName(raw: unknown): string {
+    return String(raw ?? '')
+      .trim()
+      .replace(/#/g, '')
+      .slice(0, 16);
+  }
+
+  function normalizeSocialUserTag(raw: unknown): string {
+    return String(raw ?? '')
+      .trim()
+      .replace(/^#/, '')
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .toUpperCase()
+      .slice(0, 4);
+  }
+
+  /**
+   * 判定ルール（アプリ層チェック・DB/SQL変更なし）:
+   * - ユーザーIDが同じでタグが違う場合 -> OK（false）
+   * - タグが同じでユーザーIDが違う場合 -> OK（false）
+   * - ユーザーIDとタグの「両方」が他ユーザーと完全一致する場合のみ -> NG（true）
+   */
+  function hasDuplicateUserIdTagPair(
+    currentUserId: string,
+    name: string,
+    tag: string
+  ): boolean {
+    const targetName = normalizeSocialUserName(name).toLowerCase();
+    const targetTag = normalizeSocialUserTag(tag);
+    if (!targetName || !targetTag) return false;
+
+    return Object.values(socialStore.users).some((u) => {
+      if (u.userId === currentUserId) return false;
+      const existingName = normalizeSocialUserName(u.name).toLowerCase();
+      const existingTag = normalizeSocialUserTag(u.tag);
+      return existingName === targetName && existingTag === targetTag;
+    });
+  }
+
+  app.get('/api/social/profiles', (_req, res) => {
+    const profiles = Object.values(socialStore.users).map((u) => ({
+      userId: u.userId,
+      name: u.name,
+      tag: u.tag,
+      displayTag: formatDisplayTag(u),
+    }));
+    res.json({ profiles });
+  });
+
+  app.post('/api/social/profile', (req, res) => {
+    const body = (req.body || {}) as {
+      userId?: unknown;
+      name?: unknown;
+      tag?: unknown;
+    };
+    const uid = String(body.userId ?? '').trim().slice(0, 48);
+    if (!uid) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_USER_ID',
+        message: 'ユーザー識別子が不正です',
+      });
+      return;
+    }
+
+    const cleanName = normalizeSocialUserName(body.name);
+    const cleanTag = normalizeSocialUserTag(body.tag);
+    if (cleanName.length < 2) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_NAME',
+        message: 'ユーザーIDは2文字以上で入力してください',
+      });
+      return;
+    }
+    if (cleanTag.length < 2) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_TAG',
+        message: 'タグは2〜4文字の英数字で入力してください',
+      });
+      return;
+    }
+
+    // 保存直前に既存データから「ユーザーID + タグ」完全一致ペアをチェック
+    if (hasDuplicateUserIdTagPair(uid, cleanName, cleanTag)) {
+      res.status(409).json({
+        ok: false,
+        code: 'DUPLICATE_USER_TAG_PAIR',
+        message: DUPLICATE_USER_TAG_PAIR_ERROR,
+      });
+      return;
+    }
+
+    const existing = socialStore.users[uid];
+    if (!existing) {
+      socialStore.users[uid] = {
+        userId: uid,
+        name: cleanName,
+        tag: cleanTag,
+        friends: [],
+        lastSeen: Date.now(),
+      };
+    } else {
+      existing.name = cleanName;
+      existing.tag = cleanTag;
+      existing.lastSeen = Date.now();
+    }
+
+    const newDisplay = formatDisplayTag(socialStore.users[uid]);
+    for (const r of socialStore.requests) {
+      if (r.fromUserId === uid) r.fromDisplayTag = newDisplay;
+      if (r.toUserId === uid) r.toDisplayTag = newDisplay;
+    }
+    scheduleSaveSocialStore();
+    broadcastAllOnlineSocialStates();
+
+    res.json({
+      ok: true,
+      profile: {
+        userId: uid,
+        name: cleanName,
+        tag: cleanTag,
+        displayTag: newDisplay,
+      },
+    });
+  });
+
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
   const socialWss = new WebSocketServer({ noServer: true });
@@ -2482,17 +2613,45 @@ async function bootstrap() {
       if (msg.type === 'social:auth') {
         const uid = String(msg.userId || '').trim().slice(0, 48);
         if (!uid) return;
-        const cleanName =
-          String(msg.name || 'AGENT')
-            .trim()
-            .replace(/#/g, '')
-            .slice(0, 16) || 'AGENT';
+        const cleanName = normalizeSocialUserName(msg.name) || 'AGENT';
+        const parsedTag = normalizeSocialUserTag(msg.tag);
         const cleanTag =
-          msg.tag && /^\d{4}$/.test(msg.tag)
-            ? msg.tag
+          parsedTag.length >= 2
+            ? parsedTag
             : socialStore.users[uid]?.tag || String(Math.floor(1000 + Math.random() * 9000));
 
         const existing = socialStore.users[uid];
+        const duplicatePair = hasDuplicateUserIdTagPair(uid, cleanName, cleanTag);
+
+        if (duplicatePair) {
+          sendSocialMsg(ws, {
+            type: 'social:notice',
+            tone: 'error',
+            message: DUPLICATE_USER_TAG_PAIR_ERROR,
+          });
+          sendSocialMsg(ws, {
+            type: 'social:profileResult',
+            ok: false,
+            message: DUPLICATE_USER_TAG_PAIR_ERROR,
+          });
+          if (existing) {
+            authedUserId = uid;
+            let sess = liveSessions.get(uid);
+            if (!sess) {
+              sess = {
+                userId: uid,
+                sockets: new Set(),
+                status: 'online',
+                pendingInvites: [],
+              };
+              liveSessions.set(uid, sess);
+            }
+            sess.sockets.add(ws);
+            pushSocialState(uid);
+          }
+          return;
+        }
+
         if (!existing) {
           socialStore.users[uid] = {
             userId: uid,
@@ -2526,6 +2685,7 @@ async function bootstrap() {
           liveSessions.set(uid, sess);
         }
         sess.sockets.add(ws);
+        sendSocialMsg(ws, { type: 'social:profileResult', ok: true });
         broadcastAllOnlineSocialStates();
         return;
       }

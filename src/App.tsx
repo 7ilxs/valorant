@@ -37,9 +37,13 @@ import type {
 } from './game/netTypes';
 import { loadSavedGraphicsPrefs, saveGraphicsPrefs } from './game/perfMonitor';
 import {
+  type ProfileSaveResult,
   TacticalSocialClient,
+  type UserIdTagEntry,
   getOrCreateLocalSocialIdentity,
   saveLocalPlayerName,
+  saveLocalPlayerProfile,
+  saveProfileToBackendApi,
 } from './game/socialClient';
 import {
   SupabaseMatchmaker,
@@ -109,11 +113,30 @@ export default function App() {
   const [pingWheelOpen, setPingWheelOpen] = useState(false);
   const [settings, setSettings] = useState<GameSettings>(() => {
     const saved = loadSavedGraphicsPrefs();
+    let savedMouseWheelSwitch = true;
+    let savedEnemyHighlight: GameSettings['enemyHighlightColor'] = 'red';
+    try {
+      const rawWheel = window.localStorage.getItem('rp_mouse_wheel_switch_v1');
+      if (rawWheel === '0') savedMouseWheelSwitch = false;
+      const rawHighlight = window.localStorage.getItem('rp_enemy_highlight_color_v1');
+      if (
+        rawHighlight === 'red' ||
+        rawHighlight === 'purple' ||
+        rawHighlight === 'yellow_protanopia' ||
+        rawHighlight === 'yellow_deuteranopia'
+      ) {
+        savedEnemyHighlight = rawHighlight;
+      }
+    } catch {
+      // ignore storage access errors
+    }
     return {
       sensitivity: 0.3,
       adsSensitivityMultiplier: 1.0,
       rawInput: true,
       horizontalFov: 103,
+      mouseWheelWeaponSwitch: savedMouseWheelSwitch,
+      enemyHighlightColor: savedEnemyHighlight,
       volume: 0.68,
       graphicsQuality: saved.graphicsQuality,
       perfMonitorMode: saved.perfMonitorMode,
@@ -696,23 +719,55 @@ export default function App() {
     };
   }, [launchPeerMultiplayer]);
 
-  const handleSaveProfile = useCallback((name: string, tag: string) => {
-    const cleanName = name.trim().slice(0, 16) || 'AGENT';
-    const cleanTag = tag
-      .trim()
-      .replace(/^#/, '')
-      .replace(/[^a-zA-Z0-9]/g, '')
-      .toUpperCase()
-      .slice(0, 4) || 'JP1';
-    setPlayerName(cleanName);
-    setPlayerTag(cleanTag);
-    identityRef.current.savedName = cleanName;
-    identityRef.current.tag = cleanTag;
-    identityRef.current.profileConfigured = true;
-    socialClientRef.current?.updateProfile(cleanName, cleanTag);
-    setProfileModalOpen(false);
-    setProfileEditMode(false);
-  }, []);
+  const existingSocialUsers = useMemo<UserIdTagEntry[]>(() => {
+    const map = new Map<string, UserIdTagEntry>();
+    for (const u of [...(socialState?.onlineUsers || []), ...(socialState?.friends || [])]) {
+      if (u.userId) {
+        map.set(u.userId, { userId: u.userId, name: u.name, tag: u.tag });
+      }
+    }
+    for (const m of socialState?.party?.members || []) {
+      if (m.userId) {
+        map.set(m.userId, { userId: m.userId, name: m.name, tag: m.tag });
+      }
+    }
+    return Array.from(map.values());
+  }, [socialState]);
+
+  const handleSaveProfile = useCallback(
+    async (name: string, tag: string): Promise<ProfileSaveResult> => {
+      const cleanName = name.trim().replace(/#/g, '').slice(0, 16) || 'AGENT';
+      const cleanTag =
+        tag
+          .trim()
+          .replace(/^#/, '')
+          .replace(/[^a-zA-Z0-9]/g, '')
+          .toUpperCase()
+          .slice(0, 4) || 'JP1';
+
+      const result = socialClientRef.current
+        ? await socialClientRef.current.updateProfile(cleanName, cleanTag)
+        : await saveProfileToBackendApi(identityRef.current.userId, cleanName, cleanTag);
+
+      if (!result.ok) {
+        return result;
+      }
+
+      if (!socialClientRef.current) {
+        saveLocalPlayerProfile(cleanName, cleanTag);
+      }
+
+      setPlayerName(cleanName);
+      setPlayerTag(cleanTag);
+      identityRef.current.savedName = cleanName;
+      identityRef.current.tag = cleanTag;
+      identityRef.current.profileConfigured = true;
+      setProfileModalOpen(false);
+      setProfileEditMode(false);
+      return { ok: true };
+    },
+    []
+  );
 
   const handleCreateOnlineCustomRoom = async (
     targetRoomId: string,
@@ -1017,8 +1072,28 @@ export default function App() {
       if (partial.keybinds && nextKeybinds) {
         saveKeybinds(nextKeybinds);
       }
+      if (typeof partial.mouseWheelWeaponSwitch === 'boolean') {
+        try {
+          window.localStorage.setItem(
+            'rp_mouse_wheel_switch_v1',
+            next.mouseWheelWeaponSwitch === false ? '0' : '1'
+          );
+        } catch {
+          // ignore storage access errors
+        }
+      }
+      if (partial.enemyHighlightColor) {
+        try {
+          window.localStorage.setItem(
+            'rp_enemy_highlight_color_v1',
+            next.enemyHighlightColor || 'red'
+          );
+        } catch {
+          // ignore storage access errors
+        }
+      }
       saveGraphicsPrefs({
-        graphicsQuality: next.graphicsQuality ?? 'high',
+        graphicsQuality: next.graphicsQuality ?? 'auto',
         perfMonitorMode: next.perfMonitorMode ?? 'off',
       });
       audioEngine.setVolume(next.volume);
@@ -1590,6 +1665,8 @@ export default function App() {
         open={profileModalOpen}
         initialName={playerName}
         initialTag={playerTag}
+        currentUserId={identityRef.current.userId}
+        existingUsers={existingSocialUsers}
         allowCancel={profileEditMode}
         onSave={handleSaveProfile}
         onClose={() => {
@@ -1603,6 +1680,7 @@ export default function App() {
         open={settingsOpen}
         settings={settings}
         effectiveGraphicsQuality={hud?.effectiveGraphicsQuality}
+        currentFps={hud?.fps}
         onUpdateSettings={handleUpdateSettings}
         onOpenSoundManager={() => setSoundManagerOpen(true)}
         onOpenMainMenu={handleReturnToLobby}

@@ -19,46 +19,59 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "jett_c",
         "name": "Cloudburst",
         "nameJa": "クラウドバースト",
-        "description": "クラウドを投げる。何らかの表面に当たるか少し時間が経つと、短時間だけ持続するスモークが発生する。「発動長押し」でクロスヘアの方向に誘導できる。",
-        "iconUrl": "https://media.valorant-api.com/agents/add6443a-41bd-e414-f6ad-e58d267f4e95/abilities/grenade/displayicon.png",
+        "description": "視界を遮る煙玉を投げる（キー長押しで軌道カーブ）。持続約4.5秒。",
         "effect": "smoke",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 2,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/add6443a-41bd-e414-f6ad-e58d267f4e95/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "jett_q",
         "name": "Updraft",
         "nameJa": "アップドラフト",
-        "description": "上に向かって飛び上がる。",
-        "iconUrl": "https://media.valorant-api.com/agents/add6443a-41bd-e414-f6ad-e58d267f4e95/abilities/ability1/displayicon.png",
+        "description": "上空へ高く跳躍する。",
         "effect": "updraft",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/add6443a-41bd-e414-f6ad-e58d267f4e95/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "jett_e",
         "name": "Tailwind",
         "nameJa": "テイルウィンド",
-        "description": "ダッシュの準備をする。「再発動」で前方か移動している方向にダッシュする。  敵を2回キルするたびにリセットされる。",
-        "iconUrl": "https://media.valorant-api.com/agents/add6443a-41bd-e414-f6ad-e58d267f4e95/abilities/ability2/displayicon.png",
+        "description": "発動準備後、再発動で進行方向へ高速ダッシュ。2キルで再チャージ。",
         "effect": "dash",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "kills",
+        "killsToRecharge": 2,
+        "iconUrl": "https://media.valorant-api.com/agents/add6443a-41bd-e414-f6ad-e58d267f4e95/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "jett_x",
         "name": "Blade Storm",
         "nameJa": "ブレードストーム",
-        "description": "即座に精密な投げナイフ5本が利用可能になり、頭部に直撃させた場合に致命的なダメージを与える。  「発射」で投げる。キルでナイフが補充される。「オルト射撃」で残っているナイフをすべて投げる。この場合、ナイフは補充されない。",
-        "iconUrl": "https://media.valorant-api.com/agents/add6443a-41bd-e414-f6ad-e58d267f4e95/abilities/ultimate/displayicon.png",
-        "effect": "overclock",
-        "cooldown": 28,
-        "maxCharges": 1
+        "description": "高精度の投げナイフ5本を装備。単発・全弾発射可。キルで全回復（ULT 8pt）。",
+        "effect": "damage",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/add6443a-41bd-e414-f6ad-e58d267f4e95/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8,
+    "passive": {
+      "id": "jett_passive",
+      "name": "Drift",
+      "nameJa": "ドリフト",
+      "description": "空中でジャンプキーを長押しすると滑空し、落下速度を抑えて着地できる。"
+    }
   },
   "sova": {
     "id": "sova",
@@ -76,46 +89,52 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "sova_c",
         "name": "Owl Drone",
         "nameJa": "オウルドローン",
-        "description": "破壊可能なオウルドローンを構える。「発射」で操作する。もう一度「発射」でダーツを発射する。このダーツは敵を繰り返し露見状態にする。",
-        "iconUrl": "https://media.valorant-api.com/agents/320b2a48-4d9b-a075-30f1-1f93a9b638fa/abilities/grenade/displayicon.png",
+        "description": "操縦可能なドローンを飛ばし、ダーツを当てた敵を壁越しに連続表示する。",
         "effect": "recon",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 400,
+        "iconUrl": "https://media.valorant-api.com/agents/320b2a48-4d9b-a075-30f1-1f93a9b638fa/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "sova_q",
         "name": "Shock Bolt",
         "nameJa": "ショックボルト",
-        "description": "ショックボルトを構える。「発射」でボルトを発射する。何らかの表面に触れると爆発し、範囲内のすべてのエージェントにダメージを与える。「発射長押し」で速度を上げることができる。「オルト射撃」で最大2回バウンド可能にする。",
-        "iconUrl": "https://media.valorant-api.com/agents/320b2a48-4d9b-a075-30f1-1f93a9b638fa/abilities/ability1/displayicon.png",
+        "description": "着弾時に電撃ダメージを与える矢を放つ（最大2バウンド）。",
         "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 1,
+        "maxCharges": 2,
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/320b2a48-4d9b-a075-30f1-1f93a9b638fa/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "sova_e",
         "name": "Recon Bolt",
         "nameJa": "リコンボルト",
-        "description": "破壊可能なリコンボルトを構える。「発射」でボルトを発射する。ボルトは範囲内の敵と視界に入った敵を繰り返し露見状態にする。「発射長押し」で速度を上げることができる。「オルト射撃」で最大2回バウンド可能にする。",
-        "iconUrl": "https://media.valorant-api.com/agents/320b2a48-4d9b-a075-30f1-1f93a9b638fa/abilities/ability2/displayicon.png",
+        "description": "着弾地点から音波を3回放ち、視線が通る敵を壁越し表示（CD40秒）。",
         "effect": "recon",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 40,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "iconUrl": "https://media.valorant-api.com/agents/320b2a48-4d9b-a075-30f1-1f93a9b638fa/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "sova_x",
         "name": "Hunter's Fury",
         "nameJa": "ハンターズフューリー",
-        "description": "ハンターズフューリーを構える。「発射」でダメージを与えるゾーンを形成する。最大2回まで追加で発動可能。  命中した敵はソーヴァからは露見状態になる。",
-        "iconUrl": "https://media.valorant-api.com/agents/320b2a48-4d9b-a075-30f1-1f93a9b638fa/abilities/ultimate/displayicon.png",
+        "description": "壁貫通の長射程エネルギーブラストを最大3発発射。命中した敵を可視化（ULT 8pt）。",
         "effect": "damage",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/320b2a48-4d9b-a075-30f1-1f93a9b638fa/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8
   },
   "sage": {
     "id": "sage",
@@ -133,46 +152,52 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "sage_c",
         "name": "Barrier Orb",
         "nameJa": "バリアオーブ",
-        "description": "破壊可能なバリアオーブを構える。構えながら「再発動」で壁の方向を転換し、「オルト射撃長押し」で回転する。「発射」で破壊可能な壁が形成され、短い時間をおいて壁が強化される。",
-        "iconUrl": "https://media.valorant-api.com/agents/569fdd95-4d10-43ab-ca70-79becc718b46/abilities/grenade/displayicon.png",
+        "description": "高耐久の氷の壁を設置し通路を封鎖する（回転配置可）。",
         "effect": "wall",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 400,
+        "iconUrl": "https://media.valorant-api.com/agents/569fdd95-4d10-43ab-ca70-79becc718b46/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "sage_q",
         "name": "Slow Orb",
         "nameJa": "スロウオーブ",
-        "description": "スロウオーブを構える。「発射」で投げる。着弾するとゾーンを形成する。ゾーン内ではすべてのエージェントにスロウ状態が付与され、敵がこのゾーンを通ると効果音が流れる。",
-        "iconUrl": "https://media.valorant-api.com/agents/569fdd95-4d10-43ab-ca70-79becc718b46/abilities/ability1/displayicon.png",
+        "description": "着弾地点に氷フィールドを作り移動速度を激減させる。",
         "effect": "slow",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 1,
+        "maxCharges": 2,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/569fdd95-4d10-43ab-ca70-79becc718b46/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "sage_e",
         "name": "Healing Orb",
         "nameJa": "ヒーリングオーブ",
-        "description": "ヒーリングオーブを構える。ダメージを受けた味方に「発射」で回復を行う。「オルト射撃」で自分に向けて発動する。",
-        "iconUrl": "https://media.valorant-api.com/agents/569fdd95-4d10-43ab-ca70-79becc718b46/abilities/ability2/displayicon.png",
+        "description": "味方または自身のHPを継続回復する（CD45秒）。",
         "effect": "heal",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 45,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "iconUrl": "https://media.valorant-api.com/agents/569fdd95-4d10-43ab-ca70-79becc718b46/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "sage_x",
         "name": "Resurrection",
         "nameJa": "リザレクション",
-        "description": "リザレクションを構える。デスしている味方に「発射」で蘇生を行う。",
-        "iconUrl": "https://media.valorant-api.com/agents/569fdd95-4d10-43ab-ca70-79becc718b46/abilities/ultimate/displayicon.png",
+        "description": "デスした味方1人をフルHPで蘇生する（ULT 8pt）。",
         "effect": "heal",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/569fdd95-4d10-43ab-ca70-79becc718b46/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8
   },
   "omen": {
     "id": "omen",
@@ -190,46 +215,53 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "omen_c",
         "name": "Shrouded Step",
         "nameJa": "シュラウドステップ",
-        "description": "シュラウドステップを構える。「発射」で少しの間詠唱し、指定した地点にテレポートする。",
-        "iconUrl": "https://media.valorant-api.com/agents/8e253930-4c05-31dd-1b6c-968525494517/abilities/grenade/displayicon.png",
-        "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "description": "視線が通る短距離指定地点へ瞬間移動する。",
+        "effect": "dash",
+        "cooldown": 2,
+        "maxCharges": 2,
+        "creditCost": 100,
+        "iconUrl": "https://media.valorant-api.com/agents/8e253930-4c05-31dd-1b6c-968525494517/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "omen_q",
         "name": "Paranoia",
         "nameJa": "パラノイア",
-        "description": "パラノイアを構える。「発射」で前方に放つ。すべてのエージェントに視界悪化を付与し、聴覚を奪う。",
-        "iconUrl": "https://media.valorant-api.com/agents/8e253930-4c05-31dd-1b6c-968525494517/abilities/ability1/displayicon.png",
+        "description": "壁貫通の暗黒弾を直進させ、当たった敵の視界・聴覚を奪取する。",
         "effect": "flash",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/8e253930-4c05-31dd-1b6c-968525494517/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "omen_e",
         "name": "Dark Cover",
         "nameJa": "ダークカヴァー",
-        "description": "シャドウビジョンに入る。「再発動」でスモークを発動する。「発射長押し」と「オルト射撃」で距離を調整できる。「リロード」で表示を切り替える。",
-        "iconUrl": "https://media.valorant-api.com/agents/8e253930-4c05-31dd-1b6c-968525494517/abilities/ability2/displayicon.png",
+        "description": "壁越しに届く長射程スモークを設置（時間経過で最大2個まで再チャージ・CD30秒）。",
         "effect": "smoke",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 30,
+        "maxCharges": 2,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/8e253930-4c05-31dd-1b6c-968525494517/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "omen_x",
         "name": "From the Shadows",
         "nameJa": "フロム・ザ・シャドウズ",
-        "description": "タクティカルマップを開く。「発射」で選択した地点へのテレポートを開始する。テレポート中、オーメンは破壊可能な影としてテレポート先の地点に現れる。「再発動」でキャンセルする。",
-        "iconUrl": "https://media.valorant-api.com/agents/8e253930-4c05-31dd-1b6c-968525494517/abilities/ultimate/displayicon.png",
+        "description": "マップ上のどこへでもテレポート（出現中に撃たれるかキャンセルで帰還）（ULT 7pt）。",
         "effect": "dash",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 7,
+        "iconUrl": "https://media.valorant-api.com/agents/8e253930-4c05-31dd-1b6c-968525494517/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 7
   },
   "phoenix": {
     "id": "phoenix",
@@ -247,46 +279,59 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "phoenix_c",
         "name": "Blaze",
         "nameJa": "ブレイズ",
-        "description": "ブレイズを構える。「発射」で前方に進む視界を防ぐ炎の壁を発生させる。この壁はすべてのエージェントにダメージを与える。「発射長押し」でクロスヘアの方向に誘導できる。",
-        "iconUrl": "https://media.valorant-api.com/agents/eb93336a-449b-9c1b-0a54-a891f7921d69/abilities/grenade/displayicon.png",
+        "description": "視界遮断＆敵にダメージを与える炎の壁を展開（軌道カーブ可）。自身は回復。",
         "effect": "wall",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/eb93336a-449b-9c1b-0a54-a891f7921d69/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "phoenix_q",
-        "name": "Hot Hands",
-        "nameJa": "ホットハンド",
-        "description": "ホットハンドを構える。「発射」で投げる。「オルト射撃」で軽く放る。着弾すると炎のゾーンを形成する。ゾーン内ではすべてのエージェントにダメージを与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/eb93336a-449b-9c1b-0a54-a891f7921d69/abilities/ability1/displayicon.png",
-        "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "name": "Curveball",
+        "nameJa": "カーブボール",
+        "description": "左右に曲げられるフラッシュオーブを放つ。最大2個。",
+        "effect": "flash",
+        "cooldown": 1,
+        "maxCharges": 2,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/eb93336a-449b-9c1b-0a54-a891f7921d69/abilities/ability2/displayicon.png"
       },
       {
         "key": "E",
         "id": "phoenix_e",
-        "name": "Curveball",
-        "nameJa": "カーブボール",
-        "description": "カーブボールを構える。「発射」で左カーブで投げる。「オルト射撃」で右カーブで投げる。少ししてから爆発し、視線を向けていたエージェント全員にフラッシュ効果を与える。  敵を2回キルするたびにリセットされる。",
-        "iconUrl": "https://media.valorant-api.com/agents/eb93336a-449b-9c1b-0a54-a891f7921d69/abilities/ability2/displayicon.png",
-        "effect": "flash",
-        "cooldown": 15,
-        "maxCharges": 1
+        "name": "Hot Hands",
+        "nameJa": "ホットハンド",
+        "description": "地面に着弾すると炎のエリアを生成する火球。自身は回復。2キルで再チャージ。",
+        "effect": "damage",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "kills",
+        "killsToRecharge": 2,
+        "iconUrl": "https://media.valorant-api.com/agents/eb93336a-449b-9c1b-0a54-a891f7921d69/abilities/ability1/displayicon.png"
       },
       {
         "key": "X",
         "id": "phoenix_x",
         "name": "Run it Back",
         "nameJa": "ラン・イット・バック",
-        "description": "現在地にマーカーを設置する。致命的なダメージを受けるかラン・イット・バックの効果が切れると、HPが全回復してマーカーの場所に戻る。また、アーマーもアビリティー発動時の状態に戻る。",
-        "iconUrl": "https://media.valorant-api.com/agents/eb93336a-449b-9c1b-0a54-a891f7921d69/abilities/ultimate/displayicon.png",
-        "effect": "heal",
-        "cooldown": 28,
-        "maxCharges": 1
+        "description": "現在地にマーカーを設置。時間終了またはデス時にフルHPでマーカー地点へ帰還（ULT 6pt）。",
+        "effect": "overclock",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 6,
+        "iconUrl": "https://media.valorant-api.com/agents/eb93336a-449b-9c1b-0a54-a891f7921d69/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 6,
+    "passive": {
+      "id": "phoenix_passive",
+      "name": "Heating Up",
+      "nameJa": "ヒーティングアップ",
+      "description": "自身の炎アビリティ（ブレイズ／ホットハンド）に触れるとHPが回復する。"
+    }
   },
   "reyna": {
     "id": "reyna",
@@ -304,46 +349,61 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "reyna_c",
         "name": "Leer",
         "nameJa": "リーア",
-        "description": "破壊可能なリーアを構える。「発射」で放つ。少ししてから実体化し、視線を向けていたエージェント全員に視界悪化を与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/a3bfb853-43b2-7238-a4f1-ad90e9e46bcc/abilities/grenade/displayicon.png",
+        "description": "壁貫通の目玉を設置。視界に入った敵の視界を狭める（破壊可）。",
         "effect": "flash",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 2,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/a3bfb853-43b2-7238-a4f1-ad90e9e46bcc/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "reyna_q",
         "name": "Devour",
         "nameJa": "デバウアー",
-        "description": "ソウルオーブを1つ消費し、回復する。超過した回復量はオーバーヒールになる。  アルティメット発動中、デバウアーが自動で発動する。",
-        "iconUrl": "https://media.valorant-api.com/agents/a3bfb853-43b2-7238-a4f1-ad90e9e46bcc/abilities/ability1/displayicon.png",
+        "description": "ソウルオーブを消費してHPを急速回復（オーバーヒール可）。Eとチャージ共有。",
         "effect": "heal",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 2,
+        "rechargeType": "shared_soul",
+        "sharedPoolKey": "QE",
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/a3bfb853-43b2-7238-a4f1-ad90e9e46bcc/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "reyna_e",
         "name": "Dismiss",
         "nameJa": "ディスミス",
-        "description": "ソウルオーブを1つ消費し、少しの間実体を持たない存在となる。「再発動」で早めにキャンセルする。  アルティメット発動中、不可視状態になる。",
-        "iconUrl": "https://media.valorant-api.com/agents/a3bfb853-43b2-7238-a4f1-ad90e9e46bcc/abilities/ability2/displayicon.png",
+        "description": "ソウルオーブを消費して短時間無敵・透明化し高速移動（攻撃不可）。Qとチャージ共有。",
         "effect": "dash",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 2,
+        "isSignature": true,
+        "rechargeType": "shared_soul",
+        "sharedPoolKey": "QE",
+        "iconUrl": "https://media.valorant-api.com/agents/a3bfb853-43b2-7238-a4f1-ad90e9e46bcc/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "reyna_x",
         "name": "Empress",
         "nameJa": "エンプレス",
-        "description": "エンプレス状態になる。  エンプレス状態では、バトルスティム、際限のないソウルオーブの消費、永続効果のオーバーヒールを得る。",
-        "iconUrl": "https://media.valorant-api.com/agents/a3bfb853-43b2-7238-a4f1-ad90e9e46bcc/abilities/ultimate/displayicon.png",
+        "description": "発射・リロード速度大幅上昇。キルで時間延長＆デバウアー自動発動、ディスミス時完全透明（ULT 6pt）。",
         "effect": "overclock",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 6,
+        "iconUrl": "https://media.valorant-api.com/agents/a3bfb853-43b2-7238-a4f1-ad90e9e46bcc/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 6,
+    "passive": {
+      "id": "reyna_passive",
+      "name": "Soul Harvest",
+      "nameJa": "ソウルハーベスト",
+      "description": "キルした敵から「ソウルオーブ」が3秒間出現し、デバウアー／ディスミスに使用できる。"
+    }
   },
   "raze": {
     "id": "raze",
@@ -361,46 +421,53 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "raze_c",
         "name": "Boom Bot",
         "nameJa": "ブームボット",
-        "description": "破壊可能なブームボットを構える。「発射」で前方に放つ。ブームボットは最初に見つけた敵を追いかけて爆発し、範囲内の敵にダメージを与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/f94c3b30-42be-e959-889c-5aa313dba261/abilities/grenade/displayicon.png",
+        "description": "地面を直進し、壁反射しながら敵検知で追尾爆発するロボットを放つ。",
         "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 300,
+        "iconUrl": "https://media.valorant-api.com/agents/f94c3b30-42be-e959-889c-5aa313dba261/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "raze_q",
         "name": "Blast Pack",
         "nameJa": "ブラストパック",
-        "description": "破棄可能なブラストパックを投げる。このブラストパックは地形の表面に張り付き、少しの時間をおいて起爆状態になる。「再発動」で爆発し、範囲内のエージェントや物体を弾き飛ばす。  また、設置後に完全に爆発した場合、ブラストパックは敵にダメージを与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/f94c3b30-42be-e959-889c-5aa313dba261/abilities/ability1/displayicon.png",
+        "description": "貼り付く爆弾。起爆でダメージとノックバック（自身の高速移動にも使用）。最大2個。",
         "effect": "updraft",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 1,
+        "maxCharges": 2,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/f94c3b30-42be-e959-889c-5aa313dba261/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "raze_e",
         "name": "Paint Shells",
         "nameJa": "ペイント弾",
-        "description": "ペイント弾を構える。「発射」で投げる。「オルト射撃」で軽く放る。少ししてから爆発してダメージを与えると同時に複数の小型爆薬を放出する。小型爆薬も範囲内のすべてのエージェントにダメージを与える。  敵を2回キルするたびにリセットされる。",
-        "iconUrl": "https://media.valorant-api.com/agents/f94c3b30-42be-e959-889c-5aa313dba261/abilities/ability2/displayicon.png",
+        "description": "爆発後に子爆弾へ分裂するクラスターグレネード。2キルで再チャージ。",
         "effect": "damage",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "kills",
+        "killsToRecharge": 2,
+        "iconUrl": "https://media.valorant-api.com/agents/f94c3b30-42be-e959-889c-5aa313dba261/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "raze_x",
         "name": "Showstopper",
         "nameJa": "ショーストッパー",
-        "description": "ショーストッパーを構える。「発射」で射出する。何らかの表面に触れると爆発し、範囲内のすべてのエージェントに大ダメージを与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/f94c3b30-42be-e959-889c-5aa313dba261/abilities/ultimate/displayicon.png",
+        "description": "着弾地点に広範囲・大ダメージの爆発を起こすロケットランチャー（ULT 8pt）。",
         "effect": "damage",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/f94c3b30-42be-e959-889c-5aa313dba261/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8
   },
   "breach": {
     "id": "breach",
@@ -418,46 +485,52 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "breach_c",
         "name": "Aftershock",
         "nameJa": "アフターショック",
-        "description": "アフターショックを構える。「発射」で壁を貫通する範囲攻撃を発射し、範囲内のすべてのエージェントに繰り返しダメージを与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/5f8d3a7f-467b-97f3-062c-13acf203c006/abilities/grenade/displayicon.png",
+        "description": "壁越しに発射し、反対側に3回の連続大爆発を起こす。",
         "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/5f8d3a7f-467b-97f3-062c-13acf203c006/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "breach_q",
         "name": "Flashpoint",
         "nameJa": "フラッシュポイント",
-        "description": "フラッシュポイントを構える。「発射」で壁を貫通するフラッシュを発射し、爆発時に視線を向けていたすべてのエージェントの視界を奪う。",
-        "iconUrl": "https://media.valorant-api.com/agents/5f8d3a7f-467b-97f3-062c-13acf203c006/abilities/ability1/displayicon.png",
+        "description": "壁貫通で反対側に炸裂する超高速フラッシュ。最大2個。",
         "effect": "flash",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 1,
+        "maxCharges": 2,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/5f8d3a7f-467b-97f3-062c-13acf203c006/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "breach_e",
         "name": "Fault Line",
         "nameJa": "フォールトライン",
-        "description": "フォールトラインを構える。「発射長押し」で効果範囲を伸ばすことができる。ボタンを放すと効果範囲が爆発し、範囲内のすべてのエージェントをスタンさせる。",
-        "iconUrl": "https://media.valorant-api.com/agents/5f8d3a7f-467b-97f3-062c-13acf203c006/abilities/ability2/displayicon.png",
-        "effect": "damage",
-        "cooldown": 15,
-        "maxCharges": 1
+        "description": "チャージ式で直線上の広範囲に地震を起こしスタンを付与（CD40秒）。",
+        "effect": "slow",
+        "cooldown": 40,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "iconUrl": "https://media.valorant-api.com/agents/5f8d3a7f-467b-97f3-062c-13acf203c006/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "breach_x",
         "name": "Rolling Thunder",
         "nameJa": "ローリングサンダー",
-        "description": "ローリングサンダーを構える。「発射」で衝撃波を前方に放つ。この波はすべてのエージェントをスタンさせ、ノックアップする。",
-        "iconUrl": "https://media.valorant-api.com/agents/5f8d3a7f-467b-97f3-062c-13acf203c006/abilities/ultimate/displayicon.png",
+        "description": "超広範囲の扇状に連続地震波を放ち、ノックアップ＆長時間スタン（ULT 9pt）。",
         "effect": "damage",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 9,
+        "iconUrl": "https://media.valorant-api.com/agents/5f8d3a7f-467b-97f3-062c-13acf203c006/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 9
   },
   "brimstone": {
     "id": "brimstone",
@@ -475,46 +548,53 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "brimstone_c",
         "name": "Stim Beacon",
         "nameJa": "スティムビーコン",
-        "description": "スティムビーコンを投げる。着弾するとゾーンを形成する。ゾーン内では味方にバトルスティムを付与し、移動速度が増す。",
-        "iconUrl": "https://media.valorant-api.com/agents/9f0d8ba9-4140-b941-57d3-a7ad57c6b417/abilities/grenade/displayicon.png",
+        "description": "範囲内の味方の移動・発射・リロード速度を上昇させるビーコンを設置。",
         "effect": "overclock",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/9f0d8ba9-4140-b941-57d3-a7ad57c6b417/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "brimstone_q",
         "name": "Incendiary",
         "nameJa": "インセンディアリー",
-        "description": "インセンディアリーを構える。「発射」で射出する。着弾するとゾーンを形成する。ゾーン内ではすべてのエージェントにダメージを与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/9f0d8ba9-4140-b941-57d3-a7ad57c6b417/abilities/ability1/displayicon.png",
+        "description": "地面で跳ねて着弾地点に長時間・高ダメージの炎エリアを作る焼夷弾。",
         "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/9f0d8ba9-4140-b941-57d3-a7ad57c6b417/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "brimstone_e",
         "name": "Sky Smoke",
         "nameJa": "スカイスモーク",
-        "description": "タクティカルマップを開く。「発射」でスモークの地点を指定する。「オルト射撃」でスモークを発動する。",
-        "iconUrl": "https://media.valorant-api.com/agents/9f0d8ba9-4140-b941-57d3-a7ad57c6b417/abilities/ability2/displayicon.png",
+        "description": "マップ指定で最大3個同時に長時間スモークを投下（補充不可）。",
         "effect": "smoke",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 1,
+        "maxCharges": 3,
+        "isSignature": true,
+        "rechargeType": "none",
+        "creditCost": 100,
+        "iconUrl": "https://media.valorant-api.com/agents/9f0d8ba9-4140-b941-57d3-a7ad57c6b417/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "brimstone_x",
         "name": "Orbital Strike",
         "nameJa": "オービタルストライク",
-        "description": "タクティカルマップを開く。「発射」でオービタルストライクを発射し、すべてのエージェントに時間経過で大ダメージを与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/9f0d8ba9-4140-b941-57d3-a7ad57c6b417/abilities/ultimate/displayicon.png",
+        "description": "マップ指定地点に衛星から高威力レーザーを照射（ULT 8pt）。",
         "effect": "damage",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/9f0d8ba9-4140-b941-57d3-a7ad57c6b417/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8
   },
   "cypher": {
     "id": "cypher",
@@ -532,46 +612,52 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "cypher_c",
         "name": "Trapwire",
         "nameJa": "トラップワイヤー",
-        "description": "破壊可能なトラップワイヤーを構える。「発射」で表面と表面の間にワイヤーを設置する。トラップワイヤーは設置後、透明になる。敵が接触すると発動し、敵を束縛し、少ししてもトラップワイヤーが破壊されていなければ露見状態にする。  回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/117ed9e3-49f3-6512-3ccf-0cada7e3823b/abilities/grenade/displayicon.png",
+        "description": "壁間に見えないワイヤーを張り、引っかかった敵の位置暴露・スロウ・拘束・スタン（回収可）。",
         "effect": "slow",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 2,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/117ed9e3-49f3-6512-3ccf-0cada7e3823b/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "cypher_q",
         "name": "Cyber Cage",
         "nameJa": "サイバーケージ",
-        "description": "サイバーケージを投げる。「インタラクト」で中に入った敵の視線を遮り、敵の通過を効果音で知らせる円筒を作り出す。  購入フェーズ中に回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/117ed9e3-49f3-6512-3ccf-0cada7e3823b/abilities/ability1/displayicon.png",
+        "description": "遠隔起動の中空煙幕を設置。敵通過で警告音が鳴る。",
         "effect": "smoke",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 1,
+        "maxCharges": 2,
+        "creditCost": 100,
+        "iconUrl": "https://media.valorant-api.com/agents/117ed9e3-49f3-6512-3ccf-0cada7e3823b/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "cypher_e",
         "name": "Spycam",
         "nameJa": "スパイカメラ",
-        "description": "破壊可能なスパイカメラを構える。「発射」で設置する。スパイカメラは設置後、透明になる。「再発動」で操作する。「発射」でダーツを放ち、命中した敵を特定する。敵はダーツを取り除いて効果を解除できる。  回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/117ed9e3-49f3-6512-3ccf-0cada7e3823b/abilities/ability2/displayicon.png",
+        "description": "壁に監視カメラを設置。追跡ダーツで敵位置を連続暴露（CD15秒）。",
         "effect": "recon",
         "cooldown": 15,
-        "maxCharges": 1
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "iconUrl": "https://media.valorant-api.com/agents/117ed9e3-49f3-6512-3ccf-0cada7e3823b/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "cypher_x",
         "name": "Neural Theft",
         "nameJa": "ニューラルセフト",
-        "description": "デスしている敵を対象にして「発動」する。少し時間をおいて、生きている敵を2度瞬間的に特定する。",
-        "iconUrl": "https://media.valorant-api.com/agents/117ed9e3-49f3-6512-3ccf-0cada7e3823b/abilities/ultimate/displayicon.png",
+        "description": "敵の死体に使用し、生存中の敵全員の位置を2回壁越し表示する（ULT 6pt）。",
         "effect": "recon",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 6,
+        "iconUrl": "https://media.valorant-api.com/agents/117ed9e3-49f3-6512-3ccf-0cada7e3823b/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 6
   },
   "viper": {
     "id": "viper",
@@ -589,46 +675,59 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "viper_c",
         "name": "Snake Bite",
         "nameJa": "スネークバイト",
-        "description": "スネークバイトを構える。「発射」で射出する。着弾するとゾーンを形成する。ゾーン内ではすべてのエージェントに弱体化が付与され、少しダメージを与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/707eab51-4836-f488-046a-cda6bf494859/abilities/grenade/displayicon.png",
+        "description": "着弾地点に酸の池を作り、ダメージと「脆弱（被ダメージ2倍）」を付与する。",
         "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 300,
+        "iconUrl": "https://media.valorant-api.com/agents/707eab51-4836-f488-046a-cda6bf494859/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "viper_q",
         "name": "Poison Cloud",
         "nameJa": "ポイズンクラウド",
-        "description": "ポイズンクラウドを構える。「発射」で投げる。「オルト射撃」で軽く放る。「再発動」で燃料を消費して有毒なスモークを発生させる。このスモークは敵を衰弱させる。  購入フェーズ中に回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/707eab51-4836-f488-046a-cda6bf494859/abilities/ability1/displayicon.png",
+        "description": "回収可能なガス発生装置を投げ、燃料消費でスモークを展開する。",
         "effect": "smoke",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 6,
+        "maxCharges": 1,
+        "rechargeType": "fuel",
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/707eab51-4836-f488-046a-cda6bf494859/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "viper_e",
         "name": "Toxic Screen",
         "nameJa": "トキシックスクリーン",
-        "description": "トキシックスクリーンを構える。「発射」で前方に放ち、ガス発生器を一列に設置する。「再発動」で燃料を消費して有毒な視界を防ぐ壁を発生させる。この壁は敵に衰弱状態を付与する。",
-        "iconUrl": "https://media.valorant-api.com/agents/707eab51-4836-f488-046a-cda6bf494859/abilities/ability2/displayicon.png",
-        "effect": "smoke",
-        "cooldown": 15,
-        "maxCharges": 1
+        "description": "直線上にガス発生器を並べ、燃料消費で長い毒の壁を展開する。",
+        "effect": "wall",
+        "cooldown": 8,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "fuel",
+        "iconUrl": "https://media.valorant-api.com/agents/707eab51-4836-f488-046a-cda6bf494859/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "viper_x",
         "name": "Viper's Pit",
         "nameJa": "ヴァイパーズピット",
-        "description": "ヴァイパーズピットを構える。「発射」で視界を防ぐ巨大な毒の雲を発生させる。この雲は内部にいる敵に衰弱状態を付与する。  「発動長押し」で雲をキャンセルする。",
-        "iconUrl": "https://media.valorant-api.com/agents/707eab51-4836-f488-046a-cda6bf494859/abilities/ultimate/displayicon.png",
-        "effect": "damage",
-        "cooldown": 28,
-        "maxCharges": 1
+        "description": "周囲に巨大な毒霧ドームを展開。ヴァイパーが中にいる限り持続（ULT 9pt）。",
+        "effect": "smoke",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 9,
+        "iconUrl": "https://media.valorant-api.com/agents/707eab51-4836-f488-046a-cda6bf494859/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 9,
+    "passive": {
+      "id": "viper_passive",
+      "name": "Toxin",
+      "nameJa": "毒素",
+      "description": "煙（ポイズンクラウド／トキシックスクリーン／ヴァイパーズピット）に触れた敵は一時的に最大HPが減少（腐敗）。燃料ゲージ共有。"
+    }
   },
   "killjoy": {
     "id": "killjoy",
@@ -646,46 +745,52 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "killjoy_c",
         "name": "Nanoswarm",
         "nameJa": "ナノスワーム",
-        "description": "破壊可能なナノスワームを構える。「発射」で投げる。「オルト射撃」で軽く放る。ナノスワームは着弾後、透明になる。「インタラクト」でゾーンを形成する。ゾーンに入ったすべてのエージェントにダメージを与える。  購入フェーズ中に回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/1e58de9c-4950-5125-93e9-a0aee9f98746/abilities/grenade/displayicon.png",
+        "description": "地面に隠れるグレネードを設置。遠隔起動で範囲内に猛烈なダメージを与える。",
         "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 1,
+        "maxCharges": 2,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/1e58de9c-4950-5125-93e9-a0aee9f98746/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "killjoy_q",
-        "name": "ALARMBOT",
+        "name": "Alarmbot",
         "nameJa": "アラームボット",
-        "description": "破壊可能なアラームボットを構える。「発射」で設置する。アラームボットは設置後、透明になる。範囲内の可視状態の敵を検知すると起動する。アラームボットは最初に見つけた敵を追いかけて爆発し、弱体化を付与する。  回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/1e58de9c-4950-5125-93e9-a0aee9f98746/abilities/ability1/displayicon.png",
+        "description": "近づいた敵を追尾爆発し、ダメージと「脆弱（被ダメージ2倍）」を付与する。",
         "effect": "slow",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/1e58de9c-4950-5125-93e9-a0aee9f98746/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "killjoy_e",
-        "name": "TURRET",
+        "name": "Turret",
         "nameJa": "タレット",
-        "description": "破壊可能なタレットを構える。構えながら「再発動」で方向が反転し、「オルト射撃長押し」で回転する。「発射」で設置する。視界に入った敵を撃つ。  回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/1e58de9c-4950-5125-93e9-a0aee9f98746/abilities/ability2/displayicon.png",
-        "effect": "damage",
-        "cooldown": 15,
-        "maxCharges": 1
+        "description": "180度視界の自動機銃を設置し3点バースト射撃を行う（CD20秒）。",
+        "effect": "recon",
+        "cooldown": 20,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "iconUrl": "https://media.valorant-api.com/agents/1e58de9c-4950-5125-93e9-a0aee9f98746/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "killjoy_x",
         "name": "Lockdown",
         "nameJa": "ロックダウン",
-        "description": "破壊可能なロックダウンを構える。「発射」でゾーンの準備をする。少しすると、範囲内の敵を拘束する。",
-        "iconUrl": "https://media.valorant-api.com/agents/1e58de9c-4950-5125-93e9-a0aee9f98746/abilities/ultimate/displayicon.png",
+        "description": "設置約13秒後に広範囲の敵全員を8秒間拘束（攻撃・アビリティ不可・移動極遅）（ULT 9pt）。",
         "effect": "slow",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 9,
+        "iconUrl": "https://media.valorant-api.com/agents/1e58de9c-4950-5125-93e9-a0aee9f98746/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 9
   },
   "skye": {
     "id": "skye",
@@ -703,46 +808,53 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "skye_c",
         "name": "Regrowth",
         "nameJa": "リグロウス",
-        "description": "リグロウスを構える。「発射長押し」で範囲内の味方と視界に入った味方を回復する。回復量には上限がある。  自分自身を回復することはできない。",
-        "iconUrl": "https://media.valorant-api.com/agents/6f2a04ca-43e0-be17-7f36-b3908627744d/abilities/grenade/displayicon.png",
+        "description": "視線が通る範囲内の味方全員のHPを継続回復（自身不可）。",
         "effect": "heal",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/6f2a04ca-43e0-be17-7f36-b3908627744d/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "skye_q",
         "name": "Trailblazer",
         "nameJa": "トレイルブレイザー",
-        "description": "破壊可能なトレイルブレイザーを構える。「発射」で操作する。もう一度「発射」でトレイルブレイザーが前方に飛んで爆発し、範囲内のすべてのエージェントをスタンし、直撃した敵にダメージを与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/6f2a04ca-43e0-be17-7f36-b3908627744d/abilities/ability1/displayicon.png",
+        "description": "操縦可能な獣を操作し、飛びかかり爆発でダメージ＆スタンを与える。",
         "effect": "recon",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 300,
+        "iconUrl": "https://media.valorant-api.com/agents/6f2a04ca-43e0-be17-7f36-b3908627744d/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "skye_e",
         "name": "Guiding Light",
         "nameJa": "ガイディングライト",
-        "description": "ガイディングライトを構える。「発射」で前方に放つ。「発射長押し」でクロスヘアの方向に誘導できる。「再発動」で爆発し、視線を向けていたエージェント全員にフラッシュ効果を与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/6f2a04ca-43e0-be17-7f36-b3908627744d/abilities/ability2/displayicon.png",
+        "description": "操縦可能な鷹を飛ばし、再発動でフラッシュ炸裂。時間経過で再チャージ（CD40秒）。",
         "effect": "flash",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 40,
+        "maxCharges": 2,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/6f2a04ca-43e0-be17-7f36-b3908627744d/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "skye_x",
         "name": "Seekers",
         "nameJa": "シーカー",
-        "description": "破壊可能なシーカーを構える。「発射」でシーカーを最大3つ放つ。最も近くにいる敵3体を追いかけて、着弾すると対象を視界悪化状態とスロウ状態にする。",
-        "iconUrl": "https://media.valorant-api.com/agents/6f2a04ca-43e0-be17-7f36-b3908627744d/abilities/ultimate/displayicon.png",
+        "description": "最も近い敵3体を自動追尾する精霊を放ち、接触で視界悪化を付与（ULT 8pt）。",
         "effect": "recon",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/6f2a04ca-43e0-be17-7f36-b3908627744d/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8
   },
   "yoru": {
     "id": "yoru",
@@ -758,48 +870,56 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
       {
         "key": "C",
         "id": "yoru_c",
-        "name": "FAKEOUT",
+        "name": "Fakeout",
         "nameJa": "フェイクアウト",
-        "description": "フェイクアウトを構える。「発射」で破壊可能なヨルの姿をしたデコイを前方に放つ。「オルト射撃」で現在地にマーカーを設置する。「インタラクト」でマーカーをヨルの姿をしたデコイに変化させる。  ヨルの姿をしたデコイは前進し続ける。最初に攻撃してきた敵の方向を向き、視線を向けていたエージェント全員にフラッシュ効果を与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/7f94d92c-4234-0a36-9646-3a87eb8b5c89/abilities/grenade/displayicon.png",
+        "description": "自身の姿のデコイを前進させる。破壊されると周囲にフラッシュを放つ。",
         "effect": "flash",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 100,
+        "iconUrl": "https://media.valorant-api.com/agents/7f94d92c-4234-0a36-9646-3a87eb8b5c89/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "yoru_q",
-        "name": "BLINDSIDE",
+        "name": "Blindside",
         "nameJa": "ブラインドサイド",
-        "description": "ブラインドサイドを構える。「発射」で投げる。何らかの表面で跳ね返ってから爆発し、視線を向けていたエージェント全員にフラッシュ効果を与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/7f94d92c-4234-0a36-9646-3a87eb8b5c89/abilities/ability1/displayicon.png",
+        "description": "1回バウンド後に炸裂するフラッシュを投げる。",
         "effect": "flash",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 1,
+        "maxCharges": 2,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/7f94d92c-4234-0a36-9646-3a87eb8b5c89/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "yoru_e",
-        "name": "GATECRASH",
+        "name": "Gatecrash",
         "nameJa": "ゲートクラッシュ",
-        "description": "ゲートクラッシュを構える。「発射」で前方に放つ。「オルト射撃」で設置する。「再発動」でゲートの位置にテレポートする。「インタラクト」でフェイクテレポートする。  敵を2回キルするたびにリセットされる。",
-        "iconUrl": "https://media.valorant-api.com/agents/7f94d92c-4234-0a36-9646-3a87eb8b5c89/abilities/ability2/displayicon.png",
+        "description": "前進するテレポートビーコンを設置（固定可）。再発動で瞬間移動。2キルで再チャージ。",
         "effect": "dash",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 2,
+        "isSignature": true,
+        "rechargeType": "kills",
+        "killsToRecharge": 2,
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/7f94d92c-4234-0a36-9646-3a87eb8b5c89/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "yoru_x",
-        "name": "DIMENSIONAL DRIFT",
-        "nameJa": "ディメンショナル\nドリフト",
-        "description": "ディメンショナルドリフトを構える。「発射」で不可視の実体を持たない存在となる。この状態では、ゲートクラッシュを使用できる。「再発動」で早めに効果が終了する。",
-        "iconUrl": "https://media.valorant-api.com/agents/7f94d92c-4234-0a36-9646-3a87eb8b5c89/abilities/ultimate/displayicon.png",
+        "name": "Dimensional Drift",
+        "nameJa": "ディメンショナルドリフト",
+        "description": "別次元に入り、敵から見えず無敵状態で移動・偵察（解除まで攻撃不可）（ULT 7pt）。",
         "effect": "overclock",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 7,
+        "iconUrl": "https://media.valorant-api.com/agents/7f94d92c-4234-0a36-9646-3a87eb8b5c89/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 7
   },
   "astra": {
     "id": "astra",
@@ -817,46 +937,61 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "astra_c",
         "name": "Gravity Well",
         "nameJa": "グラビティウェル",
-        "description": "スターを「発動」してゾーンを形成する。ゾーンはすべてのエージェントを中心に向かって引っ張り、爆発してすべてのエージェントに弱体化を付与する。",
-        "iconUrl": "https://media.valorant-api.com/agents/41fb69c1-4189-7b37-f117-bcaf1e96f1bf/abilities/grenade/displayicon.png",
+        "description": "スター起動で周囲の敵を中心へ引き寄せ、後に爆発し脆弱（被ダメージ2倍）を付与する。",
         "effect": "slow",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 45,
+        "maxCharges": 2,
+        "rechargeType": "cooldown",
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/41fb69c1-4189-7b37-f117-bcaf1e96f1bf/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "astra_q",
         "name": "Nova Pulse",
         "nameJa": "ノヴァパルス",
-        "description": "スターを「発動」すると起爆し、命中したすべてのエージェントをスタンさせる。",
-        "iconUrl": "https://media.valorant-api.com/agents/41fb69c1-4189-7b37-f117-bcaf1e96f1bf/abilities/ability1/displayicon.png",
-        "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "description": "スター起動で爆発させ、範囲内の敵にスタンを付与する。",
+        "effect": "slow",
+        "cooldown": 45,
+        "maxCharges": 2,
+        "rechargeType": "cooldown",
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/41fb69c1-4189-7b37-f117-bcaf1e96f1bf/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "astra_e",
-        "name": "Nebula",
-        "nameJa": "ネビュラ",
-        "description": "スターを「発動」することでスモークに変える。",
-        "iconUrl": "https://media.valorant-api.com/agents/41fb69c1-4189-7b37-f117-bcaf1e96f1bf/abilities/ability2/displayicon.png",
+        "name": "Nebula / Dissipate",
+        "nameJa": "ネビュラ / ディシペイト",
+        "description": "スターをスモーク化。回収時はフェイクスモークを発生＆再配置可（CD25秒）。",
         "effect": "smoke",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 25,
+        "maxCharges": 2,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/41fb69c1-4189-7b37-f117-bcaf1e96f1bf/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "astra_x",
         "name": "Cosmic Divide",
         "nameJa": "コズミックディバイド",
-        "description": "アストラルフォームに入る。「オルト射撃」でコズミックディバイドを構える。「発射」で地点と方向を指定し、もう一度「発射」で音声を遮断する破壊できない壁を発生させる。",
-        "iconUrl": "https://media.valorant-api.com/agents/41fb69c1-4189-7b37-f117-bcaf1e96f1bf/abilities/ultimate/displayicon.png",
-        "effect": "smoke",
-        "cooldown": 28,
-        "maxCharges": 1
+        "description": "マップを分断する無限長の巨大な壁を展開（弾丸遮断・音減衰）（ULT 7pt）。",
+        "effect": "wall",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 7,
+        "iconUrl": "https://media.valorant-api.com/agents/41fb69c1-4189-7b37-f117-bcaf1e96f1bf/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 7,
+    "passive": {
+      "id": "astra_passive",
+      "name": "Astral Form",
+      "nameJa": "アストラルフォーム",
+      "description": "マップ全体を俯瞰し、最大4個の「スター」を自由配置して各アビリティを起動できる。"
+    }
   },
   "kayo": {
     "id": "kayo",
@@ -874,46 +1009,52 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "kayo_c",
         "name": "FRAG/ment",
         "nameJa": "フラグ/メント",
-        "description": "フラグ/メントを構える。「発射」で投げる。「オルト射撃」で軽く放る。着弾時に爆発し、範囲内のすべてのエージェントにダメージを与えるパルスを繰り返し放つ。",
-        "iconUrl": "https://media.valorant-api.com/agents/601dbbe7-43ce-be57-2a40-4abd24953621/abilities/grenade/displayicon.png",
+        "description": "地面に貼り付き、中心ほど大ダメージの爆発を4回起こすグレネード。",
         "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/601dbbe7-43ce-be57-2a40-4abd24953621/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "kayo_q",
         "name": "FLASH/drive",
         "nameJa": "フラッシュ/ドライブ",
-        "description": "フラッシュ/ドライブを構える。「発射」で投げる。「オルト射撃」で軽く放る。少ししてから爆発し、視線を向けていたエージェント全員にフラッシュ効果を与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/601dbbe7-43ce-be57-2a40-4abd24953621/abilities/ability1/displayicon.png",
+        "description": "投擲型フラッシュ（遠投・近距離即炸裂の使い分け可）。最大2個。",
         "effect": "flash",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 1,
+        "maxCharges": 2,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/601dbbe7-43ce-be57-2a40-4abd24953621/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "kayo_e",
         "name": "ZERO/point",
         "nameJa": "ゼロ/ポイント",
-        "description": "破壊可能なゼロ/ポイントを構える。「発射」で投げる。何らかの表面に触れるとパルスを放ち、範囲内の敵を抑制状態にする。",
-        "iconUrl": "https://media.valorant-api.com/agents/601dbbe7-43ce-be57-2a40-4abd24953621/abilities/ability2/displayicon.png",
+        "description": "突き刺さった範囲内の敵全員に「抑制（アビリティ使用不可）」付与＋人数検知（CD40秒）。",
         "effect": "recon",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 40,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "iconUrl": "https://media.valorant-api.com/agents/601dbbe7-43ce-be57-2a40-4abd24953621/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "kayo_x",
         "name": "NULL/cmd",
         "nameJa": "ヌル/コマンド",
-        "description": "オーバーロード状態になり、範囲内の敵を抑制状態にするパルスを繰り返し放つ。  オーバーロード状態では、バトルスティムを獲得する。致命的なダメージを受けると、KAY/Oがダウン状態になる。ダウン状態は、再安定化によって復活可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/601dbbe7-43ce-be57-2a40-4abd24953621/abilities/ultimate/displayicon.png",
+        "description": "周囲に抑制パルスを連続放出＋自身強化。HP0でダウン状態になり味方が蘇生可能（ULT 8pt）。",
         "effect": "overclock",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/601dbbe7-43ce-be57-2a40-4abd24953621/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8
   },
   "chamber": {
     "id": "chamber",
@@ -931,46 +1072,52 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "chamber_c",
         "name": "Trademark",
         "nameJa": "トレードマーク",
-        "description": "破壊可能なトレードマークを構える。「発射」で設置する。範囲内の可視状態の敵を検知すると起動し、範囲内のすべてのエージェントにスロウ状態を付与するゾーンが生成される。  回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/22697a3d-45bf-8dd7-4fec-84a9e28c69d7/abilities/grenade/displayicon.png",
-        "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "description": "敵検知で周囲にスロウフィールドを展開するトラップを設置する。",
+        "effect": "slow",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/22697a3d-45bf-8dd7-4fec-84a9e28c69d7/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "chamber_q",
         "name": "Headhunter",
         "nameJa": "ヘッドハンター",
-        "description": "ヘッドハンターを構える。「発射」で撃つ。「オルト射撃」で照準状態（ADS）に切り替える。",
-        "iconUrl": "https://media.valorant-api.com/agents/22697a3d-45bf-8dd7-4fec-84a9e28c69d7/abilities/ability1/displayicon.png",
-        "effect": "overclock",
-        "cooldown": 10,
-        "maxCharges": 2
+        "description": "大型リボルバーを装備（1発100クレジット購入・最大8発）。",
+        "effect": "damage",
+        "cooldown": 0.4,
+        "maxCharges": 8,
+        "creditCost": 100,
+        "iconUrl": "https://media.valorant-api.com/agents/22697a3d-45bf-8dd7-4fec-84a9e28c69d7/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "chamber_e",
         "name": "Rendezvous",
         "nameJa": "ランデヴー",
-        "description": "破壊可能なランデヴーを構える。「発射」で設置する。範囲内で「再発動」で、設置場所に即座にテレポートする。  回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/22697a3d-45bf-8dd7-4fec-84a9e28c69d7/abilities/ability2/displayicon.png",
+        "description": "テレポートアンカー1つを設置。範囲内で再発動するとアンカーへ瞬間移動（回収可・CD30秒）。",
         "effect": "dash",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 30,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "iconUrl": "https://media.valorant-api.com/agents/22697a3d-45bf-8dd7-4fec-84a9e28c69d7/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "chamber_x",
         "name": "Tour De Force",
         "nameJa": "ツール・ド・フォース",
-        "description": "「発動」すると、上半身に銃弾を直撃させた場合に致命的なダメージを与えることが可能なスナイパーライフルが利用可能になる。  「発射」で撃つ。「オルト射撃」で照準状態（ADS）に切り替える。キルすると、すべてのエージェントにスロウ状態を付与するゾーンが生成される。",
-        "iconUrl": "https://media.valorant-api.com/agents/22697a3d-45bf-8dd7-4fec-84a9e28c69d7/abilities/ultimate/displayicon.png",
-        "effect": "overclock",
-        "cooldown": 28,
-        "maxCharges": 1
+        "description": "部位問わず即死の高性能スナイパー5発召喚。キルで周囲にスロウフィールド生成（ULT 8pt）。",
+        "effect": "damage",
+        "cooldown": 1.2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/22697a3d-45bf-8dd7-4fec-84a9e28c69d7/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8
   },
   "neon": {
     "id": "neon",
@@ -988,46 +1135,53 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "neon_c",
         "name": "Fast Lane",
         "nameJa": "ファストレーン",
-        "description": "何らかの表面に当たるまで伸び続ける、視界を防ぐ壁を2つ形成する。",
-        "iconUrl": "https://media.valorant-api.com/agents/bb2a4828-46eb-8cd1-e765-15848195d751/abilities/grenade/displayicon.png",
+        "description": "前方へ2本の平行な電撃の壁を発生させ視界を遮断する。",
         "effect": "wall",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 300,
+        "iconUrl": "https://media.valorant-api.com/agents/bb2a4828-46eb-8cd1-e765-15848195d751/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "neon_q",
         "name": "Relay Bolt",
         "nameJa": "リレーボルト",
-        "description": "一度だけ跳ね返るボルトを放つ。跳ね返った各表面で爆発し、範囲内のすべてのエージェントをスタンさせる。",
-        "iconUrl": "https://media.valorant-api.com/agents/bb2a4828-46eb-8cd1-e765-15848195d751/abilities/ability1/displayicon.png",
+        "description": "1回バウンドする電撃弾を放ち、バウンド地点と着弾地点にスタンを付与する。",
         "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/bb2a4828-46eb-8cd1-e765-15848195d751/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "neon_e",
         "name": "High Gear",
         "nameJa": "ハイギア",
-        "description": "燃料を消費して移動速度が増す状態になる。「再発動」でキャンセルする。「オルト射撃」で前方か移動している方向にスライディングする。  スライディングは敵を2回キルするたびにリセットされる。",
-        "iconUrl": "https://media.valorant-api.com/agents/bb2a4828-46eb-8cd1-e765-15848195d751/abilities/ability2/displayicon.png",
+        "description": "エネルギー消費で移動速度大幅上昇。スライディング（1回・2キルで再チャージ）可。",
         "effect": "dash",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "kills",
+        "killsToRecharge": 2,
+        "iconUrl": "https://media.valorant-api.com/agents/bb2a4828-46eb-8cd1-e765-15848195d751/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "neon_x",
         "name": "Overdrive",
         "nameJa": "オーバードライブ",
-        "description": "即座にハイギアが使用可能になり、ハイギアの発動中に精密な電撃ビームを利用可能になる。  「発射」で撃つ。キルで燃料が完全に回復する。",
-        "iconUrl": "https://media.valorant-api.com/agents/bb2a4828-46eb-8cd1-e765-15848195d751/abilities/ultimate/displayicon.png",
-        "effect": "overclock",
-        "cooldown": 28,
-        "maxCharges": 1
+        "description": "移動速度最大化＋指先から高精度の電撃ビームを連続発射（ULT 7pt）。",
+        "effect": "damage",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 7,
+        "iconUrl": "https://media.valorant-api.com/agents/bb2a4828-46eb-8cd1-e765-15848195d751/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 7
   },
   "fade": {
     "id": "fade",
@@ -1045,46 +1199,52 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "fade_c",
         "name": "Prowler",
         "nameJa": "プラウラー",
-        "description": "破壊可能なプラウラーを構える。「発射」で前方に放つ。「発射長押し」でクロスヘアの方向に誘導できる。プラウラーは最初に見つけた敵またはテラートレイルを追いかけて、接触した敵に視界悪化効果を与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/dade69b4-4f5a-8528-247b-219e5a1facd6/abilities/grenade/displayicon.png",
-        "effect": "recon",
-        "cooldown": 10,
-        "maxCharges": 2
+        "description": "直進または照準追尾する獣を放ち、敵に噛み付いて視界を奪取する。",
+        "effect": "flash",
+        "cooldown": 2,
+        "maxCharges": 2,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/dade69b4-4f5a-8528-247b-219e5a1facd6/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "fade_q",
         "name": "Seize",
         "nameJa": "シーズ",
-        "description": "シーズを構える。「発射」で投げる。「再発動」で早めに落下する。着弾すると、敵の聴覚を奪い、衰弱させ、束縛する。",
-        "iconUrl": "https://media.valorant-api.com/agents/dade69b4-4f5a-8528-247b-219e5a1facd6/abilities/ability1/displayicon.png",
+        "description": "着弾範囲内の敵を拘束し、衰弱（HP一時減少）と聴覚障害を付与する。",
         "effect": "slow",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/dade69b4-4f5a-8528-247b-219e5a1facd6/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "fade_e",
         "name": "Haunt",
         "nameJa": "ホウント",
-        "description": "破壊可能なホウントを構える。「発射」で投げる。「再発動」で早めに落下する。着弾すると、範囲内の敵と視界に入った敵をマークして露見状態にする。",
-        "iconUrl": "https://media.valorant-api.com/agents/dade69b4-4f5a-8528-247b-219e5a1facd6/abilities/ability2/displayicon.png",
+        "description": "空中から落下させ、視線が通る敵全員の位置暴露＋足跡の軌跡を生成（CD40秒）。",
         "effect": "recon",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 40,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "iconUrl": "https://media.valorant-api.com/agents/dade69b4-4f5a-8528-247b-219e5a1facd6/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "fade_x",
         "name": "Nightfall",
         "nameJa": "ナイトフォール",
-        "description": "ナイトフォールを構える。「発射」でエネルギーの波を前方に放つ。この波は敵の聴覚を奪い、衰弱させ、マークする。",
-        "iconUrl": "https://media.valorant-api.com/agents/dade69b4-4f5a-8528-247b-219e5a1facd6/abilities/ultimate/displayicon.png",
-        "effect": "flash",
-        "cooldown": 28,
-        "maxCharges": 1
+        "description": "壁貫通の巨大な波を放ち、位置特定・聴覚遮断・衰弱を同時付与（ULT 8pt）。",
+        "effect": "recon",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/dade69b4-4f5a-8528-247b-219e5a1facd6/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8
   },
   "harbor": {
     "id": "harbor",
@@ -1100,48 +1260,54 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
       {
         "key": "C",
         "id": "harbor_c",
-        "name": "Storm Surge",
-        "nameJa": "ストームサージ",
-        "description": "ストームサージを構える。「発射」で投げる。着弾時に爆発し、すべてのエージェントを視界悪化状態とスロウ状態にする。",
-        "iconUrl": "https://media.valorant-api.com/agents/95b78ed7-4637-86d9-7e41-71ba8c293152/abilities/grenade/displayicon.png",
-        "effect": "slow",
-        "cooldown": 10,
-        "maxCharges": 2
+        "name": "Cascade",
+        "nameJa": "カスケード",
+        "description": "前進する水の壁を放ち視界・弾道を遮る（再発動で停止可）。",
+        "effect": "wall",
+        "cooldown": 2,
+        "maxCharges": 2,
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/95b78ed7-4637-86d9-7e41-71ba8c293152/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "harbor_q",
-        "name": "High Tide",
-        "nameJa": "ハイタイド",
-        "description": "ハイタイドを構える。「発射」で前方に進む視界を防ぐ壁を発生させる。壁に当たったエージェントはスロウ状態になる。「発射長押し」でクロスヘアの方向に誘導できる。「オルト射撃」で早めに止めることができる。",
-        "iconUrl": "https://media.valorant-api.com/agents/95b78ed7-4637-86d9-7e41-71ba8c293152/abilities/ability1/displayicon.png",
+        "name": "Cove",
+        "nameJa": "コーヴ",
+        "description": "球状の水スモークを展開（一定量の銃弾を防ぐシールド機能付き）。",
         "effect": "smoke",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 350,
+        "iconUrl": "https://media.valorant-api.com/agents/95b78ed7-4637-86d9-7e41-71ba8c293152/abilities/ability2/displayicon.png"
       },
       {
         "key": "E",
         "id": "harbor_e",
-        "name": "Cove",
-        "nameJa": "コーヴ",
-        "description": "ディープに入る。「再発動」でスモークを発動する。「発射長押し」と「オルト射撃」で距離を調整できる。「リロード」で表示を切り替える。発動後、「再発動」でスモークを破壊可能なシールドに変化させる。",
-        "iconUrl": "https://media.valorant-api.com/agents/95b78ed7-4637-86d9-7e41-71ba8c293152/abilities/ability2/displayicon.png",
-        "effect": "smoke",
-        "cooldown": 15,
-        "maxCharges": 1
+        "name": "High Tide",
+        "nameJa": "ハイタイド",
+        "description": "照準操作で曲げられる長い水の壁を展開。通過者にスロウを付与（CD40秒）。",
+        "effect": "wall",
+        "cooldown": 40,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "iconUrl": "https://media.valorant-api.com/agents/95b78ed7-4637-86d9-7e41-71ba8c293152/abilities/ability1/displayicon.png"
       },
       {
         "key": "X",
         "id": "harbor_x",
         "name": "Reckoning",
         "nameJa": "レコニング",
-        "description": "レコニングを構える。「発射」で前方に進む視界を防ぐ壁を発生させる。壁に当たったエージェントに視界悪化状態とスロウ状態を付与する。「再発動」で早めに壁を停止できる。",
-        "iconUrl": "https://media.valorant-api.com/agents/95b78ed7-4637-86d9-7e41-71ba8c293152/abilities/ultimate/displayicon.png",
-        "effect": "damage",
-        "cooldown": 28,
-        "maxCharges": 1
+        "description": "前進する巨大な水のエリアを展開し、エリア内の敵位置に間欠泉を噴き上げスタン付与（ULT 7pt）。",
+        "effect": "slow",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 7,
+        "iconUrl": "https://media.valorant-api.com/agents/95b78ed7-4637-86d9-7e41-71ba8c293152/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 7
   },
   "gekko": {
     "id": "gekko",
@@ -1159,46 +1325,61 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "gekko_c",
         "name": "Mosh Pit",
         "nameJa": "モッシュピット",
-        "description": "モッシュを構える。「発射」で投げる。「オルト射撃」で軽く放る。着弾するとゾーンを形成する。ゾーン内では時間経過で少しダメージを受ける。このゾーンは少ししてから爆発し、すべてのエージェントに大きなダメージを与える。  球体に戻る。",
-        "iconUrl": "https://media.valorant-api.com/agents/e370fa57-4757-3604-3648-499e1f642d3f/abilities/grenade/displayicon.png",
+        "description": "広範囲スライムを投げ、数秒後に大爆発（回収不可）。",
         "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/e370fa57-4757-3604-3648-499e1f642d3f/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "gekko_q",
         "name": "Wingman",
         "nameJa": "ウィングマン",
-        "description": "破壊可能なウィングマンを構える。「発射」で前方に放つ。ウィングマンは最初に見つけた敵を追いかけて、接触した敵をスタンさせる。「オルト射撃」で、ウィングマンが指定されたスパイク設置サイトで設置または解除を行う。  球体に戻る。",
-        "iconUrl": "https://media.valorant-api.com/agents/e370fa57-4757-3604-3648-499e1f642d3f/abilities/ability1/displayicon.png",
-        "effect": "damage",
+        "description": "索敵してスタンを放つクリーチャー。スパイク設置・解除代行可（回収で10秒後再使用可）。",
+        "effect": "recon",
         "cooldown": 10,
-        "maxCharges": 2
+        "maxCharges": 1,
+        "rechargeType": "pickup",
+        "creditCost": 300,
+        "iconUrl": "https://media.valorant-api.com/agents/e370fa57-4757-3604-3648-499e1f642d3f/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "gekko_e",
         "name": "Dizzy",
         "nameJa": "ディジー",
-        "description": "破壊可能なディジーを構える。「発射」で投げる。視認した敵に向かってプラズマを放ち、命中した敵の視界を奪う。  球体に戻る。",
-        "iconUrl": "https://media.valorant-api.com/agents/e370fa57-4757-3604-3648-499e1f642d3f/abilities/ability2/displayicon.png",
+        "description": "空中に放たれ、視界に入った敵へプラズマを飛ばし視界奪取（回収で10秒後再使用可）。",
         "effect": "flash",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 10,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "pickup",
+        "iconUrl": "https://media.valorant-api.com/agents/e370fa57-4757-3604-3648-499e1f642d3f/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "gekko_x",
         "name": "Thrash",
         "nameJa": "スラッシュ",
-        "description": "破壊可能なスラッシュを構える。「発射」で操作する。もう一度「発射」でスラッシュが前方に飛んで爆発し、範囲内のすべてのエージェントを拘束する。前方に飛んでいる際に「発射」で早めに爆発させることができる。  一度だけ球体に戻る。",
-        "iconUrl": "https://media.valorant-api.com/agents/e370fa57-4757-3604-3648-499e1f642d3f/abilities/ultimate/displayicon.png",
-        "effect": "damage",
-        "cooldown": 28,
-        "maxCharges": 1
+        "description": "操縦可能なクリーチャーで飛びかかり範囲内の敵を拘束（1回回収可）（ULT 8pt）。",
+        "effect": "slow",
+        "cooldown": 10,
+        "maxCharges": 1,
+        "rechargeType": "pickup",
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/e370fa57-4757-3604-3648-499e1f642d3f/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8,
+    "passive": {
+      "id": "gekko_passive",
+      "name": "Globule Recovery",
+      "nameJa": "クリーチャー回収",
+      "description": "ウィングマン（Q）・ディジー（E）・スラッシュ（X）使用後、落ちたオーブ回収で10秒後に再使用可。",
+      "cooldown": 10
+    }
   },
   "deadlock": {
     "id": "deadlock",
@@ -1214,48 +1395,54 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
       {
         "key": "C",
         "id": "deadlock_c",
-        "name": "Barrier Mesh",
-        "nameJa": "バリアメッシュ",
-        "description": "バリアメッシュを構える。「発射」で投げる。着弾すると破壊可能なマーカーが形成され、短い時間をおいてマーカーが強固になる。マーカーがエージェントの移動を遮るバリアを発生させる。",
-        "iconUrl": "https://media.valorant-api.com/agents/cc8b64c8-4b25-4ff9-6e7f-37b4da43d235/abilities/grenade/displayicon.png",
-        "effect": "wall",
-        "cooldown": 10,
-        "maxCharges": 2
+        "name": "GravNet",
+        "nameJa": "グラヴィネット",
+        "description": "着弾範囲内の敵を強制しゃがみ＋移動速度極減させるネットを投擲する。",
+        "effect": "slow",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/cc8b64c8-4b25-4ff9-6e7f-37b4da43d235/abilities/ability2/displayicon.png"
       },
       {
         "key": "Q",
         "id": "deadlock_q",
         "name": "Sonic Sensor",
         "nameJa": "ソニックセンサー",
-        "description": "破壊可能なソニックセンサーを構える。「発射」で設置する。近くで敵が立てる音を検知して起動し、範囲内のすべてのエージェントをスタンさせる。ソニックセンサーは設置後、透明になる。  回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/cc8b64c8-4b25-4ff9-6e7f-37b4da43d235/abilities/ability1/displayicon.png",
-        "effect": "recon",
-        "cooldown": 10,
-        "maxCharges": 2
+        "description": "壁に設置し「音」を検知すると爆発して広範囲スタンを与える。",
+        "effect": "slow",
+        "cooldown": 2,
+        "maxCharges": 2,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/cc8b64c8-4b25-4ff9-6e7f-37b4da43d235/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "deadlock_e",
-        "name": "GravNet",
-        "nameJa": "グラヴィネット",
-        "description": "グラヴィネットを構える。「発射」で投げる。「オルト射撃」で軽く放る。着弾時に爆発し、範囲内のすべてのエージェントが強制的にしゃがみ状態になり、移動速度が低下する。この効果は、ネットを除去するまで持続する。",
-        "iconUrl": "https://media.valorant-api.com/agents/cc8b64c8-4b25-4ff9-6e7f-37b4da43d235/abilities/ability2/displayicon.png",
-        "effect": "slow",
-        "cooldown": 15,
-        "maxCharges": 1
+        "name": "Barrier Mesh",
+        "nameJa": "バリアメッシュ",
+        "description": "着弾地点から4方向にX字型のレーザーバリアを展開（キャラ通過ブロック・弾丸は通す）。",
+        "effect": "wall",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "none",
+        "iconUrl": "https://media.valorant-api.com/agents/cc8b64c8-4b25-4ff9-6e7f-37b4da43d235/abilities/grenade/displayicon.png"
       },
       {
         "key": "X",
         "id": "deadlock_x",
         "name": "Annihilation",
         "nameJa": "アナイアレーション",
-        "description": "アナイアレーションを構える。「発射」で前方に放ち、最初に命中した敵を捕らえるゾーンを形成する。捕らえられた敵は破壊可能なコクーンになり、端まで手繰り寄せられていく。コクーンが破壊されない限り、敵に致命的なダメージを与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/cc8b64c8-4b25-4ff9-6e7f-37b4da43d235/abilities/ultimate/displayicon.png",
+        "description": "ナノワイヤーパルスを放ち、最初に命中した敵1体を繭に閉じ込め引き寄せ、終点到達で即死（ULT 7pt）。",
         "effect": "damage",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 7,
+        "iconUrl": "https://media.valorant-api.com/agents/cc8b64c8-4b25-4ff9-6e7f-37b4da43d235/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 7
   },
   "iso": {
     "id": "iso",
@@ -1273,46 +1460,53 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "iso_c",
         "name": "Contingency",
         "nameJa": "コンティンジェンシー",
-        "description": "コンティンジェンシーを構える。「発射」で前方に進み視界を防ぐ破壊できない壁を発生させる。「オルト射撃」で速度の遅い壁を発生させる。",
-        "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/grenade/displayicon.png",
+        "description": "破壊不可のエネルギー壁を前方へ押し出し弾丸を防ぐ。",
         "effect": "wall",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "iso_q",
         "name": "Undercut",
         "nameJa": "アンダーカット",
-        "description": "アンダーカットを構える。「発射」で前方に放つ。すべてのエージェントに抑制状態と弱体化を付与する。",
-        "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/ability1/displayicon.png",
-        "effect": "flash",
-        "cooldown": 10,
-        "maxCharges": 2
+        "description": "壁貫通の分子ボルトを放ち、当たった敵に「衰弱（被ダメージ2倍）」を付与する。",
+        "effect": "slow",
+        "cooldown": 2,
+        "maxCharges": 2,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "iso_e",
         "name": "Double Tap",
         "nameJa": "ダブルタップ",
-        "description": "フォーカスを発動する。次に受けるダメージを1回分無効化するシールドを獲得する。",
-        "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/ability2/displayicon.png",
-        "effect": "heal",
-        "cooldown": 15,
-        "maxCharges": 1
+        "description": "敵を倒すと出現するオーブを撃つと、1回だけあらゆるダメージを無効化するシールドを展開（2キル再チャージ）。",
+        "effect": "overclock",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "kills",
+        "killsToRecharge": 2,
+        "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "iso_x",
         "name": "Kill Contract",
         "nameJa": "キルコントラクト",
-        "description": "キルコントラクトを構える。「発射」で前方にゾーンを形成する。このゾーンに最初に命中した敵と自身を異次元空間での決闘に引き込む。  決闘開始時、フォーカスを発動する。",
-        "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/ultimate/displayicon.png",
+        "description": "範囲内の敵1体を異空間アリーナへ引きずり込み1対1の決闘を行う（ULT 7pt）。",
         "effect": "overclock",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 7,
+        "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 7
   },
   "clove": {
     "id": "clove",
@@ -1328,48 +1522,57 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
       {
         "key": "C",
         "id": "clove_c",
-        "name": "Pick-me-up",
+        "name": "Pick-Me-Up",
         "nameJa": "ピック・ミー・アップ",
-        "description": "クローヴがキルまたは事前にダメージを与えていた、デスした敵を対象に「発動」で、移動速度が増し、オーバーヒールを得る。",
-        "iconUrl": "https://media.valorant-api.com/agents/1dbf2edd-4729-0984-3115-daa5eed44993/abilities/grenade/displayicon.png",
+        "description": "ダメージを与えた敵のデス時に発動可。移動速度上昇＋オーバーヒール。",
         "effect": "heal",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/1dbf2edd-4729-0984-3115-daa5eed44993/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "clove_q",
         "name": "Meddle",
         "nameJa": "メドル",
-        "description": "メドルを構える。「発射」で投げる。着弾時に爆発し、すべてのエージェントを衰弱状態にする。",
-        "iconUrl": "https://media.valorant-api.com/agents/1dbf2edd-4729-0984-3115-daa5eed44993/abilities/ability1/displayicon.png",
+        "description": "着弾範囲内の全員に「腐敗（一時的にHP90減少）」を与える破片を投擲する。",
         "effect": "slow",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/1dbf2edd-4729-0984-3115-daa5eed44993/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "clove_e",
         "name": "Ruse",
         "nameJa": "ルース",
-        "description": "タクティカルマップを開く。「発射」でスモークの地点を指定する。「オルト射撃」でスモークを発動する。  クローヴはデス後もルースを発動して短時間のスモークを発生させられる。",
-        "iconUrl": "https://media.valorant-api.com/agents/1dbf2edd-4729-0984-3115-daa5eed44993/abilities/ability2/displayicon.png",
+        "description": "マップ指定でスモーク展開。デス後も一定範囲内にスモーク展開可能（時間経過で再チャージ・CD30秒）。",
         "effect": "smoke",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 30,
+        "maxCharges": 2,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "usableWhenDead": true,
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/1dbf2edd-4729-0984-3115-daa5eed44993/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "clove_x",
         "name": "Not Dead Yet",
         "nameJa": "ノット・デッド・イェット",
-        "description": "デス時、「発動」で自己蘇生の詠唱を行う。詠唱中、クローヴは実体を持たない存在となる。「再発動」で詠唱を早めに終える。蘇生後、キルまたはダメージアシストを達成すると生存状態を維持できる。",
-        "iconUrl": "https://media.valorant-api.com/agents/1dbf2edd-4729-0984-3115-daa5eed44993/abilities/ultimate/displayicon.png",
+        "description": "デス直後にその場で自己蘇生。一定時間内にキルかアシストを取らないと再デス（ULT 8pt）。",
         "effect": "heal",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "usableWhenDead": true,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/1dbf2edd-4729-0984-3115-daa5eed44993/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8
   },
   "vyse": {
     "id": "vyse",
@@ -1387,46 +1590,52 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "vyse_c",
         "name": "Razorvine",
         "nameJa": "レーザーヴァイン",
-        "description": "破壊可能なレーザーヴァインを構える。「発射」で投げる。レーザーヴァインは着弾後、透明になる。「インタラクト」でゾーンを形成する。ゾーンを通過するすべてのエージェントにスロウ状態を付与してダメージを与える。  購入フェーズ中に回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/efba5359-4016-a1e5-7626-b1ae76895940/abilities/grenade/displayicon.png",
+        "description": "地面に隠れる茨の巣を設置。起動で広範囲展開しダメージ＆スロウを与える。",
         "effect": "slow",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 2,
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/efba5359-4016-a1e5-7626-b1ae76895940/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "vyse_q",
         "name": "Shear",
         "nameJa": "シアー",
-        "description": "シアーを構える。「発射」で設置する。シアーは設置後、透明になる。敵が上を通ると発動し、少しして破壊できない壁を短時間形成する。  購入フェーズ中に回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/efba5359-4016-a1e5-7626-b1ae76895940/abilities/ability1/displayicon.png",
+        "description": "壁トラップを設置。敵通過で背後から破壊不能の壁がせり上がり分断する。",
         "effect": "wall",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/efba5359-4016-a1e5-7626-b1ae76895940/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "vyse_e",
         "name": "Arc Rose",
         "nameJa": "アークローズ",
-        "description": "破壊可能なアークローズを構える。「発射」で設置する。「オルト射撃」で壁を貫通させて設置する。「再発動」で視線を向けていたエージェント全員にフラッシュ効果を与える。   回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/efba5359-4016-a1e5-7626-b1ae76895940/abilities/ability2/displayicon.png",
+        "description": "壁にフラッシュ装置を設置（壁反対側へ貫通可）。遠隔起動でフラッシュ付与（CD20秒）。",
         "effect": "flash",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 20,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "iconUrl": "https://media.valorant-api.com/agents/efba5359-4016-a1e5-7626-b1ae76895940/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "vyse_x",
         "name": "Steel Garden",
         "nameJa": "スチールガーデン",
-        "description": "スチールガーデンを構える。「発射」でゾーンの準備をする。少しすると、範囲内の敵のプライマリ武器を使用不能にする。",
-        "iconUrl": "https://media.valorant-api.com/agents/efba5359-4016-a1e5-7626-b1ae76895940/abilities/ultimate/displayicon.png",
+        "description": "周囲広範囲に金属の茨を噴出し、範囲内の敵全員のメイン武器を一定時間使用不能にする（ULT 8pt）。",
         "effect": "slow",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/efba5359-4016-a1e5-7626-b1ae76895940/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8
   },
   "tejo": {
     "id": "tejo",
@@ -1444,46 +1653,52 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "tejo_c",
         "name": "Stealth Drone",
         "nameJa": "ステルスドローン",
-        "description": "破壊可能なステルスドローンを構える。「発射」で操作する。もう一度「発射」で範囲内の敵と視界に入った敵を露見と抑制状態にする。",
-        "iconUrl": "https://media.valorant-api.com/agents/b444168c-4e35-8076-db47-ef9bf368f384/abilities/grenade/displayicon.png",
+        "description": "透明ドローンを操縦し、パルスを放って敵の位置特定とアビリティ抑制を行う。",
         "effect": "recon",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 400,
+        "iconUrl": "https://media.valorant-api.com/agents/b444168c-4e35-8076-db47-ef9bf368f384/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "tejo_q",
         "name": "Special Delivery",
         "nameJa": "スペシャルデリバリー",
-        "description": "スペシャルデリバリーを構える。「発射」で射出する。「オルト射撃」で射出すると1回バウンドする。何らかの表面に触れると爆発し、範囲内のすべてのエージェントをスタンさせ、ダメージを与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/b444168c-4e35-8076-db47-ef9bf368f384/abilities/ability1/displayicon.png",
-        "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "description": "粘着グレネードを放ち、爆発範囲内の敵にスタンを付与する。",
+        "effect": "slow",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/b444168c-4e35-8076-db47-ef9bf368f384/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "tejo_e",
         "name": "Guided Salvo",
         "nameJa": "誘導サルヴォ",
-        "description": "タクティカルマップを開く。「発射」で地点を指定する。「オルト射撃」でミサイルを指定地点に発射する。ミサイルは着弾すると繰り返しパルスを発し、範囲内のすべてのエージェントにダメージを与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/b444168c-4e35-8076-db47-ef9bf368f384/abilities/ability2/displayicon.png",
+        "description": "マップ指定地点（最大2箇所）に空から追尾ミサイルを撃ち込み爆撃。時間経過で再チャージ（CD40秒）。",
         "effect": "damage",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 40,
+        "maxCharges": 2,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "iconUrl": "https://media.valorant-api.com/agents/b444168c-4e35-8076-db47-ef9bf368f384/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "tejo_x",
         "name": "Armageddon",
         "nameJa": "アルマゲドン",
-        "description": "タクティカルマップを開く。「発射」で地点と方向を指定し、もう一度「発射」で波状攻撃を発生させる。この攻撃は、範囲内のすべてのエージェントに大ダメージを与える。「オルト射撃」で地点の指定をキャンセルする。",
-        "iconUrl": "https://media.valorant-api.com/agents/b444168c-4e35-8076-db47-ef9bf368f384/abilities/ultimate/displayicon.png",
+        "description": "指定した直線ルートに沿って連続大爆撃を行う（ULT 9pt）。",
         "effect": "damage",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 9,
+        "iconUrl": "https://media.valorant-api.com/agents/b444168c-4e35-8076-db47-ef9bf368f384/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 9
   },
   "waylay": {
     "id": "waylay",
@@ -1501,46 +1716,53 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "waylay_c",
         "name": "Saturate",
         "nameJa": "サチュレート",
-        "description": "サチュレートを構える。「発射」で投げる。着弾時に爆発し、すべてのエージェントに行動妨害を付与する。",
-        "iconUrl": "https://media.valorant-api.com/agents/df1cb487-4902-002e-5c17-d28e83e78588/abilities/grenade/displayicon.png",
-        "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "description": "着弾爆発する光の塊を投げ、範囲内の敵の移動速度と発射速度を大幅低下（妨害）させる。",
+        "effect": "slow",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 300,
+        "iconUrl": "https://media.valorant-api.com/agents/df1cb487-4902-002e-5c17-d28e83e78588/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "waylay_q",
         "name": "Lightspeed",
         "nameJa": "ライトスピード",
-        "description": "ライトスピードを構える。「発射」で前方に2回ダッシュする。「オルト射撃」で前方に1回ダッシュする。  最初のダッシュのみ、上に向かって発動できる。",
-        "iconUrl": "https://media.valorant-api.com/agents/df1cb487-4902-002e-5c17-d28e83e78588/abilities/ability1/displayicon.png",
+        "description": "2回連続で高速ダッシュ（1回目は上方向にも移動可）。",
         "effect": "dash",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 1,
+        "maxCharges": 2,
+        "creditCost": 300,
+        "iconUrl": "https://media.valorant-api.com/agents/df1cb487-4902-002e-5c17-d28e83e78588/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "waylay_e",
         "name": "Refract",
         "nameJa": "リフラクト",
-        "description": "現在地にマーカーを設置する。「再発動」でマーカーの位置に移動する。移動中はウェイレイがデバフ効果無効になるが、敵の姿が見えなくなる。  敵を2回キルするたびにリセットされる。",
-        "iconUrl": "https://media.valorant-api.com/agents/df1cb487-4902-002e-5c17-d28e83e78588/abilities/ability2/displayicon.png",
+        "description": "地面に光のビーコンを設置。再発動で無敵の光の玉となりビーコンへ高速帰還（2キル再チャージ）。",
         "effect": "dash",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "kills",
+        "killsToRecharge": 2,
+        "iconUrl": "https://media.valorant-api.com/agents/df1cb487-4902-002e-5c17-d28e83e78588/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "waylay_x",
         "name": "Convergent Paths",
         "nameJa": "コンバージェントパス",
-        "description": "コンバージェントパスを構える。「発射」で移動速度が増し、前方に進むゾーンを形成する。ゾーンは範囲内のすべてのエージェントに行動妨害を付与する。",
-        "iconUrl": "https://media.valorant-api.com/agents/df1cb487-4902-002e-5c17-d28e83e78588/abilities/ultimate/displayicon.png",
-        "effect": "damage",
-        "cooldown": 28,
-        "maxCharges": 1
+        "description": "残像を作り広範囲に光のビームを放ち、敵に強力な妨害効果＋自身の速度上昇（ULT 8pt）。",
+        "effect": "overclock",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/df1cb487-4902-002e-5c17-d28e83e78588/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8
   },
   "veto": {
     "id": "veto",
@@ -1558,46 +1780,52 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "veto_c",
         "name": "Crosscut",
         "nameJa": "クロスカット",
-        "description": "破壊可能なクロスカットを構える。「発射」で設置する。範囲内で「インタラクト」で、設置場所にテレポートする。  購入フェーズ中に回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/92eeef5d-43b5-1d4a-8d03-b3927a09034b/abilities/grenade/displayicon.png",
+        "description": "地面に青い渦を設置（最大2個）。視線を合わせて再発動でその渦へテレポート（購入フェーズ中回収可）。",
         "effect": "dash",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 2,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/92eeef5d-43b5-1d4a-8d03-b3927a09034b/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "veto_q",
         "name": "Chokehold",
         "nameJa": "チョークホールド",
-        "description": "破壊可能なチョークホールドを構える。「発射」で投げる。チョークホールドは着弾後、透明になる。範囲内の可視状態の敵を検知すると起動し、敵の聴覚を奪い、衰弱状態を付与して、束縛する。  購入フェーズ中に回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/92eeef5d-43b5-1d4a-8d03-b3927a09034b/abilities/ability1/displayicon.png",
+        "description": "粘性トラップを設置。敵接近で起動し拘束＋聴覚遮断＋衰弱付与（起動前破壊可）。",
         "effect": "slow",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/92eeef5d-43b5-1d4a-8d03-b3927a09034b/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "veto_e",
         "name": "Interceptor",
-        "nameJa": "インタセプター",
-        "description": "破壊可能なインターセプターを構える。「発射」で設置する。「再発動」で発動する。起動している間、射撃可能またはエージェントに当たると跳ね返る敵のアビリティーが範囲内か視界に入ると破壊する。  回収可能。",
-        "iconUrl": "https://media.valorant-api.com/agents/92eeef5d-43b5-1d4a-8d03-b3927a09034b/abilities/ability2/displayicon.png",
-        "effect": "damage",
-        "cooldown": 15,
-        "maxCharges": 1
+        "nameJa": "インターセプター",
+        "description": "装置設置後、起動中は範囲内に飛来・展開される敵の破壊可能な投擲物・ユーティリティを自動迎撃破壊（CD40秒・回収可）。",
+        "effect": "recon",
+        "cooldown": 40,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "iconUrl": "https://media.valorant-api.com/agents/92eeef5d-43b5-1d4a-8d03-b3927a09034b/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "veto_x",
         "name": "Evolution",
         "nameJa": "エヴォリューション",
-        "description": "エヴォリューション状態になる。  エヴォリューションになるとバトルスティムを獲得し、継続的に回復し、武器によるものを除くすべてのデバフやダメージを無効化する。",
-        "iconUrl": "https://media.valorant-api.com/agents/92eeef5d-43b5-1d4a-8d03-b3927a09034b/abilities/ultimate/displayicon.png",
+        "description": "変異形態へ変化しバトルスティム＋HP自動回復。効果中は相手アビリティによる全デバフ・ダメージを完全無効化（銃撃のみ有効）（ULT 7pt）。",
         "effect": "overclock",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 7,
+        "iconUrl": "https://media.valorant-api.com/agents/92eeef5d-43b5-1d4a-8d03-b3927a09034b/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 7
   },
   "miks": {
     "id": "miks",
@@ -1613,48 +1841,55 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
       {
         "key": "C",
         "id": "miks_c",
-        "name": "M-pulse",
+        "name": "M-Pulse",
         "nameJa": "M-パルス",
-        "description": "破壊可能なM-パルスを構える。「オルト射撃」でスタンと回復の効果を切り替える。「発射」で投げる。着弾すると繰り返しパルスを発し、範囲内のエージェントに選択した効果を与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/7c8a4701-4de6-9355-b254-e09bc2a34b72/abilities/grenade/displayicon.png",
-        "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "description": "モード切替投擲デバイス。着弾後連続パルスを放ち、スタンモードで範囲内にスタン、回復モードでHP回復（破壊可）。最大2個。",
+        "effect": "slow",
+        "cooldown": 2,
+        "maxCharges": 2,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/7c8a4701-4de6-9355-b254-e09bc2a34b72/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "miks_q",
         "name": "Harmonize",
         "nameJa": "ハーモナイズ",
-        "description": "ハーモナイズを構える。指定した味方に「発射」すると、その味方と自分にバトルスティムと移動速度上昇を付与する。発動中かつハーモナイズを受けたエージェントが両方生存している状態でキルできた場合、バフの効果が延長される。「オルト射撃」で自分自身に効果を付与できるが、その場合は延長は行われない。",
-        "iconUrl": "https://media.valorant-api.com/agents/7c8a4701-4de6-9355-b254-e09bc2a34b72/abilities/ability1/displayicon.png",
-        "effect": "recon",
-        "cooldown": 10,
-        "maxCharges": 2
+        "description": "対象の味方と自分にバトルスティム（発射・リロード速度上昇）付与。どちらかのキルで効果延長（オルト射撃で自分のみ可）。",
+        "effect": "overclock",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/7c8a4701-4de6-9355-b254-e09bc2a34b72/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "miks_e",
         "name": "Waveform",
         "nameJa": "ウェーブフォーム",
-        "description": "タクティカルマップを開く。「発射」でスモークの地点を指定する。「オルト射撃」でスモークを発動する。",
-        "iconUrl": "https://media.valorant-api.com/agents/7c8a4701-4de6-9355-b254-e09bc2a34b72/abilities/ability2/displayicon.png",
+        "description": "マップ指定で球状の音波スモークを展開（時間経過で再チャージ・最大2個・CD30秒）。",
         "effect": "smoke",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 30,
+        "maxCharges": 2,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/7c8a4701-4de6-9355-b254-e09bc2a34b72/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "miks_x",
         "name": "Bassquake",
         "nameJa": "ベースクエイク",
-        "description": "ベースクエイクを構える。「発射」で前方に進むゾーンを形成する。ゾーンは範囲内のすべてのエージェントの聴覚を奪い、ノックバックし、スロウ状態を付与する。",
-        "iconUrl": "https://media.valorant-api.com/agents/7c8a4701-4de6-9355-b254-e09bc2a34b72/abilities/ultimate/displayicon.png",
+        "description": "前方扇状範囲に壁貫通の衝撃波を放ち、ノックバック・聴覚遮断・スロウを付与（ULT 8pt）。",
         "effect": "damage",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/7c8a4701-4de6-9355-b254-e09bc2a34b72/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8
   },
   "hush": {
     "id": "hush",
@@ -1672,57 +1907,71 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "hush_c",
         "name": "Flow",
         "nameJa": "フロー",
-        "description": "アンカーを生成する。ハッシュが空中にいる場合は、その場で少し浮遊する。少し時間を置いた後、アンカーに向かって突進する。",
-        "iconUrl": "https://media.valorant-api.com/agents/ddd5a15c-4fbe-42fa-3789-11a55ca5ee04/abilities/grenade/displayicon.png",
-        "effect": "damage",
-        "cooldown": 10,
-        "maxCharges": 2
+        "description": "空間にアンカーを生成。空中発動時は一瞬浮遊し、少しの溜め後にアンカーへ高速突進（ブリンク）。",
+        "effect": "dash",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/ddd5a15c-4fbe-42fa-3789-11a55ca5ee04/abilities/grenade/displayicon.png"
       },
       {
         "key": "Q",
         "id": "hush_q",
         "name": "Flashbulb",
         "nameJa": "フラッシュバルブ",
-        "description": "フラッシュバルブを構える。「発射」で投げる。「オルト射撃」で準備する。「再発動」でクロスヘアの方向に誘導する。何らかの表面に当たるか少し時間が経つと爆発し、視線を向けていたエージェント全員にフラッシュ効果を与える。",
-        "iconUrl": "https://media.valorant-api.com/agents/ddd5a15c-4fbe-42fa-3789-11a55ca5ee04/abilities/ability1/displayicon.png",
+        "description": "発射で投擲（オルト射撃で準備・設置可）。再発動で空中でクロスヘア方向へ軌道誘導でき、接触または時間経過で爆発しフラッシュ付与。",
         "effect": "flash",
-        "cooldown": 10,
-        "maxCharges": 2
+        "cooldown": 1,
+        "maxCharges": 2,
+        "creditCost": 250,
+        "iconUrl": "https://media.valorant-api.com/agents/ddd5a15c-4fbe-42fa-3789-11a55ca5ee04/abilities/ability1/displayicon.png"
       },
       {
         "key": "E",
         "id": "hush_e",
         "name": "Displacement",
         "nameJa": "ディスプレイスメント",
-        "description": "ディスプレイスメントを構える。「発射」で投げる。「オルト射撃」で準備する。「再発動」でクロスヘアの方向に誘導する。何らかの表面に当たるか少し時間が経つと爆発し、すべてのエージェントを中心に向かって引っ張る。エージェントが他のエージェントや何らかの表面に接触すると、スタンを付与する。  敵を2回キルするたびにリセットされる。",
-        "iconUrl": "https://media.valorant-api.com/agents/ddd5a15c-4fbe-42fa-3789-11a55ca5ee04/abilities/ability2/displayicon.png",
-        "effect": "dash",
-        "cooldown": 15,
-        "maxCharges": 1
+        "description": "発射で投擲し、クロスヘア方向へ軌道誘導可能。爆発で範囲内の全エージェントを中心へ引き寄せ、壁や他プレイヤー衝突でスタン付与。2キルで再チャージ。",
+        "effect": "slow",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "isSignature": true,
+        "rechargeType": "kills",
+        "killsToRecharge": 2,
+        "iconUrl": "https://media.valorant-api.com/agents/ddd5a15c-4fbe-42fa-3789-11a55ca5ee04/abilities/ability2/displayicon.png"
       },
       {
         "key": "X",
         "id": "hush_x",
         "name": "Suspension",
         "nameJa": "サスペンション",
-        "description": "サスペンションの準備をする。「発射」で前方に放ち、クロスヘアで操作する。「再発動」かもう一度「発射」で爆発し、範囲内のすべてのエージェントを浮遊させる。",
-        "iconUrl": "https://media.valorant-api.com/agents/ddd5a15c-4fbe-42fa-3789-11a55ca5ee04/abilities/ultimate/displayicon.png",
-        "effect": "damage",
-        "cooldown": 28,
-        "maxCharges": 1
+        "description": "大型の念動力オーブを放ちクロスヘアで軌道操縦。再発動または接触で爆発し、範囲内の全エージェントを約4秒間空中浮遊させ射撃不能にする（ULT 8pt）。",
+        "effect": "recon",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "ultCost": 8,
+        "iconUrl": "https://media.valorant-api.com/agents/ddd5a15c-4fbe-42fa-3789-11a55ca5ee04/abilities/ultimate/displayicon.png"
       }
-    ]
+    ],
+    "ultPoints": 8,
+    "passive": {
+      "id": "hush_passive",
+      "name": "Telekinesis",
+      "nameJa": "テレキネシス",
+      "description": "念動力で遠距離（約36〜37m）から落ちている武器・スパイク回収やスイッチ操作が可能（CD30秒）。",
+      "cooldown": 30
+    }
   },
   "oishi": {
     "id": "oishi",
-    "codename": "OISHI",
-    "nameJa": "大石 有里",
+    "codename": "YURI",
+    "nameJa": "ユリ",
     "role": "Sentinel",
     "roleJa": "センチネル",
     "accentHex": "#22d3ee",
     "iconUrl": "/images/agents/oishi_icon.png?v=4",
     "portraitUrl": "/images/agents/oishi_portrait.png?v=4",
-    "tagline": "元SEの堅牢なシステム防衛とサポートを担うセンチネル「大石 有里」。バグトラップとファイアウォールで侵攻を封じ、味方を支える。",
+    "tagline": "元SEの堅牢なシステム防衛とサポートを担うセンチネル「ユリ」。バグトラップとファイアウォールで侵攻を封じ、味方を支える。",
     "abilities": [
       {
         "key": "C",
@@ -1768,18 +2017,19 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "cooldown": 26,
         "maxCharges": 1
       }
-    ]
+    ],
+    "ultPoints": 7
   },
   "ube": {
     "id": "ube",
     "codename": "UBE",
-    "nameJa": "宇部",
+    "nameJa": "ウベ",
     "role": "Controller",
     "roleJa": "コントローラー",
     "accentHex": "#6366f1",
     "iconUrl": "/images/agents/ube_icon.png?v=4",
     "portraitUrl": "/images/agents/ube_portrait.png?v=4",
-    "tagline": "両手を真横に広げたTポーズによる圧倒的な空間制圧と視線遮断を操るコントローラー「宇部」。戦場の射線を一挙に封鎖する。",
+    "tagline": "両手を真横に広げたTポーズによる圧倒的な空間制圧と視線遮断を操るコントローラー「ウベ」。戦場の射線を一挙に封鎖する。",
     "abilities": [
       {
         "key": "C",
@@ -1825,18 +2075,19 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "cooldown": 28,
         "maxCharges": 1
       }
-    ]
+    ],
+    "ultPoints": 7
   },
   "ito": {
     "id": "ito",
-    "codename": "ITO",
-    "nameJa": "伊藤 晋平",
+    "codename": "SHINPEI",
+    "nameJa": "シンペイ",
     "role": "Initiator",
     "roleJa": "イニシエーター",
     "accentHex": "#38bdf8",
     "iconUrl": "/images/agents/ito_icon.png?v=4",
     "portraitUrl": "/images/agents/ito_portrait.png?v=4",
-    "tagline": "元アナウンサーの「声（索敵・音波）」と「風（エントリー加速）」で戦況を動かすイニシエーター「伊藤 晋平」。",
+    "tagline": "元アナウンサーの「声（索敵・音波）」と「風（エントリー加速）」で戦況を動かすイニシエーター「シンペイ」。",
     "abilities": [
       {
         "key": "C",
@@ -1882,6 +2133,7 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "cooldown": 30,
         "maxCharges": 1
       }
-    ]
+    ],
+    "ultPoints": 8
   }
 };

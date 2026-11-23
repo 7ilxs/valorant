@@ -139,9 +139,110 @@ export function generateRoomCode(prefix = 'VAL'): string {
   return `${prefix}-${suffix}`;
 }
 
+export const DUPLICATE_USER_TAG_PAIR_ERROR =
+  'このユーザーIDとタグの組み合わせはすでに登録されています';
+
+export interface ProfileSaveResult {
+  ok: boolean;
+  error?: string;
+}
+
+export interface UserIdTagEntry {
+  userId: string;
+  name: string;
+  tag: string;
+}
+
+export function normalizeProfileName(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/#/g, '')
+    .slice(0, 16);
+}
+
+export function normalizeProfileTag(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^#/, '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 4);
+}
+
+/**
+ * アプリ層での完全一致ペア判定（DBスキーマ・制約には一切変更しない）:
+ * - ユーザーIDが同じでタグが違う -> OK (false)
+ * - タグが同じでユーザーIDが違う -> OK (false)
+ * - ユーザーIDとタグの両方が他ユーザーと完全一致 -> NG (true)
+ */
+export function hasDuplicateUserIdTagInList(
+  existingUsers: ReadonlyArray<UserIdTagEntry>,
+  currentUserId: string,
+  name: string,
+  tag: string
+): boolean {
+  const targetName = normalizeProfileName(name).toLowerCase();
+  const targetTag = normalizeProfileTag(tag);
+  if (!targetName || !targetTag) return false;
+
+  return existingUsers.some((u) => {
+    if (u.userId === currentUserId) return false;
+    return (
+      normalizeProfileName(u.name).toLowerCase() === targetName &&
+      normalizeProfileTag(u.tag) === targetTag
+    );
+  });
+}
+
+/**
+ * Supabase既存データ（インメモリ既知ユーザー + profilesテーブル読取）から
+ * 「ユーザーID と タグ の両方が完全一致する他ユーザー」が存在するかチェックする。
+ */
+export async function checkSupabaseDuplicateUserIdTagPair(
+  currentUserId: string,
+  name: string,
+  tag: string,
+  knownUsers: ReadonlyArray<UserIdTagEntry> = []
+): Promise<boolean> {
+  const cleanName = normalizeProfileName(name);
+  const cleanTag = normalizeProfileTag(tag);
+  if (!cleanName || !cleanTag) return false;
+
+  if (hasDuplicateUserIdTagInList(knownUsers, currentUserId, cleanName, cleanTag)) {
+    return true;
+  }
+
+  if (!isSupabaseDbTablesAvailable()) return false;
+  const sb = getSupabaseClient();
+  if (!sb) return false;
+
+  try {
+    const { data, error } = await sb
+      .from('profiles')
+      .select('id, username, tag')
+      .neq('id', currentUserId);
+    if (error) {
+      if (isDbSchemaOrPermissionError(error)) {
+        markSupabaseDbTablesUnavailable();
+      }
+      return false;
+    }
+    const rows = (data as Array<{ id: string; username?: string | null; tag?: string | null }> | null) || [];
+    const targetNameLower = cleanName.toLowerCase();
+    return rows.some((row) => {
+      const rowName = normalizeProfileName(row.username || '').toLowerCase();
+      const rowTag = normalizeProfileTag(row.tag || '');
+      return rowName === targetNameLower && rowTag === cleanTag;
+    });
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Best-effort upsert into Supabase `profiles` table.
- * Never disables Supabase Realtime even if DB table columns or anon grants aren't configured yet.
+ * Checks exact (username + tag) pair duplication in application code right before saving.
+ * Never modifies DB schema/constraints and never disables Supabase Realtime on missing DB grants.
  */
 export async function upsertSupabaseProfile(profile: {
   userId: string;
@@ -151,13 +252,26 @@ export async function upsertSupabaseProfile(profile: {
   status?: SocialStatus;
   partyId?: string;
   roomCode?: string;
+  skipDuplicateCheck?: boolean;
 }): Promise<boolean> {
   if (!isSupabaseDbTablesAvailable()) return false;
   const sb = getSupabaseClient();
   if (!sb) return false;
   try {
-    const cleanName = profile.name.trim().slice(0, 16) || 'AGENT';
-    const cleanTag = profile.tag.trim().replace(/^#/, '').toUpperCase().slice(0, 5) || 'JP1';
+    const cleanName = normalizeProfileName(profile.name) || 'AGENT';
+    const cleanTag = normalizeProfileTag(profile.tag) || 'JP1';
+
+    if (!profile.skipDuplicateCheck) {
+      const isDuplicate = await checkSupabaseDuplicateUserIdTagPair(
+        profile.userId,
+        cleanName,
+        cleanTag
+      );
+      if (isDuplicate) {
+        return false;
+      }
+    }
+
     const displayTag = `${cleanName}#${cleanTag}`;
     const { error } = await sb.from('profiles').upsert(
       {
@@ -681,10 +795,33 @@ export class SupabaseSocialService {
     }
   }
 
-  public async updateProfile(name: string, tag: string): Promise<void> {
-    this.name = name.trim().slice(0, 16) || 'AGENT';
-    this.tag = tag.trim().replace(/^#/, '').toUpperCase().slice(0, 5) || 'JP1';
-    void upsertSupabaseProfile({
+  public async updateProfile(name: string, tag: string): Promise<ProfileSaveResult> {
+    const cleanName = normalizeProfileName(name) || 'AGENT';
+    const cleanTag = normalizeProfileTag(tag) || 'JP1';
+
+    // 既知のオンラインユーザー + 取得済みプロフィール + Supabase profiles テーブルをアプリ側で事前チェック
+    const knownUsers: UserIdTagEntry[] = [];
+    for (const p of this.presenceUsers.values()) {
+      knownUsers.push({ userId: p.userId, name: p.name, tag: p.tag });
+    }
+    for (const row of this.profileMap.values()) {
+      knownUsers.push({ userId: row.id, name: row.username, tag: row.tag });
+    }
+
+    const isDuplicate = await checkSupabaseDuplicateUserIdTagPair(
+      this.userId,
+      cleanName,
+      cleanTag,
+      knownUsers
+    );
+    if (isDuplicate) {
+      this.callbacks.onNotice?.(DUPLICATE_USER_TAG_PAIR_ERROR, 'error');
+      return { ok: false, error: DUPLICATE_USER_TAG_PAIR_ERROR };
+    }
+
+    this.name = cleanName;
+    this.tag = cleanTag;
+    await upsertSupabaseProfile({
       userId: this.userId,
       name: this.name,
       tag: this.tag,
@@ -692,6 +829,7 @@ export class SupabaseSocialService {
       status: this.status,
       partyId: this.partyId,
       roomCode: this.roomId,
+      skipDuplicateCheck: true,
     });
     await this.trackPresence();
     if (this.partyChannel) {
@@ -702,6 +840,7 @@ export class SupabaseSocialService {
       }
     }
     this.emitState();
+    return { ok: true };
   }
 
   public async updatePresence(

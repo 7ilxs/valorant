@@ -1180,9 +1180,24 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
             </button>
           </div>
           <div className="space-y-2">
+            {activeAgent.passive && (
+              <div className="border border-[#00F5D4]/35 bg-[#0e202c] p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-xs text-[#00F5D4]">
+                    {activeAgent.passive.nameJa}
+                  </span>
+                  <span className="border border-[#00F5D4]/40 bg-[#00F5D4]/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#00F5D4]">
+                    PASSIVE
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] leading-snug text-[#b4c4d4]">
+                  {activeAgent.passive.description}
+                </p>
+              </div>
+            )}
             {activeAgent.abilities.map((ab) => (
               <div key={ab.id} className="border border-white/15 bg-[#111e2d] p-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <img
                       src={ab.iconUrl}
@@ -1192,8 +1207,16 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                     />
                     <span className="font-bold text-xs text-white">{ab.nameJa}</span>
                   </div>
-                  <span className="border border-white/20 bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#65e8cb]">
-                    [{ab.key}]
+                  <span
+                    className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                      ab.key === 'X'
+                        ? 'border-[#ff4655]/50 bg-[#ff4655]/20 text-[#ff4655]'
+                        : 'border-white/20 bg-white/10 text-[#65e8cb]'
+                    }`}
+                  >
+                    {ab.key === 'X'
+                      ? `ULT ${activeAgent.ultPoints ?? ab.ultCost ?? 7}pt`
+                      : `[${ab.key}]`}
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] leading-snug text-[#9fb2c5]">{ab.description}</p>

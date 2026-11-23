@@ -1,13 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { isSupabaseActive } from '../game/supabaseConfig';
-import { sanitizePlayerTag } from '../game/socialClient';
+import {
+  DUPLICATE_USER_TAG_PAIR_ERROR,
+  hasDuplicateUserIdTagInList,
+  type ProfileSaveResult,
+  sanitizePlayerTag,
+  type UserIdTagEntry,
+} from '../game/socialClient';
 
 interface ProfileSetupModalProps {
   open: boolean;
   initialName: string;
   initialTag: string;
+  currentUserId?: string;
+  existingUsers?: UserIdTagEntry[];
   allowCancel?: boolean;
-  onSave: (name: string, tag: string) => void;
+  onSave: (name: string, tag: string) => Promise<ProfileSaveResult | void> | ProfileSaveResult | void;
   onClose?: () => void;
 }
 
@@ -15,6 +23,8 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
   open,
   initialName,
   initialTag,
+  currentUserId = '',
+  existingUsers = [],
   allowCancel = false,
   onSave,
   onClose,
@@ -22,21 +32,60 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
   const [name, setName] = useState(initialName);
   const [tag, setTag] = useState(initialTag);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setName(initialName);
+      setTag(initialTag);
+      setError(null);
+      setSaving(false);
+    }
+  }, [open, initialName, initialTag]);
 
   if (!open) return null;
 
   const supabaseOnline = isSupabaseActive();
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = name.trim().slice(0, 16);
-    const cleanTag = sanitizePlayerTag(tag);
+    if (saving) return;
+
+    const cleanName = name.trim().replace(/#/g, '').slice(0, 16);
+    const rawTag = tag
+      .trim()
+      .replace(/^#/, '')
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .toUpperCase()
+      .slice(0, 4);
+
     if (cleanName.length < 2) {
-      setError('プレイヤー名は2文字以上で入力してください');
+      setError('ユーザーIDは2文字以上で入力してください');
       return;
     }
+    if (rawTag.length < 2) {
+      setError('タグは2〜4文字の英数字で入力してください');
+      return;
+    }
+
+    // 送信前チェック: 既存ユーザーと「ユーザーID + タグ」の両方が完全一致する場合のみブロック
+    if (hasDuplicateUserIdTagInList(existingUsers, currentUserId, cleanName, rawTag)) {
+      setError(DUPLICATE_USER_TAG_PAIR_ERROR);
+      return;
+    }
+
     setError(null);
-    onSave(cleanName, cleanTag);
+    setSaving(true);
+    try {
+      const result = await onSave(cleanName, rawTag);
+      if (result && !result.ok) {
+        setError(result.error || DUPLICATE_USER_TAG_PAIR_ERROR);
+      }
+    } catch {
+      setError('プロフィールの保存中にエラーが発生しました。もう一度お試しください。');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleRandomTag = () => {
@@ -47,6 +96,7 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
         ? presets[Math.floor(Math.random() * presets.length)]
         : String(Math.floor(1000 + Math.random() * 9000))
     );
+    setError(null);
   };
 
   return (
@@ -63,35 +113,40 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
             プレイヤーID設定
           </h2>
           <p className="mt-2 text-xs leading-relaxed text-[#9fb2c5]">
-            フレンド検索やパーティー招待、オンラインマッチで使用するプレイヤー名とタグ（例:{' '}
+            フレンド検索やパーティー招待、オンラインマッチで使用するユーザーIDとタグ（例:{' '}
             <span className="font-mono font-bold text-[#ece8e1]">7ilxs#JP1</span>
-            ）を設定してください。
+            ）を設定してください。同じユーザーIDでもタグが異なれば登録できます。
           </p>
 
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
             <div className="grid grid-cols-12 gap-2.5">
               <div className="col-span-7">
                 <label className="mb-1 block text-[11px] font-bold tracking-wider text-[#cbd5e1]">
-                  プレイヤー名
+                  ユーザーID
                 </label>
                 <input
                   type="text"
                   maxLength={16}
                   autoFocus
+                  disabled={saving}
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (error) setError(null);
+                  }}
                   placeholder="例: 7ilxs"
-                  className="w-full border border-white/20 bg-[#081018] px-3 py-2 text-sm font-bold text-white placeholder-slate-500 focus:border-[#18E6B8] focus:outline-none"
+                  className="w-full border border-white/20 bg-[#081018] px-3 py-2 text-sm font-bold text-white placeholder-slate-500 focus:border-[#18E6B8] focus:outline-none disabled:opacity-60"
                 />
               </div>
 
               <div className="col-span-5">
                 <label className="mb-1 flex items-center justify-between text-[11px] font-bold tracking-wider text-[#cbd5e1]">
-                  <span>タグ (最大4文字)</span>
+                  <span>タグ (2〜4文字)</span>
                   <button
                     type="button"
+                    disabled={saving}
                     onClick={handleRandomTag}
-                    className="cursor-pointer text-[10px] text-[#18E6B8] hover:underline"
+                    className="cursor-pointer text-[10px] text-[#18E6B8] hover:underline disabled:opacity-50"
                   >
                     ランダム
                   </button>
@@ -101,10 +156,14 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
                   <input
                     type="text"
                     maxLength={4}
+                    disabled={saving}
                     value={tag}
-                    onChange={(e) => setTag(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                    onChange={(e) => {
+                      setTag(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+                      if (error) setError(null);
+                    }}
                     placeholder="JP1"
-                    className="w-full bg-transparent px-1.5 py-2 font-mono text-sm font-bold uppercase text-[#18E6B8] placeholder-slate-500 focus:outline-none"
+                    className="w-full bg-transparent px-1.5 py-2 font-mono text-sm font-bold uppercase text-[#18E6B8] placeholder-slate-500 focus:outline-none disabled:opacity-60"
                   />
                 </div>
               </div>
@@ -129,7 +188,10 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
             </div>
 
             {error && (
-              <div className="border border-[#ff4655]/50 bg-[#ff4655]/15 px-3 py-2 text-xs font-semibold text-[#ff8e97]">
+              <div
+                role="alert"
+                className="border border-[#ff4655]/60 bg-[#ff4655]/15 px-3 py-2 text-xs font-semibold text-[#ff8e97]"
+              >
                 {error}
               </div>
             )}
@@ -138,17 +200,19 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
               {allowCancel && onClose && (
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={onClose}
-                  className="cursor-pointer border border-white/20 bg-white/5 px-4 py-2.5 text-xs font-bold text-[#cbd5e1] hover:bg-white/15"
+                  className="cursor-pointer border border-white/20 bg-white/5 px-4 py-2.5 text-xs font-bold text-[#cbd5e1] hover:bg-white/15 disabled:opacity-50"
                 >
                   キャンセル
                 </button>
               )}
               <button
                 type="submit"
-                className="flex-1 cursor-pointer bg-[#ff4655] py-2.5 font-valorant text-2xl font-bold leading-none tracking-[0.16em] text-white transition hover:bg-[#e13b49]"
+                disabled={saving}
+                className="flex-1 cursor-pointer bg-[#ff4655] py-2.5 font-valorant text-2xl font-bold leading-none tracking-[0.16em] text-white transition hover:bg-[#e13b49] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                SAVE PROFILE · 開始
+                {saving ? 'CHECKING...' : 'SAVE PROFILE · 開始'}
               </button>
             </div>
           </form>

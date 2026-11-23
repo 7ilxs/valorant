@@ -5,69 +5,116 @@ import type { GraphicsQuality, PerfTelemetry, ResolvedGraphicsQuality } from './
 const RING_CAPACITY = 240;
 const SORT_SCRATCH = new Float64Array(RING_CAPACITY);
 
-const QUALITY_STORAGE_KEY = 'rp_graphics_settings_v1';
+/** Storage key for graphics quality & perf monitor preferences */
+const QUALITY_STORAGE_KEY = 'rp_graphics_settings_v2';
+const LEGACY_QUALITY_STORAGE_KEY = 'rp_graphics_settings_v1';
+
+/** Target 60 FPS moving-average & hysteresis tuning */
+const MOVING_AVG_WINDOW_MS = 1500; //直近1.5秒間の移動平均FPSを算出
+const OUTLIER_FRAME_MAX_MS = 100;  // タブ非アクティブ復帰など100ms以上の極端なDeltaTimeは除外
+const DOWNGRADE_FPS_THRESHOLD = 55; // 平均55FPS未満が継続でダウングレード
+const UPGRADE_FPS_THRESHOLD = 59;   // 平均59FPS以上が継続でアップグレード
+const DOWNGRADE_HOLD_SEC = 2.5;     // 品質低下判定時間（約2〜3秒）
+const UPGRADE_HOLD_SEC = 6.5;       // 品質上昇判定時間（約5〜8秒、ピンポン防止で長め）
+const QUALITY_CHANGE_COOLDOWN_MS = 2800;
 
 export interface SavedGraphicsPrefs {
   graphicsQuality: GraphicsQuality;
   perfMonitorMode: 'off' | 'simple' | 'detailed';
 }
 
+function normalizeStoredQuality(raw: unknown): GraphicsQuality {
+  if (
+    raw === 'auto' ||
+    raw === 'ultra' ||
+    raw === 'high' ||
+    raw === 'medium' ||
+    raw === 'low' ||
+    raw === 'very_low'
+  ) {
+    return raw;
+  }
+  // Seamless migration from legacy 3-tier names
+  if (raw === 'balanced') return 'medium';
+  if (raw === 'performance') return 'low';
+  // Default on first launch: 'auto' (60 FPS target dynamic quality)
+  return 'auto';
+}
+
 export function loadSavedGraphicsPrefs(): SavedGraphicsPrefs {
   try {
-    const raw = localStorage.getItem(QUALITY_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(QUALITY_STORAGE_KEY) ||
+      localStorage.getItem(LEGACY_QUALITY_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SavedGraphicsPrefs>;
-      const q = parsed.graphicsQuality;
       const m = parsed.perfMonitorMode;
       return {
-        graphicsQuality:
-          q === 'high' || q === 'balanced' || q === 'performance' || q === 'auto' ? q : 'high',
+        graphicsQuality: normalizeStoredQuality(parsed.graphicsQuality),
         perfMonitorMode: m === 'off' || m === 'simple' || m === 'detailed' ? m : 'off',
       };
     }
   } catch {
     // ignore storage read error
   }
-  return { graphicsQuality: 'high', perfMonitorMode: 'off' };
+  return { graphicsQuality: 'auto', perfMonitorMode: 'off' };
 }
 
 export function saveGraphicsPrefs(prefs: Partial<SavedGraphicsPrefs>): void {
   try {
     const cur = loadSavedGraphicsPrefs();
-    localStorage.setItem(QUALITY_STORAGE_KEY, JSON.stringify({ ...cur, ...prefs }));
+    const next: SavedGraphicsPrefs = {
+      graphicsQuality:
+        prefs.graphicsQuality !== undefined
+          ? normalizeStoredQuality(prefs.graphicsQuality)
+          : cur.graphicsQuality,
+      perfMonitorMode: prefs.perfMonitorMode ?? cur.perfMonitorMode,
+    };
+    localStorage.setItem(QUALITY_STORAGE_KEY, JSON.stringify(next));
   } catch {
     // ignore storage write error
   }
 }
 
 /**
- * Zero-allocation ring-buffer performance collector + hysteresis-based AUTO graphics controller.
- * Never fabricates browser-inaccessible GPU%/VRAM/temperature metrics.
+ * 60FPS-target dynamic quality controller with 1.5s sliding-window moving average FPS,
+ * outlier filtering (>=100ms tab switches ignored), and asymmetric hysteresis to prevent
+ * quality ping-ponging across 5 discrete levels (Level 0: Very Low .. Level 4: Ultra).
  */
 export class PerformanceAndAutoQualityController {
   private readonly samples = new Float64Array(RING_CAPACITY);
   private writeIdx = 0;
   private sampleCount = 0;
-  private emaFrameMs = 16.67;
+  private movingAvgMs = 16.67;
 
-  // Auto-quality state (ALWAYS starts at 'high' — never unconditionally downgrades on boot)
-  private userQuality: GraphicsQuality = 'high';
+  // Ordered from Level 0 (lowest) -> Level 4 (highest)
+  private readonly levels: readonly ResolvedGraphicsQuality[] = [
+    'very_low',
+    'low',
+    'medium',
+    'high',
+    'ultra',
+  ];
+
+  // Auto mode is enabled by default on fresh launch (starts at Level 3: High and adapts smoothly)
+  private userQuality: GraphicsQuality = 'auto';
   private effectiveQuality: ResolvedGraphicsQuality = 'high';
   private lastQualityChangeMs = 0;
   private lowPerfStreakSec = 0;
   private highPerfStreakSec = 0;
-  private readonly qualityCooldownMs = 6500;
-  private readonly levels: ResolvedGraphicsQuality[] = ['performance', 'balanced', 'high'];
 
   public setUserQuality(q: GraphicsQuality): ResolvedGraphicsQuality {
     this.userQuality = q;
     this.lowPerfStreakSec = 0;
     this.highPerfStreakSec = 0;
+    this.lastQualityChangeMs = performance.now();
     if (q !== 'auto') {
       this.effectiveQuality = q;
     } else {
-      // Keep current quality or start at high so AUTO never unconditionally degrades visuals
-      if (!this.effectiveQuality) this.effectiveQuality = 'high';
+      // When switching to AUTO, start at 'high' (Level 3) unless already on a valid tier
+      if (!this.levels.includes(this.effectiveQuality)) {
+        this.effectiveQuality = 'high';
+      }
     }
     return this.effectiveQuality;
   }
@@ -76,61 +123,102 @@ export class PerformanceAndAutoQualityController {
     return this.effectiveQuality;
   }
 
+  public getEffectiveLevelIndex(): number {
+    return Math.max(0, this.levels.indexOf(this.effectiveQuality));
+  }
+
+  public getMovingAverageFps(): number {
+    return this.movingAvgMs > 0 ? Math.round(1000 / Math.max(1, this.movingAvgMs)) : 60;
+  }
+
   public isAutoEnabled(): boolean {
     return this.userQuality === 'auto';
   }
 
   /**
-   * Record frame delta in milliseconds and return a new ResolvedGraphicsQuality if AUTO triggered a tier step.
+   * Computes exact moving average frame time (ms) across the most recent ~1.5s window.
    */
-  public recordFrame(dtMs: number, isSoftwareGl: boolean): ResolvedGraphicsQuality | null {
-    // Exclude extreme tab-switch / GC stall outliers (>180ms) from average & auto controller
-    if (dtMs <= 0 || dtMs > 250) return null;
-    const clamped = Math.max(1, Math.min(180, dtMs));
+  private computeWindowAverageMs(): { avgMs: number; windowMs: number; count: number } {
+    const n = this.sampleCount;
+    if (n === 0) return { avgMs: 16.67, windowMs: 0, count: 0 };
+    let sum = 0;
+    let count = 0;
+    for (let i = 0; i < n; i++) {
+      const idx = (this.writeIdx - 1 - i + RING_CAPACITY) % RING_CAPACITY;
+      const dt = this.samples[idx];
+      sum += dt;
+      count++;
+      if (sum >= MOVING_AVG_WINDOW_MS) break;
+    }
+    return {
+      avgMs: count > 0 ? sum / count : 16.67,
+      windowMs: sum,
+      count,
+    };
+  }
 
-    this.samples[this.writeIdx] = clamped;
+  /**
+   * Record frame delta in milliseconds and return a new ResolvedGraphicsQuality
+   * if AUTO mode triggered a hysteresis-qualified step up or down.
+   */
+  public recordFrame(
+    dtMs: number,
+    isSoftwareGl: boolean,
+    nowMs: number = performance.now()
+  ): ResolvedGraphicsQuality | null {
+    // Exclude invalid or tab-inactive / GC-pause extreme outliers (>= 100ms)
+    if (!Number.isFinite(dtMs) || dtMs <= 0 || dtMs >= OUTLIER_FRAME_MAX_MS) {
+      return null;
+    }
+    const safeDtMs = Math.max(1, dtMs);
+
+    this.samples[this.writeIdx] = safeDtMs;
     this.writeIdx = (this.writeIdx + 1) % RING_CAPACITY;
     if (this.sampleCount < RING_CAPACITY) this.sampleCount++;
 
-    // Ignore single-frame spikes when updating EMA
-    const spikeFiltered = clamped > this.emaFrameMs * 2.4 ? this.emaFrameMs * 1.35 : clamped;
-    this.emaFrameMs = this.emaFrameMs * 0.92 + spikeFiltered * 0.08;
+    const win = this.computeWindowAverageMs();
+    this.movingAvgMs = win.avgMs;
 
+    // Manual preset selected: keep measuring telemetry, but halt dynamic auto-adjustment
     if (this.userQuality !== 'auto') return null;
 
-    const now = performance.now();
-    if (now - this.lastQualityChangeMs < this.qualityCooldownMs) return null;
-    // Wait until we have enough warm-up samples
-    if (this.sampleCount < 45) return null;
+    // Wait until at least 1.0s of recent samples are collected & post-change settle cooldown passed
+    if (win.windowMs < 1000) return null;
+    if (nowMs - this.lastQualityChangeMs < QUALITY_CHANGE_COOLDOWN_MS) return null;
 
-    const dtSec = clamped / 1000;
-    // Hysteresis thresholds (different bands for hardware WebGL vs software WebGL)
-    const downgradeMs = isSoftwareGl ? 62 : 22.8; // < ~44 FPS hardware / < 16 FPS software
-    const upgradeMs = isSoftwareGl ? 36 : 17.4;   // > ~57 FPS hardware / > 27 FPS software
-
+    const avgFps = 1000 / Math.max(1, this.movingAvgMs);
+    const dtSec = safeDtMs / 1000;
     const curIdx = this.levels.indexOf(this.effectiveQuality);
 
-    if (this.emaFrameMs > downgradeMs && curIdx > 0) {
+    // Hardware WebGL targets exact 60 FPS (downgrade < 55 FPS, upgrade >= 59 FPS).
+    // Software WebGL fallback uses lower practical thresholds so it still steps down to Very Low cleanly.
+    const downgradeFps = isSoftwareGl ? 24 : DOWNGRADE_FPS_THRESHOLD;
+    const upgradeFps = isSoftwareGl ? 40 : UPGRADE_FPS_THRESHOLD;
+
+    if (avgFps < downgradeFps && curIdx > 0) {
       this.lowPerfStreakSec += dtSec;
       this.highPerfStreakSec = 0;
-      if (this.lowPerfStreakSec >= 3.2) {
+      if (this.lowPerfStreakSec >= DOWNGRADE_HOLD_SEC) {
         this.effectiveQuality = this.levels[curIdx - 1];
-        this.lastQualityChangeMs = now;
+        this.lastQualityChangeMs = nowMs;
         this.lowPerfStreakSec = 0;
+        this.highPerfStreakSec = 0;
         return this.effectiveQuality;
       }
-    } else if (this.emaFrameMs < upgradeMs && curIdx < this.levels.length - 1) {
+    } else if (avgFps >= upgradeFps && curIdx < this.levels.length - 1) {
       this.highPerfStreakSec += dtSec;
       this.lowPerfStreakSec = 0;
-      if (this.highPerfStreakSec >= 5.5) {
+      if (this.highPerfStreakSec >= UPGRADE_HOLD_SEC) {
         this.effectiveQuality = this.levels[curIdx + 1];
-        this.lastQualityChangeMs = now;
+        this.lastQualityChangeMs = nowMs;
+        this.lowPerfStreakSec = 0;
         this.highPerfStreakSec = 0;
         return this.effectiveQuality;
       }
     } else {
-      this.lowPerfStreakSec = Math.max(0, this.lowPerfStreakSec - dtSec * 0.5);
-      this.highPerfStreakSec = Math.max(0, this.highPerfStreakSec - dtSec * 0.5);
+      // Inside 55..59 FPS stability deadband: decay both streaks smoothly without switching
+      this.lowPerfStreakSec = Math.max(0, this.lowPerfStreakSec - dtSec * 0.6);
+      this.highPerfStreakSec = Math.max(0, this.highPerfStreakSec - dtSec * 0.6);
     }
 
     return null;
@@ -144,10 +232,15 @@ export class PerformanceAndAutoQualityController {
     bytesSentPerSec: number | null;
     bytesRecvPerSec: number | null;
     activeBallisticFx: number;
+    horizontalSpeed?: number;
+    maxMoveSpeed?: number;
+    movementError?: number;
+    firingError?: number;
+    isStoppingAccurate?: boolean;
   }): PerfTelemetry {
     const n = this.sampleCount;
     let sum = 0;
-    let latest = this.emaFrameMs;
+    let latest = this.movingAvgMs;
 
     if (n > 0) {
       latest = this.samples[(this.writeIdx - 1 + RING_CAPACITY) % RING_CAPACITY];
@@ -158,13 +251,14 @@ export class PerformanceAndAutoQualityController {
       }
     }
 
-    const avgMs = n > 0 ? sum / n : 16.67;
+    const avgMs = n > 0 ? this.movingAvgMs : 16.67;
 
     // Mean absolute deviation (frame time jitter)
     let jitterSum = 0;
     if (n > 1) {
+      const meanAll = sum / n;
       for (let i = 0; i < n; i++) {
-        jitterSum += Math.abs(this.samples[i] - avgMs);
+        jitterSum += Math.abs(this.samples[i] - meanAll);
       }
     }
     const jitterMs = n > 1 ? jitterSum / n : 0;
@@ -224,6 +318,11 @@ export class PerformanceAndAutoQualityController {
       bytesSentPerSec: params.bytesSentPerSec,
       bytesRecvPerSec: params.bytesRecvPerSec,
       activeBallisticFx: params.activeBallisticFx,
+      horizontalSpeed: params.horizontalSpeed,
+      maxMoveSpeed: params.maxMoveSpeed,
+      movementError: params.movementError,
+      firingError: params.firingError,
+      isStoppingAccurate: params.isStoppingAccurate,
     };
   }
 }

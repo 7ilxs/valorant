@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { KeybindsEditor } from './KeybindsEditor';
 import { assetManager, AssetPriority } from '../game/assetManager';
-import { AGENT_IDS, AGENTS, WEAPONS } from '../game/constants';
+import { AGENT_IDS, AGENTS, ENEMY_HIGHLIGHT_OPTIONS, WEAPONS } from '../game/constants';
 import { prewarmAgentAssets } from '../game/models';
+import { GRAPHICS_QUALITY_LABELS_JA } from '../game/webglUtils';
 import {
   DRIVE_MAP_FOLDERS,
   DriveMapFileEntry,
@@ -2188,43 +2189,83 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-7">
-                  {focusedAgent.abilities.map((ab) => (
-                    <div
-                      key={ab.id}
-                      className="flex flex-col justify-between border border-white/15 bg-[#0f1923] p-4"
-                    >
-                      <div>
-                        <div className="flex items-center justify-between">
-                          <span
-                            className={`border px-2.5 py-0.5 font-mono-tabular text-xs font-bold ${
-                              ab.key === 'X'
-                                ? 'border-[#ff4655]/60 bg-[#ff4655]/20 text-[#ff4655]'
-                                : 'border-white/20 bg-white/10 text-[#65e8cb]'
-                            }`}
-                          >
-                            {ab.key === 'X' ? 'ULT [X]' : `[${ab.key}]`}
-                          </span>
+                  {focusedAgent.passive && (
+                    <div className="sm:col-span-2 border border-[#00F5D4]/35 bg-[#0d1c27] p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="border border-[#00F5D4]/50 bg-[#00F5D4]/15 px-2.5 py-0.5 font-mono-tabular text-[11px] font-bold text-[#00F5D4]">
+                          PASSIVE · パッシブ
+                        </span>
+                        {focusedAgent.passive.cooldown ? (
                           <span className="font-mono-tabular text-[11px] text-[#9fb2c5]">
-                            {ab.maxCharges}回 · CD {ab.cooldown}s
+                            CD {focusedAgent.passive.cooldown}s
                           </span>
-                        </div>
-                        <div className="mt-2.5 flex items-center gap-3">
-                          <img
-                            src={ab.iconUrl}
-                            alt={ab.nameJa}
-                            referrerPolicy="no-referrer"
-                            className="h-9 w-9 shrink-0 border border-white/15 bg-[#152432] p-1 object-contain"
-                          />
-                          <div className="font-valorant text-2xl font-bold leading-tight text-white">
-                            {ab.nameJa}
-                          </div>
-                        </div>
-                        <p className="mt-2 text-xs leading-relaxed text-[#b4c4d4]">
-                          {ab.description}
-                        </p>
+                        ) : null}
                       </div>
+                      <div className="mt-2 font-valorant text-xl font-bold leading-tight text-white">
+                        {focusedAgent.passive.nameJa}
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-[#b4c4d4]">
+                        {focusedAgent.passive.description}
+                      </p>
                     </div>
-                  ))}
+                  )}
+                  {focusedAgent.abilities.map((ab) => {
+                    const metaLabel =
+                      ab.key === 'X'
+                        ? `ULT ${focusedAgent.ultPoints ?? ab.ultCost ?? 7}pt`
+                        : ab.rechargeType === 'kills'
+                        ? `${ab.maxCharges}回 · ${ab.killsToRecharge ?? 2}キル再チャージ`
+                        : ab.rechargeType === 'cooldown'
+                        ? `${ab.maxCharges}回 · CD ${ab.cooldown}s`
+                        : ab.rechargeType === 'pickup'
+                        ? `${ab.maxCharges}回 · 回収10s再使用`
+                        : ab.rechargeType === 'fuel'
+                        ? `固有 · ゲージ回復`
+                        : `${ab.maxCharges}回${ab.usableWhenDead ? ' · 死後使用可' : ''}`;
+                    return (
+                      <div
+                        key={ab.id}
+                        className="flex flex-col justify-between border border-white/15 bg-[#0f1923] p-4"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`border px-2.5 py-0.5 font-mono-tabular text-xs font-bold ${
+                                ab.key === 'X'
+                                  ? 'border-[#ff4655]/60 bg-[#ff4655]/20 text-[#ff4655]'
+                                  : ab.isSignature
+                                  ? 'border-[#00F5D4]/50 bg-[#00F5D4]/15 text-[#00F5D4]'
+                                  : 'border-white/20 bg-white/10 text-[#65e8cb]'
+                              }`}
+                            >
+                              {ab.key === 'X'
+                                ? 'ULT [X]'
+                                : ab.isSignature
+                                ? `[${ab.key}] 固有`
+                                : `[${ab.key}]`}
+                            </span>
+                            <span className="font-mono-tabular text-[11px] text-[#9fb2c5]">
+                              {metaLabel}
+                            </span>
+                          </div>
+                          <div className="mt-2.5 flex items-center gap-3">
+                            <img
+                              src={ab.iconUrl}
+                              alt={ab.nameJa}
+                              referrerPolicy="no-referrer"
+                              className="h-9 w-9 shrink-0 border border-white/15 bg-[#152432] p-1 object-contain"
+                            />
+                            <div className="font-valorant text-2xl font-bold leading-tight text-white">
+                              {ab.nameJa}
+                            </div>
+                          </div>
+                          <p className="mt-2 text-xs leading-relaxed text-[#b4c4d4]">
+                            {ab.description}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2823,38 +2864,61 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
               <div className="border-t border-white/10 pt-3">
                 <div className="mb-1.5 flex items-center justify-between text-xs text-[#9fb2c5]">
                   <span>描画品質プリセット</span>
-                  <span className="font-mono text-[10px] text-[#65e8cb]">
-                    {(settings.graphicsQuality || 'high').toUpperCase()}
-                    {settings.graphicsQuality === 'auto' && hud?.effectiveGraphicsQuality
-                      ? ` (実効: ${hud.effectiveGraphicsQuality.toUpperCase()})`
-                      : ''}
+                  <span className="font-mono text-[10px] text-[#65e8cb] tabular-nums">
+                    {(settings.graphicsQuality || 'auto') === 'auto'
+                      ? `オート（現在：${
+                          GRAPHICS_QUALITY_LABELS_JA[hud?.effectiveGraphicsQuality || 'high']
+                        }${typeof hud?.fps === 'number' && hud.fps > 0 ? ` / ${hud.fps} FPS` : ''}）`
+                      : GRAPHICS_QUALITY_LABELS_JA[
+                          (settings.graphicsQuality || 'high') as keyof typeof GRAPHICS_QUALITY_LABELS_JA
+                        ]}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ graphicsQuality: 'auto' })}
+                  className={`mb-2 flex w-full cursor-pointer items-center justify-between border px-3 py-2 text-left transition-colors ${
+                    (settings.graphicsQuality || 'auto') === 'auto'
+                      ? 'border-[#65e8cb] bg-[#65e8cb]/15 text-white'
+                      : 'border-white/15 bg-[#14202d] text-[#9fb2c5] hover:border-white/40 hover:text-white'
+                  }`}
+                >
+                  <div>
+                    <div className="font-mono text-[11px] font-bold tracking-wider text-[#65e8cb]">
+                      AUTO（オート · 目標60FPS自動調整）
+                    </div>
+                    <div className="text-[9px] opacity-80">
+                      55FPS未満で自動軽量化 / 59FPS以上安定で自動引き上げ
+                    </div>
+                  </div>
+                  <span className="font-mono text-[10px] font-bold text-[#65e8cb]">
+                    {(settings.graphicsQuality || 'auto') === 'auto' ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+                <div className="grid grid-cols-5 gap-1.5">
                   {(
                     [
-                      { id: 'high', label: 'HIGH', sub: '高品質 (既定)' },
-                      { id: 'balanced', label: 'BALANCED', sub: '標準・安定' },
-                      { id: 'performance', label: 'PERF', sub: '軽量・高FPS' },
-                      { id: 'auto', label: 'AUTO', sub: 'HIGH開始・自動最適化' },
+                      { id: 'ultra', label: '最高', sub: 'Lv.4' },
+                      { id: 'high', label: '高', sub: 'Lv.3' },
+                      { id: 'medium', label: '中', sub: 'Lv.2' },
+                      { id: 'low', label: '低', sub: 'Lv.1' },
+                      { id: 'very_low', label: '最低', sub: 'Lv.0' },
                     ] as const
                   ).map((preset) => {
-                    const active = (settings.graphicsQuality || 'high') === preset.id;
+                    const active = (settings.graphicsQuality || 'auto') === preset.id;
                     return (
                       <button
                         key={preset.id}
                         type="button"
                         onClick={() => onUpdateSettings({ graphicsQuality: preset.id })}
-                        className={`cursor-pointer border px-2 py-2 text-center transition-colors ${
+                        className={`cursor-pointer border px-1.5 py-1.5 text-center transition-colors ${
                           active
                             ? 'border-[#65e8cb] bg-[#65e8cb]/15 text-white'
                             : 'border-white/15 bg-[#14202d] text-[#9fb2c5] hover:border-white/40 hover:text-white'
                         }`}
                       >
-                        <div className="font-mono text-[11px] font-bold tracking-wider">
-                          {preset.label}
-                        </div>
-                        <div className="mt-0.5 text-[9px] opacity-80">{preset.sub}</div>
+                        <div className="text-[11px] font-bold">{preset.label}</div>
+                        <div className="font-mono text-[9px] opacity-75">{preset.sub}</div>
                       </button>
                     );
                   })}
@@ -2890,6 +2954,47 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                       >
                         <div className="font-mono text-[11px] font-bold">{pm.label}</div>
                         <div className="text-[9px] opacity-80">{pm.sub}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="border-t border-white/10 pt-3">
+                <div className="mb-1.5 flex items-center justify-between text-xs text-[#9fb2c5]">
+                  <span>敵のハイライトカラー</span>
+                  <span className="font-mono text-[10px] text-[#65e8cb]">
+                    {ENEMY_HIGHLIGHT_OPTIONS.find(
+                      (o) => o.id === (settings.enemyHighlightColor || 'red')
+                    )?.labelJa || 'レッド'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {ENEMY_HIGHLIGHT_OPTIONS.map((opt) => {
+                    const active = (settings.enemyHighlightColor || 'red') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ enemyHighlightColor: opt.id })}
+                        className={`flex cursor-pointer items-center gap-2 border px-2 py-1.5 text-left transition-colors ${
+                          active
+                            ? 'border-[#65e8cb] bg-[#65e8cb]/15 text-white'
+                            : 'border-white/15 bg-[#14202d] text-[#9fb2c5] hover:border-white/40 hover:text-white'
+                        }`}
+                      >
+                        <span
+                          className="h-3.5 w-3.5 shrink-0 border border-white/40"
+                          style={{ backgroundColor: opt.hex }}
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-[10px] font-bold leading-tight">
+                            {opt.labelJa}
+                          </div>
+                          <div className="truncate font-mono text-[9px] opacity-70">
+                            {opt.subLabelJa}
+                          </div>
+                        </div>
                       </button>
                     );
                   })}

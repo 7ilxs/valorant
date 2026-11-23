@@ -81,6 +81,29 @@ export function createCharacterLocomotionUniforms(): CharacterLocomotionUniforms
 }
 
 /**
+ * Computes the local transform matrix from `obj` up to `root` purely from local `.matrix`
+ * properties without mutating `root` or relying on `root.parent.matrixWorld`.
+ */
+function computeLocalToCharMatrix(
+  root: THREE.Group,
+  obj: THREE.Object3D,
+  target: THREE.Matrix4
+): THREE.Matrix4 {
+  const chain: THREE.Object3D[] = [];
+  let cur: THREE.Object3D | null = obj;
+  while (cur && cur !== root) {
+    cur.updateMatrix();
+    chain.push(cur);
+    cur = cur.parent;
+  }
+  target.identity();
+  for (let i = chain.length - 1; i >= 0; i--) {
+    target.multiply(chain[i].matrix);
+  }
+  return target;
+}
+
+/**
  * Empirically measures the normalized character half-width at arm/hand height (y in [0.72, 1.36])
  * so every static A-pose model (.vmesh or GLB) receives the exact shoulder adduction angle
  * needed to hang arms naturally at the sides without clipping into the torso/hips.
@@ -89,15 +112,6 @@ export function measureModelArmRelaxAngle(
   root: THREE.Group,
   visualGroup: THREE.Object3D
 ): number {
-  const prevPos = root.position.clone();
-  const prevQuat = root.quaternion.clone();
-  const prevScale = root.scale.clone();
-  root.position.set(0, 0, 0);
-  root.quaternion.identity();
-  root.scale.set(1, 1, 1);
-  root.updateMatrixWorld(true);
-
-  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
   const toChar = new THREE.Matrix4();
   const v = new THREE.Vector3();
 
@@ -106,10 +120,11 @@ export function measureModelArmRelaxAngle(
     if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
     const posAttr = obj.geometry.getAttribute('position');
     if (!posAttr || posAttr.count === 0) return;
-    toChar.multiplyMatrices(rootInv, obj.matrixWorld);
+    computeLocalToCharMatrix(root, obj, toChar);
     const step = Math.max(1, Math.floor(posAttr.count / 2400));
     for (let i = 0; i < posAttr.count; i += step) {
       v.fromBufferAttribute(posAttr, i).applyMatrix4(toChar);
+      if (!Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
       if (v.y >= 0.72 && v.y <= 1.38) {
         const ax = Math.abs(v.x);
         if (ax > maxArmHalfWidth && ax < 1.35) {
@@ -119,12 +134,7 @@ export function measureModelArmRelaxAngle(
     }
   });
 
-  root.position.copy(prevPos);
-  root.quaternion.copy(prevQuat);
-  root.scale.copy(prevScale);
-  root.updateMatrixWorld(true);
-
-  if (maxArmHalfWidth <= 0.24) return 0.16;
+  if (!Number.isFinite(maxArmHalfWidth) || maxArmHalfWidth <= 0.24) return 0.16;
   // Shoulder pivot sits around |x| = 0.168, y = 1.40; hand sits around y = 0.85 (dy ≈ 0.55).
   // Target relaxed hand |x| ≈ 0.235..0.255 (natural athletic clearance beside hips/holsters).
   const currentAngle = Math.atan2(Math.max(0, maxArmHalfWidth - 0.168), 0.55);
@@ -145,19 +155,28 @@ export function attachCharacterAnimShaderToMaterial(
   if (mat.userData.__rpAnimShaderAttached) return;
   mat.userData.__rpAnimShaderAttached = true;
 
-  const prevCompile = mat.onBeforeCompile;
-  const prevCacheKey = mat.customProgramCacheKey ? mat.customProgramCacheKey.bind(mat) : null;
-  const toCharUniform = { value: toCharMat.clone() };
-  const fromCharUniform = { value: fromCharMat.clone() };
+  const hasOwnCompile = Object.prototype.hasOwnProperty.call(mat, 'onBeforeCompile');
+  const prevCompile = hasOwnCompile ? mat.onBeforeCompile : null;
+  const hasOwnCacheKey = Object.prototype.hasOwnProperty.call(mat, 'customProgramCacheKey');
+  const prevCacheKey = hasOwnCacheKey ? mat.customProgramCacheKey.bind(mat) : null;
+
+  const safeToChar =
+    Math.abs(toCharMat.determinant()) > 1e-8 ? toCharMat.clone() : new THREE.Matrix4();
+  const safeFromChar =
+    Math.abs(fromCharMat.determinant()) > 1e-8
+      ? fromCharMat.clone()
+      : safeToChar.clone().invert();
+  const toCharUniform = { value: safeToChar };
+  const fromCharUniform = { value: safeFromChar };
 
   mat.customProgramCacheKey = () => {
     const base = prevCacheKey ? prevCacheKey() : '';
-    return base ? `${base}_rp_anim_v3` : 'rp_anim_v3';
+    return base ? `${base}_rp_anim_v4` : 'rp_anim_v4';
   };
 
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) {
-      prevCompile(shader, renderer);
+      prevCompile.call(mat, shader, renderer);
     }
 
     shader.uniforms.uRpWalkPhase = sharedUniforms.uRpWalkPhase;
@@ -196,7 +215,10 @@ uniform float uRpActionKind;
 uniform float uRpDamageWeight;
 uniform float uRpDamageDir;
 uniform mat4 uRpToChar;
-uniform mat4 uRpFromChar;`
+uniform mat4 uRpFromChar;
+float rpSmoothRev(float hi, float lo, float x) {
+  return 1.0 - smoothstep(lo, hi, x);
+}`
       )
       .replace(
         '#include <project_vertex>',
@@ -215,8 +237,8 @@ uniform mat4 uRpFromChar;`
   float rpStrafeRatio = abs(uRpMoveX) / rpMoveLen;
   float rpStrafeSign = (uRpMoveX >= 0.0) ? 1.0 : -1.0;
 
-  // Smooth left/right body side weights
-  float rpWL = smoothstep(0.03, -0.09, rpP.x);
+  // Smooth left/right body side weights (strictly edge0 < edge1 for GLSL ES 3.00 compliance)
+  float rpWL = rpSmoothRev(0.03, -0.09, rpP.x);
   float rpWR = smoothstep(-0.03, 0.09, rpP.x);
   float rpSide = clamp(rpP.x / 0.06, -1.0, 1.0);
 
@@ -224,16 +246,16 @@ uniform mat4 uRpFromChar;`
   float rpAbsX = abs(rpP.x);
   float rpTorsoEdge = mix(0.222, 0.168, smoothstep(0.74, 1.36, rpP.y));
   float rpArmX = smoothstep(rpTorsoEdge, rpTorsoEdge + 0.068, rpAbsX);
-  float rpArmY = smoothstep(0.62, 0.78, rpP.y) * smoothstep(1.52, 1.37, rpP.y);
+  float rpArmY = smoothstep(0.62, 0.78, rpP.y) * rpSmoothRev(1.52, 1.37, rpP.y);
   float rpArmW = rpArmX * rpArmY;
-  float rpForearmW = smoothstep(1.18, 0.90, rpP.y) * rpArmW;
+  float rpForearmW = rpSmoothRev(1.18, 0.90, rpP.y) * rpArmW;
   float rpRightArmW = rpArmW * rpWR;
   float rpLeftArmW = rpArmW * rpWL;
 
   float rpHipY = 0.86;
-  float rpLegW = smoothstep(0.92, 0.62, rpP.y) * (1.0 - rpArmW * 0.85);
-  float rpKneeW = smoothstep(0.56, 0.16, rpP.y) * (1.0 - rpArmW * 0.85);
-  float rpFootW = smoothstep(0.42, 0.04, rpP.y) * (1.0 - rpArmW * 0.85);
+  float rpLegW = rpSmoothRev(0.92, 0.62, rpP.y) * (1.0 - rpArmW * 0.85);
+  float rpKneeW = rpSmoothRev(0.56, 0.16, rpP.y) * (1.0 - rpArmW * 0.85);
+  float rpFootW = rpSmoothRev(0.42, 0.04, rpP.y) * (1.0 - rpArmW * 0.85);
   float rpUpperW = smoothstep(0.86, 1.32, rpP.y);
   float rpHeadW = smoothstep(1.46, 1.62, rpP.y);
   float rpAboveHip = max(0.0, rpP.y - rpHipY);
@@ -322,7 +344,7 @@ uniform mat4 uRpFromChar;`
     rpP.y += rpSideTuck * rpFootW * rpAir;
     rpP.z += (0.16 + 0.05 * max(0.0, rpAscend)) * rpKneeW * rpAir;
     // Slight knee forward drive on lead thigh
-    float rpThighBand = smoothstep(0.88, 0.62, rpP.y) * smoothstep(0.32, 0.56, rpP.y) * (1.0 - rpArmW * 0.85);
+    float rpThighBand = rpSmoothRev(0.88, 0.62, rpP.y) * smoothstep(0.32, 0.56, rpP.y) * (1.0 - rpArmW * 0.85);
     rpP.z -= (0.08 * rpWL + 0.04 * rpWR) * rpThighBand * rpAir;
     // Slight upward torso pitch when rising, landing lean forward when falling
     rpP.z += (-0.06 + 0.05 * rpAscend) * rpAboveHip * rpUpperW * rpAir;
@@ -383,7 +405,7 @@ uniform mat4 uRpFromChar;`
   float rpBreathScale = 1.0 - rpAmp * 0.35;
   rpP.y += rpBreath * 0.010 * rpUpperW * rpBreathScale;
   rpP.x += rpIdleSway * 0.009 * rpUpperW * (1.0 - rpAmp * 0.85) * rpGrounded;
-  float rpChestBand = smoothstep(0.98, 1.32, rpP.y) * smoothstep(1.56, 1.32, rpP.y);
+  float rpChestBand = smoothstep(0.98, 1.32, rpP.y) * rpSmoothRev(1.56, 1.32, rpP.y);
   rpP.z -= rpBreath * 0.007 * rpChestBand * rpBreathScale;
 
   // Keep grounded feet cleanly on the floor without crushing lifted airborne feet
@@ -403,32 +425,131 @@ export function attachCharacterAnimShaderToHierarchy(
   visualGroup: THREE.Object3D,
   sharedUniforms: CharacterLocomotionUniforms
 ): void {
-  const prevPos = root.position.clone();
-  const prevQuat = root.quaternion.clone();
-  const prevScale = root.scale.clone();
-  root.position.set(0, 0, 0);
-  root.quaternion.identity();
-  root.scale.set(1, 1, 1);
-  root.updateMatrixWorld(true);
-
-  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
   const toChar = new THREE.Matrix4();
   const fromChar = new THREE.Matrix4();
 
   visualGroup.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
-    toChar.multiplyMatrices(rootInv, obj.matrixWorld);
-    fromChar.copy(toChar).invert();
+    obj.frustumCulled = false;
+    computeLocalToCharMatrix(root, obj, toChar);
+    if (Math.abs(toChar.determinant()) <= 1e-8) {
+      toChar.identity();
+      fromChar.identity();
+    } else {
+      fromChar.copy(toChar).invert();
+    }
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
     for (const m of mats) {
       if (m) attachCharacterAnimShaderToMaterial(m, sharedUniforms, toChar, fromChar);
     }
   });
+}
 
-  root.position.copy(prevPos);
-  root.quaternion.copy(prevQuat);
-  root.scale.copy(prevScale);
-  root.updateMatrixWorld(true);
+// ============================================================================
+// VALORANT-Style GPU Fresnel Enemy Highlight Shader (Zero Extra Draw Calls)
+// ============================================================================
+
+export interface EnemyHighlightUniforms {
+  uRpHighlightColor: { value: THREE.Color };
+  /** 0.0 = disabled (ally / self / showcase), 1.0 = active enemy contour highlight */
+  uRpHighlightStrength: { value: number };
+}
+
+export function createEnemyHighlightUniforms(
+  enabled: boolean,
+  colorHex = '#ff2a2a'
+): EnemyHighlightUniforms {
+  return {
+    uRpHighlightColor: { value: new THREE.Color(colorHex) },
+    uRpHighlightStrength: { value: enabled ? 1.0 : 0.0 },
+  };
+}
+
+/**
+ * Injects a lightweight, depth-tested VALORANT-style Fresnel contour rim shader into any
+ * MeshStandardMaterial / MeshPhysicalMaterial via onBeforeCompile.
+ * - Preserves original character albedo/textures in the center of the silhouette
+ * - Crisp glowing contour on the silhouette edge with distance compensation so far enemies stay visible
+ * - Respects normal depth testing (never leaks through walls; recon scan remains independent)
+ * - Chains cleanly with existing onBeforeCompile hooks (character anim shader, custom face projection)
+ * - Supports instant real-time color & team switching via uniform updates (zero shader recompiles)
+ */
+export function attachEnemyHighlightShaderToMaterial(
+  mat: THREE.Material,
+  highlightUniforms: EnemyHighlightUniforms
+): void {
+  if (mat.userData.__rpEnemyHighlightAttached) return;
+  if (!(mat instanceof THREE.MeshStandardMaterial) && !(mat instanceof THREE.MeshPhysicalMaterial)) {
+    return;
+  }
+  mat.userData.__rpEnemyHighlightAttached = true;
+
+  const hasOwnCompile = Object.prototype.hasOwnProperty.call(mat, 'onBeforeCompile');
+  const prevCompile = hasOwnCompile ? mat.onBeforeCompile : null;
+  const hasOwnCacheKey = Object.prototype.hasOwnProperty.call(mat, 'customProgramCacheKey');
+  const prevCacheKey = hasOwnCacheKey ? mat.customProgramCacheKey.bind(mat) : null;
+
+  mat.customProgramCacheKey = () => {
+    const base = prevCacheKey ? prevCacheKey() : '';
+    return base ? `${base}_rp_enemy_hl_v1` : 'rp_enemy_hl_v1';
+  };
+
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) {
+      prevCompile.call(mat, shader, renderer);
+    }
+
+    if (
+      !shader.fragmentShader.includes('#include <emissivemap_fragment>') ||
+      !shader.fragmentShader.includes('vViewPosition')
+    ) {
+      return;
+    }
+
+    shader.uniforms.uRpHighlightColor = highlightUniforms.uRpHighlightColor;
+    shader.uniforms.uRpHighlightStrength = highlightUniforms.uRpHighlightStrength;
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform vec3 uRpHighlightColor;
+uniform float uRpHighlightStrength;`
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+if (uRpHighlightStrength > 0.001) {
+  vec3 rpHlViewDir = normalize(vViewPosition);
+  vec3 rpHlN = normalize(normal);
+  float rpHlNdotV = clamp(abs(dot(rpHlN, rpHlViewDir)), 0.0, 1.0);
+  float rpHlFresnel = 1.0 - rpHlNdotV;
+  // Distance compensation: gently widens the glowing contour at long range (6m -> 42m) so far enemies never fade out
+  float rpHlDist = length(vViewPosition);
+  float rpHlDistBoost = clamp((rpHlDist - 6.0) / 36.0, 0.0, 1.0);
+  // Crisp VALORANT outer rim + tight inner edge bloom; center stays 100% clear original character texture
+  float rpHlOuter = smoothstep(mix(0.60, 0.42, rpHlDistBoost), mix(0.84, 0.70, rpHlDistBoost), rpHlFresnel);
+  float rpHlInner = pow(rpHlFresnel, mix(3.8, 2.3, rpHlDistBoost)) * 0.34;
+  float rpHlMask = clamp(rpHlOuter * 1.28 + rpHlInner, 0.0, 1.55) * uRpHighlightStrength;
+  totalEmissiveRadiance += uRpHighlightColor * rpHlMask * mix(1.45, 2.10, rpHlDistBoost);
+}`
+      );
+  };
+
+  mat.needsUpdate = true;
+}
+
+export function attachEnemyHighlightShaderToHierarchy(
+  visualGroup: THREE.Object3D,
+  highlightUniforms: EnemyHighlightUniforms
+): void {
+  visualGroup.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      if (m) attachEnemyHighlightShaderToMaterial(m, highlightUniforms);
+    }
+  });
 }
 
 // ============================================================================
