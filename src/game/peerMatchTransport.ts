@@ -1,4 +1,20 @@
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
+import {
+  BOT_RUN_SPEED,
+  BOT_SHIFT_WALK_SPEED,
+  BotAimHeadliner,
+  BotEconomyManager,
+  BotEntityView,
+  BotSoundSystem,
+  BotStopAndShootController,
+  BotTacticalDecisionEngine,
+  BotTacticalState,
+  BotUtilityInventory,
+  BotWorldContext,
+  createInitialTeamBlackboard,
+  TeamTacticalBlackboard,
+  Vec3Like,
+} from './botTacticalAI';
 import { AGENT_IDS, AGENTS, WEAPONS } from './constants';
 import { MAP_IDS, MAPS_DATA } from './mapsData';
 import type {
@@ -115,13 +131,27 @@ interface HostBotBrain {
   waypointY: number;
   waypointZ: number;
   fireCooldown: number;
+  burstPause: number;
   decisionTimer: number;
   strafeDir: number;
+  velX: number;
+  velZ: number;
+  isStoppingForShot: boolean;
   stuckTimer: number;
   lastCheckX: number;
   lastCheckZ: number;
   avoidYaw: number;
   avoidTimer: number;
+  botRole: 'entry' | 'lurker' | 'anchor' | 'midControl' | 'support';
+  assignedSiteIdx: number;
+  laneBias: number;
+  utility: BotUtilityInventory;
+  utilityCooldown: number;
+  plantingProgress: number;
+  defusingProgress: number;
+  survivedLastRound: boolean;
+  lastDefuseSoundSec: number;
+  tacticalState: BotTacticalState;
 }
 
 interface HostRoomState {
@@ -501,6 +531,11 @@ export class PeerMatchTransport {
   private lastPeriodicBroadcastMs = 0;
   private guestWelcomed = false;
   private manualBotSeq = 1;
+  private hostSoundSystem = new BotSoundSystem();
+  private hostBlackboards: Record<Team, TeamTacticalBlackboard> = {
+    attackers: createInitialTeamBlackboard(2, 0),
+    defenders: createInitialTeamBlackboard(2, 0),
+  };
 
   // Network telemetry
   private bytesSentWindow = 0;
@@ -1085,13 +1120,27 @@ export class PeerMatchTransport {
           waypointY: p.y,
           waypointZ: p.z,
           fireCooldown: 0.7,
+          burstPause: 0,
           decisionTimer: 0.5,
           strafeDir: Math.random() > 0.5 ? 1 : -1,
+          velX: 0,
+          velZ: 0,
+          isStoppingForShot: false,
           stuckTimer: 0,
           lastCheckX: p.x,
           lastCheckZ: p.z,
           avoidYaw: p.yaw,
           avoidTimer: 0,
+          botRole: 'entry',
+          assignedSiteIdx: 0,
+          laneBias: 0,
+          utility: { smoke: 1, flash: 1, recon: 0, delay: 0 },
+          utilityCooldown: 0,
+          plantingProgress: 0,
+          defusingProgress: 0,
+          survivedLastRound: false,
+          lastDefuseSoundSec: -999,
+          tacticalState: BotTacticalState.BUY_PHASE,
         });
       }
     }
@@ -1392,13 +1441,27 @@ export class PeerMatchTransport {
       waypointY: sp.y,
       waypointZ: sp.z,
       fireCooldown: 0.8 + Math.random() * 0.8,
+      burstPause: 0,
       decisionTimer: 0.4 + Math.random() * 0.6,
       strafeDir: Math.random() > 0.5 ? 1 : -1,
+      velX: 0,
+      velZ: 0,
+      isStoppingForShot: false,
       stuckTimer: 0,
       lastCheckX: sp.x,
       lastCheckZ: sp.z,
       avoidYaw: sp.yaw,
       avoidTimer: 0,
+      botRole: 'entry',
+      assignedSiteIdx: 0,
+      laneBias: 0,
+      utility: { smoke: 1, flash: 1, recon: 0, delay: 0 },
+      utilityCooldown: 0,
+      plantingProgress: 0,
+      defusingProgress: 0,
+      survivedLastRound: false,
+      lastDefuseSoundSec: -999,
+      tacticalState: BotTacticalState.BUY_PHASE,
     });
 
     return bot;
@@ -1565,6 +1628,57 @@ export class PeerMatchTransport {
       tone: 'neutral',
     };
 
+    const nowSec = nowMs() * 0.001;
+    const activeMap = MAPS_DATA[r.mapId] || MAPS_DATA.ascent;
+    const siteCount = Math.max(1, (this.getActiveAdapter()?.sites.length || activeMap.sites.length));
+    this.hostSoundSystem.clear();
+    this.hostBlackboards = {
+      attackers: createInitialTeamBlackboard(siteCount, nowSec),
+      defenders: createInitialTeamBlackboard(siteCount, nowSec),
+    };
+
+    const rolePool: Array<HostBotBrain['botRole']> = ['entry', 'anchor', 'midControl', 'lurker', 'support'];
+    const lanePool = [-1, 0, 1, -0.65, 0.65];
+
+    const atkCredits: number[] = [];
+    const defCredits: number[] = [];
+    r.players.forEach((p) => {
+      if (p.role !== 'player') return;
+      if (p.team === 'attackers') atkCredits.push(p.credits);
+      else defCredits.push(p.credits);
+    });
+
+    const isPistolRound = r.roundNumber === 1 || r.roundNumber === halfRound + 1;
+    const isSuddenDeath =
+      !r.customConfig.overtimeWinByTwo &&
+      r.attackersScore === r.maxRoundsToWin - 1 &&
+      r.defendersScore === r.maxRoundsToWin - 1;
+
+    const atkEco = BotEconomyManager.evaluateTeamBuyPolicy({
+      team: 'attackers',
+      roundNumber: r.roundNumber,
+      isHalftime: r.roundNumber === halfRound + 1,
+      isOvertime: inOvertime,
+      isSuddenDeath,
+      ownScore: r.attackersScore,
+      opponentScore: r.defendersScore,
+      maxRoundsToWin: r.maxRoundsToWin,
+      lossStreak: 1,
+      memberCredits: atkCredits,
+    });
+    const defEco = BotEconomyManager.evaluateTeamBuyPolicy({
+      team: 'defenders',
+      roundNumber: r.roundNumber,
+      isHalftime: r.roundNumber === halfRound + 1,
+      isOvertime: inOvertime,
+      isSuddenDeath,
+      ownScore: r.defendersScore,
+      opponentScore: r.attackersScore,
+      maxRoundsToWin: r.maxRoundsToWin,
+      lossStreak: 1,
+      memberCredits: defCredits,
+    });
+
     let atkIdx = 0;
     let defIdx = 0;
     let dmIdx = 0;
@@ -1597,28 +1711,54 @@ export class PeerMatchTransport {
         brain.waypointZ = sp.z;
         brain.lastCheckX = sp.x;
         brain.lastCheckZ = sp.z;
+        brain.velX = 0;
+        brain.velZ = 0;
+        brain.burstPause = 0;
+        brain.isStoppingForShot = false;
         brain.stuckTimer = 0;
         brain.avoidTimer = 0;
+        brain.utilityCooldown = 0;
+        brain.plantingProgress = 0;
+        brain.defusingProgress = 0;
+        brain.lastDefuseSoundSec = -999;
         brain.decisionTimer = 0.25 + Math.random() * 0.45;
+        brain.botRole = rolePool[idx % rolePool.length];
+        brain.assignedSiteIdx = idx % siteCount;
+        brain.laneBias = lanePool[idx % lanePool.length];
+        brain.tacticalState =
+          r.mode === 'deathmatch' ? BotTacticalState.DEATHMATCH_ROAM : BotTacticalState.BUY_PHASE;
       }
       if (r.mode === 'deathmatch') {
         p.primaryWeapon = p.primaryWeapon || 'vandal';
         p.weaponId = p.primaryWeapon;
         p.shield = 50;
       } else if (p.isBot) {
-        if ((r.roundNumber >= 2 || inOvertime) && p.credits >= 2900) {
-          p.primaryWeapon = Math.random() > 0.45 ? 'vandal' : 'phantom';
-          p.weaponId = p.primaryWeapon;
-          p.shield = 50;
-        } else if (r.roundNumber >= 2 && p.credits >= 1600) {
-          p.primaryWeapon = 'spectre';
-          p.weaponId = 'spectre';
-          p.shield = 25;
-        } else {
-          p.primaryWeapon = null;
-          p.weaponId = 'classic';
-          p.shield = 0;
-        }
+        const teamEco = p.team === 'attackers' ? atkEco : defEco;
+        const buy = BotEconomyManager.decideBotPurchase(
+          {
+            agentId: p.agentId,
+            botRole: brain?.botRole || 'entry',
+            credits: p.credits,
+            currentWeaponId: p.weaponId,
+            currentShield: p.shield,
+            survivedLastRound: Boolean(brain?.survivedLastRound) && !isPistolRound && !inOvertime,
+            isPistolRound,
+          },
+          teamEco.policy,
+          teamEco.minSaveTarget
+        );
+        p.weaponId = buy.weaponId;
+        p.primaryWeapon =
+          buy.weaponId !== 'classic' &&
+          buy.weaponId !== 'shorty' &&
+          buy.weaponId !== 'frenzy' &&
+          buy.weaponId !== 'ghost' &&
+          buy.weaponId !== 'sheriff'
+            ? buy.weaponId
+            : null;
+        p.shield = buy.shield;
+        p.credits = buy.remainingCredits;
+        if (brain) brain.utility = buy.utility;
       } else {
         p.weaponId = p.primaryWeapon || p.secondaryWeapon || 'classic';
       }
@@ -1637,9 +1777,11 @@ export class PeerMatchTransport {
     if (winner === 'attackers') r.attackersScore += 1;
     else r.defendersScore += 1;
 
-    // Economy payout
+    // Economy payout & save bot survival state for next-round weapon carryover
     r.players.forEach((p) => {
       if (p.role !== 'player') return;
+      const br = r.botBrains.get(p.id);
+      if (br) br.survivedLastRound = p.alive;
       if (r.customConfig.infiniteCredits && !p.isBot) {
         p.credits = 9000;
         return;
@@ -2565,7 +2707,23 @@ export class PeerMatchTransport {
       return { hitWall: res.hitWall, movedDist: Math.hypot(bot.x - prevX, bot.z - prevZ) };
     };
 
-    const pickNextWaypoint = (bot: NetPlayerState, brain: HostBotBrain) => {
+    const nowSec = nowMs() * 0.001;
+    this.hostSoundSystem.prune(nowSec);
+    const sites = adapter && adapter.sites.length > 0 ? adapter.sites : map.sites;
+
+    let midX = 0;
+    let midZ = 0;
+    if (waypoints.length > 0) {
+      for (const w of waypoints) {
+        midX += w.x;
+        midZ += w.z;
+      }
+      midX /= waypoints.length;
+      midZ /= waypoints.length;
+    }
+    const mapMid: Vec3Like = { x: midX, y: 0, z: midZ };
+
+    const pickNextWaypoint = (bot: NetPlayerState, brain: HostBotBrain, tacGoal: Vec3Like | null) => {
       if (waypoints.length === 0) return;
       const current = brain.waypointId ? waypoints.find((w) => w.id === brain.waypointId) : null;
       let candidates = current
@@ -2594,28 +2752,52 @@ export class PeerMatchTransport {
       }
       if (candidates.length === 0) candidates = waypoints;
 
-      const sites = adapter && adapter.sites.length > 0 ? adapter.sites : map.sites;
       const targetObj =
-        r.phase === 'planted'
+        tacGoal ??
+        (r.phase === 'planted'
           ? { x: r.spikePos.x, z: r.spikePos.z }
           : sites.length > 0
-          ? sites[Math.floor(Math.random() * sites.length)]
-          : { x: 0, z: 0 };
+          ? sites[brain.assignedSiteIdx % sites.length]
+          : { x: 0, z: 0 });
 
       const scored = candidates
         .map((w) => ({
           w,
-          score: Math.hypot(w.x - targetObj.x, w.z - targetObj.z) * 0.45 + Math.random() * 8.0,
+          score: Math.hypot(w.x - targetObj.x, w.z - targetObj.z) * 0.85 + Math.random() * 2.5,
         }))
         .sort((a, b) => a.score - b.score);
 
-      const chosen = scored[Math.floor(Math.random() * Math.min(3, scored.length))].w;
+      const chosen = scored[Math.floor(Math.random() * Math.min(2, scored.length))].w;
       brain.lastWaypointId = brain.waypointId;
       brain.waypointId = chosen.id;
       brain.waypointX = chosen.x;
       brain.waypointY = chosen.y;
       brain.waypointZ = chosen.z;
     };
+
+    const buildTeamView = (team: Team): BotEntityView[] =>
+      allPlayers
+        .filter((p) => p.team === team)
+        .map((p) => {
+          const br = r.botBrains.get(p.id);
+          return {
+            id: p.id,
+            team: p.team,
+            agentId: p.agentId,
+            alive: p.alive,
+            pos: { x: p.x, y: p.y, z: p.z },
+            botRole: br?.botRole || 'entry',
+            assignedSiteIdx: br?.assignedSiteIdx || 0,
+            laneBias: br?.laneBias || 0,
+            utility: br?.utility || { smoke: 0, flash: 0, recon: 0, delay: 0 },
+            utilityCooldown: br?.utilityCooldown ?? 99,
+            defusingProgress: br?.defusingProgress || 0,
+            plantingProgress: br?.plantingProgress || 0,
+          };
+        });
+
+    const atkViews = buildTeamView('attackers');
+    const defViews = buildTeamView('defenders');
 
     for (const bot of allPlayers) {
       if (!bot.isBot) continue;
@@ -2624,50 +2806,167 @@ export class PeerMatchTransport {
 
       brain.decisionTimer -= dt;
       brain.fireCooldown -= dt;
+      if (brain.utilityCooldown > 0) brain.utilityCooldown = Math.max(0, brain.utilityCooldown - dt);
 
+      // Collect visible enemies
+      const visibleEnemies: Array<{ id: string; pos: Vec3Like; isSpikeCarrier: boolean }> = [];
       let nearest: NetPlayerState | null = null;
       let bestDist = 30;
       for (const other of allPlayers) {
         if (other.id === bot.id) continue;
         if (r.mode !== 'deathmatch' && other.team === bot.team) continue;
         const d = Math.hypot(other.x - bot.x, other.z - bot.z);
-        if (d < bestDist && hasLos(bot.x, bot.y + 1.45, bot.z, other.x, other.y + 1.35, other.z)) {
-          bestDist = d;
-          nearest = other;
+        if (d < 30 && hasLos(bot.x, bot.y + 1.45, bot.z, other.x, other.y + 1.35, other.z)) {
+          visibleEnemies.push({
+            id: other.id,
+            pos: { x: other.x, y: other.y, z: other.z },
+            isSpikeCarrier: r.spikeCarrierId === other.id && r.spikeState === 'carried',
+          });
+          if (d < bestDist) {
+            bestDist = d;
+            nearest = other;
+          }
         }
       }
 
+      const heardSounds = this.hostSoundSystem.queryAudibleForBot(
+        { x: bot.x, y: bot.y, z: bot.z },
+        bot.team,
+        nowSec
+      );
+      const alliesView = bot.team === 'attackers' ? atkViews : defViews;
+      const selfView = alliesView.find((v) => v.id === bot.id)!;
+      const worldCtx: BotWorldContext = {
+        mode: r.mode,
+        phase: r.phase === 'lobby' ? 'buy' : r.phase,
+        nowSec,
+        roundNumber: r.roundNumber,
+        sites,
+        mapMid,
+        spikeState: r.spikeState,
+        spikeCarrierId: r.spikeCarrierId,
+        spikePos: { ...r.spikePos },
+        spikeSite: r.spikeSite,
+        spikeFuseRemaining: r.spikeFuseRemaining,
+        spikeHalfDefused: r.spikeHalfDefused,
+        allies: alliesView,
+        visibleEnemies,
+        aliveEnemyCount: bot.team === 'attackers' ? defViews.length : atkViews.length,
+        heardEnemySounds: heardSounds,
+      };
+
+      const decision = BotTacticalDecisionEngine.decide(
+        selfView,
+        worldCtx,
+        this.hostBlackboards[bot.team],
+        this.hostSoundSystem
+      );
+      brain.tacticalState = decision.state;
+
+      // Broadcast tactical utility FX over Realtime when triggered by the state machine
+      if (decision.wantUtility && brain.utility[decision.wantUtility] > 0 && brain.utilityCooldown <= 0 && bot.blindTimer <= 0) {
+        brain.utility[decision.wantUtility] = Math.max(0, brain.utility[decision.wantUtility] - 1);
+        brain.utilityCooldown = 4.5;
+        const targetPt = decision.utilityTargetPos ?? { x: bot.x - Math.sin(bot.yaw) * 7, y: bot.y, z: bot.z - Math.cos(bot.yaw) * 7 };
+        const agentCfg = AGENTS[bot.agentId];
+        const matchedAb = agentCfg?.abilities.find((a) =>
+          decision.wantUtility === 'delay'
+            ? a.effect === 'slow' || a.effect === 'damage'
+            : a.effect === decision.wantUtility
+        );
+        const dxU = targetPt.x - bot.x;
+        const dzU = targetPt.z - bot.z;
+        const lenU = Math.max(0.01, Math.hypot(dxU, dzU));
+        this.broadcastAll({
+          type: 'ability:fx',
+          casterId: bot.id,
+          casterTeam: bot.team,
+          casterName: bot.name,
+          abilityId: matchedAb?.id || `${bot.agentId}_${decision.wantUtility}`,
+          pos: { x: bot.x, y: bot.y + 1.4, z: bot.z },
+          dir: { x: dxU / lenU, y: 0.08, z: dzU / lenU },
+          yaw: Math.atan2(-dxU, -dzU),
+        });
+        this.hostSoundSystem.emit('ability', bot.id, bot.team, targetPt, nowSec);
+      }
+
+      // Dropped spike pickup
+      if (
+        r.mode === 'tactical' &&
+        bot.team === 'attackers' &&
+        r.spikeState === 'dropped' &&
+        Math.hypot(bot.x - r.spikePos.x, bot.z - r.spikePos.z) < 1.9
+      ) {
+        r.spikeState = 'carried';
+        r.spikeCarrierId = bot.id;
+      }
+
       if (nearest && bot.blindTimer <= 0) {
+        brain.tacticalState = BotTacticalState.COMBAT_STOP_AND_SHOOT;
+        brain.plantingProgress = 0;
+        brain.defusingProgress = 0;
         const ex = nearest.x - bot.x;
         const ez = nearest.z - bot.z;
         bot.yaw = Math.atan2(-ex, -ez);
+        bot.pitch = BotAimHeadliner.computeHeadlinePitch(
+          { x: bot.x, y: bot.y, z: bot.z },
+          bot.crouching,
+          { x: nearest.x, y: nearest.y, z: nearest.z },
+          nearest.crouching
+        );
 
-        if (brain.decisionTimer <= 0) {
-          brain.decisionTimer = 0.65 + Math.random() * 0.75;
-          brain.strafeDir *= -1;
-        }
-        if (bestDist > 5.0 && brain.fireCooldown > 0.16) {
-          const sideSpd = 1.65 * dt;
-          const sx = Math.cos(bot.yaw) * brain.strafeDir * sideSpd;
-          const sz = -Math.sin(bot.yaw) * brain.strafeDir * sideSpd;
-          const res = moveBotSafe(bot, sx, sz);
-          if (res.hitWall || res.movedDist < sideSpd * 0.25) {
+        const motion = {
+          velX: brain.velX,
+          velZ: brain.velZ,
+          strafeDir: brain.strafeDir,
+          strafeTimer: brain.decisionTimer,
+          burstPause: brain.burstPause,
+          isStoppingForShot: brain.isStoppingForShot,
+        };
+        const stopStep = BotStopAndShootController.stepCombatMotion(
+          motion,
+          bot.yaw,
+          bestDist,
+          brain.botRole === 'anchor' ? 'crouch' : 'strafe',
+          bot.weaponId,
+          1.0,
+          true,
+          dt
+        );
+        brain.velX = motion.velX;
+        brain.velZ = motion.velZ;
+        brain.strafeDir = motion.strafeDir;
+        brain.decisionTimer = motion.strafeTimer;
+        brain.isStoppingForShot = motion.isStoppingForShot;
+        bot.crouching = stopStep.crouching;
+
+        if (Math.hypot(stopStep.stepX, stopStep.stepZ) > 0.001) {
+          const res = moveBotSafe(bot, stopStep.stepX, stopStep.stepZ);
+          if (res.hitWall || res.movedDist < Math.hypot(stopStep.stepX, stopStep.stepZ) * 0.25) {
             brain.strafeDir *= -1;
+            brain.velX = 0;
+            brain.velZ = 0;
           } else {
             bot.walkPhase += res.movedDist * 2.4;
           }
         }
 
-        if (brain.fireCooldown <= 0) {
-          brain.fireCooldown = 0.55 + Math.random() * 0.65;
-          const hit = Math.random() < diffAcc;
-          const headshot = hit && Math.random() < 0.22;
+        if (brain.burstPause > 0) {
+          brain.burstPause = Math.max(0, brain.burstPause - dt);
+        } else if (brain.fireCooldown <= 0 && stopStep.isStopped) {
+          // Only pull trigger once stopped to speed ~0!
+          brain.fireCooldown = 0.5 + Math.random() * 0.55;
+          brain.burstPause = 0.42 + Math.random() * 0.32;
+          const acc = Math.max(0.06, diffAcc - stopStep.movementSpread * 2.5);
+          const hit = Math.random() < acc;
+          const headshot = hit && Math.random() < 0.24;
           const origin = { x: bot.x, y: bot.y + 1.45, z: bot.z };
           const endPoint = {
             x: nearest.x + (hit ? 0 : (Math.random() - 0.5) * 1.8),
             y: nearest.y + (headshot ? 1.56 : 1.15),
             z: nearest.z + (hit ? 0 : (Math.random() - 0.5) * 1.8),
           };
+          this.hostSoundSystem.emit('gunshot', bot.id, bot.team, { x: bot.x, y: bot.y, z: bot.z }, nowSec);
           this.broadcastAll({
             type: 'combat:tracer',
             shooterId: bot.id,
@@ -2690,16 +2989,111 @@ export class PeerMatchTransport {
         continue;
       }
 
-      if (!brain.waypointId) {
-        pickNextWaypoint(bot, brain);
+      // Authentic 4.0s Spike Plant in Multiplayer
+      if (
+        decision.wantPlant &&
+        r.mode === 'tactical' &&
+        bot.team === 'attackers' &&
+        r.spikeCarrierId === bot.id &&
+        r.spikeState === 'carried' &&
+        r.phase === 'combat'
+      ) {
+        bot.crouching = true;
+        brain.plantingProgress += dt / 4.0;
+        if (nowSec - brain.lastDefuseSoundSec >= 0.9) {
+          brain.lastDefuseSoundSec = nowSec;
+          this.hostSoundSystem.emit('plant', bot.id, bot.team, { x: bot.x, y: bot.y, z: bot.z }, nowSec);
+        }
+        if (brain.plantingProgress >= 1) {
+          brain.plantingProgress = 0;
+          bot.crouching = false;
+          const nearSite = sites.find((s) => Math.hypot(bot.x - s.x, bot.z - s.z) <= s.radius);
+          r.spikeState = 'planted';
+          r.spikeCarrierId = null;
+          r.spikePos = { x: bot.x, y: bot.y, z: bot.z };
+          r.spikeSite = nearSite ? nearSite.id : 'A';
+          r.phase = 'planted';
+          r.spikeFuseRemaining = 45;
+          r.spikeHalfDefused = false;
+          r.roundBanner = {
+            title: 'SPIKE PLANTED',
+            subtitle: `${r.spikeSite}サイトにスパイクが設置された`,
+            tone: 'attackers',
+          };
+          this.broadcastSnapshot();
+        }
+        continue;
       }
 
-      const dx = brain.waypointX - bot.x;
-      const dz = brain.waypointZ - bot.z;
+      // Authentic 7.0s Defuse + 3.5s Half-Defuse Checkpoint + Half-Fake in Multiplayer
+      if (
+        decision.wantDefuse &&
+        r.mode === 'tactical' &&
+        bot.team === 'defenders' &&
+        r.phase === 'planted' &&
+        r.spikeState === 'planted' &&
+        Math.hypot(bot.x - r.spikePos.x, bot.z - r.spikePos.z) < 2.35
+      ) {
+        bot.crouching = true;
+        if (r.spikeHalfDefused && brain.defusingProgress < 0.5) {
+          brain.defusingProgress = 0.5;
+        }
+        brain.defusingProgress += dt / 7.0;
+        if (nowSec - brain.lastDefuseSoundSec >= 0.75) {
+          brain.lastDefuseSoundSec = nowSec;
+          this.hostSoundSystem.emit('defuse', bot.id, bot.team, r.spikePos, nowSec);
+        }
+        if (!r.spikeHalfDefused && brain.defusingProgress >= 0.5) {
+          r.spikeHalfDefused = true;
+        }
+        if (brain.defusingProgress >= 1) {
+          brain.defusingProgress = 0;
+          bot.crouching = false;
+          r.spikeState = 'defused';
+          this.finishRound('defenders', 'スパイク解除成功');
+        }
+        continue;
+      } else if (decision.wantFakeDefuseRelease) {
+        brain.defusingProgress = r.spikeHalfDefused ? 0.5 : 0;
+        bot.crouching = false;
+      }
+
+      // Hold tactical off-angle / post-plant cover / retake staging
+      if (decision.holdPosition) {
+        bot.crouching =
+          decision.state === BotTacticalState.ATK_POSTPLANT_HOLD ||
+          decision.state === BotTacticalState.DEF_ANCHOR_HOLD;
+        brain.velX = 0;
+        brain.velZ = 0;
+        if (decision.lookAtPos) {
+          bot.yaw = Math.atan2(-(decision.lookAtPos.x - bot.x), -(decision.lookAtPos.z - bot.z));
+          bot.pitch = BotAimHeadliner.computeHeadlinePitch(
+            { x: bot.x, y: bot.y, z: bot.z },
+            bot.crouching,
+            decision.lookAtPos
+          );
+        }
+        continue;
+      }
+
+      bot.crouching = false;
+
+      if (!brain.waypointId) {
+        pickNextWaypoint(bot, brain, decision.goalPos);
+      }
+
+      const useDirectGoal =
+        decision.goalPos &&
+        hasLos(bot.x, bot.y + 1.0, bot.z, decision.goalPos.x, bot.y + 1.0, decision.goalPos.z);
+      const navX = useDirectGoal ? decision.goalPos!.x : brain.waypointX;
+      const navZ = useDirectGoal ? decision.goalPos!.z : brain.waypointZ;
+
+      const dx = navX - bot.x;
+      const dz = navZ - bot.z;
       const distWp = Math.hypot(dx, dz);
 
       if (distWp < 1.9) {
-        pickNextWaypoint(bot, brain);
+        pickNextWaypoint(bot, brain, decision.goalPos);
         brain.stuckTimer = 0;
         brain.lastCheckX = bot.x;
         brain.lastCheckZ = bot.z;
@@ -2739,7 +3133,7 @@ export class PeerMatchTransport {
           }
           brain.avoidYaw = bestAng;
           brain.avoidTimer = 0.75;
-          pickNextWaypoint(bot, brain);
+          pickNextWaypoint(bot, brain, decision.goalPos);
         }
       }
 
@@ -2772,11 +3166,31 @@ export class PeerMatchTransport {
         }
       }
 
-      const speed = 4.35;
+      const speed = decision.shouldWalk ? BOT_SHIFT_WALK_SPEED : BOT_RUN_SPEED;
       const moveRes = moveBotSafe(bot, dirX * speed * dt, dirZ * speed * dt);
+      brain.velX = (moveRes.movedDist > 0.001 ? dirX * speed : 0);
+      brain.velZ = (moveRes.movedDist > 0.001 ? dirZ * speed : 0);
       if (moveRes.movedDist > 0.005) {
+        const prevStride = Math.floor(bot.walkPhase / Math.PI);
         bot.walkPhase += moveRes.movedDist * 2.25;
-        bot.yaw = Math.atan2(-dirX, -dirZ);
+        const nextStride = Math.floor(bot.walkPhase / Math.PI);
+        // Running emits footstep sound circle; Shift-Walking emits ZERO footsteps
+        if (!decision.shouldWalk && nextStride !== prevStride) {
+          this.hostSoundSystem.emit('footstep', bot.id, bot.team, { x: bot.x, y: bot.y, z: bot.z }, nowSec);
+        }
+        const moveYaw = Math.atan2(-dirX, -dirZ);
+        bot.yaw = BotAimHeadliner.computePreAimYaw(
+          { x: bot.x, y: bot.y, z: bot.z },
+          moveYaw,
+          decision.lookAtPos,
+          (rx, rz, maxD) =>
+            adapter ? adapter.probeClearDistance(bot.x, bot.y, bot.z, rx, rz, maxD) : maxD
+        );
+        bot.pitch = BotAimHeadliner.computeHeadlinePitch(
+          { x: bot.x, y: bot.y, z: bot.z },
+          bot.crouching,
+          decision.lookAtPos ?? { x: bot.x - Math.sin(bot.yaw) * 10, y: bot.y, z: bot.z - Math.cos(bot.yaw) * 10 }
+        );
       }
     }
   }
