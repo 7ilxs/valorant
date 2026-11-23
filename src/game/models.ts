@@ -31,6 +31,7 @@ import {
   isCustomGlbAgent,
   loadCustomGlbAgent,
   LoadedGlbAgentAsset,
+  resolvePublicAssetUrl,
 } from './assetManager';
 
 export type WeaponViewCategory =
@@ -1080,45 +1081,50 @@ export function buildWeaponViewModel(
   agentId: AgentId = 'jett',
   textures?: ProceduralTextureSet,
   priority: AssetPriority = AssetPriority.CRITICAL,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  skinIdOverride?: string,
+  textureScope = 'match'
 ): WeaponViewModel {
   const group = new THREE.Group();
   const traits = AGENT_VISUAL_TRAITS[agentId] || AGENT_VISUAL_TRAITS.jett;
-  const skinTheme = getWeaponSkinTheme(weaponId);
-  const skinTex = typeof document !== 'undefined' ? getWeaponSkinTexture(skinTheme, weaponId) : null;
-  const detailMaps = typeof document !== 'undefined' ? getWeaponDetailMaps() : null;
+  const skinTheme = getWeaponSkinTheme(weaponId, skinIdOverride);
+  const skinTex =
+    typeof document !== 'undefined' ? getWeaponSkinTexture(skinTheme, weaponId, textureScope) : null;
+  const detailMaps = typeof document !== 'undefined' ? getWeaponDetailMaps(textureScope) : null;
   const fpPose = getFirstPersonWeaponPose(weaponId);
 
   const gunMetal = new THREE.MeshStandardMaterial({
-    color: skinTheme.id === 'standard' ? 0x263244 : skinTheme.primaryColor,
+    // Never multiply an already-colored skinTex by a dark primaryColor (causes pitch-black double darkening!)
+    color: skinTex ? 0xffffff : skinTheme.id === 'standard' ? 0x3b475a : skinTheme.primaryColor,
     map: skinTex ?? textures?.gunMetalTexture ?? null,
+    roughnessMap: detailMaps?.roughnessMap ?? null,
     bumpMap: detailMaps?.bumpMap ?? textures?.gunMetalBump ?? null,
-    bumpScale: 0.006,
-    roughness: skinTheme.roughness,
-    metalness: skinTheme.metalness,
+    bumpScale: 0.003,
+    roughness: detailMaps ? Math.min(0.76, skinTheme.roughness + 0.24) : skinTheme.roughness,
+    metalness: Math.min(0.84, skinTheme.metalness),
   });
   const darkAlloy = new THREE.MeshStandardMaterial({
-    color: skinTheme.id === 'standard' ? 0x111827 : skinTheme.secondaryColor,
+    color: skinTex ? 0xcfd7e3 : skinTheme.id === 'standard' ? 0x222c3d : skinTheme.secondaryColor,
     map: skinTex ?? textures?.gunMetalTexture ?? null,
-    roughness: Math.min(0.85, skinTheme.roughness + 0.12),
-    metalness: Math.max(0.25, skinTheme.metalness - 0.1),
+    roughness: Math.min(0.82, skinTheme.roughness + 0.14),
+    metalness: Math.max(0.25, skinTheme.metalness - 0.12),
   });
   const polymer = new THREE.MeshStandardMaterial({
-    color: skinTheme.id === 'standard' ? 0x141d2e : skinTheme.secondaryColor,
+    color: skinTheme.id === 'standard' ? 0x1e2838 : skinTheme.secondaryColor,
     map: textures?.carbonFiberTexture ?? null,
     roughness: 0.52,
-    metalness: 0.32,
+    metalness: 0.28,
   });
   const chrome = new THREE.MeshStandardMaterial({
     color: skinTheme.id === 'standard' ? 0xdce4ee : skinTheme.accentColor,
-    roughness: 0.16,
-    metalness: 0.94,
+    roughness: 0.18,
+    metalness: 0.88,
   });
   const woodGripMat = new THREE.MeshStandardMaterial({
-    color: skinTheme.id === 'standard' ? 0x8b5230 : skinTheme.primaryColor,
+    color: skinTheme.id === 'standard' ? 0x8b5230 : skinTex ? 0xffffff : skinTheme.primaryColor,
     map: skinTheme.id === 'standard' ? textures?.walnutWoodTexture ?? null : skinTex,
-    roughness: 0.55,
-    metalness: skinTheme.id === 'standard' ? 0.08 : 0.65,
+    roughness: 0.52,
+    metalness: skinTheme.id === 'standard' ? 0.08 : 0.55,
   });
 
   const accentHex =
@@ -1835,9 +1841,14 @@ export function buildWeaponViewModel(
   muzzleFlash.userData.isSilenced = isSilenced;
   weaponBodyGroup.add(muzzleFlash);
 
-  // Move procedural fallback meshes into weaponBodyGroup and hide them initially while .vmesh loads
+  // Move styled skin-textured procedural weapon meshes into weaponBodyGroup.
+  // Keep them visible on frame 0 if .vmesh isn't synchronously cached yet so weapons NEVER appear blank/invisible,
+  // then swap seamlessly to the high-poly .vmesh the instant it finishes loading!
   const proceduralFallbackParts: THREE.Object3D[] = [];
   const rawChildren = [...group.children];
+  const initialSlug = skinTheme.customMeshOverrides?.[weaponId] || weaponId;
+  const hasSyncVmeshReady =
+    typeof window !== 'undefined' && Boolean(getCachedWeaponVmeshSync(initialSlug));
   for (const child of rawChildren) {
     if (
       !child.userData.isHandPart &&
@@ -1845,7 +1856,7 @@ export function buildWeaponViewModel(
       child !== weaponBodyGroup
     ) {
       child.userData.isProceduralWeaponFallback = true;
-      child.visible = false;
+      child.visible = !hasSyncVmeshReady;
       weaponBodyGroup.add(child);
       proceduralFallbackParts.push(child);
     }
@@ -1921,18 +1932,19 @@ export function buildWeaponViewModel(
       }
 
       const realWeaponMat = new THREE.MeshPhysicalMaterial({
-        color: skinTheme.id === 'standard' ? 0xf2f6fc : 0xffffff,
+        color: 0xffffff,
         map: skinTex ?? textures?.gunMetalTexture ?? null,
         roughnessMap: detailMaps?.roughnessMap ?? null,
         bumpMap: detailMaps?.bumpMap ?? textures?.gunMetalBump ?? null,
-        bumpScale: 0.0046,
-        roughness: detailMaps ? Math.min(0.84, skinTheme.roughness + 0.24) : Math.max(0.22, skinTheme.roughness),
-        metalness: skinTheme.id === 'standard' ? 0.78 : Math.min(0.95, skinTheme.metalness + 0.08),
-        clearcoat: skinTheme.id === 'standard' ? 0.34 : Math.max(0.28, skinTheme.clearcoat),
-        clearcoatRoughness: 0.2,
-        envMapIntensity: 1.38,
+        bumpScale: 0.0028,
+        // Calibrated PBR response: preserves rich albedo hues under both studio & map lighting without crushing dark metals
+        roughness: detailMaps ? Math.min(0.82, skinTheme.roughness + 0.28) : Math.max(0.24, skinTheme.roughness),
+        metalness: skinTheme.id === 'standard' ? 0.62 : Math.min(0.82, skinTheme.metalness * 0.86),
+        clearcoat: skinTheme.id === 'standard' ? 0.26 : Math.min(0.75, Math.max(0.24, skinTheme.clearcoat)),
+        clearcoatRoughness: 0.22,
+        envMapIntensity: 1.28,
         emissive: skinTheme.emissiveColor,
-        emissiveIntensity: skinTheme.emissiveIntensity * 0.42,
+        emissiveIntensity: skinTheme.emissiveIntensity * 0.34,
       });
 
       const realMesh = new THREE.Mesh(vmeshGeo, realWeaponMat);
@@ -1978,8 +1990,8 @@ export function buildWeaponViewModel(
   return vmResult;
 }
 
-const FACE_TEX_CACHE: Partial<Record<AgentId, THREE.CanvasTexture>> = {};
-const OUTFIT_TEX_CACHE: Partial<Record<AgentId, THREE.CanvasTexture>> = {};
+const FACE_CANVAS_CACHE: Partial<Record<AgentId, HTMLCanvasElement>> = {};
+const OUTFIT_CANVAS_CACHE: Partial<Record<AgentId, HTMLCanvasElement>> = {};
 
 interface VmeshSlugTextureSet {
   diffuse: string;
@@ -2100,6 +2112,7 @@ function fetchCachedImage(url: string): Promise<HTMLImageElement | null> {
   const existing = DECODED_IMAGE_CACHE.get(url);
   if (existing) return existing;
 
+  const resolvedSrc = resolvePublicAssetUrl(url);
   const tryLoad = (attempt: number): Promise<HTMLImageElement | null> =>
     new Promise<HTMLImageElement | null>((resolve) => {
       const img = new Image();
@@ -2122,7 +2135,7 @@ function fetchCachedImage(url: string): Promise<HTMLImageElement | null> {
           resolve(null);
         }
       };
-      img.src = url;
+      img.src = resolvedSrc;
     });
 
   const promise = tryLoad(0).then((img) => {
@@ -2135,6 +2148,78 @@ function fetchCachedImage(url: string): Promise<HTMLImageElement | null> {
 
   DECODED_IMAGE_CACHE.set(url, promise);
   return promise;
+}
+
+/**
+ * Proactively warms an agent's 3D mesh (.vmesh or custom .glb) and primary diffuse textures
+ * so clicking the agent in Lobby Agents tab or Agent Select displays them immediately on Frame 0.
+ * - HIGH priority (hover): downloads .vmesh + primary body/head diffuse in parallel (including custom GLBs).
+ * - LOW priority (background): streams strictly 1 asset at a time, yields to foreground traffic,
+ *   and skips the 15MB oishi.glb until explicitly hovered or selected.
+ */
+export async function prewarmAgentAssets(
+  agentId: AgentId,
+  priority: AssetPriority = AssetPriority.HIGH,
+  signal?: AbortSignal
+): Promise<void> {
+  if (typeof window === 'undefined' || signal?.aborted) return;
+
+  if (isCustomGlbAgent(agentId)) {
+    if (agentId === 'oishi' && priority >= AssetPriority.LOW) return;
+    if (getCachedCustomGlbAgentSync(agentId)) return;
+    await loadCustomGlbAgent(agentId, priority, signal);
+    return;
+  }
+
+  const slug = getAgentVmeshSlug(agentId);
+  const pbrSpec = AGENT_PBR_MANIFEST[slug];
+  const primaryDiffuses: string[] = [];
+  if (pbrSpec?.body?.df && !LOADED_IMAGES.has(pbrSpec.body.df)) {
+    primaryDiffuses.push(pbrSpec.body.df);
+  }
+  if (
+    pbrSpec?.head?.df &&
+    pbrSpec.head.df !== pbrSpec?.body?.df &&
+    !LOADED_IMAGES.has(pbrSpec.head.df)
+  ) {
+    primaryDiffuses.push(pbrSpec.head.df);
+  }
+  if (
+    priority <= AssetPriority.HIGH &&
+    pbrSpec?.hair?.df &&
+    pbrSpec.hair.df !== pbrSpec?.body?.df &&
+    !LOADED_IMAGES.has(pbrSpec.hair.df)
+  ) {
+    primaryDiffuses.push(pbrSpec.hair.df);
+  }
+
+  const cachedVmesh = getCachedAgentVmeshSync(agentId);
+  if (cachedVmesh && primaryDiffuses.length === 0) return;
+
+  if (priority >= AssetPriority.LOW) {
+    // Background pre-warming stays ultra-gentle (1 network request at a time)
+    if (!cachedVmesh) {
+      if (signal?.aborted || assetManager.hasForegroundTraffic()) return;
+      await loadAgentVmesh(agentId, priority, signal);
+    }
+    for (const dfUrl of primaryDiffuses) {
+      if (signal?.aborted || assetManager.hasForegroundTraffic()) return;
+      await fetchCachedImage(dfUrl);
+    }
+    return;
+  }
+
+  // Hover pre-warming (HIGH): fetch mesh + primary diffuse textures together so click renders instantly
+  const jobs: Promise<unknown>[] = [];
+  if (!cachedVmesh) {
+    jobs.push(loadAgentVmesh(agentId, priority, signal));
+  }
+  for (const dfUrl of primaryDiffuses) {
+    jobs.push(fetchCachedImage(dfUrl));
+  }
+  if (jobs.length > 0) {
+    await Promise.all(jobs);
+  }
 }
 
 /**
@@ -2359,8 +2444,13 @@ const AGENT_EYE_COLORS: Partial<Record<AgentId, string>> = {
 
 function getAgentFaceTexture(agentId: AgentId, traits: AgentVisualTraits): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
-  const cached = FACE_TEX_CACHE[agentId];
-  if (cached) return cached;
+  const cachedCanvas = FACE_CANVAS_CACHE[agentId];
+  if (cachedCanvas) {
+    const tex = new THREE.CanvasTexture(cachedCanvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
 
   const c = document.createElement('canvas');
   c.width = 256;
@@ -2610,17 +2700,22 @@ function getAgentFaceTexture(agentId: AgentId, traits: AgentVisualTraits): THREE
     }
   }
 
+  FACE_CANVAS_CACHE[agentId] = c;
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
-  FACE_TEX_CACHE[agentId] = tex;
   return tex;
 }
 
 function getAgentOutfitTexture(agentId: AgentId, traits: AgentVisualTraits): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
-  const cached = OUTFIT_TEX_CACHE[agentId];
-  if (cached) return cached;
+  const cachedCanvas = OUTFIT_CANVAS_CACHE[agentId];
+  if (cachedCanvas) {
+    const tex = new THREE.CanvasTexture(cachedCanvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
 
   const c = document.createElement('canvas');
   c.width = 256;
@@ -2758,10 +2853,10 @@ function getAgentOutfitTexture(agentId: AgentId, traits: AgentVisualTraits): THR
   ctx.fillStyle = secondary;
   ctx.fillRect(114, 200, 28, 28);
 
+  OUTFIT_CANVAS_CACHE[agentId] = c;
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
-  OUTFIT_TEX_CACHE[agentId] = tex;
   return tex;
 }
 
@@ -3063,6 +3158,7 @@ export interface BuildAgentOptions {
   signal?: AbortSignal;
   initialWeaponId?: WeaponId;
   onModelReady?: () => void;
+  onModelError?: () => void;
 }
 
 export function buildAgentModel(
@@ -4063,7 +4159,11 @@ export function buildAgentModel(
 
       const assetKey = getCustomGlbAgentAssetKey(agentId);
       const mountCustomGlb = async (loaded: LoadedGlbAgentAsset | null) => {
-        if (!loaded || root.userData.disposed || loadSignal?.aborted) return;
+        if (root.userData.disposed || loadSignal?.aborted) return;
+        if (!loaded) {
+          options?.onModelError?.();
+          return;
+        }
         const glbGroup = await instantiateCustomGlbAgent(loaded);
         if (root.userData.disposed || loadSignal?.aborted) return;
         glbGroup.name = 'customGlbAgentModel';
@@ -4079,7 +4179,9 @@ export function buildAgentModel(
           if (typeof prevDispose === 'function') prevDispose();
         };
         root.add(glbGroup);
-        attachLocomotionToHierarchy(root, glbGroup, locomotionUniforms);
+        if (!options?.isShowcase) {
+          attachLocomotionToHierarchy(root, glbGroup, locomotionUniforms);
+        }
         root.userData.isHighPolyVmesh = true;
         options?.onModelReady?.();
       };
@@ -4102,13 +4204,21 @@ export function buildAgentModel(
           side?: THREE.Side;
           ormMetalCap?: number;
           selfGlow?: boolean;
+          fallbackColorHex?: number;
         }
       ): THREE.MeshStandardMaterial => {
         const isRobotLike = traits.build === 'robot' || slug === 'vyse';
         const baseRoughness = opts?.roughness ?? (isRobotLike ? 0.46 : 0.78);
         const baseMetalness = opts?.metalness ?? (isRobotLike ? 0.44 : 0.04);
+        const dfUrl = slotTex?.df || fallbackDfUrl;
+        const nmUrl = slotTex?.nm || (slotTex?.df ? undefined : fallbackNmUrl);
+        const ormUrl = slotTex?.orm;
+        const emUrl = slotTex?.em;
+
+        const readyDfImg = dfUrl ? LOADED_IMAGES.get(dfUrl) : undefined;
+        // Use authentic agent slot color until diffuse texture finishes decoding so characters never flash uncolored white
         const mat = new THREE.MeshStandardMaterial({
-          color: 0xffffff,
+          color: readyDfImg ? 0xffffff : opts?.fallbackColorHex ?? traits.jacketHex,
           roughness: baseRoughness,
           metalness: baseMetalness,
           envMapIntensity: opts?.envIntensity ?? (isRobotLike ? 0.48 : 0.32),
@@ -4116,103 +4226,97 @@ export function buildAgentModel(
           side: opts?.side ?? THREE.DoubleSide,
         });
 
-        const dfUrl = slotTex?.df || fallbackDfUrl;
-        if (dfUrl) {
-          bindCachedUrlTexture(
-            dfUrl,
-            true,
-            (tex) => {
-              if (root.userData.disposed) return;
-              mat.map = tex;
-              if (opts?.selfGlow) {
-                mat.emissive.setHex(0xffffff);
-                mat.emissiveMap = tex;
-                mat.emissiveIntensity = 0.45;
-              }
+        const applyDiffuseImg = (url: string, img: HTMLImageElement) => {
+          const tex = getScopedUrlTexture(textureScope, url, true, img, texAnisotropy, true);
+          mat.color.setHex(0xffffff);
+          mat.map = tex;
+          if (opts?.selfGlow) {
+            mat.emissive.setHex(0xffffff);
+            mat.emissiveMap = tex;
+            mat.emissiveIntensity = 0.45;
+          }
+        };
+
+        const applySecondaryImgs = (
+          nmImg: HTMLImageElement | null,
+          ormImg: HTMLImageElement | null,
+          emImg: HTMLImageElement | null
+        ): boolean => {
+          let changed = false;
+          if (nmUrl && nmImg) {
+            mat.normalMap = getScopedUrlTexture(textureScope, nmUrl, false, nmImg, texAnisotropy, true);
+            mat.normalScale.set(0.75, 0.75);
+            changed = true;
+          }
+          if (ormUrl && ormImg) {
+            const ormTex = getScopedUrlTexture(textureScope, ormUrl, false, ormImg, texAnisotropy, true);
+            ormTex.channel = 0;
+            mat.roughnessMap = ormTex;
+            mat.metalnessMap = ormTex;
+            mat.roughness = 0.96;
+            mat.metalness = opts?.ormMetalCap ?? (isRobotLike ? 0.52 : 0.24);
+            if (hasSafeAoChannel(ormUrl, ormImg)) {
+              mat.aoMap = ormTex;
+              mat.aoMapIntensity = 0.30;
+            }
+            changed = true;
+          }
+          if (emUrl && emImg && isSafeEmissiveImage(emUrl, emImg)) {
+            const emTex = getScopedUrlTexture(textureScope, emUrl, true, emImg, texAnisotropy, true);
+            mat.emissive.setHex(0xffffff);
+            mat.emissiveMap = emTex;
+            mat.emissiveIntensity = 0.55;
+            changed = true;
+          }
+          return changed;
+        };
+
+        // Fast-path: bind already-decoded albedo synchronously BEFORE first render / shader compile
+        let dfReadyPromise: Promise<void> = Promise.resolve();
+        if (dfUrl && readyDfImg) {
+          applyDiffuseImg(dfUrl, readyDfImg);
+        } else if (dfUrl) {
+          dfReadyPromise = fetchCachedImage(dfUrl).then(async (img) => {
+            if (root.userData.disposed || loadSignal?.aborted) return;
+            if (img) {
+              applyDiffuseImg(dfUrl, img);
               mat.needsUpdate = true;
-            },
-            () => {
-              if (root.userData.disposed) return;
-              if (fallbackDfUrl && fallbackDfUrl !== dfUrl) {
-                bindCachedUrlTexture(
-                  fallbackDfUrl,
-                  true,
-                  (tex) => {
-                    if (root.userData.disposed) return;
-                    mat.map = tex;
-                    mat.needsUpdate = true;
-                  },
-                  undefined,
-                  textureScope,
-                  texAnisotropy
-                );
-              }
-            },
-            textureScope,
-            texAnisotropy
-          );
+            } else if (fallbackDfUrl && fallbackDfUrl !== dfUrl) {
+              const fbImg = await fetchCachedImage(fallbackDfUrl);
+              if (root.userData.disposed || loadSignal?.aborted || !fbImg) return;
+              applyDiffuseImg(fallbackDfUrl, fbImg);
+              mat.needsUpdate = true;
+            }
+          });
         }
 
-        const nmUrl = slotTex?.nm || (slotTex?.df ? undefined : fallbackNmUrl);
-        if (nmUrl) {
-          bindCachedUrlTexture(
-            nmUrl,
-            false,
-            (tex) => {
-              if (root.userData.disposed) return;
-              mat.normalMap = tex;
-              mat.normalScale.set(0.75, 0.75);
-              mat.needsUpdate = true;
-            },
-            undefined,
-            textureScope,
-            texAnisotropy
-          );
-        }
+        // Bind secondary PBR maps (NM / ORM / EM) synchronously if already cached; otherwise
+        // defer them until after primary diffuse finishes so core albedo + .vmesh never compete
+        // for browser HTTP connections and abandoned preview selections waste zero bandwidth!
+        const readyNmImg = nmUrl ? LOADED_IMAGES.get(nmUrl) ?? null : null;
+        const readyOrmImg = ormUrl ? LOADED_IMAGES.get(ormUrl) ?? null : null;
+        const readyEmImg = emUrl ? LOADED_IMAGES.get(emUrl) ?? null : null;
+        const allSecondaryCached =
+          (!nmUrl || Boolean(readyNmImg)) &&
+          (!ormUrl || Boolean(readyOrmImg)) &&
+          (!emUrl || Boolean(readyEmImg));
 
-        if (slotTex?.orm) {
-          const ormUrl = slotTex.orm;
-          bindCachedUrlTexture(
-            ormUrl,
-            false,
-            (ormTex, loadedImg) => {
-              if (root.userData.disposed) return;
-              ormTex.channel = 0;
-              mat.roughnessMap = ormTex;
-              mat.metalnessMap = ormTex;
-              // Official Sketchfab PBR calibration: matte skin/fabric (B=0 -> 0.0), crisp satin metal trim (B=1 -> 0.24 / 0.52)
-              mat.roughness = 0.96;
-              mat.metalness = opts?.ormMetalCap ?? (isRobotLike ? 0.52 : 0.24);
-              if (hasSafeAoChannel(ormUrl, loadedImg)) {
-                mat.aoMap = ormTex;
-                mat.aoMapIntensity = 0.30;
-              }
-              mat.needsUpdate = true;
-            },
-            undefined,
-            textureScope,
-            texAnisotropy
-          );
-        }
-
-        if (slotTex?.em) {
-          const emUrl = slotTex.em;
-          bindCachedUrlTexture(
-            emUrl,
-            true,
-            (emTex, loadedImg) => {
-              if (root.userData.disposed) return;
-              if (isSafeEmissiveImage(emUrl, loadedImg)) {
-                mat.emissive.setHex(0xffffff);
-                mat.emissiveMap = emTex;
-                mat.emissiveIntensity = 0.55;
+        if (allSecondaryCached) {
+          applySecondaryImgs(readyNmImg, readyOrmImg, readyEmImg);
+        } else if (nmUrl || ormUrl || emUrl) {
+          dfReadyPromise.then(() => {
+            if (root.userData.disposed || loadSignal?.aborted) return;
+            Promise.all([
+              nmUrl ? fetchCachedImage(nmUrl) : Promise.resolve(null),
+              ormUrl ? fetchCachedImage(ormUrl) : Promise.resolve(null),
+              emUrl ? fetchCachedImage(emUrl) : Promise.resolve(null),
+            ]).then(([nmImg, ormImg, emImg]) => {
+              if (root.userData.disposed || loadSignal?.aborted) return;
+              if (applySecondaryImgs(nmImg, ormImg, emImg)) {
                 mat.needsUpdate = true;
               }
-            },
-            undefined,
-            textureScope,
-            texAnisotropy
-          );
+            });
+          });
         }
         return mat;
       };
@@ -4236,6 +4340,20 @@ export function buildAgentModel(
         }
       };
 
+      // Pre-warm ONLY core visible diffuse textures in parallel for foreground (CRITICAL/HIGH) agents
+      // so background bots never flood HTTP connections during Agent Select.
+      if (loadPriority <= AssetPriority.HIGH && !loadSignal?.aborted) {
+        const urls = new Set<string>();
+        if (pbrSpec?.body?.df) urls.add(pbrSpec.body.df);
+        if (driveFaceOverrideUrl) urls.add(driveFaceOverrideUrl);
+        else if (pbrSpec?.head?.df) urls.add(pbrSpec.head.df);
+        if (pbrSpec?.hair?.df) urls.add(pbrSpec.hair.df);
+        if (pbrSpec?.eye?.df) urls.add(pbrSpec.eye.df);
+        urls.forEach((u) => {
+          void fetchCachedImage(u);
+        });
+      }
+
       const applyOfficialVmesh = (vmesh: VmeshData) => {
         if (root.userData.disposed || loadSignal?.aborted) return;
         const fallbackBodyDfUrl = pbrSpec?.body?.df;
@@ -4249,6 +4367,7 @@ export function buildAgentModel(
           {
             envIntensity: traits.build === 'robot' || slug === 'vyse' ? 0.48 : 0.32,
             side: THREE.DoubleSide,
+            fallbackColorHex: traits.jacketHex,
           }
         );
 
@@ -4267,6 +4386,7 @@ export function buildAgentModel(
             ormMetalCap: 0.12,
             side: THREE.DoubleSide,
             selfGlow: slug === 'kayo',
+            fallbackColorHex: traits.skinHex,
           }
         );
 
@@ -4281,46 +4401,54 @@ export function buildAgentModel(
             envIntensity: 0.26,
             side: THREE.DoubleSide,
             ormMetalCap: 0.10,
+            fallbackColorHex: traits.hairHex,
           }
         );
 
-        // Slot 3: Eyes (crisp natural cornea highlight)
+        // Slot 3: Eyes (crisp natural cornea highlight; dark fallback until eye texture binds so eyes never flash pure white)
+        const eyeDfUrl = pbrSpec?.eye?.df || '/sketchfab/textures/ka_core_eye_df.jpg';
+        const readyEyeImg = LOADED_IMAGES.get(eyeDfUrl);
         const eyeVmeshMat = new THREE.MeshStandardMaterial({
-          color: 0xffffff,
+          color: readyEyeImg ? 0xffffff : 0x2b3340,
           roughness: 0.26,
           metalness: 0.02,
           envMapIntensity: 0.45,
           side: THREE.DoubleSide,
         });
-        const eyeDfUrl = pbrSpec?.eye?.df || '/sketchfab/textures/ka_core_eye_df.jpg';
-        bindCachedUrlTexture(
-          eyeDfUrl,
-          true,
-          (tex) => {
-            if (root.userData.disposed) return;
-            eyeVmeshMat.map = tex;
-            eyeVmeshMat.needsUpdate = true;
-          },
-          () => {
-            if (root.userData.disposed) return;
-            if (fallbackBodyDfUrl) {
-              bindCachedUrlTexture(
-                fallbackBodyDfUrl,
-                true,
-                (tex) => {
-                  if (root.userData.disposed) return;
-                  eyeVmeshMat.map = tex;
-                  eyeVmeshMat.needsUpdate = true;
-                },
-                undefined,
-                textureScope,
-                texAnisotropy
-              );
-            }
-          },
-          textureScope,
-          texAnisotropy
-        );
+        if (readyEyeImg) {
+          eyeVmeshMat.map = getScopedUrlTexture(textureScope, eyeDfUrl, true, readyEyeImg, texAnisotropy, true);
+        } else {
+          bindCachedUrlTexture(
+            eyeDfUrl,
+            true,
+            (tex) => {
+              if (root.userData.disposed || loadSignal?.aborted) return;
+              eyeVmeshMat.color.setHex(0xffffff);
+              eyeVmeshMat.map = tex;
+              eyeVmeshMat.needsUpdate = true;
+            },
+            () => {
+              if (root.userData.disposed || loadSignal?.aborted) return;
+              if (fallbackBodyDfUrl) {
+                bindCachedUrlTexture(
+                  fallbackBodyDfUrl,
+                  true,
+                  (tex) => {
+                    if (root.userData.disposed || loadSignal?.aborted) return;
+                    eyeVmeshMat.color.setHex(0xffffff);
+                    eyeVmeshMat.map = tex;
+                    eyeVmeshMat.needsUpdate = true;
+                  },
+                  undefined,
+                  textureScope,
+                  texAnisotropy
+                );
+              }
+            },
+            textureScope,
+            texAnisotropy
+          );
+        }
 
         // Slot 4: Translucent Glasses / Visor (Killjoy, Chamber, Tejo) or explicit FP slot ONLY when declared in pbrSpec
         const hasFpArmsSlot = Boolean(pbrSpec?.fp?.df);
@@ -4384,14 +4512,17 @@ export function buildAgentModel(
         while (leftLeg.children.length > 0) leftLeg.remove(leftLeg.children[0]);
         while (rightLeg.children.length > 0) rightLeg.remove(rightLeg.children[0]);
 
-        // Attach smooth GPU walk-cycle locomotion shader to every PBR material slot
-        for (const mat of multiMats) {
-          attachProceduralWalkShaderToMaterial(
-            mat,
-            locomotionUniforms,
-            IDENTITY_MAT4,
-            IDENTITY_MAT4
-          );
+        // Attach smooth GPU walk-cycle locomotion shader ONLY in active matches (not showcase previews)
+        // so Lobby & Agent Select reuse Three.js's built-in PBR shader cache with zero compile stutter.
+        if (!options?.isShowcase) {
+          for (const mat of multiMats) {
+            attachProceduralWalkShaderToMaterial(
+              mat,
+              locomotionUniforms,
+              IDENTITY_MAT4,
+              IDENTITY_MAT4
+            );
+          }
         }
 
         // Render full high-poly .vmesh as a single seamless visual mesh (zero leg/hip seam cracking + 4x fewer draw calls)
@@ -4495,6 +4626,7 @@ export function buildAgentModel(
           if (vmesh) {
             applyOfficialVmesh(vmesh);
           } else {
+            options?.onModelError?.();
             // Only restore fallback visuals if all network retries failed
             for (const child of root.children) {
               if (child === reconShell) continue;
@@ -4532,7 +4664,7 @@ export function buildAgentModel(
     const activeTheme = getWeaponSkinTheme(weaponId);
     const tpSlug = activeTheme.customMeshOverrides?.[weaponId] || weaponId;
     const tpPose = getThirdPersonWeaponPose(weaponId);
-    const detailMaps = getWeaponDetailMaps();
+    const detailMaps = getWeaponDetailMaps(textureScope);
 
     const mountTpWeapon = (wepGeo: THREE.BufferGeometry | null) => {
       if (root.userData.disposed || options?.signal?.aborted || reqSeq !== tpWeaponReqSeq) return;
@@ -4552,17 +4684,17 @@ export function buildAgentModel(
         currentTpMesh = null;
       }
 
-      const tpSkinTex = getWeaponSkinTexture(activeTheme, weaponId);
+      const tpSkinTex = getWeaponSkinTexture(activeTheme, weaponId, textureScope);
       if (tpSkinTex) tpSkinTex.userData.sharedCache = true;
       const tpWepMat = new THREE.MeshStandardMaterial({
-        color: activeTheme.id === 'standard' ? 0xeef4fc : 0xffffff,
+        color: 0xffffff,
         map: tpSkinTex,
         roughnessMap: detailMaps.roughnessMap,
         bumpMap: detailMaps.bumpMap,
-        bumpScale: 0.0035,
-        roughness: Math.min(0.9, activeTheme.roughness + 0.32),
-        metalness: activeTheme.id === 'standard' ? 0.64 : activeTheme.metalness,
-        envMapIntensity: 1.0,
+        bumpScale: 0.0025,
+        roughness: Math.min(0.86, activeTheme.roughness + 0.30),
+        metalness: activeTheme.id === 'standard' ? 0.58 : Math.min(0.82, activeTheme.metalness * 0.86),
+        envMapIntensity: 1.05,
       });
       const tpMesh = new THREE.Mesh(wepGeo, tpWepMat);
       tpMesh.name = `tpWeapon_${weaponId}`;

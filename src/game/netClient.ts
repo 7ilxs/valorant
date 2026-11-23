@@ -5,7 +5,7 @@ import type {
   RoomSummary,
   ServerToClientMessage,
 } from './netTypes';
-import { PeerJoinOptions, PeerMatchTransport } from './peerMatchTransport';
+import { HostArenaAdapter, PeerJoinOptions, PeerMatchTransport } from './peerMatchTransport';
 import type { CustomMatchConfig, GameMode, MapPreference, TacticalPing } from './types';
 
 export interface NetClientCallbacks {
@@ -50,9 +50,15 @@ export class TacticalNetClient {
   private lastWindowResetMs = performance.now();
   private lastPingMs: number | null = null;
   private lastSendAtMs = 0;
+  private hostArenaAdapter: HostArenaAdapter | null = null;
 
   constructor(callbacks: NetClientCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  public setHostArenaAdapter(adapter: HostArenaAdapter | null): void {
+    this.hostArenaAdapter = adapter;
+    this.peerTransport?.setHostArenaAdapter(adapter);
   }
 
   public getNetworkStats(): {
@@ -139,6 +145,9 @@ export class TacticalNetClient {
       },
     });
     this.peerTransport = transport;
+    if (this.hostArenaAdapter) {
+      transport.setHostArenaAdapter(this.hostArenaAdapter);
+    }
     transport.connectAndJoin(peerOpts);
   }
 

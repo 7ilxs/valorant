@@ -1,6 +1,11 @@
-import React, { useMemo, useState } from 'react';
-import { AGENTS, SHIELD_OPTIONS, WEAPONS } from '../game/constants';
-import { AbilityDef, HudSnapshot, WeaponId } from '../game/types';
+import React, { useState } from 'react';
+import {
+  AGENTS,
+  getAbilityCreditCost,
+  SHIELD_OPTIONS,
+  WEAPONS,
+} from '../game/constants';
+import { AbilityDef, AbilityKey, HudSnapshot, WeaponId } from '../game/types';
 import {
   WEAPON_SKIN_THEMES,
   getWeaponSkinId,
@@ -17,8 +22,13 @@ interface BuyMenuProps {
   hud: HudSnapshot;
   onBuyWeapon: (id: WeaponId) => void;
   onBuyShield: (id: 'light' | 'heavy') => void;
+  onBuyAbility?: (key: AbilityKey) => void;
   onRefundWeapon?: (id: WeaponId) => void;
   onRefundShield?: () => void;
+  onRefundAbility?: (key: AbilityKey) => void;
+  onRequestWeapon?: (id: WeaponId) => void;
+  onCancelWeaponRequest?: () => void;
+  onBuyWeaponForAlly?: (requesterId: string) => void;
   onSkipBuy: () => void;
   onClose: () => void;
   onSendChat?: (text: string, channel: 'all' | 'team') => void;
@@ -40,16 +50,25 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
   hud,
   onBuyWeapon,
   onBuyShield,
+  onBuyAbility,
   onRefundWeapon,
   onRefundShield,
+  onRefundAbility,
+  onRequestWeapon,
+  onCancelWeaponRequest,
+  onBuyWeaponForAlly,
   onSkipBuy,
   onClose,
   onSendChat,
 }) => {
   const isDm = hud.mode === 'deathmatch';
-  const canBuy = isDm || hud.phase === 'buy' || hud.mode === 'practice';
-  const isBuyPhaseRefundable = hud.phase === 'buy' && !isDm && hud.mode !== 'practice';
+  const isFreeBuy = isDm || hud.mode === 'practice' || Boolean(hud.customConfig?.unrestrictedBuy);
+  const canBuy = isFreeBuy || hud.phase === 'buy';
+  const isBuyPhaseRefundable = hud.phase === 'buy' && !isFreeBuy;
   const agentCfg = AGENTS[hud.playerAgent];
+  const myId = hud.myClientId || 'player';
+  const activeRequests = hud.weaponRequests || [];
+  const myRequest = activeRequests.find((r) => r.requesterId === myId) || null;
 
   const [inspect, setInspect] = useState<InspectTarget>(() => ({
     kind: 'weapon',
@@ -59,7 +78,7 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
     isDm
       ? 'FREE ARSENAL READY'
       : hud.phase === 'buy'
-      ? '購入フェーズ中 — 右クリックで売却可'
+      ? '購入フェーズ中 — 右クリックで売却 / 武器リクエスト可'
       : '交戦中 — 購入・売却ロック'
   );
   const [, setSkinRefreshTick] = useState<number>(0);
@@ -97,6 +116,31 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
     setStatusNotice('シールドを売却（全額返金）しました');
   };
 
+  const handleBuyAbilityClick = (ab: AbilityDef) => {
+    setInspect({ kind: 'ability', ability: ab });
+    if (ab.key === 'X' || !canBuy) return;
+    onBuyAbility?.(ab.key);
+    setStatusNotice(`[${ab.key}] ${ab.name} チャージを購入しました`);
+  };
+
+  const handleRefundAbilityClick = (ab: AbilityDef) => {
+    if (!isBuyPhaseRefundable) return;
+    onRefundAbility?.(ab.key);
+    setStatusNotice(`[${ab.key}] ${ab.name} チャージを売却しました`);
+  };
+
+  const handleRequestWeaponClick = (wId: WeaponId) => {
+    if (hud.mode !== 'tactical' || hud.phase !== 'buy') return;
+    onRequestWeapon?.(wId);
+    setInspect({ kind: 'weapon', id: wId });
+    setStatusNotice(`${WEAPONS[wId].name} を味方にリクエストしました`);
+  };
+
+  const handleBuyForAllyClick = (requesterId: string, requesterName: string, wId: WeaponId) => {
+    onBuyWeaponForAlly?.(requesterId);
+    setStatusNotice(`${requesterName} に ${WEAPONS[wId].name} を購入しました！`);
+  };
+
   const handleRadioCallout = (label: string, message: string) => {
     onSendChat?.(message, 'team');
     setStatusNotice(label);
@@ -109,12 +153,18 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
   const isShieldRefundable = (tier: 'light' | 'heavy') =>
     isBuyPhaseRefundable && hud.refundableBuy?.shieldTier === tier;
 
+  const getRefundableAbilityCount = (key: AbilityKey) =>
+    isBuyPhaseRefundable ? hud.refundableBuy?.abilityCharges?.[key]?.count ?? 0 : 0;
+
   const renderWeaponCard = (wId: WeaponId, heightClass = 'h-[68px]') => {
     const w = WEAPONS[wId];
     const owned = hud.primaryWeapon === wId || hud.secondaryWeapon === wId;
     const refundable = owned && isWeaponRefundable(wId);
-    const cost = isDm ? 0 : w.cost;
+    const cost = isFreeBuy ? 0 : w.cost;
     const affordable = canBuy && hud.credits >= cost;
+    const canRequest =
+      hud.mode === 'tactical' && hud.phase === 'buy' && !owned && cost > 0 && !isFreeBuy;
+    const isMyRequested = myRequest?.weaponId === wId;
     const isHovered = inspect.kind === 'weapon' && inspect.id === wId;
 
     return (
@@ -124,15 +174,18 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
         onContextMenu={(e) => {
           e.preventDefault();
           if (refundable) handleRefundWeaponClick(wId);
+          else if (canRequest) handleRequestWeaponClick(wId);
         }}
         className={`group relative w-full ${heightClass} px-2.5 py-1.5 text-left border transition-all flex flex-col justify-between ${
           owned
             ? 'border-[#18E6B8] bg-gradient-to-t from-[#18E6B8]/25 via-[#1a4944]/55 to-[#12262a]/60 shadow-[inset_0_0_16px_rgba(24,230,184,0.18)]'
+            : isMyRequested
+            ? 'border-[#ECE8A1] bg-[#2e2b18]/75'
             : isHovered && affordable
             ? 'border-[#d6e4df]/75 bg-[#2d3d47]/80'
             : affordable
             ? 'border-white/14 bg-[#1c2630]/74 hover:border-white/40 hover:bg-[#263541]/82'
-            : 'border-white/8 bg-[#101720]/65 opacity-45'
+            : 'border-white/10 bg-[#101720]/70 opacity-65 hover:opacity-90'
         }`}
       >
         {/* Main Click-to-Buy Layer */}
@@ -142,9 +195,8 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
             if (affordable && !owned) handleBuyWeaponClick(wId);
             else setInspect({ kind: 'weapon', id: wId });
           }}
-          disabled={!affordable && !owned}
           className={`flex-1 flex flex-col justify-between w-full text-left ${
-            affordable || owned ? 'cursor-pointer' : 'cursor-not-allowed'
+            affordable || owned ? 'cursor-pointer' : 'cursor-default'
           }`}
         >
           <div className="flex-1 flex items-center justify-center px-1">
@@ -163,10 +215,20 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
               </div>
               <div
                 className={`font-mono text-[10px] font-bold tracking-wider tabular-nums mt-0.5 ${
-                  owned ? 'text-[#18E6B8]' : 'text-[#dce5e3]/90'
+                  owned
+                    ? 'text-[#18E6B8]'
+                    : isMyRequested
+                    ? 'text-[#ECE8A1]'
+                    : 'text-[#dce5e3]/90'
                 }`}
               >
-                {owned ? 'OWNED' : cost === 0 ? 'FREE' : `¤${cost.toLocaleString()}`}
+                {owned
+                  ? 'OWNED'
+                  : isMyRequested
+                  ? 'REQUESTED'
+                  : cost === 0
+                  ? 'FREE'
+                  : `¤${cost.toLocaleString()}`}
               </div>
             </div>
           </div>
@@ -184,6 +246,26 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
             className="absolute right-1.5 top-1.5 z-10 cursor-pointer border border-[#FF4655]/80 bg-[#2b1016]/90 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#ff8a94] hover:bg-[#FF4655] hover:text-white transition-colors"
           >
             売却
+          </button>
+        )}
+
+        {/* Buy-Phase Weapon Request Button (Right-click or Click) */}
+        {!refundable && canRequest && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (isMyRequested) onCancelWeaponRequest?.();
+              else handleRequestWeaponClick(wId);
+            }}
+            title="右クリックでも味方に購入リクエスト可能"
+            className={`absolute right-1 top-1 z-10 cursor-pointer border px-1.5 py-0.5 font-mono text-[8px] font-bold transition-colors ${
+              isMyRequested
+                ? 'border-[#ECE8A1] bg-[#ECE8A1]/25 text-[#ECE8A1]'
+                : 'border-white/25 bg-[#0c1622]/85 text-white/75 opacity-0 group-hover:opacity-100 hover:border-[#00F5D4] hover:text-[#00F5D4]'
+            }`}
+          >
+            {isMyRequested ? '取消' : '要求'}
           </button>
         )}
       </div>
@@ -206,9 +288,7 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
       className="fixed inset-0 z-40 flex items-center justify-center select-none px-4 py-3 text-[#ECE8E1]"
       style={{
         background:
-          'radial-gradient(circle at 50% 45%, rgba(15, 25, 35, 0.82) 0%, rgba(8, 13, 20, 0.90) 100%)',
-        backdropFilter: 'blur(8px)',
-        WebkitBackdropFilter: 'blur(8px)',
+          'radial-gradient(circle at 50% 45%, rgba(12, 20, 30, 0.90) 0%, rgba(6, 11, 18, 0.95) 100%)',
       }}
     >
       <div className="w-full max-w-[1360px] flex flex-col gap-2.5">
@@ -322,6 +402,70 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Team Weapon Requests Strip (Request & Buy-for-Ally) */}
+        {activeRequests.length > 0 && hud.phase === 'buy' && (
+          <div className="flex flex-wrap items-center gap-2 border border-[#00F5D4]/35 bg-[#10212b]/88 px-3.5 py-1.5">
+            <span className="font-mono text-[10px] font-bold tracking-[0.18em] text-[#00F5D4] uppercase">
+              WEAPON REQUESTS
+            </span>
+            <div className="flex flex-wrap items-center gap-2 flex-1">
+              {activeRequests.map((req) => {
+                const isMine = req.requesterId === myId;
+                const wCfg = WEAPONS[req.weaponId];
+                const canAffordForAlly = !isMine && hud.credits >= req.cost;
+                return (
+                  <div
+                    key={req.requesterId}
+                    className="flex items-center gap-2 border border-white/15 bg-[#162835]/90 px-2.5 py-1"
+                  >
+                    <OfficialAgentImg
+                      agentId={req.requesterAgent}
+                      variant="display"
+                      alt={req.requesterName}
+                      className="h-6 w-6 object-contain object-bottom"
+                    />
+                    <div className="leading-tight">
+                      <div className="font-display text-[11px] font-bold text-white">
+                        {req.requesterName}
+                        <span className="ml-1.5 font-mono text-[10px] text-[#ECE8A1]">
+                          {wCfg?.name}
+                        </span>
+                      </div>
+                      <div className="font-mono text-[9px] text-white/55 tabular-nums">
+                        所持 ¤{req.requesterCredits.toLocaleString()} · 必要 ¤{req.cost.toLocaleString()}
+                      </div>
+                    </div>
+                    {isMine ? (
+                      <button
+                        type="button"
+                        onClick={() => onCancelWeaponRequest?.()}
+                        className="ml-1 cursor-pointer border border-[#FF4655]/70 bg-[#2b1016]/85 px-2 py-0.5 font-mono text-[9px] font-bold text-[#ff8a94] hover:bg-[#FF4655] hover:text-white"
+                      >
+                        キャンセル
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!canAffordForAlly}
+                        onClick={() =>
+                          handleBuyForAllyClick(req.requesterId, req.requesterName, req.weaponId)
+                        }
+                        className={`ml-1 px-2.5 py-1 font-mono text-[10px] font-black tracking-wider transition-colors ${
+                          canAffordForAlly
+                            ? 'cursor-pointer bg-[#00F5D4] text-[#08131a] hover:bg-[#52ffea]'
+                            : 'cursor-not-allowed border border-white/15 bg-white/5 text-white/35'
+                        }`}
+                      >
+                        味方に購入 ¤{req.cost.toLocaleString()}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Main Authentic 4-Column Shop Grid + Right Hover-Spec Inspector */}
         <div className="grid grid-cols-12 gap-3 items-stretch">
@@ -450,63 +594,108 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
               </div>
 
               <div className="flex flex-col gap-1.5 flex-1">
-                {renderCategoryHeader('アビリティ')}
+                {renderCategoryHeader('アビリティ (購入可)')}
                 <div className="grid grid-cols-2 gap-1.5 flex-1">
                   {agentCfg.abilities.map((ab) => {
                     const st = hud.abilities.find((a) => a.key === ab.key);
-                    const charges = st?.charges ?? ab.maxCharges;
-                    const isFull = charges >= ab.maxCharges;
+                    const charges = st?.charges ?? 0;
+                    const isUlt = ab.key === 'X';
+                    const isFull = isUlt ? false : charges >= ab.maxCharges;
+                    const unitCost = isFreeBuy ? 0 : getAbilityCreditCost(ab.key, ab.effect);
+                    const canBuyCharge =
+                      !isUlt && canBuy && !isFull && hud.credits >= unitCost;
+                    const refundableCount = getRefundableAbilityCount(ab.key);
                     const isSelected =
                       inspect.kind === 'ability' && inspect.ability.key === ab.key;
                     return (
-                      <button
+                      <div
                         key={ab.key}
-                        type="button"
                         onMouseEnter={() => setInspect({ kind: 'ability', ability: ab })}
-                        onClick={() => setInspect({ kind: 'ability', ability: ab })}
-                        className={`relative p-2 border transition-all flex flex-col justify-between text-left cursor-pointer ${
-                          isSelected
-                            ? 'border-[#18E6B8] bg-[#1c4b45]/75'
-                            : 'border-[#18E6B8]/40 bg-[#163435]/50 hover:border-[#18E6B8]'
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          if (refundableCount > 0) handleRefundAbilityClick(ab);
+                        }}
+                        className={`relative p-2 border transition-all flex flex-col justify-between text-left ${
+                          isFull
+                            ? 'border-[#18E6B8] bg-gradient-to-t from-[#18E6B8]/22 via-[#1a4944]/55 to-[#12262a]/60'
+                            : isSelected
+                            ? 'border-[#d6e4df]/75 bg-[#233742]/80'
+                            : canBuyCharge
+                            ? 'border-white/18 bg-[#182530]/75 hover:border-[#18E6B8]'
+                            : 'border-white/10 bg-[#101720]/65 opacity-70'
                         }`}
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono text-[10px] font-bold text-[#18E6B8]">
-                            [{ab.key}]
-                          </span>
-                          <div className="flex gap-0.5">
-                            {Array.from({ length: Math.min(4, Math.max(1, ab.maxCharges)) }).map(
-                              (_, idx) => (
-                                <span
-                                  key={idx}
-                                  className={`h-1.5 w-1.5 rounded-full ${
-                                    idx < charges ? 'bg-[#ECE8A1]' : 'bg-white/25'
-                                  }`}
-                                />
-                              )
-                            )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (canBuyCharge) handleBuyAbilityClick(ab);
+                            else setInspect({ kind: 'ability', ability: ab });
+                          }}
+                          className={`flex-1 flex flex-col justify-between w-full text-left ${
+                            canBuyCharge ? 'cursor-pointer' : 'cursor-default'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between w-full">
+                            <span className="font-mono text-[10px] font-bold text-[#18E6B8]">
+                              [{ab.key}]
+                            </span>
+                            <div className="flex gap-0.5">
+                              {Array.from({ length: Math.min(4, Math.max(1, ab.maxCharges)) }).map(
+                                (_, idx) => (
+                                  <span
+                                    key={idx}
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                      idx < charges ? 'bg-[#ECE8A1]' : 'bg-white/25'
+                                    }`}
+                                  />
+                                )
+                              )}
+                            </div>
                           </div>
-                        </div>
-                        <div className="my-1 flex justify-center">
-                          <img
-                            src={ab.iconUrl}
-                            alt={ab.name}
-                            className="h-9 w-9 object-contain brightness-0 invert"
-                          />
-                        </div>
-                        <div className="leading-none">
-                          <div className="font-valorant text-[10px] font-bold uppercase text-white truncate">
-                            {ab.name}
+                          <div className="my-1 flex justify-center">
+                            <img
+                              src={ab.iconUrl}
+                              alt={ab.name}
+                              className="h-8 w-8 object-contain brightness-0 invert"
+                            />
                           </div>
-                          <div className="font-mono text-[9px] text-[#18E6B8] mt-0.5">
-                            {ab.key === 'X'
-                              ? `ULT ${hud.ultPoints ?? 0}/${hud.ultMaxPoints ?? 7}`
-                              : isFull
-                              ? 'FULL'
-                              : `${charges}/${ab.maxCharges}`}
+                          <div className="leading-none">
+                            <div className="font-valorant text-[10px] font-bold uppercase text-white truncate">
+                              {ab.name}
+                            </div>
+                            <div
+                              className={`font-mono text-[9px] mt-0.5 tabular-nums ${
+                                isFull
+                                  ? 'text-[#18E6B8]'
+                                  : canBuyCharge
+                                  ? 'text-[#ECE8A1]'
+                                  : 'text-white/55'
+                              }`}
+                            >
+                              {isUlt
+                                ? `ULT ${hud.ultPoints ?? 0}/${hud.ultMaxPoints ?? 7}`
+                                : isFull
+                                ? 'FULL'
+                                : unitCost === 0
+                                ? `FREE (${charges}/${ab.maxCharges})`
+                                : `¤${unitCost} (${charges}/${ab.maxCharges})`}
+                            </div>
                           </div>
-                        </div>
-                      </button>
+                        </button>
+                        {refundableCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRefundAbilityClick(ab);
+                            }}
+                            title="右クリックでもアビリティ売却（返金）可能"
+                            className="absolute right-1 top-1 z-10 cursor-pointer border border-[#FF4655]/80 bg-[#2b1016]/90 px-1 py-0.5 font-mono text-[8px] font-bold text-[#ff8a94] hover:bg-[#FF4655] hover:text-white"
+                          >
+                            売却
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -730,4 +919,42 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
   );
 };
 
-export const BuyMenu = React.memo(BuyMenuInner);
+export const BuyMenu = React.memo(BuyMenuInner, (prev, next) => {
+  const a = prev.hud;
+  const b = next.hud;
+  if (
+    a.credits !== b.credits ||
+    a.phase !== b.phase ||
+    Math.ceil(a.phaseTimer) !== Math.ceil(b.phaseTimer) ||
+    a.primaryWeapon !== b.primaryWeapon ||
+    a.secondaryWeapon !== b.secondaryWeapon ||
+    a.shield !== b.shield ||
+    a.maxShield !== b.maxShield ||
+    a.playerAgent !== b.playerAgent ||
+    a.mode !== b.mode ||
+    a.roundNumber !== b.roundNumber ||
+    a.ultPoints !== b.ultPoints ||
+    a.refundableBuy !== b.refundableBuy ||
+    a.weaponRequests !== b.weaponRequests ||
+    a.abilities.length !== b.abilities.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.abilities.length; i++) {
+    if (a.abilities[i].charges !== b.abilities[i].charges) return false;
+  }
+  return (
+    prev.onClose === next.onClose &&
+    prev.onBuyWeapon === next.onBuyWeapon &&
+    prev.onBuyShield === next.onBuyShield &&
+    prev.onBuyAbility === next.onBuyAbility &&
+    prev.onRefundWeapon === next.onRefundWeapon &&
+    prev.onRefundShield === next.onRefundShield &&
+    prev.onRefundAbility === next.onRefundAbility &&
+    prev.onRequestWeapon === next.onRequestWeapon &&
+    prev.onCancelWeaponRequest === next.onCancelWeaponRequest &&
+    prev.onBuyWeaponForAlly === next.onBuyWeaponForAlly &&
+    prev.onSkipBuy === next.onSkipBuy &&
+    prev.onSendChat === next.onSendChat
+  );
+});

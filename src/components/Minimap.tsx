@@ -406,6 +406,28 @@ const MinimapInner: React.FC<MinimapProps> = ({
                 />
               ))}
 
+            {/* Active 3D Smoke Spheres */}
+            {(hud.minimapSmokes || []).map((smoke) => {
+              const sx = toSvgX(smoke.x);
+              const sy = toSvgY(smoke.z);
+              const sr = Math.max(4.5, toSvgW(smoke.radius));
+              const hex = `#${smoke.colorHex.toString(16).padStart(6, '0')}`;
+              return (
+                <g key={smoke.id} transform={`translate(${sx}, ${sy})`}>
+                  <circle r={sr} fill={hex} fillOpacity="0.38" />
+                  <circle
+                    r={sr}
+                    fill="none"
+                    stroke={hex}
+                    strokeOpacity="0.88"
+                    strokeWidth="1.2"
+                    strokeDasharray="3 2"
+                  />
+                  <circle r={sr * 0.42} fill="#0b1520" fillOpacity="0.32" />
+                </g>
+              );
+            })}
+
             {/* Spike Marker */}
             {hud.spikePosition && (
               <g transform={`translate(${toSvgX(hud.spikePosition.x)}, ${toSvgY(hud.spikePosition.z)})`}>
@@ -571,6 +593,28 @@ const MinimapInner: React.FC<MinimapProps> = ({
                 strokeWidth="0.6"
               />
             ))}
+
+          {/* Active 3D Smoke Spheres */}
+          {(hud.minimapSmokes || []).map((smoke) => {
+            const sx = toSvgX(smoke.x);
+            const sy = toSvgY(smoke.z);
+            const sr = Math.max(4.5, toSvgW(smoke.radius));
+            const hex = `#${smoke.colorHex.toString(16).padStart(6, '0')}`;
+            return (
+              <g key={smoke.id} transform={`translate(${sx}, ${sy})`}>
+                <circle r={sr} fill={hex} fillOpacity="0.38" />
+                <circle
+                  r={sr}
+                  fill="none"
+                  stroke={hex}
+                  strokeOpacity="0.88"
+                  strokeWidth="1.2"
+                  strokeDasharray="3 2"
+                />
+                <circle r={sr * 0.42} fill="#0b1520" fillOpacity="0.32" />
+              </g>
+            );
+          })}
 
           {hud.spikePosition && (
             <g transform={`translate(${toSvgX(hud.spikePosition.x)}, ${toSvgY(hud.spikePosition.z)})`}>

@@ -1,12 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
+  assetManager,
   AssetPriority,
   getCachedCustomGlbAgentSync,
   isCustomGlbAgent,
 } from '../game/assetManager';
 import { buildAgentModel, buildWeaponViewModel } from '../game/models';
 import { AgentId, WeaponId } from '../game/types';
+import { getCachedAgentVmeshSync } from '../game/vmeshLoader';
+import {
+  clearWeaponSkinScopeTextures,
+  markWeaponSkinScopeTexturesNeedsUpdate,
+} from '../game/weaponSkinsData';
 import {
   clearScopedTextureCache,
   createSafeWebGLRenderer,
@@ -64,6 +70,8 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
   const [rendererEpoch, setRendererEpoch] = useState<number>(0);
   const [webglStatusError, setWebglStatusError] = useState<string | null>(null);
   const [modelLoading, setModelLoading] = useState<boolean>(false);
+  const [modelError, setModelError] = useState<boolean>(false);
+  const [retryNonce, setRetryNonce] = useState<number>(0);
 
   const autoRotateRef = useRef(autoRotate);
   autoRotateRef.current = autoRotate;
@@ -73,6 +81,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
   modeRef.current = mode;
 
   const sceneRef = useRef<THREE.Scene | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const subjectPivotRef = useRef<THREE.Group | null>(null);
   const stageGroupRef = useRef<THREE.Group | null>(null);
   const agentPartsRef = useRef<ReturnType<typeof buildAgentModel> | null>(null);
@@ -88,6 +97,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
   });
 
   useEffect(() => {
+    assetManager.resetPrefetchPause();
     const onDriveUpdated = () => setDriveSyncTick((t) => t + 1);
     window.addEventListener('val-drive-models-updated', onDriveUpdated);
     return () => window.removeEventListener('val-drive-models-updated', onDriveUpdated);
@@ -116,7 +126,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
     const container = containerRef.current;
     if (!container) return;
 
-    const scopeId = scopeIdRef.current;
+    const scopeId = `${scopeIdRef.current}-e${rendererEpoch}`;
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 260);
 
@@ -136,6 +146,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
       renderer = created.renderer;
       isSoftwareGl = created.isSoftwareGl;
       isSoftwareGlRef.current = isSoftwareGl;
+      rendererRef.current = renderer;
       setWebglStatusError(null);
     } catch {
       setWebglStatusError('3DプレビューのWebGLコンテキストを初期化できませんでした。');
@@ -146,7 +157,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.92;
+    renderer.toneMappingExposure = modeRef.current === 'weapon' ? 1.04 : 0.94;
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -155,7 +166,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
 
     let studioEnv: StudioEnvironmentHandle = createStudioEnvironment(renderer, 0.04);
     scene.environment = studioEnv.envMap;
-    scene.environmentIntensity = 0.45;
+    scene.environmentIntensity = modeRef.current === 'weapon' ? 0.95 : 0.46;
 
     const hemiLight = new THREE.HemisphereLight(0xeef4ff, 0x1e2533, 0.54);
     scene.add(hemiLight);
@@ -300,6 +311,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
       studioEnv = createStudioEnvironment(renderer, 0.04);
       scene.environment = studioEnv.envMap;
       markScopedTextureCacheNeedsUpdate(scopeId);
+      markWeaponSkinScopeTexturesNeedsUpdate(scopeId);
       markSceneResourcesNeedsUpdate(scene);
       setWebglStatusError(null);
       startLoop();
@@ -386,9 +398,11 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
       subjectPivotRef.current = null;
       stageGroupRef.current = null;
       sceneRef.current = null;
+      rendererRef.current = null;
 
       studioEnv.dispose();
       clearScopedTextureCache(scopeId);
+      clearWeaponSkinScopeTextures(scopeId);
       releaseWebGLRenderer(renderer);
     };
   }, [rendererEpoch]);
@@ -411,14 +425,22 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
     if (stageGroup) {
       stageGroup.visible = mode === 'agent';
     }
+    if (sceneRef.current) {
+      sceneRef.current.environmentIntensity = mode === 'weapon' ? 0.95 : 0.46;
+    }
+    if (rendererRef.current) {
+      rendererRef.current.toneMappingExposure = mode === 'weapon' ? 1.04 : 0.94;
+    }
 
-    const scopeId = scopeIdRef.current;
+    const scopeId = `${scopeIdRef.current}-e${rendererEpoch}`;
     const aniso = isSoftwareGlRef.current ? 2 : 8;
 
     if (mode === 'agent') {
-      const needsGlbStream =
-        isCustomGlbAgent(agentId) && !getCachedCustomGlbAgentSync(agentId);
-      setModelLoading(needsGlbStream);
+      const needsModelStream = isCustomGlbAgent(agentId)
+        ? !getCachedCustomGlbAgentSync(agentId)
+        : !getCachedAgentVmeshSync(agentId);
+      setModelLoading(needsModelStream);
+      setModelError(false);
 
       const agentParts = buildAgentModel('attackers', agentId, undefined, {
         hideWeapon: true,
@@ -431,6 +453,13 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
         onModelReady: () => {
           if (!controller.signal.aborted) {
             setModelLoading(false);
+            setModelError(false);
+          }
+        },
+        onModelError: () => {
+          if (!controller.signal.aborted) {
+            setModelLoading(false);
+            setModelError(true);
           }
         },
       });
@@ -441,12 +470,15 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
       agentPartsRef.current = agentParts;
     } else {
       setModelLoading(false);
+      setModelError(false);
       const vm = buildWeaponViewModel(
         weaponId,
         agentId,
         undefined,
         AssetPriority.CRITICAL,
-        controller.signal
+        controller.signal,
+        skinId,
+        scopeId
       );
       // Center the weapon mesh cleanly for 360 inspection
       vm.group.position.set(-0.22, -0.18, 0.36);
@@ -461,7 +493,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
     return () => {
       controller.abort();
     };
-  }, [mode, agentId, weaponId, skinId, driveSyncTick, rendererEpoch]);
+  }, [mode, agentId, weaponId, skinId, driveSyncTick, rendererEpoch, retryNonce]);
 
   // 3. Toggle wireframe live without rebuilding models or WebGL context
   useEffect(() => {
@@ -478,7 +510,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
       {/* WebGL Viewport Canvas */}
       <div ref={containerRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
 
-      {/* Minimal non-image loading badge while custom GLB streams (3D viewport only, no 2D portrait) */}
+      {/* Minimal non-image loading badge while 3D mesh streams */}
       {mode === 'agent' && modelLoading && !webglStatusError && (
         <div className="pointer-events-none absolute inset-x-0 bottom-14 z-10 flex items-center justify-center">
           <div className="flex items-center gap-2 border border-[#65e8cb]/40 bg-[#09111a]/82 px-3 py-1.5 backdrop-blur-sm">
@@ -486,6 +518,22 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
             <span className="text-[11px] font-bold tracking-wider text-[#65e8cb]">
               3Dモデル読込中...
             </span>
+          </div>
+        </div>
+      )}
+
+      {/* Clean retry banner if a transient network failure prevents 3D model loading */}
+      {mode === 'agent' && modelError && !modelLoading && !webglStatusError && (
+        <div className="absolute inset-x-0 bottom-14 z-10 flex items-center justify-center">
+          <div className="flex items-center gap-2.5 border border-[#ff4655]/50 bg-[#09111a]/90 px-3 py-1.5 backdrop-blur-sm">
+            <span className="text-[11px] font-bold text-[#ff8b94]">3Dモデルの読込に失敗しました</span>
+            <button
+              type="button"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className="cursor-pointer bg-[#ff4655] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#ff5c6a]"
+            >
+              再読込
+            </button>
           </div>
         </div>
       )}

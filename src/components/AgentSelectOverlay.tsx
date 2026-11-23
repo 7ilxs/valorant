@@ -1,16 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
+  assetManager,
   AssetPriority,
   getCachedCustomGlbAgentSync,
   isCustomGlbAgent,
-  loadCustomGlbAgent,
 } from '../game/assetManager';
 import { AGENT_IDS, AGENTS } from '../game/constants';
 import { MAPS_DATA } from '../game/mapsData';
-import { buildAgentModel } from '../game/models';
+import { buildAgentModel, prewarmAgentAssets } from '../game/models';
 import { ChatMessage } from '../game/netTypes';
 import { AgentId, HudSnapshot } from '../game/types';
+import { getCachedAgentVmeshSync } from '../game/vmeshLoader';
 import {
   clearScopedTextureCache,
   createSafeWebGLRenderer,
@@ -131,11 +132,49 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
   const [chatText, setChatText] = useState('');
   const [channel, setChannel] = useState<'team' | 'all'>('team');
   const [hasInteractedWithAgent, setHasInteractedWithAgent] = useState<boolean>(true);
+  const [previewAgentId, setPreviewAgentId] = useState<AgentId>(hud.playerAgent);
   const [stageModelLoading, setStageModelLoading] = useState<boolean>(false);
+  const [stageModelError, setStageModelError] = useState<boolean>(false);
+  const [stageRetryNonce, setStageRetryNonce] = useState<number>(0);
+
+  useEffect(() => {
+    setPreviewAgentId(hud.playerAgent);
+  }, [hud.playerAgent]);
 
   const stageMountRef = useRef<HTMLDivElement | null>(null);
   const stageAgentGroupRef = useRef<THREE.Group | null>(null);
   const activeAgentBundleRef = useRef<ReturnType<typeof buildAgentModel> | null>(null);
+  const hoverWarmupRef = useRef<{ timer: number; controller: AbortController | null; agentId: AgentId | null }>({
+    timer: 0,
+    controller: null,
+    agentId: null,
+  });
+
+  const scheduleHoverWarmup = (agentId: AgentId) => {
+    const state = hoverWarmupRef.current;
+    if (state.agentId === agentId) return;
+    if (state.timer) {
+      window.clearTimeout(state.timer);
+      state.timer = 0;
+    }
+    state.controller?.abort();
+    state.controller = null;
+    state.agentId = agentId;
+    state.timer = window.setTimeout(() => {
+      state.timer = 0;
+      const ctrl = new AbortController();
+      state.controller = ctrl;
+      void prewarmAgentAssets(agentId, AssetPriority.HIGH, ctrl.signal);
+    }, 65);
+  };
+
+  useEffect(() => {
+    return () => {
+      const state = hoverWarmupRef.current;
+      if (state.timer) window.clearTimeout(state.timer);
+      state.controller?.abort();
+    };
+  }, []);
   const dragYawRef = useRef<{ yaw: number; dragging: boolean; lastX: number }>({
     yaw: -0.18,
     dragging: false,
@@ -170,8 +209,8 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     }
   });
 
-  const activeAgent = AGENTS[hud.playerAgent] || AGENTS.jett;
-  const isTakenByLockedTeammate = takenByTeammates.has(hud.playerAgent);
+  const activeAgent = AGENTS[previewAgentId] || AGENTS[hud.playerAgent] || AGENTS.jett;
+  const isTakenByLockedTeammate = takenByTeammates.has(previewAgentId);
 
   // Arrange 5 horizontal player slots in authentic VALORANT bottom-bar order (Player 2 / Self in center-left slot)
   const fiveSlots = useMemo(() => {
@@ -427,18 +466,36 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     };
   }, []);
 
-  // Quietly pre-warm custom GLB characters (宇部 / 伊藤 / 大石) when Agent Select opens so picking them renders 3D immediately
+  // Gently pre-warm visible page agents 1-at-a-time at LOW priority (never clogging connections with 15MB oishi.glb)
   useEffect(() => {
+    assetManager.resetPrefetchPause();
     const controller = new AbortController();
-    loadCustomGlbAgent('ube', AssetPriority.HIGH, controller.signal);
-    loadCustomGlbAgent('ito', AssetPriority.HIGH, controller.signal);
-    loadCustomGlbAgent('oishi', AssetPriority.NORMAL, controller.signal);
+    let cancelled = false;
+
+    const runWarmup = async () => {
+      // Wait briefly so the initial selected agent finishes first at CRITICAL priority
+      await new Promise((r) => window.setTimeout(r, 220));
+      for (const ag of pagedAgents) {
+        if (cancelled || controller.signal.aborted) break;
+        if (ag.id === previewAgentId) continue;
+        // Yield while the user is actively loading a newly clicked or hovered agent
+        while (!cancelled && !controller.signal.aborted && assetManager.hasForegroundTraffic()) {
+          await new Promise((r) => window.setTimeout(r, 120));
+        }
+        if (cancelled || controller.signal.aborted) break;
+        await prewarmAgentAssets(ag.id, AssetPriority.LOW, controller.signal);
+        await new Promise((r) => window.setTimeout(r, 45));
+      }
+    };
+
+    void runWarmup();
     return () => {
+      cancelled = true;
       controller.abort();
     };
-  }, []);
+  }, [pagedAgents, previewAgentId]);
 
-  // Swap the 3D Agent standing on the tarmac whenever hud.playerAgent changes (cancelling stale loads immediately)
+  // Swap the 3D Agent standing on the tarmac immediately whenever previewAgentId changes (aborting stale downloads immediately)
   useEffect(() => {
     const group = stageAgentGroupRef.current;
     if (!group) return;
@@ -453,14 +510,17 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
 
     if (!hasInteractedWithAgent) {
       setStageModelLoading(false);
+      setStageModelError(false);
       return;
     }
 
-    const needsGlbStream =
-      isCustomGlbAgent(hud.playerAgent) && !getCachedCustomGlbAgentSync(hud.playerAgent);
-    setStageModelLoading(needsGlbStream);
+    const needsModelStream = isCustomGlbAgent(previewAgentId)
+      ? !getCachedCustomGlbAgentSync(previewAgentId)
+      : !getCachedAgentVmeshSync(previewAgentId);
+    setStageModelLoading(needsModelStream);
+    setStageModelError(false);
 
-    const bundle = buildAgentModel('attackers', hud.playerAgent, undefined, {
+    const bundle = buildAgentModel('attackers', previewAgentId, undefined, {
       hideWeapon: true,
       hideBadge: true,
       isShowcase: true,
@@ -471,6 +531,13 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
       onModelReady: () => {
         if (!controller.signal.aborted) {
           setStageModelLoading(false);
+          setStageModelError(false);
+        }
+      },
+      onModelError: () => {
+        if (!controller.signal.aborted) {
+          setStageModelLoading(false);
+          setStageModelError(true);
         }
       },
     });
@@ -483,7 +550,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     return () => {
       controller.abort();
     };
-  }, [hud.playerAgent, hasInteractedWithAgent]);
+  }, [previewAgentId, hasInteractedWithAgent, stageRetryNonce]);
 
   const handleChatSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -655,6 +722,23 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
         </div>
       )}
 
+      {stageModelError && !stageModelLoading && (
+        <div className="pointer-events-auto absolute inset-x-0 bottom-44 z-20 flex items-center justify-center">
+          <div className="flex items-center gap-3 border border-[#ff4655]/60 bg-[#0b131c]/90 px-4 py-2 backdrop-blur-sm">
+            <span className="text-xs font-bold text-[#ff8b94]">
+              {activeAgent.nameJa} の3Dモデル読込に失敗しました
+            </span>
+            <button
+              type="button"
+              onClick={() => setStageRetryNonce((n) => n + 1)}
+              className="cursor-pointer bg-[#ff4655] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#ff5c6a]"
+            >
+              再読込
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* =====================================================================
           3. TOP-LEFT MAP BANNER (MATCHING SCREENSHOT: MAP ICON + NAME + MODE)
          ===================================================================== */}
@@ -769,7 +853,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
         {/* 4-Column x 6-Row Agent Portrait Grid */}
         <div className="grid grid-cols-4 gap-1.5">
           {pagedAgents.map((ag) => {
-            const isSelected = hud.playerAgent === ag.id;
+            const isSelected = previewAgentId === ag.id;
             const takenInfo = takenByTeammates.get(ag.id);
             const taken = Boolean(takenInfo);
             const disabled = hud.myRole !== 'player' || hud.playerAgentLocked || taken;
@@ -784,9 +868,20 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                     ? `${ag.nameJa} (${takenInfo.name} が${takenInfo.locked ? 'ロック済' : '選択中'})`
                     : `${ag.nameJa} (${ag.roleJa})`
                 }
+                onMouseEnter={() => {
+                  if (!disabled) {
+                    scheduleHoverWarmup(ag.id);
+                  }
+                }}
+                onFocus={() => {
+                  if (!disabled) {
+                    scheduleHoverWarmup(ag.id);
+                  }
+                }}
                 onClick={() => {
                   if (taken) return;
                   setHasInteractedWithAgent(true);
+                  setPreviewAgentId(ag.id);
                   onSelectAgent(ag.id, false);
                 }}
                 className={`group relative aspect-square overflow-hidden border transition-all ${
@@ -871,7 +966,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
           <button
             type="button"
             disabled={hud.playerAgentLocked || isTakenByLockedTeammate}
-            onClick={() => onSelectAgent(hud.playerAgent, true)}
+            onClick={() => onSelectAgent(previewAgentId, true)}
             className={`group mt-1.5 flex flex-col items-center transition-transform active:scale-95 ${
               hud.playerAgentLocked || isTakenByLockedTeammate
                 ? 'cursor-default'

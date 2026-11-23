@@ -258,36 +258,69 @@ export const WeaponSilhouetteSvg: React.FC<{
   }
 };
 
+const LOADED_WEAPON_ICON_URLS = new Set<string>();
+
 /**
  * Official VALORANT API weapon icon (`displayIcon` / `killStreamIcon`) with instant SVG silhouette fallback.
+ * Never displays an empty blank box while remote PNGs decode — swaps seamlessly the instant `onLoad` fires.
  */
 export const OfficialWeaponIcon: React.FC<{
   weaponId: WeaponId | 'ability' | 'spike';
   variant?: 'display' | 'killStream';
   className?: string;
   invertToWhite?: boolean;
-}> = ({ weaponId, variant = 'display', className = 'h-8 w-auto', invertToWhite = false }) => {
+}> = React.memo(({ weaponId, variant = 'display', className = 'h-8 w-auto', invertToWhite = false }) => {
   useValorantAssets();
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const officialUrl = getOfficialWeaponIcon(weaponId, variant);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(() =>
+    officialUrl && LOADED_WEAPON_ICON_URLS.has(officialUrl) ? officialUrl : null
+  );
 
-  if (officialUrl && failedUrl !== officialUrl) {
+  const canShowImg = Boolean(officialUrl && failedUrl !== officialUrl);
+  const isReady = Boolean(
+    canShowImg && officialUrl && (loadedUrl === officialUrl || LOADED_WEAPON_ICON_URLS.has(officialUrl))
+  );
+
+  if (canShowImg && officialUrl) {
+    if (isReady) {
+      return (
+        <img
+          src={officialUrl}
+          alt={weaponId}
+          referrerPolicy="no-referrer"
+          decoding="async"
+          draggable={false}
+          onError={() => setFailedUrl(officialUrl)}
+          className={`object-contain select-none ${
+            invertToWhite ? 'brightness-0 invert' : ''
+          } ${className}`}
+        />
+      );
+    }
     return (
-      <img
-        src={officialUrl}
-        alt={weaponId}
-        referrerPolicy="no-referrer"
-        draggable={false}
-        onError={() => setFailedUrl(officialUrl)}
-        className={`object-contain select-none ${
-          invertToWhite ? 'brightness-0 invert' : ''
-        } ${className}`}
-      />
+      <span className="relative inline-flex items-center justify-center">
+        <WeaponSilhouetteSvg weaponId={weaponId} className={className} />
+        <img
+          src={officialUrl}
+          alt=""
+          aria-hidden="true"
+          referrerPolicy="no-referrer"
+          decoding="async"
+          draggable={false}
+          onLoad={() => {
+            LOADED_WEAPON_ICON_URLS.add(officialUrl);
+            setLoadedUrl(officialUrl);
+          }}
+          onError={() => setFailedUrl(officialUrl)}
+          className="pointer-events-none absolute inset-0 h-full w-full opacity-0"
+        />
+      </span>
     );
   }
 
   return <WeaponSilhouetteSvg weaponId={weaponId} className={className} />;
-};
+});
 
 /**
  * Official VALORANT API agent portrait (preserves local custom transparent portraits for oishi/ube/ito/hush/miks).

@@ -40,7 +40,10 @@ function configureTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = anisotropy;
+  tex.anisotropy = Math.max(1, anisotropy);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.userData.sharedCache = true;
   tex.needsUpdate = true;
   return tex;
@@ -576,7 +579,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = maxAnisotropy;
+    tex.anisotropy = Math.max(1, maxAnisotropy);
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
     tex.userData.sharedCache = true;
     tex.needsUpdate = true;
     return tex;

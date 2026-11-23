@@ -160,6 +160,16 @@ function getDriveMapMeta(mapId: string): DriveMapMetaDisk | null {
   return null;
 }
 
+interface ServerObstacleBox {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  minY: number;
+  maxY: number;
+  rotY: number;
+}
+
 function getEffectiveMapNav(mapId: MapId) {
   const base = MAPS_DATA[mapId] || MAPS_DATA.ascent;
   const meta = getDriveMapMeta(mapId);
@@ -183,12 +193,24 @@ function getEffectiveMapNav(mapId: MapId) {
         z: w.z,
         neighbors: w.neighbors || [],
       })),
+      obstacles: [] as ServerObstacleBox[],
       minX: (meta.bounds?.minX ?? -75) + 1.5,
       maxX: (meta.bounds?.maxX ?? 75) - 1.5,
       minZ: (meta.bounds?.minZ ?? -75) + 1.5,
       maxZ: (meta.bounds?.maxZ ?? 75) - 1.5,
     };
   }
+  const obstacles: ServerObstacleBox[] = (base.rects || [])
+    .filter((b) => b.kind !== 'elevated')
+    .map((b) => ({
+      x: b.x,
+      z: b.z,
+      w: b.w,
+      d: b.d,
+      minY: 0,
+      maxY: b.h ?? (b.kind === 'cover' || b.kind === 'wood' ? 1.85 : 4.8),
+      rotY: b.rotY ?? 0,
+    }));
   return {
     attackerSpawns: base.attackerSpawns.map((s) => ({ x: s.x, y: 0, z: s.z })),
     defenderSpawns: base.defenderSpawns.map((s) => ({ x: s.x, y: 0, z: s.z })),
@@ -200,11 +222,126 @@ function getEffectiveMapNav(mapId: MapId) {
       z: w.z,
       neighbors: w.neighbors || [],
     })),
+    obstacles,
     minX: -37,
     maxX: 37,
     minZ: -31,
     maxZ: 31,
   };
+}
+
+function resolveServerBotSlide(
+  obstacles: ServerObstacleBox[],
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+  x: number,
+  y: number,
+  z: number,
+  dx: number,
+  dz: number,
+  radius = 0.42
+): { x: number; z: number; hitWall: boolean } {
+  let nx = Math.max(minX, Math.min(maxX, x + dx));
+  let nz = Math.max(minZ, Math.min(maxZ, z + dz));
+  let hitWall = false;
+  if (obstacles.length === 0) return { x: nx, z: nz, hitWall };
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < obstacles.length; i++) {
+      const b = obstacles[i];
+      if (y + 1.75 <= b.minY || y >= b.maxY - 0.45) continue;
+      const hw = b.w * 0.5;
+      const hd = b.d * 0.5;
+      const cos = b.rotY ? Math.cos(b.rotY) : 1;
+      const sin = b.rotY ? Math.sin(b.rotY) : 0;
+      const vx = nx - b.x;
+      const vz = nz - b.z;
+      const lx = vx * cos - vz * sin;
+      const lz = vx * sin + vz * cos;
+      const cx = Math.max(-hw, Math.min(hw, lx));
+      const cz = Math.max(-hd, Math.min(hd, lz));
+      const diffX = lx - cx;
+      const diffZ = lz - cz;
+      const dSq = diffX * diffX + diffZ * diffZ;
+      if (dSq >= radius * radius) continue;
+
+      hitWall = true;
+      let newLx = lx;
+      let newLz = lz;
+      if (dSq > 1e-8) {
+        const d = Math.sqrt(dSq);
+        const push = radius - d;
+        newLx += (diffX / d) * push;
+        newLz += (diffZ / d) * push;
+      } else {
+        const penX = hw - Math.abs(lx);
+        const penZ = hd - Math.abs(lz);
+        if (penX < penZ) newLx = lx >= 0 ? hw + radius : -hw - radius;
+        else newLz = lz >= 0 ? hd + radius : -hd - radius;
+      }
+      nx = b.x + newLx * cos + newLz * sin;
+      nz = b.z - newLx * sin + newLz * cos;
+    }
+    nx = Math.max(minX, Math.min(maxX, nx));
+    nz = Math.max(minZ, Math.min(maxZ, nz));
+  }
+  return { x: nx, z: nz, hitWall };
+}
+
+function hasServerObstacleLos(
+  obstacles: ServerObstacleBox[],
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number
+): boolean {
+  if (obstacles.length === 0) return true;
+  const dx = bx - ax;
+  const dz = bz - az;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.25) return true;
+  const rdx = dx / dist;
+  const rdz = dz / dist;
+  const checkY = (ay + by) * 0.5;
+
+  for (let i = 0; i < obstacles.length; i++) {
+    const b = obstacles[i];
+    if (checkY < b.minY || checkY > b.maxY) continue;
+    const cos = b.rotY ? Math.cos(b.rotY) : 1;
+    const sin = b.rotY ? Math.sin(b.rotY) : 0;
+    const ox = (ax - b.x) * cos - (az - b.z) * sin;
+    const oz = (ax - b.x) * sin + (az - b.z) * cos;
+    const lx = rdx * cos - rdz * sin;
+    const lz = rdx * sin + rdz * cos;
+    const hw = b.w * 0.5;
+    const hd = b.d * 0.5;
+    let tmin = 0;
+    let tmax = dist - 0.15;
+    if (Math.abs(lx) < 1e-6) {
+      if (ox < -hw || ox > hw) continue;
+    } else {
+      let t1 = (-hw - ox) / lx;
+      let t2 = (hw - ox) / lx;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+    }
+    if (Math.abs(lz) < 1e-6) {
+      if (oz < -hd || oz > hd) continue;
+    } else {
+      let t1 = (-hd - oz) / lz;
+      let t2 = (hd - oz) / lz;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+    }
+    if (tmax >= tmin && tmin > 0.05 && tmin < dist - 0.15) return false;
+  }
+  return true;
 }
 
 function runSubprocess(cmd: string, args: string[], timeoutMs = 240_000): Promise<void> {
@@ -1464,11 +1601,16 @@ setInterval(() => {
         if (bot.reconTimer > 0) bot.reconTimer = Math.max(0, bot.reconTimer - dt);
 
         let nearestEnemy: NetPlayerState | null = null;
-        let nearestDist = 16;
+        let nearestDist = 18;
         for (const other of playersList) {
-          if (!other.alive || other.role !== 'player' || other.team === bot.team) continue;
+          if (!other.alive || other.role !== 'player') continue;
+          if (room.mode !== 'deathmatch' && other.team === bot.team) continue;
+          if (other.id === bot.id) continue;
           const d = Math.hypot(other.x - bot.x, other.z - bot.z);
-          if (d < nearestDist) {
+          if (
+            d < nearestDist &&
+            hasServerObstacleLos(mapDef.obstacles, bot.x, bot.y + 1.4, bot.z, other.x, other.y + 1.35, other.z)
+          ) {
             nearestDist = d;
             nearestEnemy = other;
           }
@@ -1496,9 +1638,25 @@ setInterval(() => {
               const fwdPush = meta.combatStyle === 'push' && nearestDist > 7.5 ? 1.25 * dt : 0;
               const mx = Math.cos(bot.yaw) * meta.strafeDir * sideSpeed + -Math.sin(bot.yaw) * fwdPush;
               const mz = -Math.sin(bot.yaw) * meta.strafeDir * sideSpeed + -Math.cos(bot.yaw) * fwdPush;
-              bot.x = Math.max(mapDef.minX, Math.min(mapDef.maxX, bot.x + mx));
-              bot.z = Math.max(mapDef.minZ, Math.min(mapDef.maxZ, bot.z + mz));
-              bot.walkPhase += Math.hypot(mx, mz) * 2.25;
+              const slid = resolveServerBotSlide(
+                mapDef.obstacles,
+                mapDef.minX,
+                mapDef.maxX,
+                mapDef.minZ,
+                mapDef.maxZ,
+                bot.x,
+                bot.y,
+                bot.z,
+                mx,
+                mz
+              );
+              const moved = Math.hypot(slid.x - bot.x, slid.z - bot.z);
+              bot.x = slid.x;
+              bot.z = slid.z;
+              if (slid.hitWall || moved < Math.hypot(mx, mz) * 0.25) {
+                meta.strafeDir *= -1;
+              }
+              bot.walkPhase += moved * 2.25;
             }
           }
 
@@ -1671,13 +1829,31 @@ setInterval(() => {
             }
 
             const step = 4.25 * meta.speedMult * dt;
-            bot.x = Math.max(mapDef.minX, Math.min(mapDef.maxX, bot.x + dirX * step));
-            bot.z = Math.max(mapDef.minZ, Math.min(mapDef.maxZ, bot.z + dirZ * step));
+            const slid = resolveServerBotSlide(
+              mapDef.obstacles,
+              mapDef.minX,
+              mapDef.maxX,
+              mapDef.minZ,
+              mapDef.maxZ,
+              bot.x,
+              bot.y,
+              bot.z,
+              dirX * step,
+              dirZ * step
+            );
+            const actualMoved = Math.hypot(slid.x - bot.x, slid.z - bot.z);
+            bot.x = slid.x;
+            bot.z = slid.z;
             if (typeof wp.y === 'number') {
               bot.y += (wp.y - bot.y) * Math.min(1, dt * 4);
             }
             bot.yaw = Math.atan2(-dirX, -dirZ);
-            bot.walkPhase += step * 2.25;
+            bot.walkPhase += actualMoved * 2.25;
+            if (slid.hitWall && actualMoved < step * 0.2) {
+              meta.targetWpIdx = (curIdx + 1) % wps.length;
+              meta.wpOffsetX = 0;
+              meta.wpOffsetZ = 0;
+            }
           }
         }
       }

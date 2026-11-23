@@ -14,6 +14,13 @@ import { MapId } from './types';
 import { loadStlGeometry, loadWeaponVmesh } from './vmeshLoader';
 import { AssetPriority } from './assetManager';
 import { disposeObject3D } from './webglUtils';
+import {
+  WorldBoxInput,
+  applyWorldScaleBoxUVs,
+  buildArchitectural3DDressing,
+  buildBiomePbrMaterialSet,
+  createAtmosphericSkyDome,
+} from './mapVisualUpgrade';
 
 export { MAP_BOUNDS };
 
@@ -139,108 +146,41 @@ export function buildTacticalMap(
   const staticColliders: BoxCollider[] = [];
   const barrierColliders: BoxCollider[] = [];
   const raycastMeshes: THREE.Object3D[] = [];
+  const worldBoxes: WorldBoxInput[] = [];
 
-  // Styled VALORANT-inspired PBR Materials with micro bump & roughness maps
-  const floorMat = new THREE.MeshStandardMaterial({
-    color: theme.floorHex,
-    map: textures.floorTexture,
-    bumpMap: textures.floorBump,
-    bumpScale: 0.055,
-    roughnessMap: textures.floorRoughness,
-    roughness: 0.92,
-    metalness: 0.08,
-  });
+  // Biome-tailored 512px multi-channel PBR materials (sRGB albedo + tangent-space normalMap + roughnessMap)
+  const biomeMats = buildBiomePbrMaterialSet(
+    mapId,
+    isSoftwareGl ? 2 : 16,
+    isSoftwareGl
+  );
 
+  const floorMat = biomeMats.floor;
   const outerGroundMat = new THREE.MeshStandardMaterial({
     color: theme.outerGroundHex,
+    map: biomeMats.floor.map,
+    normalMap: biomeMats.floor.normalMap,
+    normalScale: new THREE.Vector2(0.45, 0.45),
     roughness: 0.94,
     metalness: 0.04,
   });
-
-  const wallMat = new THREE.MeshStandardMaterial({
-    color: theme.wallHex,
-    map: textures.wallTexture,
-    bumpMap: textures.wallBump,
-    bumpScale: 0.048,
-    roughnessMap: textures.wallRoughness,
-    roughness: 0.86,
-    metalness: 0.08,
-  });
-
-  const solidMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(theme.wallHex).multiplyScalar(0.76),
-    map: textures.wallTexture,
-    bumpMap: textures.wallBump,
-    bumpScale: 0.052,
-    roughnessMap: textures.wallRoughness,
-    roughness: 0.88,
-    metalness: 0.14,
-  });
-
+  const wallMat = biomeMats.wall;
+  const solidMat = biomeMats.solid;
   const slabEdgeMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(theme.wallHex).multiplyScalar(0.54),
+    color: new THREE.Color(theme.wallHex).multiplyScalar(0.58),
+    map: biomeMats.solid.map,
+    normalMap: biomeMats.solid.normalMap,
+    normalScale: new THREE.Vector2(0.8, 0.8),
     roughness: 0.9,
     metalness: 0.1,
   });
-
-  const elevatedFloorMat = new THREE.MeshStandardMaterial({
-    color: theme.elevatedHex,
-    map: textures.floorTexture,
-    bumpMap: textures.floorBump,
-    bumpScale: 0.04,
-    roughnessMap: textures.floorRoughness,
-    roughness: 0.84,
-    metalness: 0.1,
-  });
-
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: theme.trimHex,
-    roughness: 0.42,
-    metalness: 0.3,
-  });
-
-  const steelTrimMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    roughness: 0.34,
-    metalness: 0.76,
-  });
-
-  const crateMat = new THREE.MeshStandardMaterial({
-    map: textures.crateTexture,
-    bumpMap: textures.crateBump,
-    bumpScale: 0.06,
-    roughnessMap: textures.crateRoughness,
-    roughness: 0.56,
-    metalness: 0.62,
-  });
-
-  const radianiteCrateMat = new THREE.MeshStandardMaterial({
-    map: textures.radianiteCrateTexture,
-    bumpMap: textures.crateBump,
-    bumpScale: 0.05,
-    roughnessMap: textures.crateRoughness,
-    emissive: 0x064e3b,
-    emissiveIntensity: 0.22,
-    roughness: 0.44,
-    metalness: 0.58,
-  });
-
-  const woodMat = new THREE.MeshStandardMaterial({
-    map: textures.woodTexture,
-    bumpMap: textures.woodBump,
-    bumpScale: 0.058,
-    color: mapId === 'icebox' ? 0xfacc15 : 0xffffff,
-    roughness: 0.78,
-    metalness: mapId === 'icebox' ? 0.32 : 0.08,
-  });
-
-  const crateAccentMat = new THREE.MeshStandardMaterial({
-    color: theme.accentHex,
-    emissive: theme.accentHex,
-    emissiveIntensity: 0.42,
-    roughness: 0.3,
-    metalness: 0.6,
-  });
+  const elevatedFloorMat = biomeMats.elevated;
+  const trimMat = biomeMats.trim;
+  const steelTrimMat = biomeMats.metal;
+  const crateMat = biomeMats.cover;
+  const radianiteCrateMat = biomeMats.radianite;
+  const woodMat = biomeMats.wood;
+  const crateAccentMat = biomeMats.accentGlow;
 
   // 1. Exterior Horizon Plane
   const outerGround = new THREE.Mesh(new THREE.PlaneGeometry(460, 460), outerGroundMat);
@@ -279,10 +219,11 @@ export function buildTacticalMap(
     const uvAttr = floorGeo.attributes.uv;
     const posAttr = floorGeo.attributes.position;
     if (uvAttr && posAttr) {
+      // True 1:1 world-meter tiling (3.2m per tile) so floor slabs are crisp and never stretched
       for (let i = 0; i < posAttr.count; i++) {
         const sx = posAttr.getX(i);
         const sy = posAttr.getY(i);
-        uvAttr.setXY(i, (sx + 39) / 78, (sy + 33) / 66);
+        uvAttr.setXY(i, sx / 3.2, sy / 3.2);
       }
       uvAttr.needsUpdate = true;
     }
@@ -305,7 +246,15 @@ export function buildTacticalMap(
     plinth.position.y = -plinthDepth - 0.01;
     group.add(plinth);
   } else {
-    const arenaFloor = new THREE.Mesh(new THREE.PlaneGeometry(78, 66), floorMat);
+    const planeGeo = new THREE.PlaneGeometry(78, 66);
+    const uvAttr = planeGeo.attributes.uv;
+    if (uvAttr) {
+      for (let i = 0; i < uvAttr.count; i++) {
+        uvAttr.setXY(i, uvAttr.getX(i) * (78 / 3.2), uvAttr.getY(i) * (66 / 3.2));
+      }
+      uvAttr.needsUpdate = true;
+    }
+    const arenaFloor = new THREE.Mesh(planeGeo, floorMat);
     arenaFloor.rotation.x = -Math.PI / 2;
     arenaFloor.position.y = 0;
     arenaFloor.receiveShadow = !isSoftwareGl;
@@ -431,11 +380,12 @@ export function buildTacticalMap(
     const mat = customColor
       ? new THREE.MeshStandardMaterial({
           color: customColor,
-          map: textures.wallTexture,
-          bumpMap: textures.wallBump,
-          bumpScale: 0.032,
-          roughness: 0.72,
-          metalness: 0.16,
+          map: biomeMats.wall.map,
+          normalMap: biomeMats.wall.normalMap,
+          normalScale: new THREE.Vector2(0.85, 0.85),
+          roughnessMap: biomeMats.wall.roughnessMap,
+          roughness: 0.82,
+          metalness: 0.12,
         })
       : useSolid
       ? solidMat
@@ -445,28 +395,42 @@ export function buildTacticalMap(
     pivot.position.set(x, 0, z);
     pivot.rotation.y = rotY;
 
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    const bodyGeo = new THREE.BoxGeometry(w, h, d);
+    applyWorldScaleBoxUVs(bodyGeo, w, h, d, 3.2);
+    const body = new THREE.Mesh(bodyGeo, mat);
     body.position.set(0, yBase + h / 2, 0);
     body.castShadow = !isSoftwareGl;
     body.receiveShadow = !isSoftwareGl;
 
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.14, 0.22, d + 0.14), trimMat);
+    const capGeo = new THREE.BoxGeometry(w + 0.16, 0.22, d + 0.16);
+    applyWorldScaleBoxUVs(capGeo, w + 0.16, 0.22, d + 0.16, 2.0);
+    const cap = new THREE.Mesh(capGeo, trimMat);
     cap.position.set(0, yBase + h + 0.11, 0);
     cap.castShadow = !isSoftwareGl;
 
     // Architectural stone base plinth at foot of wall for VALORANT silhouette crispness
     if (yBase === 0 && h >= 2.2) {
-      const basePlinth = new THREE.Mesh(
-        new THREE.BoxGeometry(w + 0.1, 0.28, d + 0.1),
-        steelTrimMat
-      );
-      basePlinth.position.set(0, 0.14, 0);
+      const baseGeo = new THREE.BoxGeometry(w + 0.12, 0.3, d + 0.12);
+      applyWorldScaleBoxUVs(baseGeo, w + 0.12, 0.3, d + 0.12, 2.0);
+      const basePlinth = new THREE.Mesh(baseGeo, steelTrimMat);
+      basePlinth.position.set(0, 0.15, 0);
       pivot.add(basePlinth);
     }
 
     pivot.add(body, cap);
     group.add(pivot);
     raycastMeshes.push(body, cap);
+
+    worldBoxes.push({
+      minX: x - w * 0.5,
+      maxX: x + w * 0.5,
+      minY: yBase,
+      maxY: yBase + h,
+      minZ: z - d * 0.5,
+      maxZ: z + d * 0.5,
+      surf: 'wall',
+      rotY,
+    });
 
     staticColliders.push(makeColliderBounds(id, x, z, w, d, yBase, yBase + h + 0.22, rotY));
   };
@@ -479,16 +443,32 @@ export function buildTacticalMap(
     topY: number,
     d: number
   ) => {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, topY, d), elevatedFloorMat);
+    const platGeo = new THREE.BoxGeometry(w, topY, d);
+    applyWorldScaleBoxUVs(platGeo, w, topY, d, 3.0);
+    const mesh = new THREE.Mesh(platGeo, elevatedFloorMat);
     mesh.position.set(x, topY / 2, z);
     mesh.castShadow = !isSoftwareGl;
     mesh.receiveShadow = !isSoftwareGl;
     group.add(mesh);
     raycastMeshes.push(mesh);
 
-    const lip = new THREE.Mesh(new THREE.BoxGeometry(w + 0.1, 0.12, d + 0.1), steelTrimMat);
+    const lipGeo = new THREE.BoxGeometry(w + 0.1, 0.12, d + 0.1);
+    applyWorldScaleBoxUVs(lipGeo, w + 0.1, 0.12, d + 0.1, 2.0);
+    const lip = new THREE.Mesh(lipGeo, steelTrimMat);
     lip.position.set(x, topY - 0.06, z);
     group.add(lip);
+
+    if (w >= 1.5 && d >= 1.5) {
+      worldBoxes.push({
+        minX: x - w * 0.5,
+        maxX: x + w * 0.5,
+        minY: 0,
+        maxY: topY,
+        minZ: z - d * 0.5,
+        maxZ: z + d * 0.5,
+        surf: 'elevated',
+      });
+    }
 
     staticColliders.push(makeColliderBounds(id, x, z, w, d, 0, topY, 0));
   };
@@ -507,12 +487,13 @@ export function buildTacticalMap(
   ) => {
     const mat = customColor
       ? new THREE.MeshStandardMaterial({
-          map: isWood ? textures.woodTexture : textures.crateTexture,
-          bumpMap: isWood ? undefined : textures.crateBump,
-          bumpScale: 0.04,
+          map: isWood ? biomeMats.wood.map : biomeMats.cover.map,
+          normalMap: isWood ? biomeMats.wood.normalMap : biomeMats.cover.normalMap,
+          normalScale: new THREE.Vector2(0.95, 0.95),
+          roughnessMap: isWood ? biomeMats.wood.roughnessMap : biomeMats.cover.roughnessMap,
           color: customColor,
-          roughness: isWood ? 0.65 : 0.42,
-          metalness: isWood ? 0.2 : 0.48,
+          roughness: isWood ? 0.78 : 0.52,
+          metalness: isWood ? 0.14 : 0.48,
         })
       : isWood
       ? woodMat
@@ -524,7 +505,9 @@ export function buildTacticalMap(
     pivot.position.set(x, 0, z);
     pivot.rotation.y = rotY;
 
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    const boxGeo = new THREE.BoxGeometry(w, h, d);
+    applyWorldScaleBoxUVs(boxGeo, w, h, d, 1.5);
+    const mesh = new THREE.Mesh(boxGeo, mat);
     mesh.position.set(0, h / 2, 0);
     mesh.castShadow = !isSoftwareGl;
     mesh.receiveShadow = !isSoftwareGl;
@@ -544,16 +527,29 @@ export function buildTacticalMap(
       baseFoot.position.set(0, h * 0.05, 0);
       const strip = new THREE.Mesh(
         new THREE.BoxGeometry(w + 0.04, h * 0.07, d + 0.04),
-        useRadianite ? new THREE.MeshStandardMaterial({
-          color: 0x10b981,
-          emissive: 0x10b981,
-          emissiveIntensity: 0.65,
-        }) : crateAccentMat
+        useRadianite
+          ? new THREE.MeshStandardMaterial({
+              color: 0x10b981,
+              emissive: 0x10b981,
+              emissiveIntensity: 0.72,
+            })
+          : crateAccentMat
       );
       strip.position.set(0, h * 0.5, 0);
       pivot.add(collar, baseFoot, strip);
       raycastMeshes.push(collar);
     }
+
+    worldBoxes.push({
+      minX: x - w * 0.5,
+      maxX: x + w * 0.5,
+      minY: 0,
+      maxY: h,
+      minZ: z - d * 0.5,
+      maxZ: z + d * 0.5,
+      surf: isWood ? 'wood' : 'cover',
+      rotY,
+    });
 
     group.add(pivot);
     staticColliders.push(makeColliderBounds(id, x, z, w, d, 0, h, rotY));
@@ -769,8 +765,28 @@ export function buildTacticalMap(
   // 6. Map-Specific Iconic VALORANT 3D Landmarks
   addMapSpecificLandmarks(def, group, theme.accentHex, theme.trimHex);
 
-  // 7. Distant Horizon Skyline Architecture
+  // 7. Batched 3D Architectural Dressing (pilasters, framed windows, roofs, crate steel frames, 360° skyline)
+  const dressing = buildArchitectural3DDressing(
+    worldBoxes,
+    mapId,
+    biomeMats,
+    isSoftwareGl,
+    {
+      minX: MAP_BOUNDS.minX,
+      maxX: MAP_BOUNDS.maxX,
+      minZ: MAP_BOUNDS.minZ,
+      maxZ: MAP_BOUNDS.maxZ,
+      floorY: 0,
+    }
+  );
+  group.add(dressing);
+
+  // 8. Distant Horizon Foliage & Atmospheric 3D Sky Dome
   addThemedSkylineProps(group, theme.propTheme, theme.skylineHex, theme.accentHex);
+  const skyDome = createAtmosphericSkyDome(mapId, 215);
+  if (skyDome) {
+    group.add(skyDome);
+  }
 
   const attackerSpawns = def.attackerSpawns.map((s) => new THREE.Vector3(s.x, s.y, s.z));
   const defenderSpawns = def.defenderSpawns.map((s) => new THREE.Vector3(s.x, s.y, s.z));
@@ -824,7 +840,10 @@ export function buildTacticalMap(
     defenderSpawns,
     deathmatchSpawns,
     calloutAt,
-    dispose: () => disposeThreeGroup(group),
+    dispose: () => {
+      biomeMats.dispose();
+      disposeThreeGroup(group);
+    },
   };
 }
 
@@ -1069,62 +1088,11 @@ function addMapSpecificLandmarks(
 function addThemedSkylineProps(
   group: THREE.Group,
   propTheme: MapPropTheme,
-  skylineHex: number,
-  accentHex: number
+  _skylineHex: number,
+  _accentHex: number
 ) {
-  const bldgMat = new THREE.MeshStandardMaterial({
-    color: skylineHex,
-    roughness: 0.85,
-    metalness: 0.12,
-  });
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: accentHex,
-    emissive: accentHex,
-    emissiveIntensity: 0.65,
-    roughness: 0.3,
-  });
-
-  const perimeterCoords: [number, number, number, number, number][] = [
-    [-68, -48, 16, 26, 16],
-    [-46, -72, 20, 34, 16],
-    [0, -76, 28, 30, 14],
-    [52, -66, 18, 38, 16],
-    [72, -26, 16, 24, 18],
-    [-70, 28, 16, 28, 16],
-    [70, 30, 16, 30, 16],
-    [-44, 72, 22, 24, 14],
-    [44, 72, 22, 26, 14],
-  ];
-
-  perimeterCoords.forEach(([sx, sz, sw, sh, sd], idx) => {
-    if (propTheme === 'alpine' || propTheme === 'arctic' || propTheme === 'canyon') {
-      const peak = new THREE.Mesh(
-        new THREE.ConeGeometry(sw * 0.72, sh * 1.15, 5),
-        bldgMat
-      );
-      peak.position.set(sx, sh * 0.55 - 0.1, sz);
-      peak.rotation.y = idx * 0.8;
-      group.add(peak);
-    } else if (propTheme === 'monastery' || propTheme === 'citadel') {
-      const base = new THREE.Mesh(new THREE.BoxGeometry(sw, sh * 0.75, sd), bldgMat);
-      base.position.set(sx, sh * 0.37, sz);
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(sw * 0.75, sh * 0.35, 4), glowMat);
-      roof.position.set(sx, sh * 0.9, sz);
-      roof.rotation.y = Math.PI / 4;
-      group.add(base, roof);
-    } else {
-      const box = new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), bldgMat);
-      box.position.set(sx, sh / 2 - 0.05, sz);
-      group.add(box);
-
-      if (propTheme === 'neonTokyo' || propTheme === 'sunsetPlaza' || propTheme === 'underwater') {
-        const neonBand = new THREE.Mesh(new THREE.BoxGeometry(sw + 0.3, 0.8, sd + 0.3), glowMat);
-        neonBand.position.set(sx, sh * 0.72, sz);
-        group.add(neonBand);
-      }
-    }
-  });
-
+  // Architectural skyline towers & mountain peaks are now rendered via instanced PBR buildArchitectural3DDressing.
+  // Keep perimeter biome trees for lush Mediterranean / Tropical / Jungle silhouettes.
   if (propTheme === 'tropical' || propTheme === 'jungle' || propTheme === 'venetian') {
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.9 });
     const leafMat = new THREE.MeshStandardMaterial({

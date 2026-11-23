@@ -1,0 +1,2208 @@
+import * as THREE from 'three';
+
+export interface WorldBoxInput {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  surf: 'floor' | 'wall' | 'trim' | 'cover' | 'wood' | 'elevated';
+  rotY?: number;
+}
+
+export interface BiomePbrMaterialSet {
+  floor: THREE.MeshStandardMaterial;
+  wall: THREE.MeshStandardMaterial;
+  solid: THREE.MeshStandardMaterial;
+  trim: THREE.MeshStandardMaterial;
+  cover: THREE.MeshStandardMaterial;
+  radianite: THREE.MeshStandardMaterial;
+  wood: THREE.MeshStandardMaterial;
+  elevated: THREE.MeshStandardMaterial;
+  accentGlow: THREE.MeshStandardMaterial;
+  metal: THREE.MeshStandardMaterial;
+  glass: THREE.MeshStandardMaterial;
+  roof: THREE.MeshStandardMaterial;
+  dispose: () => void;
+}
+
+interface BiomeSpec {
+  floorKind: 'travertine' | 'cobble' | 'slate' | 'concrete' | 'steel' | 'sandstone' | 'azulejo';
+  wallKind: 'stucco' | 'ashlar' | 'monastery' | 'tokyoConcrete' | 'shipyard' | 'sandstone' | 'basalt' | 'terracotta';
+  floorHex: number;
+  wallHex: number;
+  trimHex: number;
+  roofHex: number;
+  coverHex: number;
+  elevatedHex: number;
+  accentHex: number;
+  skyTopHex: number;
+  skyMidHex: number;
+  skyHorizonHex: number;
+  sunHex: number;
+  skylineStyle: 'venetian' | 'desert' | 'monastery' | 'tokyo' | 'arctic' | 'tropical' | 'temple' | 'sunset' | 'abyss' | 'castle' | 'alpine' | 'canyon' | 'underwater';
+}
+
+const BIOME_SPECS: Record<string, BiomeSpec> = {
+  ascent: {
+    floorKind: 'travertine',
+    wallKind: 'stucco',
+    floorHex: 0xd4c7b0,
+    wallHex: 0xe7d7be,
+    trimHex: 0x9b453a,
+    roofHex: 0xb04e38,
+    coverHex: 0x26384d,
+    elevatedHex: 0xc2b39b,
+    accentHex: 0x14b8a6,
+    skyTopHex: 0x3b82d6,
+    skyMidHex: 0x7cb8f0,
+    skyHorizonHex: 0xe6eff8,
+    sunHex: 0xfff3d4,
+    skylineStyle: 'venetian',
+  },
+  bind: {
+    floorKind: 'sandstone',
+    wallKind: 'sandstone',
+    floorHex: 0xd9bf94,
+    wallHex: 0xe2c79d,
+    trimHex: 0x92400e,
+    roofHex: 0xb45309,
+    coverHex: 0x1f364a,
+    elevatedHex: 0xc2a174,
+    accentHex: 0x06b6d4,
+    skyTopHex: 0x2d74c4,
+    skyMidHex: 0x7db7e8,
+    skyHorizonHex: 0xf4e4c8,
+    sunHex: 0xffe9be,
+    skylineStyle: 'desert',
+  },
+  haven: {
+    floorKind: 'slate',
+    wallKind: 'monastery',
+    floorHex: 0x9b9284,
+    wallHex: 0xe5dac6,
+    trimHex: 0x7f2d24,
+    roofHex: 0x8f3428,
+    coverHex: 0x2b3e50,
+    elevatedHex: 0x8a8278,
+    accentHex: 0xf59e0b,
+    skyTopHex: 0x4580c2,
+    skyMidHex: 0x8dbce3,
+    skyHorizonHex: 0xebe5d8,
+    sunHex: 0xfff1cc,
+    skylineStyle: 'monastery',
+  },
+  split: {
+    floorKind: 'concrete',
+    wallKind: 'tokyoConcrete',
+    floorHex: 0x9aa3ad,
+    wallHex: 0xdce2e8,
+    trimHex: 0x334155,
+    roofHex: 0x1e293b,
+    coverHex: 0x1e293b,
+    elevatedHex: 0x7c8794,
+    accentHex: 0x22d3ee,
+    skyTopHex: 0x3878c4,
+    skyMidHex: 0x88bde8,
+    skyHorizonHex: 0xdfeaf5,
+    sunHex: 0xfff4e0,
+    skylineStyle: 'tokyo',
+  },
+  icebox: {
+    floorKind: 'steel',
+    wallKind: 'shipyard',
+    floorHex: 0x8fa0b2,
+    wallHex: 0xc8d4e0,
+    trimHex: 0xd97706,
+    roofHex: 0x334155,
+    coverHex: 0xeab308,
+    elevatedHex: 0x6c7d91,
+    accentHex: 0x38bdf8,
+    skyTopHex: 0x2a5480,
+    skyMidHex: 0x6a95ba,
+    skyHorizonHex: 0xd4e4f2,
+    sunHex: 0xe8f4ff,
+    skylineStyle: 'arctic',
+  },
+  breeze: {
+    floorKind: 'sandstone',
+    wallKind: 'ashlar',
+    floorHex: 0xdccaa8,
+    wallHex: 0xe6d9c2,
+    trimHex: 0x0f766e,
+    roofHex: 0x9a4b35,
+    coverHex: 0x264354,
+    elevatedHex: 0xc7b593,
+    accentHex: 0x2dd4bf,
+    skyTopHex: 0x1e7ad9,
+    skyMidHex: 0x62b5f2,
+    skyHorizonHex: 0xdaf2fa,
+    sunHex: 0xfff7dc,
+    skylineStyle: 'tropical',
+  },
+  fracture: {
+    floorKind: 'concrete',
+    wallKind: 'sandstone',
+    floorHex: 0xbba489,
+    wallHex: 0xd4b692,
+    trimHex: 0x475569,
+    roofHex: 0x334155,
+    coverHex: 0x1e3a4c,
+    elevatedHex: 0x8f857b,
+    accentHex: 0x10b981,
+    skyTopHex: 0x356eb5,
+    skyMidHex: 0x8db3d9,
+    skyHorizonHex: 0xeddcc4,
+    sunHex: 0xffebd0,
+    skylineStyle: 'canyon',
+  },
+  pearl: {
+    floorKind: 'azulejo',
+    wallKind: 'terracotta',
+    floorHex: 0xa69d8e,
+    wallHex: 0xdcc7ae,
+    trimHex: 0x0369a1,
+    roofHex: 0xb4523b,
+    coverHex: 0x1e3b4e,
+    elevatedHex: 0x8e8679,
+    accentHex: 0x38bdf8,
+    skyTopHex: 0x0b3a63,
+    skyMidHex: 0x13608c,
+    skyHorizonHex: 0x3ea6c4,
+    sunHex: 0x9ee8ff,
+    skylineStyle: 'underwater',
+  },
+  lotus: {
+    floorKind: 'sandstone',
+    wallKind: 'sandstone',
+    floorHex: 0xb5a080,
+    wallHex: 0xd8be94,
+    trimHex: 0x92622b,
+    roofHex: 0x7c5328,
+    coverHex: 0x26453e,
+    elevatedHex: 0x9e8968,
+    accentHex: 0x2dd4bf,
+    skyTopHex: 0x3c7dc4,
+    skyMidHex: 0x7fb4de,
+    skyHorizonHex: 0xe6e4d2,
+    sunHex: 0xfff0c8,
+    skylineStyle: 'temple',
+  },
+  sunset: {
+    floorKind: 'concrete',
+    wallKind: 'terracotta',
+    floorHex: 0x9e958b,
+    wallHex: 0xe0b596,
+    trimHex: 0x9a3412,
+    roofHex: 0x7c2d12,
+    coverHex: 0x283548,
+    elevatedHex: 0x887f76,
+    accentHex: 0xfb923c,
+    skyTopHex: 0x3c4d8a,
+    skyMidHex: 0xb86f7c,
+    skyHorizonHex: 0xf7b277,
+    sunHex: 0xffd08a,
+    skylineStyle: 'sunset',
+  },
+  abyss: {
+    floorKind: 'slate',
+    wallKind: 'basalt',
+    floorHex: 0x5c6674,
+    wallHex: 0x6f7b8a,
+    trimHex: 0xb48632,
+    roofHex: 0x263140,
+    coverHex: 0x1e2b3a,
+    elevatedHex: 0x4b5563,
+    accentHex: 0x38bdf8,
+    skyTopHex: 0x152542,
+    skyMidHex: 0x2c4b75,
+    skyHorizonHex: 0x739bc2,
+    sunHex: 0xdbeafe,
+    skylineStyle: 'abyss',
+  },
+  corrode: {
+    floorKind: 'cobble',
+    wallKind: 'ashlar',
+    floorHex: 0x8e8b84,
+    wallHex: 0xbcb6aa,
+    trimHex: 0x5c5346,
+    roofHex: 0x4a5568,
+    coverHex: 0x2a3b4c,
+    elevatedHex: 0x7d7a73,
+    accentHex: 0x34d399,
+    skyTopHex: 0x456e9c,
+    skyMidHex: 0x87a9c8,
+    skyHorizonHex: 0xdfe6eb,
+    sunHex: 0xfff2d8,
+    skylineStyle: 'castle',
+  },
+  summit: {
+    floorKind: 'slate',
+    wallKind: 'ashlar',
+    floorHex: 0x9ba3ab,
+    wallHex: 0xd2d8de,
+    trimHex: 0x475569,
+    roofHex: 0x334155,
+    coverHex: 0x23384d,
+    elevatedHex: 0x7d8791,
+    accentHex: 0x38bdf8,
+    skyTopHex: 0x2f6cb8,
+    skyMidHex: 0x79b2e6,
+    skyHorizonHex: 0xe8f2fa,
+    sunHex: 0xfff8e8,
+    skylineStyle: 'alpine',
+  },
+};
+
+export function getBiomeSpec(mapId: string): BiomeSpec {
+  const key = (mapId || 'ascent').toLowerCase();
+  return BIOME_SPECS[key] || BIOME_SPECS.ascent;
+}
+
+export interface ValorantLightingSpec {
+  skyHex: number;
+  fogHex: number;
+  fogDensity: number;
+  hemiSkyHex: number;
+  hemiGroundHex: number;
+  hemiIntensity: number;
+  sunHex: number;
+  sunIntensity: number;
+  sunPos: [number, number, number];
+  fillHex: number;
+  fillIntensity: number;
+  exposure: number;
+}
+
+export function getValorantLightingSpec(mapId: string): ValorantLightingSpec {
+  const key = (mapId || 'ascent').toLowerCase();
+  switch (key) {
+    case 'bind':
+      return {
+        skyHex: 0xdccbb2,
+        fogHex: 0xe6d4b8,
+        fogDensity: 0.0032,
+        hemiSkyHex: 0xd6eaff,
+        hemiGroundHex: 0xa4794f,
+        hemiIntensity: 0.96,
+        sunHex: 0xffe4b5,
+        sunIntensity: 2.35,
+        sunPos: [44, 66, 26],
+        fillHex: 0x7dd3fc,
+        fillIntensity: 0.42,
+        exposure: 1.08,
+      };
+    case 'haven':
+      return {
+        skyHex: 0xcfe0ef,
+        fogHex: 0xd9e4eb,
+        fogDensity: 0.0034,
+        hemiSkyHex: 0xd6ecff,
+        hemiGroundHex: 0x7c6750,
+        hemiIntensity: 0.94,
+        sunHex: 0xfff0cc,
+        sunIntensity: 2.05,
+        sunPos: [34, 58, 36],
+        fillHex: 0x93c5fd,
+        fillIntensity: 0.48,
+        exposure: 1.08,
+      };
+    case 'split':
+      return {
+        skyHex: 0xc2d8ee,
+        fogHex: 0xcadced,
+        fogDensity: 0.0032,
+        hemiSkyHex: 0xd4ebff,
+        hemiGroundHex: 0x626b78,
+        hemiIntensity: 0.9,
+        sunHex: 0xfff5e4,
+        sunIntensity: 2.1,
+        sunPos: [30, 68, 24],
+        fillHex: 0x38bdf8,
+        fillIntensity: 0.56,
+        exposure: 1.08,
+      };
+    case 'icebox':
+      return {
+        skyHex: 0xaec8df,
+        fogHex: 0xbed4e6,
+        fogDensity: 0.004,
+        hemiSkyHex: 0xdbeeff,
+        hemiGroundHex: 0x5c6e82,
+        hemiIntensity: 1.02,
+        sunHex: 0xe8f4ff,
+        sunIntensity: 1.85,
+        sunPos: [-32, 54, 38],
+        fillHex: 0x60a5fa,
+        fillIntensity: 0.58,
+        exposure: 1.06,
+      };
+    case 'breeze':
+      return {
+        skyHex: 0x9bd3f8,
+        fogHex: 0xc8e7f8,
+        fogDensity: 0.0026,
+        hemiSkyHex: 0xbfe8ff,
+        hemiGroundHex: 0xb59c72,
+        hemiIntensity: 1.02,
+        sunHex: 0xfff7dc,
+        sunIntensity: 2.38,
+        sunPos: [42, 70, 28],
+        fillHex: 0x38bdf8,
+        fillIntensity: 0.46,
+        exposure: 1.1,
+      };
+    case 'fracture':
+      return {
+        skyHex: 0xd8cdb8,
+        fogHex: 0xe3d2b9,
+        fogDensity: 0.0034,
+        hemiSkyHex: 0xd4e6f8,
+        hemiGroundHex: 0x946b4c,
+        hemiIntensity: 0.94,
+        sunHex: 0xffebd0,
+        sunIntensity: 2.2,
+        sunPos: [40, 62, -26],
+        fillHex: 0x34d399,
+        fillIntensity: 0.42,
+        exposure: 1.08,
+      };
+    case 'pearl':
+      return {
+        skyHex: 0x2a769c,
+        fogHex: 0x3d89ab,
+        fogDensity: 0.0036,
+        hemiSkyHex: 0x8be2ff,
+        hemiGroundHex: 0x6e5f52,
+        hemiIntensity: 0.96,
+        sunHex: 0xdff7ff,
+        sunIntensity: 1.95,
+        sunPos: [26, 64, 32],
+        fillHex: 0x22d3ee,
+        fillIntensity: 0.62,
+        exposure: 1.12,
+      };
+    case 'lotus':
+      return {
+        skyHex: 0xc8d8d0,
+        fogHex: 0xd8dfd0,
+        fogDensity: 0.0035,
+        hemiSkyHex: 0xd6f0e4,
+        hemiGroundHex: 0x8a644e,
+        hemiIntensity: 0.95,
+        sunHex: 0xffe8c2,
+        sunIntensity: 2.15,
+        sunPos: [36, 60, 28],
+        fillHex: 0x2dd4bf,
+        fillIntensity: 0.48,
+        exposure: 1.09,
+      };
+    case 'sunset':
+      return {
+        skyHex: 0xdf977a,
+        fogHex: 0xe8a582,
+        fogDensity: 0.0035,
+        hemiSkyHex: 0xffc6a8,
+        hemiGroundHex: 0x6f4a54,
+        hemiIntensity: 0.92,
+        sunHex: 0xffc478,
+        sunIntensity: 2.35,
+        sunPos: [56, 36, 22],
+        fillHex: 0xa78bfa,
+        fillIntensity: 0.56,
+        exposure: 1.1,
+      };
+    case 'abyss':
+      return {
+        skyHex: 0x385478,
+        fogHex: 0x3f5b7d,
+        fogDensity: 0.0044,
+        hemiSkyHex: 0x9ec5f0,
+        hemiGroundHex: 0x2c3645,
+        hemiIntensity: 0.88,
+        sunHex: 0xdceeff,
+        sunIntensity: 1.95,
+        sunPos: [-36, 56, 30],
+        fillHex: 0x38bdf8,
+        fillIntensity: 0.64,
+        exposure: 1.14,
+      };
+    case 'corrode':
+      return {
+        skyHex: 0xbcccd9,
+        fogHex: 0xcad6df,
+        fogDensity: 0.0038,
+        hemiSkyHex: 0xd6e6f5,
+        hemiGroundHex: 0x6b6459,
+        hemiIntensity: 0.95,
+        sunHex: 0xfff0d6,
+        sunIntensity: 1.95,
+        sunPos: [32, 56, 34],
+        fillHex: 0x6ee7b7,
+        fillIntensity: 0.46,
+        exposure: 1.08,
+      };
+    case 'summit':
+      return {
+        skyHex: 0xbdd8f0,
+        fogHex: 0xd2e4f2,
+        fogDensity: 0.0034,
+        hemiSkyHex: 0xe0f2fe,
+        hemiGroundHex: 0x64748b,
+        hemiIntensity: 0.98,
+        sunHex: 0xfff8e8,
+        sunIntensity: 2.15,
+        sunPos: [38, 64, 24],
+        fillHex: 0x7dd3fc,
+        fillIntensity: 0.52,
+        exposure: 1.08,
+      };
+    default: // ascent (Venetian Mediterranean golden daylight)
+      return {
+        skyHex: 0xbcd9f5,
+        fogHex: 0xc9dff5,
+        fogDensity: 0.0032,
+        hemiSkyHex: 0xcbe8ff,
+        hemiGroundHex: 0x876f58,
+        hemiIntensity: 0.94,
+        sunHex: 0xfff2d6,
+        sunIntensity: 2.2,
+        sunPos: [38, 62, 30],
+        fillHex: 0x8ec5fc,
+        fillIntensity: 0.46,
+        exposure: 1.1,
+      };
+  }
+}
+
+export type ValorantBaseTextureKey =
+  | 'venetian_stucco'
+  | 'sandstone_masonry'
+  | 'courtyard_stone'
+  | 'kingdom_concrete'
+  | 'kingdom_metal'
+  | 'temple_wood';
+
+const VALORANT_TEXTURE_FILES: Record<ValorantBaseTextureKey, string> = {
+  venetian_stucco: 'textures/maps/venetian_stucco.jpg',
+  sandstone_masonry: 'textures/maps/sandstone_masonry.jpg',
+  courtyard_stone: 'textures/maps/courtyard_stone.jpg',
+  kingdom_concrete: 'textures/maps/kingdom_concrete.jpg',
+  kingdom_metal: 'textures/maps/kingdom_metal.jpg',
+  temple_wood: 'textures/maps/temple_wood.jpg',
+};
+
+const valorantImageCache = new Map<ValorantBaseTextureKey, HTMLImageElement>();
+let valorantPreloadPromise: Promise<Map<ValorantBaseTextureKey, HTMLImageElement>> | null = null;
+
+function resolvePublicTextureUrl(relPath: string): string {
+  const rawBase =
+    (typeof import.meta !== 'undefined' &&
+      (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL) ||
+    '/';
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  return `${base}${relPath.replace(/^\/+/, '')}`;
+}
+
+/**
+ * Preloads all 6 authentic hand-painted 1024x1024 VALORANT architectural base textures
+ * into browser memory so every map renders with crisp AAA textures from frame 1.
+ */
+export function preloadValorantBaseTextures(): Promise<Map<ValorantBaseTextureKey, HTMLImageElement>> {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') {
+    return Promise.resolve(valorantImageCache);
+  }
+  if (valorantPreloadPromise) return valorantPreloadPromise;
+
+  const entries = Object.entries(VALORANT_TEXTURE_FILES) as Array<[ValorantBaseTextureKey, string]>;
+  valorantPreloadPromise = Promise.all(
+    entries.map(
+      ([key, relPath]) =>
+        new Promise<void>((resolve) => {
+          if (valorantImageCache.has(key)) {
+            resolve();
+            return;
+          }
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.decoding = 'async';
+          img.onload = () => {
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              valorantImageCache.set(key, img);
+            }
+            resolve();
+          };
+          img.onerror = () => resolve();
+          img.src = resolvePublicTextureUrl(relPath);
+        })
+    )
+  ).then(() => valorantImageCache);
+
+  return valorantPreloadPromise;
+}
+
+export function getLoadedValorantBaseImage(key: ValorantBaseTextureKey): HTMLImageElement | null {
+  return valorantImageCache.get(key) ?? null;
+}
+
+function pickValorantBaseKeyForPattern(
+  pattern: BiomeSpec['floorKind'] | BiomeSpec['wallKind'] | 'trim' | 'metal' | 'roof'
+): ValorantBaseTextureKey {
+  switch (pattern) {
+    case 'stucco':
+    case 'monastery':
+    case 'terracotta':
+      return 'venetian_stucco';
+    case 'sandstone':
+    case 'ashlar':
+    case 'roof':
+      return 'sandstone_masonry';
+    case 'travertine':
+    case 'cobble':
+    case 'slate':
+    case 'azulejo':
+    case 'basalt':
+      return 'courtyard_stone';
+    case 'concrete':
+    case 'tokyoConcrete':
+      return 'kingdom_concrete';
+    case 'steel':
+    case 'shipyard':
+    case 'metal':
+      return 'kingdom_metal';
+    case 'trim':
+    default:
+      return 'temple_wood';
+  }
+}
+
+/**
+ * Builds a crisp seamless biome-graded PBR triplet (sRGB albedo + Sobel tangent-space normalMap + roughnessMap)
+ * directly from one of our 6 high-resolution hand-painted VALORANT architectural images.
+ * Applies map-specific color grading, subtle architectural trim/azulejo/moss/frost/terracotta accents,
+ * and a 10% edge crossfade so huge walls & floors tile with zero visible seams.
+ */
+function buildValorantPhotoGradedTriplet(
+  img: HTMLImageElement,
+  pattern: BiomeSpec['floorKind'] | BiomeSpec['wallKind'] | 'trim' | 'metal' | 'roof',
+  targetHex: number,
+  accentHex: number,
+  maxAniso: number,
+  size: number,
+  mapId = 'ascent'
+): { albedo: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  // Draw the high-resolution hand-painted VALORANT texture
+  ctx.drawImage(img, 0, 0, size, size);
+
+  // Subtle seamless wrap blend across borders (6% feather) to eliminate any residual seam lines on long walls
+  const border = Math.max(8, Math.round(size * 0.06));
+  ctx.save();
+  ctx.globalAlpha = 0.35;
+  ctx.drawImage(img, 0, 0, border, img.naturalHeight, size - border, 0, border, size);
+  ctx.drawImage(img, 0, 0, img.naturalWidth, border, 0, size - border, size, border);
+  ctx.restore();
+
+  // Compute average luminance & color of source image so biome tinting preserves full micro-detail
+  const imgData = ctx.getImageData(0, 0, size, size);
+  const data = imgData.data;
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  const pxCount = size * size;
+  for (let i = 0; i < data.length; i += 4) {
+    sumR += data[i];
+    sumG += data[i + 1];
+    sumB += data[i + 2];
+  }
+  const avgR = Math.max(32, sumR / pxCount);
+  const avgG = Math.max(32, sumG / pxCount);
+  const avgB = Math.max(32, sumB / pxCount);
+
+  const tgt = new THREE.Color(targetHex);
+  const acc = new THREE.Color(accentHex);
+  const tr = tgt.r * 255;
+  const tg = tgt.g * 255;
+  const tb = tgt.b * 255;
+
+  // Blend strength: keep Ascent stucco / Bind sandstone / Split concrete / Icebox metal / Haven wood super faithful
+  // while shifting hue cleanly for Pearl/Lotus/Sunset/Abyss/Breeze/Fracture/Corrode/Summit
+  const mapKey = (mapId || 'ascent').toLowerCase();
+  const gradeMix =
+    pattern === 'metal' || pattern === 'shipyard' || pattern === 'steel'
+      ? 0.42
+      : pattern === 'trim'
+      ? 0.52
+      : mapKey === 'ascent' && (pattern === 'stucco' || pattern === 'travertine')
+      ? 0.28
+      : mapKey === 'bind' && pattern === 'sandstone'
+      ? 0.34
+      : mapKey === 'split' && (pattern === 'tokyoConcrete' || pattern === 'concrete')
+      ? 0.36
+      : 0.56;
+
+  const gainR = THREE.MathUtils.lerp(1, THREE.MathUtils.clamp(tr / avgR, 0.42, 1.85), gradeMix);
+  const gainG = THREE.MathUtils.lerp(1, THREE.MathUtils.clamp(tg / avgG, 0.42, 1.85), gradeMix);
+  const gainB = THREE.MathUtils.lerp(1, THREE.MathUtils.clamp(tb / avgB, 0.42, 1.85), gradeMix);
+
+  const contrast = pattern === 'metal' || pattern === 'shipyard' ? 1.08 : 1.05;
+  for (let i = 0; i < data.length; i += 4) {
+    let r = data[i] * gainR;
+    let g = data[i + 1] * gainG;
+    let b = data[i + 2] * gainB;
+    // Gentle micro-contrast enhancement for crisp VALORANT silhouette readability
+    r = (r - 128) * contrast + 128;
+    g = (g - 128) * contrast + 128;
+    b = (b - 128) * contrast + 128;
+    data[i] = Math.max(14, Math.min(246, Math.round(r)));
+    data[i + 1] = Math.max(14, Math.min(246, Math.round(g)));
+    data[i + 2] = Math.max(14, Math.min(246, Math.round(b)));
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  // Authentic VALORANT map-specific architectural surface inlays (subtle, high-craft, zero clutter)
+  const accCss = `rgba(${Math.round(acc.r * 255)}, ${Math.round(acc.g * 255)}, ${Math.round(acc.b * 255)}, 0.42)`;
+  if (pattern === 'azulejo' || (mapKey === 'pearl' && pattern === 'terracotta')) {
+    // Lisbon Pearl blue-teal ceramic azulejo decorative dado band
+    const bandY = Math.round(size * 0.72);
+    const bandH = Math.round(size * 0.12);
+    ctx.fillStyle = 'rgba(12, 74, 110, 0.58)';
+    ctx.fillRect(0, bandY, size, bandH);
+    ctx.strokeStyle = 'rgba(186, 230, 253, 0.55)';
+    ctx.lineWidth = Math.max(1.5, size / 256);
+    const tileStep = Math.max(16, Math.round(size / 12));
+    for (let x = 0; x < size; x += tileStep) {
+      ctx.strokeRect(x + 2, bandY + 2, tileStep - 4, bandH - 4);
+      ctx.beginPath();
+      ctx.moveTo(x + tileStep * 0.5, bandY + 4);
+      ctx.lineTo(x + tileStep - 4, bandY + bandH * 0.5);
+      ctx.lineTo(x + tileStep * 0.5, bandY + bandH - 4);
+      ctx.lineTo(x + 4, bandY + bandH * 0.5);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  } else if (pattern === 'tokyoConcrete' || (mapKey === 'abyss' && pattern === 'basalt')) {
+    // Split Tokyo cyan architectural trim strip / Abyss bronze-gold architectural inlay
+    const yBand = Math.round(size * 0.78);
+    const hBand = Math.max(6, Math.round(size * 0.032));
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+    ctx.fillRect(0, yBand - 3, size, hBand + 6);
+    ctx.fillStyle = accCss;
+    ctx.fillRect(0, yBand, size, hBand);
+  } else if (mapKey === 'lotus' && pattern === 'sandstone') {
+    // Subtle tropical Western Ghats emerald moss along mortar seams
+    const mossGrad = ctx.createLinearGradient(0, size * 0.78, 0, size);
+    mossGrad.addColorStop(0, 'rgba(34, 84, 61, 0)');
+    mossGrad.addColorStop(1, 'rgba(34, 96, 66, 0.34)');
+    ctx.fillStyle = mossGrad;
+    ctx.fillRect(0, size * 0.78, size, size * 0.22);
+  } else if (mapKey === 'icebox' && (pattern === 'steel' || pattern === 'shipyard')) {
+    // Subtle Arctic frost rime near upper/lower seams
+    const frostGrad = ctx.createLinearGradient(0, 0, 0, size * 0.22);
+    frostGrad.addColorStop(0, 'rgba(224, 242, 254, 0.28)');
+    frostGrad.addColorStop(1, 'rgba(224, 242, 254, 0)');
+    ctx.fillStyle = frostGrad;
+    ctx.fillRect(0, 0, size, size * 0.22);
+  } else if (pattern === 'roof') {
+    // Subtle roof-tile horizontal shadow overlaps for authentic terracotta/slate depth
+    const stepY = Math.max(16, Math.round(size / 10));
+    for (let y = 0; y < size; y += stepY) {
+      const rg = ctx.createLinearGradient(0, y, 0, y + stepY);
+      rg.addColorStop(0, 'rgba(20, 10, 6, 0.34)');
+      rg.addColorStop(0.25, 'rgba(20, 10, 6, 0.04)');
+      rg.addColorStop(1, 'rgba(255, 245, 230, 0.06)');
+      ctx.fillStyle = rg;
+      ctx.fillRect(0, y, size, stepY);
+    }
+  }
+
+  const baseRough =
+    pattern === 'metal' || pattern === 'steel' || pattern === 'shipyard'
+      ? 0.48
+      : pattern === 'trim'
+      ? 0.68
+      : pattern === 'azulejo'
+      ? 0.62
+      : 0.82;
+  const bumpStrength =
+    pattern === 'metal' || pattern === 'steel' || pattern === 'shipyard' ? 2.6 : 3.2;
+
+  const synthSize = Math.min(256, size);
+  const synth = synthesizeNormalAndRoughnessFromImage(canvas, maxAniso, bumpStrength, baseRough, synthSize);
+  const albedo = configurePbrTexture(canvas, maxAniso, true, 1, 1);
+
+  return {
+    albedo,
+    normalMap: synth ? synth.normalMap : albedo,
+    roughnessMap: synth ? synth.roughnessMap : albedo,
+  };
+}
+
+const GLB_FALLBACK_TRIPLET_CACHE = new Map<
+  string,
+  { albedo: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture }
+>();
+
+/**
+ * Builds a high-resolution VALORANT photo-PBR bundle specifically for untextured materials inside
+ * real 3D .glb maps (drive_ascent.glb, drive_bind.glb) so all 177/130 untextured surfaces match
+ * real VALORANT hand-painted architectural quality instead of flat procedural noise.
+ */
+export function buildValorantGlbFallbackTriplet(
+  kind: 'concrete' | 'stone' | 'metal' | 'wood' | 'terracotta',
+  mapId: string,
+  maxAniso: number,
+  isSoftwareGl: boolean
+): { albedo: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } | null {
+  if (typeof document === 'undefined') return null;
+  const cacheKey = `${mapId}:${kind}:${isSoftwareGl ? 'sw' : 'hw'}`;
+  const cached = GLB_FALLBACK_TRIPLET_CACHE.get(cacheKey);
+  if (cached) {
+    cached.albedo.needsUpdate = true;
+    cached.normalMap.needsUpdate = true;
+    cached.roughnessMap.needsUpdate = true;
+    return cached;
+  }
+
+  const spec = getBiomeSpec(mapId);
+  const size = isSoftwareGl ? 256 : 512;
+  const keyMap: Record<typeof kind, { baseKey: ValorantBaseTextureKey; pattern: BiomeSpec['wallKind'] | BiomeSpec['floorKind'] | 'trim' | 'metal' | 'roof'; hex: number }> = {
+    concrete: {
+      baseKey: mapId === 'bind' ? 'sandstone_masonry' : mapId === 'ascent' ? 'venetian_stucco' : 'kingdom_concrete',
+      pattern: mapId === 'bind' ? 'sandstone' : mapId === 'ascent' ? 'stucco' : 'concrete',
+      hex: spec.wallHex,
+    },
+    stone: {
+      baseKey: 'courtyard_stone',
+      pattern: mapId === 'bind' ? 'sandstone' : 'travertine',
+      hex: spec.floorHex,
+    },
+    metal: {
+      baseKey: 'kingdom_metal',
+      pattern: 'metal',
+      hex: 0x5c6978,
+    },
+    wood: {
+      baseKey: 'temple_wood',
+      pattern: 'trim',
+      hex: 0x8b6244,
+    },
+    terracotta: {
+      baseKey: 'sandstone_masonry',
+      pattern: 'roof',
+      hex: spec.roofHex,
+    },
+  };
+  const cfg = keyMap[kind];
+  const img = getLoadedValorantBaseImage(cfg.baseKey);
+  if (!img) return null;
+  const triplet = buildValorantPhotoGradedTriplet(
+    img,
+    cfg.pattern,
+    cfg.hex,
+    spec.accentHex,
+    maxAniso,
+    size,
+    mapId
+  );
+  triplet.albedo.repeat.set(2, 2);
+  triplet.normalMap.repeat.set(2, 2);
+  triplet.roughnessMap.repeat.set(2, 2);
+  triplet.albedo.userData.sharedCache = true;
+  triplet.normalMap.userData.sharedCache = true;
+  triplet.roughnessMap.userData.sharedCache = true;
+  GLB_FALLBACK_TRIPLET_CACHE.set(cacheKey, triplet);
+  return triplet;
+}
+
+function hash2D(x: number, y: number, seed: number): number {
+  const h = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453123;
+  return h - Math.floor(h);
+}
+
+function fbm2D(x: number, y: number, seed: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  for (let o = 0; o < 3; o++) {
+    const ix = Math.floor(x * freq);
+    const iy = Math.floor(y * freq);
+    const fx = x * freq - ix;
+    const fy = y * freq - iy;
+    const ux = fx * fx * (3 - 2 * fx);
+    const uy = fy * fy * (3 - 2 * fy);
+    const a = hash2D(ix, iy, seed + o * 17);
+    const b = hash2D(ix + 1, iy, seed + o * 17);
+    const c = hash2D(ix, iy + 1, seed + o * 17);
+    const d = hash2D(ix + 1, iy + 1, seed + o * 17);
+    const v = a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    sum += v * amp;
+    amp *= 0.5;
+    freq *= 2;
+  }
+  return sum;
+}
+
+function configurePbrTexture(
+  canvas: HTMLCanvasElement,
+  maxAniso: number,
+  isColor: boolean,
+  repeatX = 1,
+  repeatY = 1
+): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = Math.max(1, maxAniso);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generates a tileable Sobel tangent-space NormalMap from a height Float32Array (0..1).
+ */
+export function buildNormalCanvasFromHeight(
+  height: Float32Array,
+  size: number,
+  strength: number
+): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      // 3x3 Sobel filter for crisp bevel normals with minimal aliasing
+      const tl = height[ym * size + xm];
+      const t = height[ym * size + x];
+      const tr = height[ym * size + xp];
+      const l = height[y * size + xm];
+      const r = height[y * size + xp];
+      const bl = height[yp * size + xm];
+      const b = height[yp * size + x];
+      const br = height[yp * size + xp];
+
+      const dX = (tr + 2 * r + br - (tl + 2 * l + bl)) * 0.25 * strength;
+      const dY = (bl + 2 * b + br - (tl + 2 * t + tr)) * 0.25 * strength;
+      const invLen = 1 / Math.sqrt(dX * dX + dY * dY + 1);
+      const p = (y * size + x) * 4;
+      img.data[p] = Math.round((-dX * invLen * 0.5 + 0.5) * 255);
+      img.data[p + 1] = Math.round((-dY * invLen * 0.5 + 0.5) * 255);
+      img.data[p + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      img.data[p + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+/**
+ * Generates a Sobel tangent-space normalMap and calibrated roughnessMap directly from
+ * any CanvasImageSource (used to give ALL embedded .glb albedo textures true 3D surface relief!).
+ */
+export function synthesizeNormalAndRoughnessFromImage(
+  img: CanvasImageSource,
+  maxAniso: number,
+  bumpStrength = 2.4,
+  baseRoughness = 0.78,
+  targetSize = 256
+): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } | null {
+  if (typeof document === 'undefined') return null;
+  try {
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = targetSize;
+    srcCanvas.height = targetSize;
+    const srcCtx = srcCanvas.getContext('2d');
+    if (!srcCtx) return null;
+    srcCtx.drawImage(img, 0, 0, targetSize, targetSize);
+    const data = srcCtx.getImageData(0, 0, targetSize, targetSize).data;
+
+    const total = targetSize * targetSize;
+    const height = new Float32Array(total);
+    const roughCanvas = document.createElement('canvas');
+    roughCanvas.width = targetSize;
+    roughCanvas.height = targetSize;
+    const rCtx = roughCanvas.getContext('2d')!;
+    const rImg = rCtx.createImageData(targetSize, targetSize);
+
+    for (let i = 0; i < total; i++) {
+      const p = i * 4;
+      const lum = (data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114) / 255;
+      height[i] = lum;
+      // Dark crevices/grout are matte-rough; raised sunlit edges catch subtle specular highlights
+      const rVal = THREE.MathUtils.clamp(baseRoughness + (0.55 - lum) * 0.28, 0.32, 0.96);
+      const rByte = Math.round(rVal * 255);
+      rImg.data[p] = rByte;
+      rImg.data[p + 1] = rByte;
+      rImg.data[p + 2] = rByte;
+      rImg.data[p + 3] = 255;
+    }
+    rCtx.putImageData(rImg, 0, 0);
+
+    const normalCanvas = buildNormalCanvasFromHeight(height, targetSize, bumpStrength);
+    return {
+      normalMap: configurePbrTexture(normalCanvas, maxAniso, false, 1, 1),
+      roughnessMap: configurePbrTexture(roughCanvas, maxAniso, false, 1, 1),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Applies true 1:1 world-meter UVs to any BoxGeometry so textures NEVER stretch on long walls,
+ * large floor slabs, stairs, or tall pillars.
+ */
+export function applyWorldScaleBoxUVs(
+  geo: THREE.BoxGeometry,
+  w: number,
+  h: number,
+  d: number,
+  tileMeters = 3.2
+): void {
+  const uvAttr = geo.attributes.uv;
+  const normAttr = geo.attributes.normal;
+  if (!uvAttr || !normAttr) return;
+  const safeTile = Math.max(0.4, tileMeters);
+  for (let i = 0; i < uvAttr.count; i++) {
+    const nx = Math.abs(normAttr.getX(i));
+    const ny = Math.abs(normAttr.getY(i));
+    const u = uvAttr.getX(i);
+    const v = uvAttr.getY(i);
+    if (ny > 0.5) {
+      uvAttr.setXY(i, u * (w / safeTile), v * (d / safeTile));
+    } else if (nx > 0.5) {
+      uvAttr.setXY(i, u * (d / safeTile), v * (h / safeTile));
+    } else {
+      uvAttr.setXY(i, u * (w / safeTile), v * (h / safeTile));
+    }
+  }
+  uvAttr.needsUpdate = true;
+}
+
+/**
+ * Builds a high-detail 512x512 (or 256x256 on software GL) PBR surface triplet
+ * (albedo sRGB + Sobel tangent-space normalMap + calibrated roughnessMap) for architectural surfaces.
+ */
+function buildDetailedArchitecturalTriplet(
+  pattern: BiomeSpec['floorKind'] | BiomeSpec['wallKind'] | 'trim' | 'metal' | 'roof',
+  baseHex: number,
+  accentHex: number,
+  maxAniso: number,
+  size: number,
+  seed: number
+): { albedo: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const baseCol = new THREE.Color(baseHex);
+  const accCol = new THREE.Color(accentHex);
+  const br = baseCol.r * 255;
+  const bg = baseCol.g * 255;
+  const bb = baseCol.b * 255;
+  const ar = accCol.r * 255;
+  const ag = accCol.g * 255;
+  const ab = accCol.b * 255;
+
+  const total = size * size;
+  const height = new Float32Array(total);
+  const rough = new Float32Array(total);
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const aCtx = albedoCanvas.getContext('2d')!;
+  const aImg = aCtx.createImageData(size, size);
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const rCtx = roughCanvas.getContext('2d')!;
+  const rImg = rCtx.createImageData(size, size);
+
+  const scale = size / 512;
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = y * size + x;
+      const p = idx * 4;
+
+      const nMacro = fbm2D(u * 6, v * 6, seed);
+      const nMed = fbm2D(u * 20, v * 20, seed + 5);
+      const nFine = hash2D(x, y, seed + 11);
+
+      let h = 0.56 + (nMacro - 0.5) * 0.16 + (nMed - 0.5) * 0.14 + (nFine - 0.5) * 0.06;
+      let rVal = 0.82;
+      let cr = br;
+      let cg = bg;
+      let cb = bb;
+      let ao = 1.0;
+
+      if (pattern === 'travertine' || pattern === 'sandstone') {
+        // Large staggered courtyard limestone/sandstone flagstones with beveled joints & wear
+        const tileH = Math.max(16, Math.round(128 * scale));
+        const tileW = Math.max(32, Math.round(256 * scale));
+        const row = Math.floor(y / tileH);
+        const ox = (row % 2) * (tileW >> 1);
+        const lx = (x + ox) % tileW;
+        const ly = y % tileH;
+        const blockHash = hash2D(Math.floor((x + ox) / tileW), row, seed + 29);
+        const tone = 0.91 + blockHash * 0.18;
+        cr *= tone;
+        cg *= tone * 0.99;
+        cb *= tone * 0.97;
+        const border = Math.max(2, Math.round(4 * scale));
+        const bevel = Math.max(4, Math.round(9 * scale));
+        if (lx < border || ly < border) {
+          h -= 0.42;
+          ao = 0.54;
+          rVal = 0.96;
+        } else if (lx < bevel || ly < bevel) {
+          h += 0.08;
+          ao = 1.05;
+          rVal = 0.72;
+        } else {
+          rVal = 0.76 + blockHash * 0.12 + (nMed - 0.5) * 0.08;
+        }
+      } else if (pattern === 'cobble' || pattern === 'ashlar') {
+        // Ashlar stonework / castle masonry blocks with chiseled faces & mortar
+        const tileH = Math.max(12, Math.round(64 * scale));
+        const tileW = Math.max(24, Math.round(128 * scale));
+        const row = Math.floor(y / tileH);
+        const ox = (row % 2) * (tileW >> 1);
+        const lx = (x + ox) % tileW;
+        const ly = y % tileH;
+        const blockHash = hash2D(Math.floor((x + ox) / tileW), row, seed + 41);
+        const tone = 0.84 + blockHash * 0.28;
+        cr *= tone;
+        cg *= tone;
+        cb *= tone * 0.98;
+        h = 0.54 + (blockHash - 0.5) * 0.2 + (nMed - 0.5) * 0.22 + (nFine - 0.5) * 0.08;
+        const border = Math.max(2, Math.round(5 * scale));
+        if (lx < border || ly < border) {
+          h = 0.1;
+          ao = 0.48;
+          rVal = 0.97;
+        } else {
+          rVal = 0.8 + (0.5 - nMed) * 0.16;
+        }
+      } else if (pattern === 'slate' || pattern === 'basalt') {
+        // Dark honed slate / architectural volcanic tiles with gold/bronze inlay accents
+        const step = Math.max(16, Math.round(128 * scale));
+        const lx = x % step;
+        const ly = y % step;
+        const bHash = hash2D(Math.floor(x / step), Math.floor(y / step), seed + 51);
+        const tone = 0.88 + bHash * 0.22;
+        cr *= tone;
+        cg *= tone;
+        cb *= tone;
+        const seam = Math.max(2, Math.round(4 * scale));
+        if (lx < seam || ly < seam) {
+          h = 0.14;
+          ao = 0.52;
+          rVal = 0.92;
+        } else {
+          h = 0.58 + (nMed - 0.5) * 0.16 + (nFine - 0.5) * 0.05;
+          rVal = 0.62 + bHash * 0.16;
+        }
+        // Subtle architectural trim line near bottom on basalt walls
+        if (pattern === 'basalt' && v > 0.78 && v < 0.82) {
+          cr = ar * 0.75 + cr * 0.25;
+          cg = ag * 0.75 + cg * 0.25;
+          cb = ab * 0.75 + cb * 0.25;
+          h += 0.16;
+          rVal = 0.36;
+        }
+      } else if (pattern === 'azulejo') {
+        // Portuguese Lisbon stone pavers with decorative azulejo ceramic accents
+        const step = Math.max(16, Math.round(128 * scale));
+        const lx = x % step;
+        const ly = y % step;
+        const fx = lx / step - 0.5;
+        const fy = ly / step - 0.5;
+        const diamond = Math.abs(fx) + Math.abs(fy);
+        if (diamond < 0.22) {
+          cr = cr * 0.45 + ar * 0.55;
+          cg = cg * 0.45 + ag * 0.55;
+          cb = cb * 0.45 + ab * 0.55;
+          rVal = 0.38;
+          h += 0.08;
+        } else {
+          rVal = 0.78;
+        }
+        if (lx < 3 || ly < 3) {
+          h = 0.12;
+          ao = 0.5;
+          rVal = 0.95;
+        }
+      } else if (pattern === 'concrete' || pattern === 'tokyoConcrete') {
+        // Architectural poured concrete panels with formwork tie holes & clean reveal channels
+        const pw = Math.max(32, Math.round(256 * scale));
+        const ph = Math.max(32, Math.round(170 * scale));
+        const lx = x % pw;
+        const ly = y % ph;
+        const pHash = hash2D(Math.floor(x / pw), Math.floor(y / ph), seed + 67);
+        const tone = 0.93 + pHash * 0.14;
+        cr *= tone;
+        cg *= tone;
+        cb *= tone;
+        if (lx < 3 || ly < 3) {
+          h = 0.12;
+          ao = 0.52;
+          rVal = 0.94;
+        } else {
+          // Formwork tie-rod indents
+          const dx1 = Math.min(Math.abs(lx - pw * 0.16), Math.abs(lx - pw * 0.84));
+          const dy1 = Math.min(Math.abs(ly - ph * 0.22), Math.abs(ly - ph * 0.78));
+          const tieDist = Math.hypot(dx1, dy1);
+          if (tieDist < 4.5 * scale) {
+            h = 0.1;
+            ao = 0.42;
+          }
+          rVal = 0.72 + (nMed - 0.5) * 0.14;
+        }
+        if (pattern === 'tokyoConcrete' && v > 0.74 && v < 0.79) {
+          cr = cr * 0.4 + ar * 0.6;
+          cg = cg * 0.4 + ag * 0.6;
+          cb = cb * 0.4 + ab * 0.6;
+          h += 0.12;
+          rVal = 0.42;
+        }
+      } else if (pattern === 'steel' || pattern === 'shipyard' || pattern === 'metal') {
+        // Brushed industrial alloy panels with structural ribs, bolt seams & brushed grain
+        const brush = hash2D(Math.floor(x / 10), y, seed + 83);
+        h = 0.56 + (brush - 0.5) * 0.12;
+        rVal = 0.42 + (brush - 0.5) * 0.12;
+        const pw = Math.max(32, Math.round(128 * scale));
+        const ph = Math.max(32, Math.round(128 * scale));
+        const lx = x % pw;
+        const ly = y % ph;
+        if (lx < 3 || ly < 3) {
+          h = 0.14;
+          ao = 0.46;
+          rVal = 0.78;
+        } else if (pattern === 'shipyard' && (lx % Math.max(8, Math.round(24 * scale))) < Math.max(3, Math.round(7 * scale))) {
+          h += 0.18;
+          ao = 1.06;
+          rVal = 0.36;
+        }
+      } else if (pattern === 'stucco' || pattern === 'monastery' || pattern === 'terracotta') {
+        // Layered architectural plaster wall: smooth sunlit upper stucco + decorative dado band + heavy stone lower plinth
+        if (v < 0.72) {
+          // Textured hand-troweled Mediterranean/Monastery stucco with subtle exposed stone patches
+          const patch = nMacro > 0.68 ? 1 : 0;
+          if (patch) {
+            const bRow = Math.floor(y / Math.max(8, Math.round(26 * scale)));
+            const bCol = Math.floor((x + (bRow % 2) * 24) / Math.max(16, Math.round(52 * scale)));
+            const brickTone = 0.8 + hash2D(bCol, bRow, seed + 91) * 0.25;
+            cr = (cr * 0.78 + 148 * 0.22) * brickTone;
+            cg = (cg * 0.75 + 102 * 0.25) * brickTone;
+            cb = (cb * 0.72 + 82 * 0.28) * brickTone;
+            h -= 0.14;
+            rVal = 0.9;
+          } else {
+            h = 0.62 + (nMacro - 0.5) * 0.12 + (nMed - 0.5) * 0.1 + (nFine - 0.5) * 0.05;
+            rVal = 0.84;
+          }
+          // Vertical architectural plaster panel groove
+          if (Math.abs(u - 0.5) < 0.008 || u < 0.008 || u > 0.992) {
+            h -= 0.2;
+            ao = 0.74;
+          }
+        } else if (v < 0.77) {
+          // Decorative accent wainscoting cornice strip
+          cr = ar * 0.62 + cr * 0.38;
+          cg = ag * 0.62 + cg * 0.38;
+          cb = ab * 0.62 + cb * 0.38;
+          h = 0.82;
+          ao = 1.08;
+          rVal = 0.58;
+        } else {
+          // Grounded stone masonry plinth at lower wall
+          const bh = Math.max(10, Math.round(36 * scale));
+          const bw = Math.max(20, Math.round(80 * scale));
+          const row = Math.floor(y / bh);
+          const ox = (row % 2) * (bw >> 1);
+          const lx = (x + ox) % bw;
+          const ly = y % bh;
+          cr *= 0.62;
+          cg *= 0.61;
+          cb *= 0.60;
+          if (lx < 3 || ly < 3) {
+            h = 0.12;
+            ao = 0.5;
+            rVal = 0.96;
+          } else {
+            h = 0.54 + (nMed - 0.5) * 0.2;
+            rVal = 0.9;
+          }
+        }
+      } else if (pattern === 'roof') {
+        // Overlapping terracotta / slate roof tiles
+        const th = Math.max(12, Math.round(32 * scale));
+        const tw = Math.max(12, Math.round(42 * scale));
+        const row = Math.floor(y / th);
+        const ox = (row % 2) * (tw >> 1);
+        const lx = (x + ox) % tw;
+        const ly = y % th;
+        const arch = Math.sin((lx / tw) * Math.PI);
+        const slope = ly / th;
+        h = 0.35 + arch * 0.38 + slope * 0.2;
+        ao = 0.78 + arch * 0.24 - (ly < 3 ? 0.3 : 0);
+        rVal = 0.74 + (1 - arch) * 0.16;
+      } else {
+        // Carved architectural trim / timber beam
+        const grain = Math.sin(v * Math.PI * 24 + nMacro * 3) * 0.1;
+        h = 0.55 + grain + (nMed - 0.5) * 0.12;
+        if (y % Math.max(16, Math.round(64 * scale)) < 3) {
+          h = 0.16;
+          ao = 0.58;
+        }
+        rVal = 0.62;
+      }
+
+      height[idx] = THREE.MathUtils.clamp(h, 0, 1);
+      rough[idx] = THREE.MathUtils.clamp(rVal, 0.22, 0.98);
+
+      const shade = ao * (0.86 + height[idx] * 0.24);
+      aImg.data[p] = Math.min(248, Math.max(16, Math.round(cr * shade)));
+      aImg.data[p + 1] = Math.min(248, Math.max(16, Math.round(cg * shade)));
+      aImg.data[p + 2] = Math.min(248, Math.max(16, Math.round(cb * shade)));
+      aImg.data[p + 3] = 255;
+
+      const rByte = Math.round(rough[idx] * 255);
+      rImg.data[p] = rByte;
+      rImg.data[p + 1] = rByte;
+      rImg.data[p + 2] = rByte;
+      rImg.data[p + 3] = 255;
+    }
+  }
+
+  aCtx.putImageData(aImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+  const bumpStrength = pattern === 'steel' || pattern === 'metal' ? 2.4 : 3.6;
+  const normalCanvas = buildNormalCanvasFromHeight(height, size, bumpStrength);
+
+  return {
+    albedo: configurePbrTexture(albedoCanvas, maxAniso, true, 1, 1),
+    normalMap: configurePbrTexture(normalCanvas, maxAniso, false, 1, 1),
+    roughnessMap: configurePbrTexture(roughCanvas, maxAniso, false, 1, 1),
+  };
+}
+
+/**
+ * Builds crisp 512px Kingdom Industries cargo crate & Radianite container PBR maps
+ * (albedo + Sobel tangent-space normalMap + roughnessMap).
+ */
+function buildCratePbrTriplet(
+  baseHex: number,
+  accentHex: number,
+  isRadianite: boolean,
+  maxAniso: number,
+  size: number
+): { albedo: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+  const s = size / 512;
+
+  const base = new THREE.Color(isRadianite ? 0x0e4f48 : baseHex);
+  const accent = new THREE.Color(isRadianite ? 0x2dd4bf : accentHex);
+  const darkHex = `#${base.clone().multiplyScalar(0.55).getHexString()}`;
+  const midHex = `#${base.getHexString()}`;
+  const lightHex = `#${base.clone().lerp(new THREE.Color(0xffffff), 0.16).getHexString()}`;
+  const accHex = `#${accent.getHexString()}`;
+
+  ctx.fillStyle = darkHex;
+  ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = midHex;
+  ctx.fillRect(28 * s, 28 * s, 456 * s, 456 * s);
+
+  // Corrugated steel vertical ribs
+  for (let rx = 44; rx <= 452; rx += 32) {
+    ctx.fillStyle = lightHex;
+    ctx.fillRect(rx * s, 38 * s, 14 * s, 436 * s);
+    ctx.fillStyle = darkHex;
+    ctx.fillRect((rx + 14) * s, 38 * s, 8 * s, 436 * s);
+  }
+
+  // Heavy diagonal structural reinforcement
+  ctx.strokeStyle = darkHex;
+  ctx.lineWidth = 22 * s;
+  ctx.beginPath();
+  ctx.moveTo(36 * s, 36 * s);
+  ctx.lineTo(476 * s, 476 * s);
+  ctx.moveTo(476 * s, 36 * s);
+  ctx.lineTo(36 * s, 476 * s);
+  ctx.stroke();
+
+  ctx.strokeStyle = lightHex;
+  ctx.lineWidth = 10 * s;
+  ctx.beginPath();
+  ctx.moveTo(36 * s, 36 * s);
+  ctx.lineTo(476 * s, 476 * s);
+  ctx.moveTo(476 * s, 36 * s);
+  ctx.lineTo(36 * s, 476 * s);
+  ctx.stroke();
+
+  if (isRadianite) {
+    // Glowing emerald Radianite core viewport & protective steel bars
+    ctx.fillStyle = '#061a18';
+    ctx.fillRect(178 * s, 68 * s, 156 * s, 376 * s);
+    const g = ctx.createLinearGradient(196 * s, 0, 316 * s, 0);
+    g.addColorStop(0, '#0d9488');
+    g.addColorStop(0.5, '#99f6e4');
+    g.addColorStop(1, '#0d9488');
+    ctx.fillStyle = g;
+    ctx.fillRect(202 * s, 86 * s, 108 * s, 340 * s);
+
+    ctx.fillStyle = '#1e293b';
+    for (let y = 114; y <= 394; y += 68) {
+      ctx.fillRect(168 * s, y * s, 176 * s, 18 * s);
+    }
+  } else {
+    // Center locking latch beam + glowing Kingdom accent stripe
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(32 * s, 214 * s, 448 * s, 84 * s);
+    ctx.fillStyle = accHex;
+    ctx.fillRect(58 * s, 244 * s, 396 * s, 22 * s);
+  }
+
+  // Heavy outer steel frame & industrial rivets
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 28 * s;
+  ctx.strokeRect(14 * s, 14 * s, 484 * s, 484 * s);
+
+  // Corner hazard chevrons
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(32 * s, 32 * s, 54 * s, 14 * s);
+  ctx.fillRect(426 * s, 32 * s, 54 * s, 14 * s);
+  ctx.fillRect(32 * s, 466 * s, 54 * s, 14 * s);
+  ctx.fillRect(426 * s, 466 * s, 54 * s, 14 * s);
+
+  for (let b = 52; b <= 460; b += 68) {
+    for (const [bx, by] of [
+      [b, 16],
+      [b, 496],
+      [16, b],
+      [496, b],
+    ]) {
+      ctx.fillStyle = '#94a3b8';
+      ctx.beginPath();
+      ctx.arc(bx * s, by * s, 5 * s, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const synth = synthesizeNormalAndRoughnessFromImage(albedoCanvas, maxAniso, 3.0, isRadianite ? 0.44 : 0.52, size);
+  const albedo = configurePbrTexture(albedoCanvas, maxAniso, true, 1, 1);
+  return {
+    albedo,
+    normalMap: synth ? synth.normalMap : albedo,
+    roughnessMap: synth ? synth.roughnessMap : albedo,
+  };
+}
+
+/**
+ * Builds crisp 512px hardwood timber crate PBR maps (albedo + normalMap + roughnessMap).
+ */
+function buildWoodCratePbrTriplet(
+  maxAniso: number,
+  size: number
+): { albedo: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const s = size / 512;
+
+  ctx.fillStyle = '#8b6140';
+  ctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 8; i++) {
+    const py = i * 64 * s;
+    ctx.fillStyle = i % 2 === 0 ? '#7c5335' : '#946846';
+    ctx.fillRect(0, py, size, 61 * s);
+    for (let g = 0; g < 16; g++) {
+      const gy = py + (4 + ((g * 3.5) % 54)) * s;
+      ctx.strokeStyle = g % 2 === 0 ? 'rgba(42,22,10,0.22)' : 'rgba(186,142,98,0.16)';
+      ctx.lineWidth = (1.2 + (g % 3) * 0.7) * s;
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.bezierCurveTo(
+        170 * s,
+        gy + ((g % 5) - 2) * 3 * s,
+        340 * s,
+        gy - ((g % 4) - 1.5) * 3 * s,
+        size,
+        gy
+      );
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#3b2212';
+    ctx.fillRect(0, py + 60 * s, size, 4 * s);
+  }
+
+  // Timber frame & diagonal cross-brace
+  ctx.strokeStyle = '#5c3a21';
+  ctx.lineWidth = 34 * s;
+  ctx.strokeRect(17 * s, 17 * s, 478 * s, 478 * s);
+  ctx.strokeStyle = '#6b4528';
+  ctx.lineWidth = 26 * s;
+  ctx.beginPath();
+  ctx.moveTo(34 * s, 34 * s);
+  ctx.lineTo(478 * s, 478 * s);
+  ctx.stroke();
+
+  // Iron corner brackets
+  ctx.fillStyle = '#27313d';
+  for (const [cx, cy] of [
+    [0, 0],
+    [452, 0],
+    [0, 452],
+    [452, 452],
+  ]) {
+    ctx.fillRect(cx * s, cy * s, 60 * s, 18 * s);
+    ctx.fillRect(cx * s, cy * s, 18 * s, 60 * s);
+  }
+
+  const synth = synthesizeNormalAndRoughnessFromImage(canvas, maxAniso, 3.2, 0.8, size);
+  const albedo = configurePbrTexture(canvas, maxAniso, true, 1, 1);
+  return {
+    albedo,
+    normalMap: synth ? synth.normalMap : albedo,
+    roughnessMap: synth ? synth.roughnessMap : albedo,
+  };
+}
+
+/**
+ * Generates a full biome-tailored multi-channel PBR Material Set for ANY of the 13 VALORANT maps.
+ */
+export function buildBiomePbrMaterialSet(
+  mapId: string,
+  maxAniso: number,
+  isSoftwareGl: boolean,
+  paletteOverride?: Partial<{
+    floorHex: number;
+    wallHex: number;
+    trimHex: number;
+    coverHex: number;
+    elevatedHex: number;
+  }>
+): BiomePbrMaterialSet {
+  const spec = getBiomeSpec(mapId);
+  const texSize = isSoftwareGl ? 256 : 512;
+  const floorHex = paletteOverride?.floorHex ?? spec.floorHex;
+  const wallHex = paletteOverride?.wallHex ?? spec.wallHex;
+  const trimHex = paletteOverride?.trimHex ?? spec.trimHex;
+  const coverHex = paletteOverride?.coverHex ?? spec.coverHex;
+  const elevatedHex = paletteOverride?.elevatedHex ?? spec.elevatedHex;
+
+  const textures: THREE.Texture[] = [];
+  const materials: THREE.Material[] = [];
+  let disposed = false;
+
+  const track = <T extends { albedo: THREE.Texture; normalMap: THREE.Texture; roughnessMap: THREE.Texture }>(
+    bundle: T
+  ): T => {
+    textures.push(bundle.albedo, bundle.normalMap, bundle.roughnessMap);
+    return bundle;
+  };
+
+  // Use real high-resolution hand-painted VALORANT textures immediately if already preloaded;
+  // otherwise initialize with procedural PBR and seamlessly hot-upgrade as soon as images decode!
+  const buildOrPhotoTriplet = (
+    pattern: BiomeSpec['floorKind'] | BiomeSpec['wallKind'] | 'trim' | 'metal' | 'roof',
+    hex: number,
+    accHex: number,
+    size: number,
+    seed: number
+  ) => {
+    const baseKey = pickValorantBaseKeyForPattern(pattern);
+    const loadedImg = getLoadedValorantBaseImage(baseKey);
+    if (loadedImg) {
+      return track(
+        buildValorantPhotoGradedTriplet(loadedImg, pattern, hex, accHex, maxAniso, size, mapId)
+      );
+    }
+    return track(buildDetailedArchitecturalTriplet(pattern, hex, accHex, maxAniso, size, seed));
+  };
+
+  const elevPattern: BiomeSpec['floorKind'] =
+    spec.floorKind === 'steel' ? 'steel' : 'slate';
+  const floorMaps = buildOrPhotoTriplet(spec.floorKind, floorHex, spec.accentHex, texSize, 101);
+  const wallMaps = buildOrPhotoTriplet(spec.wallKind, wallHex, trimHex, texSize, 207);
+  const elevMaps = buildOrPhotoTriplet(elevPattern, elevatedHex, spec.accentHex, texSize, 313);
+  const trimMaps = buildOrPhotoTriplet('trim', trimHex, spec.accentHex, Math.min(384, texSize), 419);
+  const metalMaps = buildOrPhotoTriplet('metal', 0x4b5869, spec.accentHex, Math.min(384, texSize), 521);
+  const roofMaps = buildOrPhotoTriplet('roof', spec.roofHex, trimHex, Math.min(384, texSize), 631);
+  const crateMaps = track(buildCratePbrTriplet(coverHex, spec.accentHex, false, maxAniso, texSize));
+  const radMaps = track(buildCratePbrTriplet(0x0f514b, 0x2dd4bf, true, maxAniso, texSize));
+  const loadedWoodImg = getLoadedValorantBaseImage('temple_wood');
+  const woodMaps = loadedWoodImg
+    ? track(buildValorantPhotoGradedTriplet(loadedWoodImg, 'trim', 0x8e6340, spec.accentHex, maxAniso, texSize, mapId))
+    : track(buildWoodCratePbrTriplet(maxAniso, texSize));
+
+  const reg = (m: THREE.MeshStandardMaterial) => {
+    materials.push(m);
+    return m;
+  };
+
+  const floor = reg(
+    new THREE.MeshStandardMaterial({
+      map: floorMaps.albedo,
+      normalMap: floorMaps.normalMap,
+      normalScale: new THREE.Vector2(0.88, 0.88),
+      roughnessMap: floorMaps.roughnessMap,
+      roughness: 0.9,
+      metalness: spec.floorKind === 'steel' ? 0.36 : 0.06,
+      envMapIntensity: 0.74,
+    })
+  );
+
+  const wall = reg(
+    new THREE.MeshStandardMaterial({
+      map: wallMaps.albedo,
+      normalMap: wallMaps.normalMap,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughnessMap: wallMaps.roughnessMap,
+      roughness: 0.88,
+      metalness: spec.wallKind === 'shipyard' ? 0.34 : 0.06,
+      envMapIntensity: 0.72,
+    })
+  );
+
+  const solid = reg(
+    new THREE.MeshStandardMaterial({
+      color: 0xe8e4dc,
+      map: wallMaps.albedo,
+      normalMap: wallMaps.normalMap,
+      normalScale: new THREE.Vector2(1.0, 1.0),
+      roughnessMap: wallMaps.roughnessMap,
+      roughness: 0.9,
+      metalness: spec.wallKind === 'shipyard' ? 0.38 : 0.08,
+      envMapIntensity: 0.7,
+    })
+  );
+
+  const trim = reg(
+    new THREE.MeshStandardMaterial({
+      map: trimMaps.albedo,
+      normalMap: trimMaps.normalMap,
+      normalScale: new THREE.Vector2(0.78, 0.78),
+      roughnessMap: trimMaps.roughnessMap,
+      roughness: 0.72,
+      metalness: 0.18,
+      envMapIntensity: 0.78,
+    })
+  );
+
+  const cover = reg(
+    new THREE.MeshStandardMaterial({
+      map: crateMaps.albedo,
+      normalMap: crateMaps.normalMap,
+      normalScale: new THREE.Vector2(1.05, 1.05),
+      roughnessMap: crateMaps.roughnessMap,
+      roughness: 0.54,
+      metalness: 0.56,
+      envMapIntensity: 0.88,
+    })
+  );
+
+  const radianite = reg(
+    new THREE.MeshStandardMaterial({
+      map: radMaps.albedo,
+      normalMap: radMaps.normalMap,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughnessMap: radMaps.roughnessMap,
+      emissive: 0x065f46,
+      emissiveIntensity: 0.35,
+      roughness: 0.44,
+      metalness: 0.54,
+      envMapIntensity: 0.92,
+    })
+  );
+
+  const wood = reg(
+    new THREE.MeshStandardMaterial({
+      map: woodMaps.albedo,
+      normalMap: woodMaps.normalMap,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughnessMap: woodMaps.roughnessMap,
+      roughness: 0.84,
+      metalness: 0.06,
+      envMapIntensity: 0.66,
+    })
+  );
+
+  const elevated = reg(
+    new THREE.MeshStandardMaterial({
+      map: elevMaps.albedo,
+      normalMap: elevMaps.normalMap,
+      normalScale: new THREE.Vector2(0.88, 0.88),
+      roughnessMap: elevMaps.roughnessMap,
+      roughness: 0.84,
+      metalness: spec.floorKind === 'steel' ? 0.34 : 0.12,
+      envMapIntensity: 0.75,
+    })
+  );
+
+  const accentGlow = reg(
+    new THREE.MeshStandardMaterial({
+      color: spec.accentHex,
+      emissive: spec.accentHex,
+      emissiveIntensity: 0.95,
+      roughness: 0.24,
+      metalness: 0.3,
+    })
+  );
+
+  const metal = reg(
+    new THREE.MeshStandardMaterial({
+      map: metalMaps.albedo,
+      normalMap: metalMaps.normalMap,
+      normalScale: new THREE.Vector2(0.76, 0.76),
+      roughnessMap: metalMaps.roughnessMap,
+      roughness: 0.42,
+      metalness: 0.74,
+      envMapIntensity: 0.96,
+    })
+  );
+
+  const glass = reg(
+    new THREE.MeshStandardMaterial({
+      color: 0x1e3a52,
+      emissive: 0x0f273d,
+      emissiveIntensity: 0.35,
+      roughness: 0.18,
+      metalness: 0.82,
+      envMapIntensity: 1.15,
+    })
+  );
+
+  const roof = reg(
+    new THREE.MeshStandardMaterial({
+      map: roofMaps.albedo,
+      normalMap: roofMaps.normalMap,
+      normalScale: new THREE.Vector2(1.05, 1.05),
+      roughnessMap: roofMaps.roughnessMap,
+      roughness: 0.78,
+      metalness: 0.12,
+      envMapIntensity: 0.72,
+    })
+  );
+
+  // If real high-res VALORANT textures weren't preloaded yet, fetch & hot-upgrade all materials seamlessly!
+  const needsAsyncPhotoUpgrade =
+    !getLoadedValorantBaseImage(pickValorantBaseKeyForPattern(spec.wallKind)) ||
+    !getLoadedValorantBaseImage(pickValorantBaseKeyForPattern(spec.floorKind)) ||
+    !getLoadedValorantBaseImage('temple_wood');
+
+  if (needsAsyncPhotoUpgrade && typeof document !== 'undefined') {
+    void preloadValorantBaseTextures().then(() => {
+      if (disposed) return;
+      const swapMat = (
+        targetMats: THREE.MeshStandardMaterial[],
+        pattern: BiomeSpec['floorKind'] | BiomeSpec['wallKind'] | 'trim' | 'metal' | 'roof',
+        hex: number,
+        accHex: number,
+        size: number
+      ) => {
+        const img = getLoadedValorantBaseImage(pickValorantBaseKeyForPattern(pattern));
+        if (!img) return;
+        const upgraded = track(
+          buildValorantPhotoGradedTriplet(img, pattern, hex, accHex, maxAniso, size, mapId)
+        );
+        for (const m of targetMats) {
+          m.map = upgraded.albedo;
+          m.normalMap = upgraded.normalMap;
+          m.roughnessMap = upgraded.roughnessMap;
+          m.needsUpdate = true;
+        }
+      };
+      swapMat([floor], spec.floorKind, floorHex, spec.accentHex, texSize);
+      swapMat([wall, solid], spec.wallKind, wallHex, trimHex, texSize);
+      swapMat([elevated], elevPattern, elevatedHex, spec.accentHex, texSize);
+      swapMat([trim], 'trim', trimHex, spec.accentHex, Math.min(384, texSize));
+      swapMat([metal], 'metal', 0x4b5869, spec.accentHex, Math.min(384, texSize));
+      swapMat([roof], 'roof', spec.roofHex, trimHex, Math.min(384, texSize));
+      swapMat([wood], 'trim', 0x8e6340, spec.accentHex, texSize);
+    });
+  }
+
+  return {
+    floor,
+    wall,
+    solid,
+    trim,
+    cover,
+    radianite,
+    wood,
+    elevated,
+    accentGlow,
+    metal,
+    glass,
+    roof,
+    dispose: () => {
+      disposed = true;
+      materials.forEach((m) => m.dispose());
+      textures.forEach((t) => t.dispose());
+    },
+  };
+}
+
+/**
+ * Builds a vivid 3D Atmospheric Sky Dome (gradient zenith -> horizon haze + glowing sun + stylized clouds)
+ * that replaces flat monochrome backgrounds on EVERY map (Ascent, Bind, ValTrainer, Fracture, Pearl).
+ * Strictly marked __isCollidable = false so it never affects collision or raycasting.
+ */
+export function createAtmosphericSkyDome(mapId: string, radius = 235): THREE.Mesh | null {
+  if (typeof document === 'undefined') return null;
+  const spec = getBiomeSpec(mapId);
+
+  const c = document.createElement('canvas');
+  c.width = 1024;
+  c.height = 512;
+  const ctx = c.getContext('2d')!;
+
+  const topCol = `#${new THREE.Color(spec.skyTopHex).getHexString()}`;
+  const midCol = `#${new THREE.Color(spec.skyMidHex).getHexString()}`;
+  const horCol = `#${new THREE.Color(spec.skyHorizonHex).getHexString()}`;
+  const sunCol = `#${new THREE.Color(spec.sunHex).getHexString()}`;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, 512);
+  grad.addColorStop(0.0, topCol);
+  grad.addColorStop(0.32, midCol);
+  grad.addColorStop(0.52, horCol);
+  grad.addColorStop(0.62, horCol);
+  grad.addColorStop(1.0, midCol);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 1024, 512);
+
+  // Soft glowing sun disc & atmospheric corona
+  const sunX = 280;
+  const sunY = 172;
+  const sunGlow = ctx.createRadialGradient(sunX, sunY, 6, sunX, sunY, 160);
+  sunGlow.addColorStop(0, '#ffffff');
+  sunGlow.addColorStop(0.14, sunCol);
+  sunGlow.addColorStop(0.42, 'rgba(255, 244, 214, 0.28)');
+  sunGlow.addColorStop(1, 'rgba(255, 244, 214, 0)');
+  ctx.fillStyle = sunGlow;
+  ctx.beginPath();
+  ctx.arc(sunX, sunY, 160, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Stylized crisp VALORANT painted cloud bands
+  const cloudCount = spec.skylineStyle === 'underwater' ? 14 : 26;
+  for (let i = 0; i < cloudCount; i++) {
+    const cx = (i * 173 + 64) % 1024;
+    const cy = 110 + ((i * 53) % 130);
+    const rw = 58 + (i % 5) * 32;
+    const rh = 14 + (i % 4) * 7;
+    const cg = ctx.createRadialGradient(cx, cy, 4, cx, cy, rw);
+    if (spec.skylineStyle === 'sunset') {
+      cg.addColorStop(0, 'rgba(255, 215, 175, 0.52)');
+      cg.addColorStop(0.55, 'rgba(235, 145, 130, 0.25)');
+      cg.addColorStop(1, 'rgba(235, 145, 130, 0)');
+    } else if (spec.skylineStyle === 'underwater') {
+      cg.addColorStop(0, 'rgba(125, 224, 255, 0.24)');
+      cg.addColorStop(1, 'rgba(125, 224, 255, 0)');
+    } else {
+      cg.addColorStop(0, 'rgba(255, 255, 255, 0.56)');
+      cg.addColorStop(0.6, 'rgba(240, 248, 255, 0.22)');
+      cg.addColorStop(1, 'rgba(240, 248, 255, 0)');
+    }
+    ctx.fillStyle = cg;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, rh / rw);
+    ctx.beginPath();
+    ctx.arc(0, 0, rw, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+
+  const geo = new THREE.SphereGeometry(radius, 32, 20);
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'SkyDome_Atmospheric';
+  mesh.userData.__isCollidable = false;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -10;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
+  return mesh;
+}
+
+/**
+ * Transforms plain architectural boxes into rich, multi-layered 3D architectural models
+ * (base plinths, crown cornices, pilasters/columns, recessed windows, biome roofs, 3D Radianite/Kingdom crate frames,
+ * platform edge coping, overhead beams, AND 360° distant architectural skyline buildings)
+ * batched into InstancedMeshes for 60 FPS performance.
+ * ALL decorative geometry is flagged __isCollidable = false so collision remains 100% clean.
+ */
+export function buildArchitectural3DDressing(
+  boxes: WorldBoxInput[],
+  mapId: string,
+  mats: BiomePbrMaterialSet,
+  isSoftwareGl: boolean,
+  arenaBounds?: { minX: number; maxX: number; minZ: number; maxZ: number; floorY: number }
+): THREE.Group {
+  const spec = getBiomeSpec(mapId);
+  const dressing = new THREE.Group();
+  dressing.name = `Architectural3DDressing_${mapId}`;
+  dressing.userData.__isCollidable = false;
+
+  const trimMatrices: THREE.Matrix4[] = [];
+  const metalMatrices: THREE.Matrix4[] = [];
+  const wallDetailMatrices: THREE.Matrix4[] = [];
+  const glassMatrices: THREE.Matrix4[] = [];
+  const glowMatrices: THREE.Matrix4[] = [];
+  const roofMatrices: THREE.Matrix4[] = [];
+
+  const m4 = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scl = new THREE.Vector3();
+  const yAxis = new THREE.Vector3(0, 1, 0);
+
+  const pushBox = (
+    list: THREE.Matrix4[],
+    cx: number,
+    cy: number,
+    cz: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    rotY = 0
+  ) => {
+    if (sx <= 0.02 || sy <= 0.02 || sz <= 0.02) return;
+    pos.set(cx, cy, cz);
+    quat.setFromAxisAngle(yAxis, rotY);
+    scl.set(sx, sy, sz);
+    m4.compose(pos, quat, scl);
+    list.push(m4.clone());
+  };
+
+  for (let bi = 0; bi < boxes.length; bi++) {
+    const b = boxes[bi];
+    const w = Math.max(0.05, b.maxX - b.minX);
+    const h = Math.max(0.05, b.maxY - b.minY);
+    const d = Math.max(0.05, b.maxZ - b.minZ);
+    const cx = (b.minX + b.maxX) * 0.5;
+    const cz = (b.minZ + b.maxZ) * 0.5;
+    const rotY = b.rotY ?? 0;
+
+    if (b.surf === 'wall') {
+      // 1. Molded base plinth + projecting crown cornice ledge
+      if (h >= 1.8) {
+        pushBox(trimMatrices, cx, b.minY + 0.16, cz, w + 0.14, 0.32, d + 0.14, rotY);
+        pushBox(trimMatrices, cx, b.maxY + 0.11, cz, w + 0.24, 0.22, d + 0.24, rotY);
+        // Secondary stepped fascia molding under roof line
+        if (h >= 3.2) {
+          pushBox(wallDetailMatrices, cx, b.maxY - 0.18, cz, w + 0.12, 0.16, d + 0.12, rotY);
+        }
+      }
+
+      // 2. Vertical structural pilasters/columns + recessed framed windows along long facades
+      const longAlongX = w >= d;
+      const majorLen = longAlongX ? w : d;
+      const minorLen = longAlongX ? d : w;
+
+      if (h >= 2.6 && majorLen >= 3.4) {
+        const bayCount = Math.min(8, Math.max(2, Math.floor(majorLen / 4.2)));
+        const cosR = Math.cos(rotY);
+        const sinR = Math.sin(rotY);
+
+        for (let k = 0; k <= bayCount; k++) {
+          const offset = -majorLen * 0.5 + (k / bayCount) * majorLen;
+          const lx = longAlongX ? offset : 0;
+          const lz = longAlongX ? 0 : offset;
+          const wx = cx + lx * cosR + lz * sinR;
+          const wz = cz - lx * sinR + lz * cosR;
+          const pw = longAlongX ? 0.36 : minorLen + 0.22;
+          const pd = longAlongX ? minorLen + 0.22 : 0.36;
+          // Pilaster shaft
+          pushBox(wallDetailMatrices, wx, b.minY + h * 0.5, wz, pw, h, pd, rotY);
+          // Pilaster capital & pedestal
+          pushBox(trimMatrices, wx, b.maxY - 0.14, wz, pw + 0.1, 0.24, pd + 0.1, rotY);
+          pushBox(trimMatrices, wx, b.minY + 0.2, wz, pw + 0.1, 0.4, pd + 0.1, rotY);
+        }
+
+        // Architectural framed upper windows & subtle glowing sconces between pilasters on tall buildings
+        if (h >= 4.0 && minorLen >= 0.45 && majorLen >= 5.5) {
+          for (let k = 0; k < bayCount; k++) {
+            if ((k + bi) % 2 !== 0) continue;
+            const offset = -majorLen * 0.5 + ((k + 0.5) / bayCount) * majorLen;
+            const lx = longAlongX ? offset : 0;
+            const lz = longAlongX ? 0 : offset;
+            const wx = cx + lx * cosR + lz * sinR;
+            const wz = cz - lx * sinR + lz * cosR;
+            const winY = b.minY + Math.min(h - 1.15, Math.max(2.6, h * 0.62));
+
+            // Window surround frame + recessed dark architectural glass pane
+            const fw = longAlongX ? 1.45 : minorLen + 0.14;
+            const fd = longAlongX ? minorLen + 0.14 : 1.45;
+            pushBox(trimMatrices, wx, winY, wz, fw, 1.55, fd, rotY);
+
+            const gw = longAlongX ? 1.12 : minorLen + 0.17;
+            const gd = longAlongX ? minorLen + 0.17 : 1.12;
+            pushBox(glassMatrices, wx, winY, wz, gw, 1.22, gd, rotY);
+
+            // Subtle biome light fixture / neon accent bar beneath window or cornice
+            if (k === 0 && bi % 3 === 0) {
+              const sw = longAlongX ? 0.9 : minorLen + 0.2;
+              const sd = longAlongX ? minorLen + 0.2 : 0.9;
+              pushBox(glowMatrices, wx, winY - 0.92, wz, sw, 0.12, sd, rotY);
+            }
+          }
+        }
+
+        // Stepped architectural parapet / pitched roof cap on thick tall structures
+        if (h >= 4.4 && minorLen >= 1.2) {
+          pushBox(roofMatrices, cx, b.maxY + 0.45, cz, w - 0.18, 0.55, d - 0.18, rotY);
+          if (minorLen >= 2.6) {
+            pushBox(roofMatrices, cx, b.maxY + 0.92, cz, w * 0.78, 0.48, d * 0.78, rotY);
+          }
+        }
+      }
+    } else if (b.surf === 'cover') {
+      // Full 3D Kingdom / Radianite Cargo Crate Frame Assembly (corner posts, top/bottom steel collars, glowing core strip)
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
+      // Top & bottom structural collars
+      pushBox(metalMatrices, cx, b.maxY - 0.08, cz, w + 0.08, 0.16, d + 0.08, rotY);
+      pushBox(metalMatrices, cx, b.minY + 0.07, cz, w + 0.08, 0.14, d + 0.08, rotY);
+      // 4 vertical steel corner angle-posts
+      const hx = Math.max(0.05, w * 0.5 - 0.03);
+      const hz = Math.max(0.05, d * 0.5 - 0.03);
+      for (const [sx, sz] of [
+        [-hx, -hz],
+        [hx, -hz],
+        [-hx, hz],
+        [hx, hz],
+      ]) {
+        const wx = cx + sx * cosR + sz * sinR;
+        const wz = cz - sx * sinR + sz * cosR;
+        pushBox(metalMatrices, wx, b.minY + h * 0.5, wz, 0.14, h + 0.02, 0.14, rotY);
+      }
+      // Mid glowing Kingdom / Radianite indicator band
+      pushBox(glowMatrices, cx, b.minY + h * 0.5, cz, w + 0.04, Math.min(0.14, h * 0.08), d + 0.04, rotY);
+    } else if (b.surf === 'wood') {
+      // Heavy timber corner posts & iron corner strap bands
+      pushBox(trimMatrices, cx, b.maxY - 0.07, cz, w + 0.06, 0.14, d + 0.06, rotY);
+      pushBox(trimMatrices, cx, b.minY + 0.07, cz, w + 0.06, 0.14, d + 0.06, rotY);
+      pushBox(metalMatrices, cx, b.minY + h * 0.5, cz, w + 0.04, 0.08, d + 0.04, rotY);
+    } else if (b.surf === 'elevated') {
+      // Beveled steel/stone edge coping lip around elevated walkways & Heaven decks
+      pushBox(metalMatrices, cx, b.maxY - 0.06, cz, w + 0.12, 0.13, d + 0.12, rotY);
+      if (h >= 1.2) {
+        pushBox(trimMatrices, cx, b.minY + 0.16, cz, w + 0.14, 0.32, d + 0.14, rotY);
+      }
+    }
+  }
+
+  // 360° Surrounding Architectural Skyline Towers & Biome Landmarks (non-collidable vista)
+  const minX = arenaBounds?.minX ?? -38;
+  const maxX = arenaBounds?.maxX ?? 38;
+  const minZ = arenaBounds?.minZ ?? -32;
+  const maxZ = arenaBounds?.maxZ ?? 32;
+  const floorY = arenaBounds?.floorY ?? 0;
+  const centerX = (minX + maxX) * 0.5;
+  const centerZ = (minZ + maxZ) * 0.5;
+  const radX = Math.max(36, (maxX - minX) * 0.5 + 18);
+  const radZ = Math.max(36, (maxZ - minZ) * 0.5 + 18);
+
+  const towerCount = 22;
+  for (let i = 0; i < towerCount; i++) {
+    const ang = (i / towerCount) * Math.PI * 2 + 0.14;
+    const distMult = 1.08 + (i % 3) * 0.24;
+    const tx = centerX + Math.cos(ang) * radX * distMult;
+    const tz = centerZ + Math.sin(ang) * radZ * distMult;
+    const tw = 9 + (i % 4) * 3.5;
+    const td = 8 + ((i + 2) % 3) * 3.5;
+    const th =
+      spec.skylineStyle === 'tokyo' || spec.skylineStyle === 'sunset'
+        ? 22 + (i % 5) * 9
+        : spec.skylineStyle === 'abyss'
+        ? 18 + (i % 4) * 10
+        : 13 + (i % 4) * 6.5;
+    const rot = -ang + Math.PI * 0.5;
+    const baseY = spec.skylineStyle === 'abyss' ? floorY - 14 : floorY - 2;
+
+    // Main tiered building mass
+    pushBox(wallDetailMatrices, tx, baseY + th * 0.5, tz, tw, th, td, rot);
+    // Upper recessed setback tier
+    pushBox(wallDetailMatrices, tx, baseY + th + th * 0.16, tz, tw * 0.72, th * 0.32, td * 0.72, rot);
+    // Cornice collar & sloped/stepped roof crown
+    pushBox(trimMatrices, tx, baseY + th, tz, tw + 0.8, 0.75, td + 0.8, rot);
+    pushBox(roofMatrices, tx, baseY + th + th * 0.34, tz, tw * 0.78, 1.3, td * 0.78, rot);
+
+    // Architectural window bands on skyline towers
+    const bandCount = Math.min(4, Math.max(2, Math.floor(th / 7)));
+    for (let b = 0; b < bandCount; b++) {
+      const by = baseY + 5 + b * 6.2;
+      if (by > baseY + th - 2) break;
+      pushBox(glassMatrices, tx, by, tz, tw + 0.16, 1.4, td + 0.16, rot);
+    }
+
+    // Glowing architectural strips for futuristic/dusk/underwater/abyss biomes
+    if (
+      spec.skylineStyle === 'tokyo' ||
+      spec.skylineStyle === 'sunset' ||
+      spec.skylineStyle === 'underwater' ||
+      spec.skylineStyle === 'abyss' ||
+      i % 4 === 0
+    ) {
+      pushBox(glowMatrices, tx, baseY + th * 0.78, tz, tw + 0.36, 0.45, td + 0.36, rot);
+    }
+  }
+
+  // Build compact InstancedMesh batches (only ~6 draw calls for hundreds of 3D architectural details!)
+  const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+
+  const emitBatch = (
+    name: string,
+    matrices: THREE.Matrix4[],
+    mat: THREE.Material,
+    castShadow: boolean
+  ) => {
+    if (matrices.length === 0) return;
+    const im = new THREE.InstancedMesh(unitBoxGeo, mat, matrices.length);
+    im.name = name;
+    for (let i = 0; i < matrices.length; i++) {
+      im.setMatrixAt(i, matrices[i]);
+    }
+    im.instanceMatrix.needsUpdate = true;
+    im.computeBoundingSphere();
+    im.userData.__isCollidable = false;
+    im.castShadow = !isSoftwareGl && castShadow;
+    im.receiveShadow = !isSoftwareGl;
+    im.matrixAutoUpdate = false;
+    im.updateMatrix();
+    dressing.add(im);
+  };
+
+  emitBatch('ArchTrimBatch', trimMatrices, mats.trim, true);
+  emitBatch('ArchMetalBatch', metalMatrices, mats.metal, true);
+  emitBatch('ArchFacadeDetailBatch', wallDetailMatrices, mats.solid, true);
+  emitBatch('ArchWindowGlassBatch', glassMatrices, mats.glass, false);
+  emitBatch('ArchGlowBatch', glowMatrices, mats.accentGlow, false);
+  emitBatch('ArchRoofBatch', roofMatrices, mats.roof, true);
+
+  // Add biome-specific iconic overhead & perimeter 3D structures (non-collidable)
+  if (spec.skylineStyle === 'underwater') {
+    const domeRibGeo = new THREE.TorusGeometry(Math.max(radX, radZ) * 0.92, 0.65, 10, 40, Math.PI);
+    for (const rz of [-18, 0, 18]) {
+      const rib = new THREE.Mesh(domeRibGeo, mats.accentGlow);
+      rib.position.set(centerX, floorY, centerZ + rz);
+      rib.userData.__isCollidable = false;
+      rib.matrixAutoUpdate = false;
+      rib.updateMatrix();
+      dressing.add(rib);
+    }
+  } else if (spec.skylineStyle === 'alpine' || spec.skylineStyle === 'arctic' || spec.skylineStyle === 'canyon') {
+    const peakGeo = new THREE.ConeGeometry(24, 52, 6);
+    const peakMat = spec.skylineStyle === 'canyon' ? mats.roof : mats.solid;
+    for (let i = 0; i < 10; i++) {
+      const ang = (i / 10) * Math.PI * 2 + 0.3;
+      const peak = new THREE.Mesh(peakGeo, peakMat);
+      const dist = Math.max(radX, radZ) * 1.85;
+      peak.position.set(centerX + Math.cos(ang) * dist, floorY + 18 + (i % 3) * 8, centerZ + Math.sin(ang) * dist);
+      peak.scale.set(1 + (i % 3) * 0.35, 0.8 + (i % 4) * 0.25, 1 + ((i + 1) % 3) * 0.3);
+      peak.rotation.y = i * 1.1;
+      peak.userData.__isCollidable = false;
+      peak.matrixAutoUpdate = false;
+      peak.updateMatrix();
+      dressing.add(peak);
+    }
+  } else if (spec.skylineStyle === 'tropical' || spec.skylineStyle === 'sunset' || spec.skylineStyle === 'temple') {
+    // Stylized 3D Palm / Temple Canopy Trees surrounding Breeze, Sunset & Lotus
+    const trunkGeo = new THREE.CylinderGeometry(0.28, 0.46, 9.5, 7);
+    const frondGeo = new THREE.ConeGeometry(3.4, 2.2, 7);
+    const foliageMat = new THREE.MeshStandardMaterial({
+      color: spec.skylineStyle === 'temple' ? 0x2d6a4f : 0x3b7a57,
+      roughness: 0.88,
+      metalness: 0.04,
+    });
+    for (let i = 0; i < 12; i++) {
+      const ang = (i / 12) * Math.PI * 2 + 0.25;
+      const dist = Math.max(radX, radZ) * (1.06 + (i % 2) * 0.14);
+      const px = centerX + Math.cos(ang) * dist;
+      const pz = centerZ + Math.sin(ang) * dist;
+      const trunk = new THREE.Mesh(trunkGeo, mats.wood);
+      trunk.position.set(px, floorY + 4.6, pz);
+      trunk.rotation.z = Math.sin(i * 1.7) * 0.12;
+      trunk.userData.__isCollidable = false;
+      trunk.matrixAutoUpdate = false;
+      trunk.updateMatrix();
+      const crown = new THREE.Mesh(frondGeo, foliageMat);
+      crown.position.set(px, floorY + 9.4, pz);
+      crown.rotation.y = i * 0.8;
+      crown.userData.__isCollidable = false;
+      crown.matrixAutoUpdate = false;
+      crown.updateMatrix();
+      dressing.add(trunk, crown);
+    }
+  } else if (spec.skylineStyle === 'monastery' || spec.skylineStyle === 'venetian') {
+    // Ornate pitched roof eaves & distant bell/pagoda spire silhouettes (Haven / Ascent)
+    const spireGeo = new THREE.ConeGeometry(4.5, 14, 4);
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2 + 0.45;
+      const dist = Math.max(radX, radZ) * 1.32;
+      const spire = new THREE.Mesh(spireGeo, mats.roof);
+      spire.position.set(centerX + Math.cos(ang) * dist, floorY + 24 + (i % 3) * 4, centerZ + Math.sin(ang) * dist);
+      spire.rotation.y = Math.PI * 0.25;
+      spire.userData.__isCollidable = false;
+      spire.matrixAutoUpdate = false;
+      spire.updateMatrix();
+      dressing.add(spire);
+    }
+  } else if (spec.skylineStyle === 'tokyo') {
+    // Split Tokyo cherry-blossom accent canopies & corporate skyscraper spires
+    const blossomGeo = new THREE.DodecahedronGeometry(3.1, 1);
+    const blossomMat = new THREE.MeshStandardMaterial({
+      color: 0xf4a8c4,
+      emissive: 0x701a4a,
+      emissiveIntensity: 0.14,
+      roughness: 0.85,
+    });
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2 + 0.2;
+      const dist = Math.max(radX, radZ) * 1.04;
+      const crown = new THREE.Mesh(blossomGeo, blossomMat);
+      crown.position.set(centerX + Math.cos(ang) * dist, floorY + 6.5 + (i % 3) * 1.8, centerZ + Math.sin(ang) * dist);
+      crown.userData.__isCollidable = false;
+      crown.matrixAutoUpdate = false;
+      crown.updateMatrix();
+      dressing.add(crown);
+    }
+  }
+
+  dressing.updateMatrixWorld(true);
+  return dressing;
+}

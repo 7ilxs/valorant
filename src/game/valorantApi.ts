@@ -111,7 +111,55 @@ function normalizeName(name: string): string {
   return name.trim().toLowerCase();
 }
 
+const VAL_API_CACHE_KEY = 'val_api_assets_v2';
+const VAL_API_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const prewarmedImageUrls = new Set<string>();
+
+function prewarmWeaponIconImages() {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return;
+  for (const w of Object.values(assetStore.weapons)) {
+    const url = w?.displayIcon;
+    if (url && !prewarmedImageUrls.has(url)) {
+      prewarmedImageUrls.add(url);
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      img.decoding = 'async';
+      img.src = url;
+    }
+  }
+}
+
+// Synchronously hydrate slim icon URL cache on boot (0ms latency for BuyMenu & HUD!)
+let hydratedFreshFromCache = false;
+if (typeof window !== 'undefined') {
+  try {
+    const raw = window.localStorage.getItem(VAL_API_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        ts?: number;
+        weapons?: Partial<Record<WeaponId, OfficialWeaponAsset>>;
+        agents?: Partial<Record<AgentId, OfficialAgentAsset>>;
+      };
+      if (parsed && parsed.weapons && Object.keys(parsed.weapons).length >= 10) {
+        Object.assign(assetStore.weapons, parsed.weapons);
+        if (parsed.agents) Object.assign(assetStore.agents, parsed.agents);
+        assetStore.loaded = true;
+        if (typeof parsed.ts === 'number' && Date.now() - parsed.ts < VAL_API_CACHE_TTL_MS) {
+          hydratedFreshFromCache = true;
+        }
+        prewarmWeaponIconImages();
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function preloadValorantApiAssets(): Promise<ValorantApiAssetStore> {
+  if (hydratedFreshFromCache) {
+    prewarmWeaponIconImages();
+    return Promise.resolve(assetStore);
+  }
   if (fetchPromise) return fetchPromise;
 
   fetchPromise = (async () => {
@@ -186,6 +234,24 @@ export function preloadValorantApiAssets(): Promise<ValorantApiAssetStore> {
             bustPortrait: item.bustPortrait || item.displayIcon || null,
           };
         }
+      }
+
+      // Persist slim ~6KB icon URL map to localStorage & pre-warm browser Image cache
+      if (typeof window !== 'undefined' && Object.keys(assetStore.weapons).length > 0) {
+        try {
+          window.localStorage.setItem(
+            VAL_API_CACHE_KEY,
+            JSON.stringify({
+              ts: Date.now(),
+              weapons: assetStore.weapons,
+              agents: assetStore.agents,
+            })
+          );
+          hydratedFreshFromCache = true;
+        } catch {
+          // ignore quota errors
+        }
+        prewarmWeaponIconImages();
       }
     } catch {
       // Gracefully fall back to local SVG silhouettes / built-in portraits

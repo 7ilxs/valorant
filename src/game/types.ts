@@ -337,6 +337,7 @@ export interface RefundableBuyState {
   secondaryCost?: number;
   shieldTier: 'light' | 'heavy' | null;
   shieldCost?: number;
+  abilityCharges?: Partial<Record<AbilityKey, { count: number; totalCost: number }>>;
 }
 
 export interface MinimapEntity {
@@ -347,6 +348,24 @@ export interface MinimapEntity {
   team: Team;
   isPlayer?: boolean;
   visible: boolean;
+}
+
+export interface MinimapSmoke {
+  id: string;
+  x: number;
+  z: number;
+  radius: number;
+  colorHex: number;
+}
+
+export interface WeaponRequestEntry {
+  requesterId: string;
+  requesterName: string;
+  requesterAgent: AgentId;
+  requesterCredits: number;
+  weaponId: WeaponId;
+  cost: number;
+  createdAt: number;
 }
 
 export interface AbilityChargeState {
@@ -450,6 +469,7 @@ export interface HudSnapshot {
   killFeed: KillFeedEntry[];
   scoreboard: ScoreboardEntry[];
   minimapEntities: MinimapEntity[];
+  minimapSmokes?: MinimapSmoke[];
   pings: TacticalPing[];
   playerPos: { x: number; z: number; yaw: number };
   callout: string;
@@ -480,6 +500,8 @@ export interface HudSnapshot {
   inSmokeIntensity?: number;
   dashSpeedEffect?: number;
   refundableBuy?: RefundableBuyState;
+  weaponRequests?: WeaponRequestEntry[];
+  halftimeRoundsPlayed?: number;
 }
 
 export interface CombatReportEntry {

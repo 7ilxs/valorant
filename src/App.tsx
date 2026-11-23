@@ -1055,6 +1055,26 @@ export default function App() {
     return engineRef.current?.refundShield() ?? { ok: false };
   }, []);
 
+  const handleBuyAbility = useCallback((key: 'C' | 'Q' | 'E' | 'X') => {
+    return engineRef.current?.buyAbilityCharge(key) ?? { ok: false };
+  }, []);
+
+  const handleRefundAbility = useCallback((key: 'C' | 'Q' | 'E' | 'X') => {
+    return engineRef.current?.refundAbilityCharge(key) ?? { ok: false };
+  }, []);
+
+  const handleRequestWeapon = useCallback((id: WeaponId) => {
+    return engineRef.current?.requestWeapon(id) ?? { ok: false };
+  }, []);
+
+  const handleCancelWeaponRequest = useCallback(() => {
+    engineRef.current?.cancelWeaponRequest();
+  }, []);
+
+  const handleBuyWeaponForAlly = useCallback((requesterId: string) => {
+    return engineRef.current?.buyWeaponForAlly(requesterId) ?? { ok: false };
+  }, []);
+
   const handleReinitializeWebGL = useCallback(() => {
     engineRef.current?.reinitializeRenderer();
   }, []);
@@ -1361,8 +1381,13 @@ export default function App() {
             hud={hud}
             onBuyWeapon={handleBuyWeapon}
             onBuyShield={handleBuyShield}
+            onBuyAbility={handleBuyAbility}
             onRefundWeapon={handleRefundWeapon}
             onRefundShield={handleRefundShield}
+            onRefundAbility={handleRefundAbility}
+            onRequestWeapon={handleRequestWeapon}
+            onCancelWeaponRequest={handleCancelWeaponRequest}
+            onBuyWeaponForAlly={handleBuyWeaponForAlly}
             onSkipBuy={() => engineRef.current?.skipBuyPhase()}
             onSendChat={(text, channel) => engineRef.current?.sendChat(text, channel)}
             onClose={() => {

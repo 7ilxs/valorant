@@ -736,11 +736,55 @@ export const SHIELD_OPTIONS = [
 export const ECONOMY = {
   startCredits: 800,
   maxCredits: 9000,
+  standardMaxRoundsToWin: 13,
+  halftimeRoundsPlayed: 12,
+  winReward: 3000,
+  lossRewards: [1900, 2400, 2900] as readonly number[],
   swiftplayHalfRounds: 4,
   swiftplayRoundGrants: [800, 2400, 3600, 4400],
   swiftplayWinBonus: 600,
   suddenDeathCredits: 5000,
   killReward: 200,
   plantReward: 300,
-  halftimeRoundsPlayed: 4,
 };
+
+/** Authentic VALORANT per-charge ability purchase credit pricing */
+export function getAbilityCreditCost(
+  key: 'C' | 'Q' | 'E' | 'X',
+  effect: string
+): number {
+  if (key === 'X') return 0; // Ultimate earned via orbs / kills / plants
+  if (key === 'E') {
+    // Signature ability: 1 free charge each round, extra charges cost 150-200
+    return effect === 'smoke' ? 150 : 200;
+  }
+  switch (effect) {
+    case 'wall':
+      return 400;
+    case 'flash':
+      return 250;
+    case 'recon':
+      return 300;
+    case 'damage':
+      return 250;
+    case 'smoke':
+      return 200;
+    case 'slow':
+      return 200;
+    case 'updraft':
+      return 150;
+    case 'heal':
+      return 200;
+    default:
+      return 200;
+  }
+}
+
+export function getFreeRoundAbilityCharges(
+  key: 'C' | 'Q' | 'E' | 'X',
+  maxCharges: number
+): number {
+  if (key === 'E') return Math.min(1, maxCharges);
+  return 0;
+}
+

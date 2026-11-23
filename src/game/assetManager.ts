@@ -102,6 +102,22 @@ export function isCustomGlbAgent(agentId: string): boolean {
   return Boolean(CUSTOM_GLB_AGENTS[agentId as AgentId]);
 }
 
+/**
+ * Resolves a leading-slash public asset path against Vite's import.meta.env.BASE_URL
+ * so deployed subpath URLs (Cloudflare Pages / Workers / sub-directories) never 404.
+ */
+export function resolvePublicAssetUrl(url: string): string {
+  if (!url) return url;
+  if (/^(?:https?:|blob:|data:)/i.test(url)) return url;
+  const rawBase =
+    (typeof import.meta !== 'undefined' &&
+      (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL) ||
+    '/';
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  const cleanPath = url.startsWith('/') ? url.slice(1) : url;
+  return `${base}${cleanPath}`;
+}
+
 export interface LoadedGlbAgentAsset {
   agentId: AgentId;
   templateGroup: THREE.Group;
@@ -127,7 +143,7 @@ interface QueuedTask<T = unknown> {
   key: string;
   kind: AssetKind;
   priority: AssetPriority;
-  loader: () => Promise<T | null>;
+  loader: (signal: AbortSignal) => Promise<T | null>;
   estimatedBytes: number;
   dispose?: (data: T) => void;
   retries: number;
@@ -136,6 +152,9 @@ interface QueuedTask<T = unknown> {
   started: boolean;
   cancelled: boolean;
   waiters: number;
+  fetchController: AbortController;
+  cancelInFlightOnLastWaiter: boolean;
+  slotReleased: boolean;
 }
 
 export interface AssetProgressSnapshot {
@@ -165,10 +184,10 @@ class IntelligentAssetManager {
   private activeLoads = 0;
 
   // Concurrency limits: P0/P1 are never starved by P2/P3 background prefetch
-  private readonly maxConcurrentCritical = 4;
-  private readonly maxConcurrentHigh = 3;
-  private readonly maxConcurrentBg = 1;
-  private readonly maxPrefetchQueue = 6;
+  private readonly maxConcurrentCritical = 6;
+  private readonly maxConcurrentHigh = 4;
+  private readonly maxConcurrentBg = 2;
+  private readonly maxPrefetchQueue = 8;
 
   // Adaptive memory budget (estimated bytes)
   private memoryBudgetBytes = 150 * 1024 * 1024;
@@ -212,6 +231,32 @@ class IntelligentAssetManager {
         this.schedulePump();
       }
     }
+  }
+
+  /**
+   * Resets any match-induced prefetch pause when entering Lobby / Agent Select
+   * so gentle character pre-warming is never left stuck off.
+   */
+  public resetPrefetchPause(): void {
+    this.prefetchPaused = false;
+    this.stableSinceMs = 0;
+    this.schedulePump();
+  }
+
+  /**
+   * Returns true when a high-priority (CRITICAL or HIGH) asset load is currently active or queued,
+   * allowing background pre-warmers to yield immediately to user selections.
+   */
+  public hasForegroundTraffic(): boolean {
+    if (this.queue.some((t) => !t.cancelled && t.priority <= AssetPriority.HIGH)) {
+      return true;
+    }
+    for (const task of this.inFlight.values()) {
+      if (!task.cancelled && task.started && task.priority <= AssetPriority.HIGH) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public getCachedSync<T>(key: string): T | null {
@@ -258,13 +303,27 @@ class IntelligentAssetManager {
     key: string;
     kind: AssetKind;
     priority: AssetPriority;
-    loader: () => Promise<T | null>;
+    loader: (signal: AbortSignal) => Promise<T | null>;
     estimatedBytes?: number;
     dispose?: (data: T) => void;
     retries?: number;
     signal?: AbortSignal;
+    /**
+     * When true, if ALL waiters abort while this download is in-flight, abort the underlying
+     * fetch immediately and free its concurrency slot so newly selected characters aren't starved.
+     */
+    cancelInFlightOnLastWaiter?: boolean;
   }): Promise<T | null> {
-    const { key, kind, priority, loader, estimatedBytes = 1024 * 1024, dispose, signal } = options;
+    const {
+      key,
+      kind,
+      priority,
+      loader,
+      estimatedBytes = 1024 * 1024,
+      dispose,
+      signal,
+      cancelInFlightOnLastWaiter = false,
+    } = options;
 
     // 1. Instant cache hit
     const cached = this.getCachedSync<T>(key);
@@ -280,6 +339,9 @@ class IntelligentAssetManager {
     const existing = this.inFlight.get(key) as QueuedTask<T> | undefined;
     if (existing && !existing.cancelled) {
       existing.waiters++;
+      if (!cancelInFlightOnLastWaiter) {
+        existing.cancelInFlightOnLastWaiter = false;
+      }
       if (priority < existing.priority) {
         existing.priority = priority;
         this.sortQueue();
@@ -315,6 +377,9 @@ class IntelligentAssetManager {
       started: false,
       cancelled: false,
       waiters: 1,
+      fetchController: new AbortController(),
+      cancelInFlightOnLastWaiter,
+      slotReleased: false,
     };
 
     this.inFlight.set(key, task as QueuedTask);
@@ -333,7 +398,7 @@ class IntelligentAssetManager {
         pinCount: 0,
         errorCount: 0,
       });
-    } else {
+    } else if (rec.status !== 'loaded') {
       rec.status = 'queued';
     }
 
@@ -367,10 +432,14 @@ class IntelligentAssetManager {
 
   private releaseWaiter(task: QueuedTask<any>): void {
     task.waiters = Math.max(0, task.waiters - 1);
-    if (task.waiters === 0 && !task.started) {
+    if (task.waiters > 0 || task.cancelled) return;
+
+    if (!task.started) {
       // Safely cancel queued task before it even starts downloading
       task.cancelled = true;
-      this.inFlight.delete(task.key);
+      if (this.inFlight.get(task.key) === task) {
+        this.inFlight.delete(task.key);
+      }
       const idx = this.queue.indexOf(task);
       if (idx >= 0) this.queue.splice(idx, 1);
       const rec = this.cache.get(task.key);
@@ -378,6 +447,27 @@ class IntelligentAssetManager {
         this.cache.delete(task.key);
       }
       task.resolve(null);
+      return;
+    }
+
+    if (task.cancelInFlightOnLastWaiter) {
+      // Abort abandoned in-flight download immediately so the browser HTTP connection
+      // and AssetManager slot are freed right away for the newly selected character.
+      task.cancelled = true;
+      if (this.inFlight.get(task.key) === task) {
+        this.inFlight.delete(task.key);
+      }
+      const rec = this.cache.get(task.key);
+      if (rec && (rec.status === 'queued' || rec.status === 'loading')) {
+        this.cache.delete(task.key);
+      }
+      if (!task.slotReleased) {
+        task.slotReleased = true;
+        this.activeLoads = Math.max(0, this.activeLoads - 1);
+      }
+      task.fetchController.abort();
+      task.resolve(null);
+      this.pump();
     }
   }
 
@@ -392,7 +482,9 @@ class IntelligentAssetManager {
       if (!task.started && predicate(task.key, task.priority)) {
         task.cancelled = true;
         this.queue.splice(i, 1);
-        this.inFlight.delete(task.key);
+        if (this.inFlight.get(task.key) === task) {
+          this.inFlight.delete(task.key);
+        }
         const rec = this.cache.get(task.key);
         if (rec && rec.status === 'queued') {
           this.cache.delete(task.key);
@@ -410,10 +502,10 @@ class IntelligentAssetManager {
 
   private schedulePump(): void {
     if (this.pumpTimer) return;
-    this.pumpTimer = window.setTimeout(() => {
+    this.pumpTimer = globalThis.setTimeout(() => {
       this.pumpTimer = 0;
       this.pump();
-    }, 16);
+    }, 16) as unknown as number;
   }
 
   private pump(): void {
@@ -446,29 +538,57 @@ class IntelligentAssetManager {
   }
 
   private async executeTask(task: QueuedTask): Promise<void> {
+    if (task.cancelled) return;
     task.started = true;
     this.activeLoads++;
 
     const rec = this.cache.get(task.key);
-    if (rec) rec.status = 'loading';
+    if (rec && rec.status !== 'loaded') rec.status = 'loading';
 
     let result: unknown = null;
     for (let attempt = 0; attempt < Math.max(1, task.retries); attempt++) {
+      if (task.cancelled || task.fetchController.signal.aborted) {
+        result = null;
+        break;
+      }
       try {
-        result = await task.loader();
+        result = await task.loader(task.fetchController.signal);
         if (result !== null && result !== undefined) {
           break;
         }
       } catch {
         result = null;
       }
+      if (task.cancelled || task.fetchController.signal.aborted) {
+        result = null;
+        break;
+      }
       if (attempt < task.retries - 1) {
-        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+        await new Promise((r) => globalThis.setTimeout(r, 200 * (attempt + 1)));
       }
     }
 
-    this.activeLoads = Math.max(0, this.activeLoads - 1);
-    this.inFlight.delete(task.key);
+    if (!task.slotReleased) {
+      task.slotReleased = true;
+      this.activeLoads = Math.max(0, this.activeLoads - 1);
+    }
+    if (this.inFlight.get(task.key) === task) {
+      this.inFlight.delete(task.key);
+    }
+
+    // If cancelled while in-flight, dispose any late result without clobbering newer requests
+    if (task.cancelled || task.fetchController.signal.aborted) {
+      if (result !== null && result !== undefined && task.dispose) {
+        try {
+          task.dispose(result);
+        } catch {
+          // ignore
+        }
+      }
+      task.resolve(null);
+      this.schedulePump();
+      return;
+    }
 
     if (result !== null && result !== undefined) {
       this.cache.set(task.key, {
@@ -486,7 +606,10 @@ class IntelligentAssetManager {
       task.resolve(result);
     } else {
       // NEVER permanently cache null/error — allow clean future retry
-      this.cache.delete(task.key);
+      const curRec = this.cache.get(task.key);
+      if (curRec && curRec.status !== 'loaded') {
+        this.cache.delete(task.key);
+      }
       task.resolve(null);
     }
 
@@ -581,7 +704,7 @@ export const assetManager = new IntelligentAssetManager();
 // =============================================================================
 
 interface HighResFaceTextureBundle {
-  texture: THREE.CanvasTexture;
+  texture: THREE.Texture;
   cropRect: THREE.Vector4;
 }
 
@@ -771,13 +894,17 @@ function applyHighResFrontalProjection(
   const cacheKey = `rp_face_proj_v4_${calib.zmin.toFixed(4)}_${faceBundle ? 'hi' : 'std'}`;
   material.customProgramCacheKey = () => cacheKey;
   material.userData.rpProjTexture = projTexture;
+  material.userData.rpProjCalib = calib;
+  material.userData.rpFaceCropRect = faceCropRect;
   if (faceBundle?.texture) {
     material.userData.rpFaceTexture = faceBundle.texture;
   }
 
   material.onBeforeCompile = (shader) => {
-    shader.uniforms.uRpProjMap = { value: projTexture };
-    shader.uniforms.uRpFaceMap = { value: faceMap };
+    const activeProjTex = (material.userData.rpProjTexture as THREE.Texture | undefined) ?? projTexture;
+    const activeFaceTex = (material.userData.rpFaceTexture as THREE.Texture | undefined) ?? activeProjTex;
+    shader.uniforms.uRpProjMap = { value: activeProjTex };
+    shader.uniforms.uRpFaceMap = { value: activeFaceTex };
     shader.uniforms.uRpFaceCropRect = { value: faceCropRect };
     shader.uniforms.uRpProjParams = { value: bodyProjParams };
     shader.uniforms.uRpFaceProjParams = { value: faceProjParams };
@@ -1024,6 +1151,7 @@ export function loadCustomGlbAgent(
     priority,
     estimatedBytes: spec.estimatedBytes,
     signal,
+    cancelInFlightOnLastWaiter: Boolean(signal),
     dispose: (asset) => {
       // Safe full disposal when LRU evicts an unpinned large GLB (including shared projection & face textures)
       const disposedExtraTex = new Set<THREE.Texture>();
@@ -1046,14 +1174,20 @@ export function loadCustomGlbAgent(
       });
       disposeObject3D(asset.templateGroup, { disposeShared: true });
     },
-    loader: async () => {
+    loader: async (taskSignal) => {
       const loadProjTex = (): Promise<THREE.Texture | null> => {
-        if (!spec.projTextureUrl) return Promise.resolve(null);
+        if (!spec.projTextureUrl || taskSignal.aborted) return Promise.resolve(null);
+        const resolvedProjUrl = resolvePublicAssetUrl(spec.projTextureUrl);
         return new Promise((resolve) => {
           const texLoader = new THREE.TextureLoader();
           texLoader.load(
-            spec.projTextureUrl!,
+            resolvedProjUrl,
             (tex) => {
+              if (taskSignal.aborted) {
+                tex.dispose();
+                resolve(null);
+                return;
+              }
               tex.colorSpace = THREE.SRGBColorSpace;
               tex.flipY = true;
               tex.wrapS = THREE.ClampToEdgeWrapping;
@@ -1071,10 +1205,15 @@ export function loadCustomGlbAgent(
 
       const [{ GLTFLoader }, res, projTex] = await Promise.all([
         import('three/addons/loaders/GLTFLoader.js'),
-        fetch(spec.glbUrl),
+        fetch(resolvePublicAssetUrl(spec.glbUrl), { signal: taskSignal }),
         loadProjTex(),
       ]);
-      if (!res.ok) {
+      if (!res.ok || taskSignal.aborted) {
+        projTex?.dispose();
+        return null;
+      }
+      const buf = await res.arrayBuffer();
+      if (taskSignal.aborted) {
         projTex?.dispose();
         return null;
       }
@@ -1085,9 +1224,14 @@ export function loadCustomGlbAgent(
               spec.projCalib
             )
           : null;
-      const buf = await res.arrayBuffer();
       const loader = new GLTFLoader();
       const gltf = await loader.parseAsync(buf, '');
+      if (taskSignal.aborted) {
+        projTex?.dispose();
+        faceBundle?.texture.dispose();
+        disposeObject3D(gltf.scene, { disposeShared: true });
+        return null;
+      }
       return normalizeGlbAgentScene(
         agentId,
         gltf.scene,
@@ -1116,20 +1260,75 @@ export async function instantiateCustomGlbAgent(
     cloned = asset.templateGroup.clone(true);
   }
 
+  const texCloneMap = new Map<THREE.Texture, THREE.Texture>();
+  const cloneContextSafeTexture = (src: THREE.Texture | null | undefined): THREE.Texture | null => {
+    if (!src) return null;
+    const cached = texCloneMap.get(src);
+    if (cached) return cached;
+    // Clone lightweight Texture wrapper sharing the same decoded image/canvas in RAM
+    // so each WebGLRenderer (AgentSelect, ModelPreview3D, GameEngine) owns its own GPU handle
+    // without cross-context texture corruption or premature disposal of the cached template.
+    const dup = src.clone();
+    dup.image = src.image;
+    dup.colorSpace = src.colorSpace;
+    dup.flipY = src.flipY;
+    dup.wrapS = src.wrapS;
+    dup.wrapT = src.wrapT;
+    dup.minFilter = src.minFilter;
+    dup.magFilter = src.magFilter;
+    dup.anisotropy = src.anisotropy;
+    dup.channel = src.channel;
+    dup.userData = { ...src.userData, sharedCache: false };
+    dup.needsUpdate = true;
+    texCloneMap.set(src, dup);
+    return dup;
+  };
+
+  const TEXTURE_SLOTS = [
+    'map',
+    'normalMap',
+    'roughnessMap',
+    'metalnessMap',
+    'aoMap',
+    'emissiveMap',
+    'alphaMap',
+    'bumpMap',
+  ] as const;
+
   const cloneMatPreserveShader = (orig: THREE.Material): THREE.Material => {
     const next = orig.clone();
-    if (orig.onBeforeCompile) {
-      next.onBeforeCompile = orig.onBeforeCompile;
+    const origRec = orig as unknown as Record<string, unknown>;
+    const nextRec = next as unknown as Record<string, unknown>;
+    for (const slot of TEXTURE_SLOTS) {
+      const srcTex = origRec[slot];
+      if (srcTex instanceof THREE.Texture) {
+        nextRec[slot] = cloneContextSafeTexture(srcTex);
+      }
     }
-    if (orig.customProgramCacheKey) {
-      next.customProgramCacheKey = orig.customProgramCacheKey;
+
+    const projCalib = orig.userData?.rpProjCalib as CustomGlbProjCalib | undefined;
+    const origProjTex = orig.userData?.rpProjTexture as THREE.Texture | undefined;
+    const origFaceTex = orig.userData?.rpFaceTexture as THREE.Texture | undefined;
+    const faceCropRect = orig.userData?.rpFaceCropRect as THREE.Vector4 | undefined;
+
+    if (projCalib && origProjTex && next instanceof THREE.MeshStandardMaterial) {
+      const clonedProj = cloneContextSafeTexture(origProjTex)!;
+      const clonedFace = origFaceTex ? cloneContextSafeTexture(origFaceTex)! : null;
+      applyHighResFrontalProjection(
+        next,
+        clonedProj,
+        projCalib,
+        clonedFace && faceCropRect ? { texture: clonedFace, cropRect: faceCropRect } : null
+      );
+    } else {
+      if (orig.onBeforeCompile) {
+        next.onBeforeCompile = orig.onBeforeCompile;
+      }
+      if (orig.customProgramCacheKey) {
+        next.customProgramCacheKey = orig.customProgramCacheKey;
+      }
     }
-    if (orig.userData?.rpProjTexture) {
-      next.userData.rpProjTexture = orig.userData.rpProjTexture;
-    }
-    if (orig.userData?.rpFaceTexture) {
-      next.userData.rpFaceTexture = orig.userData.rpFaceTexture;
-    }
+    next.needsUpdate = true;
     return next;
   };
 
@@ -1148,5 +1347,15 @@ export async function instantiateCustomGlbAgent(
 
   const group = cloned instanceof THREE.Group ? cloned : new THREE.Group().add(cloned);
   group.userData.customGlbAssetKey = getCustomGlbAgentAssetKey(asset.agentId);
+  const ownedExtraTextures = Array.from(texCloneMap.values());
+  group.userData.onDispose = () => {
+    for (const t of ownedExtraTextures) {
+      try {
+        t.dispose();
+      } catch {
+        // ignore
+      }
+    }
+  };
   return group;
 }

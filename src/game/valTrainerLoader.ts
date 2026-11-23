@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import {
+  WorldBoxInput,
+  applyWorldScaleBoxUVs,
+  buildArchitectural3DDressing,
+  buildBiomePbrMaterialSet,
+  createAtmosphericSkyDome,
+} from './mapVisualUpgrade';
 
 export interface ValTrainerBoxDef {
   min: [number, number, number];
@@ -352,126 +359,6 @@ export async function loadValTrainerMapData(
   }
 }
 
-// =============================================================================
-// Procedural Surface Textures for Authentic VALORANT Architectural Look
-// =============================================================================
-
-function createArchitecturalSurfaceTexture(
-  kind: ValTrainerBoxDef['surf'],
-  baseHex: string,
-  anisotropy: number
-): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-
-  const baseCol = new THREE.Color(baseHex);
-  const r = Math.round(baseCol.r * 255);
-  const g = Math.round(baseCol.g * 255);
-  const b = Math.round(baseCol.b * 255);
-
-  ctx.fillStyle = `rgb(${r},${g},${b})`;
-  ctx.fillRect(0, 0, 256, 256);
-
-  // Subtle architectural surface grain
-  for (let i = 0; i < 900; i++) {
-    const x = (i * 73) % 256;
-    const y = (i * 139 + Math.floor(i / 4)) % 256;
-    const delta = ((i % 7) - 3) * 5;
-    ctx.fillStyle = `rgba(${Math.max(0, Math.min(255, r + delta))},${Math.max(
-      0,
-      Math.min(255, g + delta)
-    )},${Math.max(0, Math.min(255, b + delta))},0.35)`;
-    ctx.fillRect(x, y, 4, 4);
-  }
-
-  if (kind === 'floor') {
-    // Tactile paving tiles / flagstones
-    ctx.strokeStyle = 'rgba(0,0,0,0.16)';
-    ctx.lineWidth = 2;
-    for (let p = 0; p <= 256; p += 64) {
-      ctx.beginPath();
-      ctx.moveTo(p, 0);
-      ctx.lineTo(p, 256);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(0, p);
-      ctx.lineTo(256, p);
-      ctx.stroke();
-    }
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(3, 3, 250, 250);
-  } else if (kind === 'wall') {
-    // Architectural plaster / stonework courses + lower wainscoting band
-    ctx.fillStyle = 'rgba(0,0,0,0.08)';
-    ctx.fillRect(0, 200, 256, 56);
-    ctx.strokeStyle = 'rgba(0,0,0,0.12)';
-    ctx.lineWidth = 2;
-    for (let y = 32; y < 256; y += 64) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(256, y);
-      ctx.stroke();
-    }
-    ctx.strokeStyle = 'rgba(255,255,255,0.09)';
-    ctx.beginPath();
-    ctx.moveTo(0, 198);
-    ctx.lineTo(256, 198);
-    ctx.stroke();
-  } else if (kind === 'cover') {
-    // Radianite crate panels with diagonal reinforcement & dark border
-    ctx.strokeStyle = 'rgba(15,23,42,0.45)';
-    ctx.lineWidth = 10;
-    ctx.strokeRect(8, 8, 240, 240);
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(22, 22, 212, 212);
-    // Subtle Radianite teal/gold accent stripe
-    ctx.fillStyle = 'rgba(34,211,238,0.28)';
-    ctx.fillRect(28, 118, 200, 20);
-    ctx.strokeStyle = 'rgba(15,23,42,0.32)';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(24, 24);
-    ctx.lineTo(232, 232);
-    ctx.moveTo(232, 24);
-    ctx.lineTo(24, 232);
-    ctx.stroke();
-  } else if (kind === 'elevated') {
-    // Raised platform concrete/slate grip deck
-    ctx.strokeStyle = 'rgba(0,0,0,0.22)';
-    ctx.lineWidth = 2;
-    for (let p = 0; p <= 256; p += 32) {
-      ctx.beginPath();
-      ctx.moveTo(p, 0);
-      ctx.lineTo(p, 256);
-      ctx.stroke();
-    }
-    ctx.fillStyle = 'rgba(255,255,255,0.06)';
-    ctx.fillRect(0, 0, 256, 14);
-  } else if (kind === 'trim') {
-    // Timber / stone lintel / beam grain
-    ctx.strokeStyle = 'rgba(0,0,0,0.2)';
-    ctx.lineWidth = 2;
-    for (let y = 16; y < 256; y += 24) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(256, y);
-      ctx.stroke();
-    }
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = Math.max(1, anisotropy);
-  tex.needsUpdate = true;
-  return tex;
-}
-
 export interface BuiltValTrainerScene {
   root: THREE.Group;
   tacticalOverlayGroup: THREE.Group;
@@ -488,41 +375,33 @@ export interface BuiltValTrainerScene {
 
 /**
  * Builds a complete, true-scale 3D Three.js map group from ValTrainer MapData,
- * complete with per-surface PBR materials, architectural trim edges, tactical callouts,
- * and bounding-box metadata for automatic camera & clip-plane calibration.
+ * upgraded with 512px biome-tailored multi-channel PBR materials (albedo + Sobel normalMap + roughnessMap),
+ * true world-meter UVs, instanced 3D architectural detailing (plinths, cornices, pilasters, windows, roofs,
+ * 3D Kingdom/Radianite crate frames, 360° skyline), and a 3D Atmospheric Sky Dome.
  */
 export function buildValTrainerMapGroup(
   mapData: ValTrainerMapData,
-  anisotropy = 8,
-  includeTacticalOverlay = true
+  anisotropy = 16,
+  includeTacticalOverlay = true,
+  isSoftwareGl = false
 ): BuiltValTrainerScene {
   const root = new THREE.Group();
   root.name = `valtrainer_map_${mapData.key}`;
 
-  const textures: THREE.Texture[] = [];
-  const materials: THREE.Material[] = [];
   const geometries: THREE.BufferGeometry[] = [];
+  const overlayMaterials: THREE.Material[] = [];
 
-  const surfKeys: ValTrainerBoxDef['surf'][] = ['floor', 'wall', 'trim', 'cover', 'elevated'];
-  const baseMatMap = new Map<ValTrainerBoxDef['surf'], THREE.MeshStandardMaterial>();
-  const baseTexMap = new Map<ValTrainerBoxDef['surf'], THREE.CanvasTexture>();
+  // Full biome PBR material set with sRGB albedo + tangent-space normalMap + roughnessMap
+  const biomeMats = buildBiomePbrMaterialSet(
+    mapData.key,
+    Math.max(1, anisotropy),
+    isSoftwareGl
+  );
 
-  for (const sk of surfKeys) {
-    const tex = createArchitecturalSurfaceTexture(sk, mapData.palette[sk], anisotropy);
-    textures.push(tex);
-    baseTexMap.set(sk, tex);
-    const mat = new THREE.MeshStandardMaterial({
-      map: tex,
-      roughness: sk === 'cover' ? 0.56 : sk === 'trim' ? 0.68 : sk === 'floor' ? 0.84 : 0.78,
-      metalness: sk === 'cover' ? 0.24 : sk === 'trim' ? 0.14 : 0.04,
-      envMapIntensity: 0.45,
-    });
-    materials.push(mat);
-    baseMatMap.set(sk, mat);
-  }
-
+  const worldBoxes: WorldBoxInput[] = [];
   let meshCount = 0;
   let triangleCount = 0;
+  let coverIndex = 0;
 
   for (const b of mapData.boxes) {
     const w = Math.max(0.05, b.max[0] - b.min[0]);
@@ -532,44 +411,101 @@ export function buildValTrainerMapGroup(
     const cy = (b.min[1] + b.max[1]) * 0.5;
     const cz = (b.min[2] + b.max[2]) * 0.5;
 
-    // Subdivide boxes larger than 8m so every triangle stays well under DriveMapPhysics's 32-cell span guard
+    // Subdivide boxes larger than 8m so every triangle stays well under DriveMapPhysics's spatial cell guard
     const segX = Math.max(1, Math.min(20, Math.ceil(w / 8)));
     const segY = Math.max(1, Math.min(8, Math.ceil(h / 8)));
     const segZ = Math.max(1, Math.min(20, Math.ceil(d / 8)));
     const geo = new THREE.BoxGeometry(w, h, d, segX, segY, segZ);
-    // World-scale UVs so wall bricks & floor flagstones never stretch across long walls
-    const uvAttr = geo.attributes.uv;
-    const normAttr = geo.attributes.normal;
-    const tileMeters = b.surf === 'cover' ? 1.5 : 3.2;
-    for (let i = 0; i < uvAttr.count; i++) {
-      const nx = Math.abs(normAttr.getX(i));
-      const ny = Math.abs(normAttr.getY(i));
-      const u = uvAttr.getX(i);
-      const v = uvAttr.getY(i);
-      if (ny > 0.5) {
-        uvAttr.setXY(i, u * (w / tileMeters), v * (d / tileMeters));
-      } else if (nx > 0.5) {
-        uvAttr.setXY(i, u * (d / tileMeters), v * (h / tileMeters));
-      } else {
-        uvAttr.setXY(i, u * (w / tileMeters), v * (h / tileMeters));
-      }
-    }
-    uvAttr.needsUpdate = true;
+
+    const tileMeters = b.surf === 'cover' ? 1.45 : b.surf === 'trim' ? 2.0 : 3.2;
+    applyWorldScaleBoxUVs(geo, w, h, d, tileMeters);
     geometries.push(geo);
 
-    const mesh = new THREE.Mesh(geo, baseMatMap.get(b.surf)!);
+    let mat: THREE.MeshStandardMaterial = biomeMats.wall;
+    let dressingSurf: WorldBoxInput['surf'] = b.surf;
+
+    if (b.surf === 'floor') {
+      mat = biomeMats.floor;
+    } else if (b.surf === 'wall') {
+      mat = biomeMats.wall;
+    } else if (b.surf === 'trim') {
+      mat = biomeMats.trim;
+    } else if (b.surf === 'elevated') {
+      mat = biomeMats.elevated;
+    } else if (b.surf === 'cover') {
+      // Mix Kingdom steel containers, glowing Radianite crates, and reinforced timber crates
+      const mod = coverIndex % 3;
+      coverIndex++;
+      if (mod === 0) {
+        mat = biomeMats.radianite;
+        dressingSurf = 'cover';
+      } else if (mod === 1) {
+        mat = biomeMats.cover;
+        dressingSurf = 'cover';
+      } else {
+        mat = biomeMats.wood;
+        dressingSurf = 'wood';
+      }
+    }
+
+    const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(cx, cy, cz);
-    mesh.castShadow = b.surf !== 'floor';
-    mesh.receiveShadow = true;
+    mesh.castShadow = !isSoftwareGl && b.surf !== 'floor';
+    mesh.receiveShadow = !isSoftwareGl;
     mesh.userData.surf = b.surf;
+    mesh.userData.__isCollidable = true;
     root.add(mesh);
     meshCount++;
     triangleCount += geo.index ? Math.floor(geo.index.count / 3) : 12;
+
+    worldBoxes.push({
+      minX: b.min[0],
+      maxX: b.max[0],
+      minY: b.min[1],
+      maxY: b.max[1],
+      minZ: b.min[2],
+      maxZ: b.max[2],
+      surf: dressingSurf,
+    });
+  }
+
+  // Compute exact playable arena bounds BEFORE adding non-collidable skyline/sky dome
+  root.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(root);
+  const center = new THREE.Vector3();
+  const size = new THREE.Vector3();
+  bounds.getCenter(center);
+  bounds.getSize(size);
+
+  // Add batched 3D architectural detailing (plinths, cornices, pilasters, windows, roofs, crate steel cages, 360° skyline)
+  const floorRefY = Math.min(mapData.startFeet[1], mapData.choke[1]);
+  const dressing = buildArchitectural3DDressing(
+    worldBoxes,
+    mapData.key,
+    biomeMats,
+    isSoftwareGl,
+    {
+      minX: bounds.min.x,
+      maxX: bounds.max.x,
+      minZ: bounds.min.z,
+      maxZ: bounds.max.z,
+      floorY: floorRefY,
+    }
+  );
+  root.add(dressing);
+
+  // Add vivid 3D Atmospheric Sky Dome centered over the arena (strictly non-collidable)
+  const skyDome = createAtmosphericSkyDome(mapData.key, 215);
+  if (skyDome) {
+    skyDome.position.set(center.x, floorRefY, center.z);
+    skyDome.updateMatrix();
+    root.add(skyDome);
   }
 
   // Tactical Callout Overlay (only shown when explicitly requested; omitted in live FPS matches)
   const tacticalOverlayGroup = new THREE.Group();
   tacticalOverlayGroup.name = 'valtrainer_tactical_overlay';
+  tacticalOverlayGroup.userData.__isCollidable = false;
 
   if (includeTacticalOverlay) {
     const enemyGeo = new THREE.CapsuleGeometry(0.28, 1.12, 6, 12);
@@ -595,7 +531,7 @@ export function buildValTrainerMapGroup(
       side: THREE.DoubleSide,
     });
     geometries.push(enemyGeo, smokeGeo, spawnRingGeo);
-    materials.push(enemyMat, smokeMat, spawnMat);
+    overlayMaterials.push(enemyMat, smokeMat, spawnMat);
 
     for (const e of mapData.enemies) {
       const hOffset = e.stance === 'crouch' ? 0.62 : 0.86;
@@ -603,28 +539,26 @@ export function buildValTrainerMapGroup(
       m.position.set(e.feet[0], e.feet[1] + hOffset, e.feet[2]);
       if (e.stance === 'crouch') m.scale.y = 0.72;
       m.castShadow = true;
+      m.userData.__isCollidable = false;
       tacticalOverlayGroup.add(m);
     }
 
     for (const s of mapData.smokes) {
       const sm = new THREE.Mesh(smokeGeo, smokeMat);
       sm.position.set(s.center[0], s.center[1] + 1.85, s.center[2]);
+      sm.userData.__isCollidable = false;
       tacticalOverlayGroup.add(sm);
     }
 
     const spawnRing = new THREE.Mesh(spawnRingGeo, spawnMat);
     spawnRing.position.set(mapData.startFeet[0], mapData.startFeet[1] + 0.04, mapData.startFeet[2]);
+    spawnRing.userData.__isCollidable = false;
     tacticalOverlayGroup.add(spawnRing);
 
     root.add(tacticalOverlayGroup);
   }
 
   root.updateMatrixWorld(true);
-  const bounds = new THREE.Box3().setFromObject(root);
-  const center = new THREE.Vector3();
-  const size = new THREE.Vector3();
-  bounds.getCenter(center);
-  bounds.getSize(size);
 
   return {
     root,
@@ -643,8 +577,21 @@ export function buildValTrainerMapGroup(
     triangleCount,
     dispose: () => {
       geometries.forEach((g) => g.dispose());
-      materials.forEach((m) => m.dispose());
-      textures.forEach((t) => t.dispose());
+      overlayMaterials.forEach((m) => m.dispose());
+      const disposedGeos = new Set<THREE.BufferGeometry>();
+      dressing.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.geometry && !disposedGeos.has(obj.geometry)) {
+          disposedGeos.add(obj.geometry);
+          obj.geometry.dispose();
+        }
+      });
+      if (skyDome) {
+        skyDome.geometry.dispose();
+        const sm = skyDome.material as THREE.MeshBasicMaterial;
+        sm.map?.dispose();
+        sm.dispose();
+      }
+      biomeMats.dispose();
     },
   };
 }
@@ -738,7 +685,14 @@ export async function loadDroppedLocalMapFile(file: File): Promise<BuiltValTrain
         for (const m of mats) {
           if (m instanceof THREE.MeshStandardMaterial) {
             m.side = THREE.DoubleSide;
-            if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
+            if (m.map) {
+              m.map.colorSpace = THREE.SRGBColorSpace;
+              m.map.anisotropy = 16;
+              m.map.generateMipmaps = true;
+              m.map.minFilter = THREE.LinearMipmapLinearFilter;
+              m.map.magFilter = THREE.LinearFilter;
+              m.map.needsUpdate = true;
+            }
           }
         }
       }

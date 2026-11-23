@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { KeybindsEditor } from './KeybindsEditor';
+import { assetManager, AssetPriority } from '../game/assetManager';
 import { AGENT_IDS, AGENTS, WEAPONS } from '../game/constants';
+import { prewarmAgentAssets } from '../game/models';
 import {
   DRIVE_MAP_FOLDERS,
   DriveMapFileEntry,
@@ -279,6 +281,78 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
     window.addEventListener('val-drive-models-updated', onUpdated);
     return () => window.removeEventListener('val-drive-models-updated', onUpdated);
   }, []);
+
+  const agentHoverWarmupRef = useRef<{
+    timer: number;
+    controller: AbortController | null;
+    agentId: AgentId | null;
+  }>({
+    timer: 0,
+    controller: null,
+    agentId: null,
+  });
+
+  const scheduleAgentHoverWarmup = useCallback((agentId: AgentId) => {
+    const state = agentHoverWarmupRef.current;
+    if (state.agentId === agentId) return;
+    if (state.timer) {
+      window.clearTimeout(state.timer);
+      state.timer = 0;
+    }
+    state.controller?.abort();
+    state.controller = null;
+    state.agentId = agentId;
+    state.timer = window.setTimeout(() => {
+      state.timer = 0;
+      const ctrl = new AbortController();
+      state.controller = ctrl;
+      void prewarmAgentAssets(agentId, AssetPriority.HIGH, ctrl.signal);
+    }, 65);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      const state = agentHoverWarmupRef.current;
+      if (state.timer) window.clearTimeout(state.timer);
+      state.controller?.abort();
+    };
+  }, []);
+
+  // Gently pre-warm roster agents 1-at-a-time while the Lobby Agents tab is open so clicking any agent renders immediately
+  useEffect(() => {
+    if (navTab !== 'agents') return;
+    assetManager.resetPrefetchPause();
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const visibleIds = AGENT_IDS.filter(
+      (id) => agentRoleFilter === 'ALL' || AGENTS[id].role === agentRoleFilter
+    );
+    const startIdx = Math.max(0, visibleIds.indexOf(focusedAgentId as AgentId));
+    const orderedIds = [
+      ...visibleIds.slice(startIdx + 1),
+      ...visibleIds.slice(0, startIdx),
+    ];
+
+    const runWarmup = async () => {
+      await new Promise((r) => window.setTimeout(r, 200));
+      for (const id of orderedIds) {
+        if (cancelled || controller.signal.aborted) break;
+        while (!cancelled && !controller.signal.aborted && assetManager.hasForegroundTraffic()) {
+          await new Promise((r) => window.setTimeout(r, 120));
+        }
+        if (cancelled || controller.signal.aborted) break;
+        await prewarmAgentAssets(id, AssetPriority.LOW, controller.signal);
+        await new Promise((r) => window.setTimeout(r, 45));
+      }
+    };
+
+    void runWarmup();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [navTab, agentRoleFilter, focusedAgentId]);
 
   const handleSyncDriveCustomModels = async () => {
     try {
@@ -2187,6 +2261,12 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                     <button
                       key={ag.id}
                       type="button"
+                      onMouseEnter={() => {
+                        scheduleAgentHoverWarmup(ag.id as AgentId);
+                      }}
+                      onFocus={() => {
+                        scheduleAgentHoverWarmup(ag.id as AgentId);
+                      }}
                       onClick={() => setFocusedAgentId(ag.id)}
                       className={`relative flex cursor-pointer flex-col items-center border p-1.5 text-center transition-colors ${
                         focusedAgent.id === ag.id

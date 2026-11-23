@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
-import { assetManager, AssetPriority } from './assetManager';
+import { assetManager, AssetPriority, resolvePublicAssetUrl } from './assetManager';
 
 export interface VmeshData {
   fullGeometry: THREE.BufferGeometry;
@@ -127,7 +127,8 @@ function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): VmeshData |
   off += posFloats * 4;
   const rawNormals = new Float32Array(buf, off, normFloats);
   off += normFloats * 4;
-  const uvs = new Float32Array(buf, off, uvFloats);
+  // Copy UV slice so the original ArrayBuffer can be garbage-collected immediately
+  const uvs = new Float32Array(new Float32Array(buf, off, uvFloats));
   off += uvFloats * 4;
   const rawIndices = new Uint32Array(buf, off, indexCount);
 
@@ -202,111 +203,137 @@ function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): VmeshData |
     };
   }
 
-  // Split triangles into 4 rig pivots (head [0, 1.56, 0], torso [0, 1.15, 0], leftLeg [-0.105, 0.82, 0], rightLeg [0.105, 0.82, 0])
-  // When all 4 pivots are at their rest positions with rotation=0, the world coordinates match fullGeometry 100% seamlessly!
-  const headPivot = { x: 0, y: 1.56, z: 0 };
-  const torsoPivot = { x: 0, y: 1.15, z: 0 };
-  const leftLegPivot = { x: -0.105, y: 0.82, z: 0 };
-  const rightLegPivot = { x: 0.105, y: 0.82, z: 0 };
+  // Lazily split triangles into 4 rig hit-proxy geometries ONLY on first access (in matches).
+  // Lobby & Agent Select showcases only render fullGeometry, saving ~5x CPU parse time & RAM!
+  let splitCache: {
+    headGeometry: THREE.BufferGeometry;
+    torsoGeometry: THREE.BufferGeometry;
+    leftLegGeometry: THREE.BufferGeometry;
+    rightLegGeometry: THREE.BufferGeometry;
+  } | null = null;
 
-  const buildPartGeometry = (
-    partTris: { matCategory: number; indices: number[] }[],
-    pivot: { x: number; y: number; z: number }
-  ): THREE.BufferGeometry => {
-    const partGeo = new THREE.BufferGeometry();
-    const shiftedPos = new Float32Array(positions.length);
-    for (let i = 0; i < vertexCount; i++) {
-      const idx = i * 3;
-      shiftedPos[idx] = positions[idx] - pivot.x;
-      shiftedPos[idx + 1] = positions[idx + 1] - pivot.y;
-      shiftedPos[idx + 2] = positions[idx + 2] - pivot.z;
-    }
-    partGeo.setAttribute('position', new THREE.BufferAttribute(shiftedPos, 3));
-    partGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-    partGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    partGeo.setAttribute('uv1', new THREE.BufferAttribute(uvs, 2));
-    partGeo.setAttribute('uv2', new THREE.BufferAttribute(uvs, 2));
-    partGeo.userData.sharedVmesh = true;
+  const ensureSplitRig = () => {
+    if (splitCache) return splitCache;
 
-    const totalIdx = partTris.reduce((acc, g) => acc + g.indices.length, 0);
-    const partIndices = new Uint32Array(totalIdx);
-    let writeOff = 0;
-    for (const g of partTris) {
-      const start = writeOff;
-      for (let k = 0; k < g.indices.length; k++) {
-        partIndices[writeOff++] = g.indices[k];
+    const headPivot = { x: 0, y: 1.56, z: 0 };
+    const torsoPivot = { x: 0, y: 1.15, z: 0 };
+    const leftLegPivot = { x: -0.105, y: 0.82, z: 0 };
+    const rightLegPivot = { x: 0.105, y: 0.82, z: 0 };
+
+    const buildPartGeometry = (
+      partTris: { matCategory: number; indices: number[] }[],
+      pivot: { x: number; y: number; z: number }
+    ): THREE.BufferGeometry => {
+      const partGeo = new THREE.BufferGeometry();
+      const shiftedPos = new Float32Array(positions.length);
+      for (let i = 0; i < vertexCount; i++) {
+        const idx = i * 3;
+        shiftedPos[idx] = positions[idx] - pivot.x;
+        shiftedPos[idx + 1] = positions[idx + 1] - pivot.y;
+        shiftedPos[idx + 2] = positions[idx + 2] - pivot.z;
       }
-      if (g.indices.length > 0) {
-        partGeo.addGroup(start, g.indices.length, g.matCategory);
-      }
-    }
-    partGeo.setIndex(new THREE.BufferAttribute(partIndices, 1));
-    partGeo.computeBoundingBox();
-    partGeo.computeBoundingSphere();
-    return partGeo;
-  };
+      partGeo.setAttribute('position', new THREE.BufferAttribute(shiftedPos, 3));
+      partGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      partGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      partGeo.setAttribute('uv1', new THREE.BufferAttribute(uvs, 2));
+      partGeo.setAttribute('uv2', new THREE.BufferAttribute(uvs, 2));
+      partGeo.userData.sharedVmesh = true;
 
-  const headBuckets: { matCategory: number; indices: number[] }[] = [];
-  const torsoBuckets: { matCategory: number; indices: number[] }[] = [];
-  const leftLegBuckets: { matCategory: number; indices: number[] }[] = [];
-  const rightLegBuckets: { matCategory: number; indices: number[] }[] = [];
-
-  for (const g of groups) {
-    const hB = { matCategory: g.matCategory, indices: [] as number[] };
-    const tB = { matCategory: g.matCategory, indices: [] as number[] };
-    const lB = { matCategory: g.matCategory, indices: [] as number[] };
-    const rB = { matCategory: g.matCategory, indices: [] as number[] };
-
-    const end = g.start + g.count;
-    for (let i = g.start; i < end; i += 3) {
-      const i0 = indices[i];
-      const i1 = indices[i + 1];
-      const i2 = indices[i + 2];
-
-      const y0 = positions[i0 * 3 + 1];
-      const y1 = positions[i1 * 3 + 1];
-      const y2 = positions[i2 * 3 + 1];
-      const avgY = (y0 + y1 + y2) / 3;
-
-      const x0 = positions[i0 * 3];
-      const x1 = positions[i1 * 3];
-      const x2 = positions[i2 * 3];
-      const avgX = (x0 + x1 + x2) / 3;
-
-      // Head / Hair / Eyes (slots 1, 2, 3), small Glasses (slot 4 <= 600 tris), or upper head region (excluding back props & large slot 4 torso/arms)
-      const isBackProp = g.matCategory === 5 || g.matCategory === 6;
-      const isSmallGlassesSlot = g.matCategory === 4 && g.count / 3 <= 600;
-      if (
-        g.matCategory === 1 ||
-        g.matCategory === 2 ||
-        g.matCategory === 3 ||
-        (isSmallGlassesSlot && avgY >= 1.45) ||
-        (!isBackProp && g.matCategory !== 4 && avgY >= 1.50)
-      ) {
-        hB.indices.push(i0, i1, i2);
-      } else if (avgY < 0.80 && g.matCategory === 0) {
-        if (avgX < 0) {
-          lB.indices.push(i0, i1, i2);
-        } else {
-          rB.indices.push(i0, i1, i2);
+      const totalIdx = partTris.reduce((acc, g) => acc + g.indices.length, 0);
+      const partIndices = new Uint32Array(totalIdx);
+      let writeOff = 0;
+      for (const g of partTris) {
+        const start = writeOff;
+        for (let k = 0; k < g.indices.length; k++) {
+          partIndices[writeOff++] = g.indices[k];
         }
-      } else {
-        tB.indices.push(i0, i1, i2);
+        if (g.indices.length > 0) {
+          partGeo.addGroup(start, g.indices.length, g.matCategory);
+        }
       }
+      partGeo.setIndex(new THREE.BufferAttribute(partIndices, 1));
+      partGeo.computeBoundingBox();
+      partGeo.computeBoundingSphere();
+      return partGeo;
+    };
+
+    const headBuckets: { matCategory: number; indices: number[] }[] = [];
+    const torsoBuckets: { matCategory: number; indices: number[] }[] = [];
+    const leftLegBuckets: { matCategory: number; indices: number[] }[] = [];
+    const rightLegBuckets: { matCategory: number; indices: number[] }[] = [];
+
+    for (const g of groups) {
+      const hB = { matCategory: g.matCategory, indices: [] as number[] };
+      const tB = { matCategory: g.matCategory, indices: [] as number[] };
+      const lB = { matCategory: g.matCategory, indices: [] as number[] };
+      const rB = { matCategory: g.matCategory, indices: [] as number[] };
+
+      const end = g.start + g.count;
+      for (let i = g.start; i < end; i += 3) {
+        const i0 = indices[i];
+        const i1 = indices[i + 1];
+        const i2 = indices[i + 2];
+
+        const y0 = positions[i0 * 3 + 1];
+        const y1 = positions[i1 * 3 + 1];
+        const y2 = positions[i2 * 3 + 1];
+        const avgY = (y0 + y1 + y2) / 3;
+
+        const x0 = positions[i0 * 3];
+        const x1 = positions[i1 * 3];
+        const x2 = positions[i2 * 3];
+        const avgX = (x0 + x1 + x2) / 3;
+
+        const isBackProp = g.matCategory === 5 || g.matCategory === 6;
+        const isSmallGlassesSlot = g.matCategory === 4 && g.count / 3 <= 600;
+        if (
+          g.matCategory === 1 ||
+          g.matCategory === 2 ||
+          g.matCategory === 3 ||
+          (isSmallGlassesSlot && avgY >= 1.45) ||
+          (!isBackProp && g.matCategory !== 4 && avgY >= 1.50)
+        ) {
+          hB.indices.push(i0, i1, i2);
+        } else if (avgY < 0.80 && g.matCategory === 0) {
+          if (avgX < 0) {
+            lB.indices.push(i0, i1, i2);
+          } else {
+            rB.indices.push(i0, i1, i2);
+          }
+        } else {
+          tB.indices.push(i0, i1, i2);
+        }
+      }
+
+      if (hB.indices.length > 0) headBuckets.push(hB);
+      if (tB.indices.length > 0) torsoBuckets.push(tB);
+      if (lB.indices.length > 0) leftLegBuckets.push(lB);
+      if (rB.indices.length > 0) rightLegBuckets.push(rB);
     }
 
-    if (hB.indices.length > 0) headBuckets.push(hB);
-    if (tB.indices.length > 0) torsoBuckets.push(tB);
-    if (lB.indices.length > 0) leftLegBuckets.push(lB);
-    if (rB.indices.length > 0) rightLegBuckets.push(rB);
-  }
+    splitCache = {
+      headGeometry: buildPartGeometry(headBuckets, headPivot),
+      torsoGeometry: buildPartGeometry(torsoBuckets, torsoPivot),
+      leftLegGeometry: buildPartGeometry(leftLegBuckets, leftLegPivot),
+      rightLegGeometry: buildPartGeometry(rightLegBuckets, rightLegPivot),
+    };
+    return splitCache;
+  };
 
   return {
     fullGeometry,
-    headGeometry: buildPartGeometry(headBuckets, headPivot),
-    torsoGeometry: buildPartGeometry(torsoBuckets, torsoPivot),
-    leftLegGeometry: buildPartGeometry(leftLegBuckets, leftLegPivot),
-    rightLegGeometry: buildPartGeometry(rightLegBuckets, rightLegPivot),
+    get headGeometry() {
+      return ensureSplitRig().headGeometry;
+    },
+    get torsoGeometry() {
+      return ensureSplitRig().torsoGeometry;
+    },
+    get leftLegGeometry() {
+      return ensureSplitRig().leftLegGeometry;
+    },
+    get rightLegGeometry() {
+      return ensureSplitRig().rightLegGeometry;
+    },
     vertexCount,
     triangleCount: indexCount / 3,
   };
@@ -327,10 +354,14 @@ export function loadAgentVmesh(
     priority,
     estimatedBytes: 2.2 * 1024 * 1024,
     signal,
-    loader: async () => {
-      const res = await fetch(`/models/agents/${slug}.vmesh`);
-      if (!res.ok) return null;
+    cancelInFlightOnLastWaiter: Boolean(signal),
+    loader: async (taskSignal) => {
+      const res = await fetch(resolvePublicAssetUrl(`/models/agents/${slug}.vmesh`), {
+        signal: taskSignal,
+      });
+      if (!res.ok || taskSignal.aborted) return null;
       const buf = await res.arrayBuffer();
+      if (taskSignal.aborted) return null;
       const parsed = parseVmeshBuffer(buf, true);
       if (parsed) {
         agentVmeshResolved.set(slug, parsed);
@@ -359,10 +390,14 @@ export function loadWeaponVmesh(
     priority: effectivePriority,
     estimatedBytes: 750 * 1024,
     signal,
-    loader: async () => {
-      const res = await fetch(`/models/weapons/${resolvedSlug}.vmesh`);
-      if (!res.ok) return null;
+    cancelInFlightOnLastWaiter: Boolean(signal),
+    loader: async (taskSignal) => {
+      const res = await fetch(resolvePublicAssetUrl(`/models/weapons/${resolvedSlug}.vmesh`), {
+        signal: taskSignal,
+      });
+      if (!res.ok || taskSignal.aborted) return null;
       const buf = await res.arrayBuffer();
+      if (taskSignal.aborted) return null;
       const parsed = parseVmeshBuffer(buf, false);
       const geo = parsed ? parsed.fullGeometry : null;
       if (geo) {

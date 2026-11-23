@@ -434,21 +434,29 @@ export class BallisticEffectsManager {
     const nx = normal ? normal.x : 0;
     const ny = normal ? normal.y : 0.4;
     const nz = normal ? normal.z : 0;
-    const count = Math.min(14, this.particlesPerImpact + 6);
+    // Authentic VALORANT high-contrast golden-white & crimson headshot critical spark starburst
+    const count = Math.min(18, this.particlesPerImpact + 10);
     for (let i = 0; i < count; i++) {
-      const mat = i % 3 === 0 ? this.sparkMats.metal : this.sparkMats.flesh;
+      const mat =
+        i % 3 === 0
+          ? this.sparkMats.metal
+          : i % 3 === 1
+          ? this.sparkMats.concrete
+          : this.sparkMats.flesh;
       const p = this.acquireParticle(false, mat);
       p.mesh.position.copy(pos);
-      const spd = 6.2 + Math.random() * 4.5;
+      const angle = (i / count) * Math.PI * 2 + Math.random() * 0.35;
+      const elev = (Math.random() - 0.15) * Math.PI * 0.75;
+      const spd = 6.8 + Math.random() * 5.2;
       p.vel.set(
-        nx * spd * 0.5 + (Math.random() - 0.5) * spd * 1.4,
-        ny * spd * 0.5 + (Math.random() * 0.8 + 0.15) * spd,
-        nz * spd * 0.5 + (Math.random() - 0.5) * spd * 1.4
+        nx * spd * 0.35 + Math.cos(angle) * Math.cos(elev) * spd,
+        ny * spd * 0.35 + Math.sin(elev) * spd + 1.8,
+        nz * spd * 0.35 + Math.sin(angle) * Math.cos(elev) * spd
       );
       _velDir.copy(p.vel).normalize();
       p.mesh.lookAt(pos.x + _velDir.x, pos.y + _velDir.y, pos.z + _velDir.z);
-      p.mesh.scale.set(1.15, 1.15, 1.15 + Math.random() * 0.75);
-      p.maxLife = 0.28;
+      p.mesh.scale.set(1.35, 1.35, 1.45 + Math.random() * 0.95);
+      p.maxLife = 0.29;
       p.life = p.maxLife;
       this.activeParticles.push(p);
     }

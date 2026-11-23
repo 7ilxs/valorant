@@ -12,6 +12,8 @@ import {
   AGENT_IDS,
   AGENTS,
   ECONOMY,
+  getAbilityCreditCost,
+  getFreeRoundAbilityCharges,
   getWeaponDamageAtDistance,
   SHIELD_OPTIONS,
   WEAPONS,
@@ -26,6 +28,7 @@ import {
   loadValTrainerCombatArena,
 } from './driveMapArena';
 import { buildTacticalMap, MAP_BOUNDS, MapBuildResult, WaypointNode } from './map';
+import { getValorantLightingSpec, preloadValorantBaseTextures } from './mapVisualUpgrade';
 import {
   DEFAULT_KEYBINDS,
   KeybindActionId,
@@ -47,6 +50,7 @@ import {
 import { loadWeaponVmesh } from './vmeshLoader';
 import { getWeaponSkinTheme } from './weaponSkinsData';
 import { TacticalNetClient } from './netClient';
+import type { HostArenaAdapter } from './peerMatchTransport';
 import type {
   ChatMessage,
   NetPlayerState,
@@ -72,10 +76,12 @@ import {
   MapId,
   MapPreference,
   MinimapEntity,
+  MinimapSmoke,
   PerfTelemetry,
   PingType,
   PracticeConfig,
   RefundableBuyState,
+  WeaponRequestEntry,
   ResolvedGraphicsQuality,
   RoundHistoryEntry as HudRoundHistoryEntry,
   RoundPhase,
@@ -86,7 +92,10 @@ import {
   TeamPreference,
   WeaponId,
 } from './types';
-import { markWeaponSkinTexturesNeedsUpdate } from './weaponSkinsData';
+import {
+  clearWeaponSkinScopeTextures,
+  markWeaponSkinScopeTexturesNeedsUpdate,
+} from './weaponSkinsData';
 import {
   clearScopedTextureCache,
   createSafeWebGLRenderer,
@@ -123,6 +132,7 @@ interface ActiveImpact {
 }
 
 interface ActiveSmoke {
+  id: string;
   mesh: THREE.Mesh;
   innerMesh?: THREE.Mesh;
   pos: THREE.Vector3;
@@ -131,6 +141,7 @@ interface ActiveSmoke {
   life: number;
   maxLife: number;
   age: number;
+  colorHex: number;
 }
 
 interface ActiveProjectile {
@@ -293,9 +304,11 @@ const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _raycaster = new THREE.Raycaster();
 
 // Exact VALORANT 1 unit = 1m Player Physics Constants
-const PLAYER_RADIUS = 0.4; // Capsule radius 0.4m
-const PLAYER_HEIGHT = 1.7; // Capsule height 1.7m
-const STAND_EYE_HEIGHT = 1.55; // Standing eye height 1.55m
+const PLAYER_RADIUS = 0.35; // Capsule radius 0.35m (clean doorway & corridor clearance)
+const PLAYER_HEIGHT = 1.75; // Capsule height 1.75m
+const PLAYER_STEP_HEIGHT = 0.45; // Smooth auto step-up height (procedural maps)
+const DRIVE_3D_STEP_HEIGHT = 0.56; // Smooth auto step-up height for steep 3D GLB & ValTrainer stairs (keeps >= 1m cover solid)
+const STAND_EYE_HEIGHT = 1.60; // Standing eye height 1.60m
 const CROUCH_EYE_HEIGHT = 1.05; // Crouching eye height 1.05m
 const GRAVITY = 24.0;
 const JUMP_APEX_HEIGHT = 1.05; // Exact 1.05m jump peak to mount VALORANT boxes
@@ -433,7 +446,7 @@ export class TacticalGameEngine {
   private mode: GameMode = 'tactical';
   private phase: RoundPhase | 'lobby' = 'buy';
   private roundNumber = 1;
-  private maxRoundsToWin = 5;
+  private maxRoundsToWin = ECONOMY.standardMaxRoundsToWin;
   private attackersScore = 0;
   private defendersScore = 0;
   private attackersLossStreak = 0;
@@ -446,7 +459,7 @@ export class TacticalGameEngine {
   private spikeState: HudSnapshot['spikeState'] = 'carried';
   private spikePos = new THREE.Vector3(0, 0, 23);
   private spikeSite: SiteId | null = null;
-  private spikeFuseRemaining = 40;
+  private spikeFuseRemaining = 45;
   private spikeHalfDefused = false;
   private spikeCarrierId: string | null = 'player';
   private actionProgress = 0;
@@ -600,12 +613,20 @@ export class TacticalGameEngine {
   private inSmokeIntensity = 0;
   private dashSpeedEffect = 0;
   private reloadTotalDuration = 2.0;
+  private meleeSwingTimer = 0;
+  private meleeSwingDuration = 0.34;
+  private meleeSwingDir = 1;
+  private meleeSwingHeavy = false;
+  private smokeIdSeq = 1;
   private hudRoundHistory: HudRoundHistoryEntry[] = [];
+  private weaponRequests: WeaponRequestEntry[] = [];
+  private allyRequestFulfillTimer = 0;
   private roundPurchases: {
     primary: { weaponId: WeaponId; paid: number; prevWeapon: WeaponId | null } | null;
     secondary: { weaponId: WeaponId; paid: number; prevWeapon: WeaponId } | null;
     shield: { tier: 'light' | 'heavy'; paid: number; prevShield: number; prevMaxShield: number } | null;
-  } = { primary: null, secondary: null, shield: null };
+    abilities: Partial<Record<AbilityKey, { count: number; totalCost: number }>>;
+  } = { primary: null, secondary: null, shield: null, abilities: {} };
   private practiceOriginPos = new THREE.Vector3(0, 0, 20);
   private practiceForwardDir = new THREE.Vector3(0, 0, -1);
   private keybinds: KeybindMap = loadSavedKeybinds();
@@ -671,7 +692,7 @@ export class TacticalGameEngine {
       }
       this.textures?.markNeedsUpdate();
       markScopedTextureCacheNeedsUpdate('match');
-      markWeaponSkinTexturesNeedsUpdate();
+      markWeaponSkinScopeTexturesNeedsUpdate('match');
       if (this.scene) {
         markSceneResourcesNeedsUpdate(this.scene);
       }
@@ -722,7 +743,7 @@ export class TacticalGameEngine {
 
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.96;
+    this.renderer.toneMappingExposure = 1.1;
     this.renderer.setPixelRatio(
       Math.min(window.devicePixelRatio || 1, qualityCfg.maxPixelRatio)
     );
@@ -741,47 +762,49 @@ export class TacticalGameEngine {
     this.container.appendChild(canvas);
 
     this.scene = new THREE.Scene();
-    const skyColor = new THREE.Color(0xcbdced);
+    const skyColor = new THREE.Color(0xbcd9f5);
     this.scene.background = skyColor;
-    this.scene.fog = new THREE.FogExp2(0xcbdced, 0.0052);
+    this.scene.fog = new THREE.FogExp2(0xc9dff5, 0.0036);
 
     this.studioEnv = createStudioEnvironment(this.renderer);
     this.scene.environment = this.studioEnv.envMap;
-    this.scene.environmentIntensity = 0.58 * qualityCfg.envIntensityMultiplier;
+    this.scene.environmentIntensity = 0.72 * qualityCfg.envIntensityMultiplier;
 
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
     const aspect = width / Math.max(1, height);
     const baseVFov = computeVerticalFovFromHorizontal(VALORANT_HORIZONTAL_FOV_DEG, aspect);
-    this.camera = new THREE.PerspectiveCamera(baseVFov, aspect, 0.08, 300);
+    this.camera = new THREE.PerspectiveCamera(baseVFov, aspect, 0.08, 320);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
     this.weaponCameraGroup = new THREE.Group();
     this.camera.add(this.weaponCameraGroup);
 
-    // 3-Point Outdoor Lighting: Hemisphere sky/ground bounce + Warm Sunlight with Soft Shadows + Cool Rim Fill
-    const hemi = new THREE.HemisphereLight(0xd4ebff, 0x5c5349, 0.78);
+    // VALORANT Ascent-Grade 3-Point Mediterranean Outdoor Lighting:
+    // Crisp sky/terracotta bounce + Golden Directional Sunlight with Soft Shadows + Cool Azure Rim Fill
+    const hemi = new THREE.HemisphereLight(0xcbe8ff, 0x7c6854, 0.92);
     this.hemiLight = hemi;
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xfff1d6, 1.75);
-    sun.position.set(36, 58, 28);
+    const sun = new THREE.DirectionalLight(0xfff3db, 2.15);
+    sun.position.set(38, 62, 30);
     sun.castShadow = qualityCfg.shadowsEnabled;
     sun.shadow.mapSize.set(qualityCfg.shadowMapSize, qualityCfg.shadowMapSize);
-    sun.shadow.camera.left = -65;
-    sun.shadow.camera.right = 65;
-    sun.shadow.camera.top = 65;
-    sun.shadow.camera.bottom = -65;
+    sun.shadow.camera.left = -68;
+    sun.shadow.camera.right = 68;
+    sun.shadow.camera.top = 68;
+    sun.shadow.camera.bottom = -68;
     sun.shadow.camera.near = 5;
-    sun.shadow.camera.far = 165;
-    sun.shadow.bias = -0.00035;
-    sun.shadow.normalBias = 0.028;
+    sun.shadow.camera.far = 175;
+    sun.shadow.bias = -0.0003;
+    sun.shadow.normalBias = 0.025;
+    sun.shadow.radius = 2.5;
     this.sunLight = sun;
     this.scene.add(sun);
 
-    const fill = new THREE.DirectionalLight(0x9bc5f8, 0.42);
-    fill.position.set(-30, 24, -28);
+    const fill = new THREE.DirectionalLight(0x8ec5fc, 0.45);
+    fill.position.set(-32, 26, -28);
     this.fillLight = fill;
     this.scene.add(fill);
 
@@ -800,10 +823,15 @@ export class TacticalGameEngine {
       qualityCfg.anisotropyCap,
       this.renderer.capabilities.getMaxAnisotropy()
     );
+    // Ensure fresh GPU texture handles for this new match WebGL context (never reuse textures from prior destroyed matches)
+    clearScopedTextureCache('match');
+    clearWeaponSkinScopeTextures('match');
+    void preloadValorantBaseTextures();
     this.textures = createProceduralTextures(maxAniso);
     this.map = buildTacticalMap(this.currentMapId, this.textures, this.isSoftwareGl);
     this.map.group.visible = !DRIVE_GLB_MAP_IDS.has(this.currentMapId);
     this.scene.add(this.map.group);
+    this.applyBiomeLightingForMap(this.currentMapId);
 
     this.rebuildViewModels(this.playerAgent);
     // Pre-warm core high-poly weapon .vmesh geometries so 1P switching & 3P bots never flash simplified fallbacks
@@ -871,7 +899,7 @@ export class TacticalGameEngine {
 
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.90;
+    this.renderer.toneMappingExposure = 1.1;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const canvas = this.renderer.domElement;
@@ -888,7 +916,7 @@ export class TacticalGameEngine {
       this.scene.environment = this.studioEnv.envMap;
       this.textures?.markNeedsUpdate();
       markScopedTextureCacheNeedsUpdate('match');
-      markWeaponSkinTexturesNeedsUpdate();
+      markWeaponSkinScopeTexturesNeedsUpdate('match');
       markSceneResourcesNeedsUpdate(this.scene);
     }
 
@@ -914,7 +942,7 @@ export class TacticalGameEngine {
     this.ballisticFx?.applyQuality(cfg.id);
 
     if (this.scene) {
-      this.scene.environmentIntensity = 0.42 * cfg.envIntensityMultiplier;
+      this.scene.environmentIntensity = 0.72 * cfg.envIntensityMultiplier;
     }
     if (this.sunLight) {
       this.sunLight.castShadow = cfg.shadowsEnabled;
@@ -1027,6 +1055,30 @@ export class TacticalGameEngine {
     }
   }
 
+  private applyBiomeLightingForMap(mapId: string) {
+    if (!this.scene) return;
+    const spec = getValorantLightingSpec(mapId);
+    this.scene.background = new THREE.Color(spec.skyHex);
+    this.scene.fog = new THREE.FogExp2(spec.fogHex, spec.fogDensity);
+    if (this.hemiLight) {
+      this.hemiLight.color.setHex(spec.hemiSkyHex);
+      this.hemiLight.groundColor.setHex(spec.hemiGroundHex);
+      this.hemiLight.intensity = spec.hemiIntensity;
+    }
+    if (this.sunLight) {
+      this.sunLight.color.setHex(spec.sunHex);
+      this.sunLight.intensity = spec.sunIntensity;
+      this.sunLight.position.set(spec.sunPos[0], spec.sunPos[1], spec.sunPos[2]);
+    }
+    if (this.fillLight) {
+      this.fillLight.color.setHex(spec.fillHex);
+      this.fillLight.intensity = spec.fillIntensity;
+    }
+    if (this.renderer) {
+      this.renderer.toneMappingExposure = spec.exposure;
+    }
+  }
+
   private applyDriveArenaToMap(arena: DriveMapArena) {
     this.disposeDriveArena();
     this.driveArena = arena;
@@ -1061,9 +1113,9 @@ export class TacticalGameEngine {
         neighbors: w.neighbors,
       }));
     }
-    if (arena.meta.skyHex !== undefined) {
-      this.scene.background = new THREE.Color(arena.meta.skyHex);
-      this.scene.fog = new THREE.FogExp2(arena.meta.skyHex, 0.0038);
+    this.applyBiomeLightingForMap(this.currentMapId);
+    if (arena.buyBarriersGroup) {
+      arena.buyBarriersGroup.visible = this.mode === 'tactical' && this.phase === 'buy';
     }
     this.scene.add(arena.group);
 
@@ -1087,13 +1139,124 @@ export class TacticalGameEngine {
       } else {
         this.snapEntitiesToCurrentSpawns();
       }
-    } else if (this.isMultiplayer && (this.phase === 'buy' || this.phase === 'combat')) {
-      const occupied = this.actors.filter((a) => a.alive).map((a) => ({ x: a.pos.x, y: a.pos.y, z: a.pos.z }));
-      const safe = this.resolveSafeArenaSpawn(this.playerPos, occupied, 1.5);
-      this.playerPos.copy(safe);
-      this.playerVel.y = 0;
+    } else if (this.isMultiplayer) {
+      // Push live 3D arena physics & validated spawns to the P2P host transport (re-snaps all bots/players on host!)
+      this.netClient?.setHostArenaAdapter(this.buildHostArenaAdapter());
+
+      if (this.phase === 'buy' || this.phase === 'combat') {
+        const occupied = this.actors.filter((a) => a.alive).map((a) => ({ x: a.pos.x, y: a.pos.y, z: a.pos.z }));
+        const teamSpawns =
+          this.mode === 'deathmatch' && this.map.deathmatchSpawns.length > 0
+            ? this.map.deathmatchSpawns
+            : this.playerTeam === 'attackers'
+            ? this.map.attackerSpawns
+            : this.map.defenderSpawns;
+        const primarySpawn = teamSpawns[0];
+        const tooFarFromTeamSpawnInBuy =
+          this.phase === 'buy' &&
+          this.mode === 'tactical' &&
+          primarySpawn &&
+          Math.hypot(this.playerPos.x - primarySpawn.x, this.playerPos.z - primarySpawn.z) > 16;
+        const spawnCandidate = tooFarFromTeamSpawnInBuy && primarySpawn ? primarySpawn : this.playerPos;
+        const safe = this.resolveSafeArenaSpawn(spawnCandidate, occupied, 1.5);
+        this.playerPos.copy(safe);
+        this.playerVel.set(0, 0, 0);
+        if (tooFarFromTeamSpawnInBuy && this.mode === 'tactical') {
+          const oppRef =
+            this.playerTeam === 'attackers' ? this.map.defenderSpawns[0] : this.map.attackerSpawns[0];
+          if (oppRef) {
+            this.playerYaw = Math.atan2(-(oppRef.x - safe.x), -(oppRef.z - safe.z));
+          }
+        }
+        this.netClient?.send({
+          type: 'player:move',
+          x: this.playerPos.x,
+          y: this.playerPos.y,
+          z: this.playerPos.z,
+          yaw: this.playerYaw,
+          pitch: this.playerPitch,
+          crouching: this.isActionHeld('crouch'),
+          walkPhase: 0,
+          weaponId: this.getCurrentWeaponId(),
+        });
+      }
     }
     this.emitHud();
+  }
+
+  /**
+   * Builds a live 3D physics & spawn adapter for the P2P Host transport so online bots and spawns
+   * use the exact same 3D GLB/ValTrainer triangle collision, floor height, and LOS raycasting as solo mode.
+   */
+  private buildHostArenaAdapter(): HostArenaAdapter | null {
+    const arena = this.driveArena;
+    if (!arena) return null;
+    const physics = arena.physics;
+    const meta = arena.meta;
+    const scratchPos = new THREE.Vector3();
+    const scratchOrig = new THREE.Vector3();
+    const scratchDir = new THREE.Vector3();
+
+    return {
+      mapId: this.currentMapId,
+      bounds: { ...meta.bounds },
+      attackerSpawns: meta.attackerSpawns.map((s) => ({ ...s })),
+      defenderSpawns: meta.defenderSpawns.map((s) => ({ ...s })),
+      deathmatchSpawns: meta.deathmatchSpawns.map((s) => ({ ...s })),
+      sites: meta.sites.map((s) => ({ id: s.id, x: s.x, y: s.y, z: s.z, radius: s.radius })),
+      waypoints: meta.waypoints.map((w) => ({
+        id: w.id,
+        x: w.x,
+        y: w.y,
+        z: w.z,
+        neighbors: [...w.neighbors],
+      })),
+      resolveSafeSpawn: (candidate, occupied, minSpacing = 1.6) =>
+        physics.findSafeSpawnPoint(candidate, occupied, {
+          clearanceRadius: 0.78,
+          minSpacing,
+          maxSearchRadius: 7.5,
+        }),
+      moveAndSlideBot: (x, y, z, dx, dz, radius = 0.38) => {
+        scratchPos.set(x, y, z);
+        const slide = physics.resolveCapsuleSlide(
+          scratchPos,
+          dx,
+          dz,
+          radius,
+          PLAYER_HEIGHT,
+          DRIVE_3D_STEP_HEIGHT - 0.02
+        );
+        const groundY = physics.getGroundHeight(scratchPos.x, scratchPos.z, y, DRIVE_3D_STEP_HEIGHT);
+        if (groundY === null || y - groundY > 1.65 || groundY - y > DRIVE_3D_STEP_HEIGHT + 0.08) {
+          return { x, y, z, hitWall: true, grounded: false };
+        }
+        return { x: scratchPos.x, y: groundY, z: scratchPos.z, hitWall: slide.hitWall, grounded: true };
+      },
+      hasLineOfSight: (ax, ay, az, bx, by, bz) => {
+        const dx = bx - ax;
+        const dy = by - ay;
+        const dz = bz - az;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist < 0.2) return true;
+        scratchOrig.set(ax, ay, az);
+        scratchDir.set(dx / dist, dy / dist, dz / dist);
+        const hit = physics.raycast(scratchOrig, scratchDir, dist - 0.12);
+        return !hit || hit.dist >= dist - 0.18;
+      },
+      probeClearDistance: (x, y, z, dirX, dirZ, maxDist) => {
+        const len = Math.hypot(dirX, dirZ);
+        if (len < 1e-4) return maxDist;
+        scratchDir.set(dirX / len, 0, dirZ / len);
+        let best = maxDist;
+        for (const hOff of [0.6, 1.35]) {
+          scratchOrig.set(x, y + hOff, z);
+          const hit = physics.raycast(scratchOrig, scratchDir, best);
+          if (hit && hit.dist < best) best = hit.dist;
+        }
+        return best;
+      },
+    };
   }
 
   /**
@@ -1391,24 +1554,7 @@ export class TacticalGameEngine {
     this.map.group.visible = !DRIVE_GLB_MAP_IDS.has(resolved);
     this.scene.add(this.map.group);
 
-    const theme = this.map.definition.theme;
-    this.scene.background = new THREE.Color(theme.skyHex);
-    this.scene.fog = new THREE.FogExp2(theme.fogHex, theme.fogDensity * 0.55);
-    if (this.hemiLight) {
-      const neutralSky = new THREE.Color(0xf2f6fb).lerp(new THREE.Color(theme.ambientHex), 0.28);
-      const neutralGround = new THREE.Color(0x6c635b).lerp(new THREE.Color(theme.floorHex), 0.25);
-      this.hemiLight.color.copy(neutralSky);
-      this.hemiLight.groundColor.copy(neutralGround);
-    }
-    if (this.sunLight) {
-      const neutralSun = new THREE.Color(0xfff7ec).lerp(new THREE.Color(theme.sunHex), 0.35);
-      this.sunLight.color.copy(neutralSun);
-    }
-    if (this.fillLight) {
-      const neutralFill = new THREE.Color(0xdbeafe).lerp(new THREE.Color(theme.accentHex), 0.14);
-      this.fillLight.color.copy(neutralFill);
-    }
-
+    this.applyBiomeLightingForMap(resolved);
     this.loadDrive3DMapForCurrent(resolved);
   }
 
@@ -1850,6 +1996,9 @@ export class TacticalGameEngine {
       },
     });
 
+    if (this.driveArena) {
+      this.netClient.setHostArenaAdapter(this.buildHostArenaAdapter());
+    }
     this.netClient.connectAndJoin({
       type: 'room:join',
       transport: params.transport ?? 'peerjs',
@@ -1898,11 +2047,11 @@ export class TacticalGameEngine {
     }
     this.playerAgent = agentId;
     this.playerAgentLocked = lock;
-    if (agentId !== this.viewModelAgentId) {
-      this.rebuildViewModels(agentId);
-    }
     this.ensureUniqueSoloAllyAgents();
     if (lock) {
+      if (agentId !== this.viewModelAgentId) {
+        this.rebuildViewModels(agentId);
+      }
       audioEngine.playUiClick(true);
       // Solo lock-in: transition immediately into Round 1 FPS gameplay and engage Pointer Lock inside user gesture
       this.startSoloRound();
@@ -2128,7 +2277,29 @@ export class TacticalGameEngine {
       }
 
       if (isNewRound || (!wasAlive && me.alive)) {
-        this.playerPos.set(me.x, me.y, me.z);
+        const rawMe = new THREE.Vector3(me.x, me.y, me.z);
+        if (this.driveArena) {
+          const occupied = this.actors
+            .filter((a) => a.alive)
+            .map((a) => ({ x: a.pos.x, y: a.pos.y, z: a.pos.z }));
+          const safe = this.resolveSafeArenaSpawn(rawMe, occupied, 1.5);
+          this.playerPos.copy(safe);
+          if (Math.hypot(safe.x - me.x, safe.z - me.z) > 0.35 || Math.abs(safe.y - me.y) > 0.35) {
+            this.netClient?.send({
+              type: 'player:move',
+              x: safe.x,
+              y: safe.y,
+              z: safe.z,
+              yaw: me.yaw,
+              pitch: me.pitch,
+              crouching: false,
+              walkPhase: 0,
+              weaponId: this.getCurrentWeaponId(),
+            });
+          }
+        } else {
+          this.playerPos.copy(rawMe);
+        }
         this.playerYaw = me.yaw;
         this.playerPitch = me.pitch;
         this.playerVel.set(0, 0, 0);
@@ -2246,16 +2417,45 @@ export class TacticalGameEngine {
     model.reconOutlineMat.color.setHex(team === 'attackers' ? 0x38bdf8 : 0xff4655);
   }
 
-  private resetLocalLoadoutForRound() {
+  private getEffectiveHalftimeRounds(): number {
+    return Math.max(1, this.maxRoundsToWin - 1);
+  }
+
+  private resetLocalLoadoutForRound(resetPaidAbilities = false) {
     this.clearDynamicRoundEffects();
     const agentCfg = AGENTS[this.playerAgent];
-    this.abilities = agentCfg.abilities.map((a) => ({
-      key: a.key,
-      charges: a.maxCharges,
-      maxCharges: a.maxCharges,
-      cooldownRemaining: 0,
-      active: false,
-    }));
+    const unrestricted =
+      this.mode === 'practice' ||
+      this.mode === 'deathmatch' ||
+      Boolean(this.customMatchConfig?.unrestrictedBuy) ||
+      Boolean(this.customMatchConfig?.infiniteAbilities);
+
+    const prevMap = new Map<AbilityKey, number>();
+    if (!resetPaidAbilities) {
+      for (const prev of this.abilities) {
+        prevMap.set(prev.key, prev.charges);
+      }
+    }
+
+    this.abilities = agentCfg.abilities.map((a) => {
+      let charges: number;
+      if (unrestricted) {
+        charges = a.maxCharges;
+      } else if (a.key === 'X') {
+        charges = this.ultPoints >= this.ultMaxPoints ? 1 : 0;
+      } else {
+        const freeBase = getFreeRoundAbilityCharges(a.key, a.maxCharges);
+        const carried = resetPaidAbilities ? 0 : prevMap.get(a.key) ?? 0;
+        charges = Math.min(a.maxCharges, Math.max(freeBase, carried));
+      }
+      return {
+        key: a.key,
+        charges,
+        maxCharges: a.maxCharges,
+        cooldownRemaining: 0,
+        active: false,
+      };
+    });
     (Object.keys(WEAPONS) as WeaponId[]).forEach((wId) => {
       this.magAmmo[wId] = WEAPONS[wId].magSize;
       this.reserveAmmo[wId] = WEAPONS[wId].reserveAmmo;
@@ -2540,6 +2740,210 @@ export class TacticalGameEngine {
     return { ok: true };
   }
 
+  public buyAbilityCharge(key: AbilityKey): { ok: boolean; reason?: string } {
+    if (key === 'X') {
+      return { ok: false, reason: 'アルティメットはキル・設置・解除でチャージされます' };
+    }
+    const unrestricted =
+      this.mode === 'practice' ||
+      this.mode === 'deathmatch' ||
+      Boolean(this.customMatchConfig?.unrestrictedBuy) ||
+      Boolean(this.customMatchConfig?.infiniteAbilities);
+    if (this.mode === 'tactical' && this.phase !== 'buy' && !unrestricted) {
+      return { ok: false, reason: '購入フェーズ中のみ購入可能です' };
+    }
+    const agentCfg = AGENTS[this.playerAgent];
+    const abDef = agentCfg.abilities.find((a) => a.key === key);
+    const abState = this.abilities.find((a) => a.key === key);
+    if (!abDef || !abState) return { ok: false };
+    if (abState.charges >= abState.maxCharges) {
+      return { ok: false, reason: '既に最大チャージ数です' };
+    }
+    const cost = unrestricted ? 0 : getAbilityCreditCost(key, abDef.effect);
+    if (this.credits < cost) {
+      audioEngine.playUiClick(false);
+      return { ok: false, reason: 'クレジットが不足しています' };
+    }
+    this.credits -= cost;
+    abState.charges += 1;
+    if (this.phase === 'buy' && !unrestricted) {
+      const prev = this.roundPurchases.abilities[key] || { count: 0, totalCost: 0 };
+      this.roundPurchases.abilities[key] = {
+        count: prev.count + 1,
+        totalCost: prev.totalCost + cost,
+      };
+    }
+    audioEngine.playBuySound();
+    this.emitHud();
+    return { ok: true };
+  }
+
+  public refundAbilityCharge(key: AbilityKey): { ok: boolean; reason?: string } {
+    if (this.phase !== 'buy') {
+      audioEngine.playUiClick(false);
+      return { ok: false, reason: '購入フェーズ終了後は売却できません' };
+    }
+    const rec = this.roundPurchases.abilities[key];
+    const abState = this.abilities.find((a) => a.key === key);
+    if (!rec || rec.count <= 0 || !abState || abState.charges <= 0) {
+      return { ok: false, reason: 'このラウンドで購入したチャージがありません' };
+    }
+    const unitRefund = Math.round(rec.totalCost / rec.count);
+    this.credits = Math.min(ECONOMY.maxCredits, this.credits + unitRefund);
+    abState.charges = Math.max(0, abState.charges - 1);
+    rec.count -= 1;
+    rec.totalCost = Math.max(0, rec.totalCost - unitRefund);
+    if (rec.count <= 0) {
+      delete this.roundPurchases.abilities[key];
+    }
+    audioEngine.playUiClick(true);
+    this.emitHud();
+    return { ok: true };
+  }
+
+  public requestWeapon(weaponId: WeaponId): { ok: boolean; reason?: string } {
+    if (this.mode !== 'tactical' || this.phase !== 'buy') {
+      return { ok: false, reason: '購入フェーズ中のみリクエスト可能です' };
+    }
+    const cfg = WEAPONS[weaponId];
+    if (!cfg || cfg.cost <= 0) return { ok: false, reason: 'この武器はリクエストできません' };
+
+    const myId = this.myClientId || 'player';
+    const myName = this.isMultiplayer
+      ? this.remotePlayersMeta.find((p) => p.id === this.myClientId)?.name || 'YOU'
+      : 'YOU';
+    this.weaponRequests = this.weaponRequests.filter((r) => r.requesterId !== myId);
+    this.weaponRequests.unshift({
+      requesterId: myId,
+      requesterName: myName,
+      requesterAgent: this.playerAgent,
+      requesterCredits: this.credits,
+      weaponId,
+      cost: cfg.cost,
+      createdAt: Date.now(),
+    });
+    this.allyRequestFulfillTimer = 1.15;
+    audioEngine.playUiClick(true);
+    this.sendChat(`[WEAPON REQUEST] ${cfg.name} (¤${cfg.cost}) をリクエストしました`, 'team');
+    this.emitHud();
+    return { ok: true };
+  }
+
+  public cancelWeaponRequest(): void {
+    const myId = this.myClientId || 'player';
+    this.weaponRequests = this.weaponRequests.filter((r) => r.requesterId !== myId);
+    this.allyRequestFulfillTimer = 0;
+    this.emitHud();
+  }
+
+  public buyWeaponForAlly(requesterId: string): { ok: boolean; reason?: string } {
+    if (this.mode !== 'tactical' || this.phase !== 'buy') {
+      return { ok: false, reason: '購入フェーズ中のみ購入可能です' };
+    }
+    const reqIdx = this.weaponRequests.findIndex((r) => r.requesterId === requesterId);
+    if (reqIdx < 0) return { ok: false, reason: '該当するリクエストが見つかりません' };
+    const req = this.weaponRequests[reqIdx];
+    const cfg = WEAPONS[req.weaponId];
+    if (!cfg) return { ok: false };
+    if (this.credits < cfg.cost) {
+      audioEngine.playUiClick(false);
+      return { ok: false, reason: 'クレジットが不足しています' };
+    }
+    this.credits -= cfg.cost;
+    this.weaponRequests.splice(reqIdx, 1);
+
+    const ally = this.actors.find((a) => a.id === requesterId && a.team === this.playerTeam);
+    if (ally) {
+      ally.weaponId = req.weaponId;
+      ally.model.setWeapon?.(req.weaponId);
+    }
+    audioEngine.playBuySound();
+    this.sendChat(`${req.requesterName} に ${cfg.name} (¤${cfg.cost}) を購入しました！`, 'team');
+    this.emitHud();
+    return { ok: true };
+  }
+
+  private generateSoloAllyWeaponRequests() {
+    this.weaponRequests = [];
+    this.allyRequestFulfillTimer = 0;
+    if (this.isMultiplayer || this.mode !== 'tactical' || this.roundNumber <= 1) return;
+    if (this.credits < 2400) return;
+
+    const brokeAllies = this.actors.filter(
+      (b) =>
+        b.team === this.playerTeam &&
+        b.weaponId !== 'vandal' &&
+        b.weaponId !== 'phantom' &&
+        b.weaponId !== 'operator' &&
+        b.credits < 2600
+    );
+    if (brokeAllies.length === 0) return;
+    const candidate = brokeAllies[Math.floor(Math.random() * brokeAllies.length)];
+    const desired: WeaponId =
+      this.credits >= 5800
+        ? Math.random() < 0.5
+          ? 'vandal'
+          : 'phantom'
+        : this.credits >= 3600
+        ? 'spectre'
+        : 'sheriff';
+    this.weaponRequests.push({
+      requesterId: candidate.id,
+      requesterName: candidate.name,
+      requesterAgent: candidate.agentId,
+      requesterCredits: candidate.credits,
+      weaponId: desired,
+      cost: WEAPONS[desired].cost,
+      createdAt: Date.now(),
+    });
+  }
+
+  private tryAutoFulfillPlayerWeaponRequest(dt: number) {
+    if (this.isMultiplayer || this.mode !== 'tactical' || this.phase !== 'buy') return;
+    if (this.allyRequestFulfillTimer <= 0) return;
+    this.allyRequestFulfillTimer -= dt;
+    if (this.allyRequestFulfillTimer > 0) return;
+
+    const myId = this.myClientId || 'player';
+    const reqIdx = this.weaponRequests.findIndex((r) => r.requesterId === myId);
+    if (reqIdx < 0) return;
+    const req = this.weaponRequests[reqIdx];
+    const cfg = WEAPONS[req.weaponId];
+    if (!cfg) return;
+
+    const richAlly = this.actors
+      .filter((b) => b.team === this.playerTeam && b.credits >= cfg.cost + 400)
+      .sort((a, b) => b.credits - a.credits)[0];
+    if (!richAlly) return;
+
+    richAlly.credits -= cfg.cost;
+    this.weaponRequests.splice(reqIdx, 1);
+
+    if (cfg.slot === 1) {
+      this.primaryWeapon = req.weaponId;
+      this.ensureViewModel(req.weaponId, AssetPriority.CRITICAL);
+      this.equipSlot(1);
+    } else if (cfg.slot === 2) {
+      this.secondaryWeapon = req.weaponId;
+      this.ensureViewModel(req.weaponId, AssetPriority.CRITICAL);
+      this.equipSlot(2);
+    }
+    this.magAmmo[req.weaponId] = cfg.magSize;
+    this.reserveAmmo[req.weaponId] = cfg.reserveAmmo;
+    this.isReloading = false;
+    audioEngine.playBuySound();
+    this.onChatCallback?.({
+      id: `ally_buy_${Date.now()}`,
+      senderName: richAlly.name,
+      senderRole: 'player',
+      senderTeam: richAlly.team,
+      channel: 'team',
+      text: `${cfg.name} を買っておいたぞ！`,
+      timestamp: Date.now(),
+    });
+    this.emitHud();
+  }
+
   public setupSoloMatch(
     mode: GameMode,
     agent: AgentId,
@@ -2556,7 +2960,9 @@ export class TacticalGameEngine {
     this.playerAgentLocked = skipAgentSelect;
     this.playerTeam = resolvedTeam;
     this.roundNumber = 1;
-    this.maxRoundsToWin = this.customMatchConfig ? this.customMatchConfig.maxRoundsToWin : 5;
+    this.maxRoundsToWin = this.customMatchConfig
+      ? this.customMatchConfig.maxRoundsToWin
+      : ECONOMY.standardMaxRoundsToWin;
     this.deathmatchTarget = this.customMatchConfig ? this.customMatchConfig.deathmatchTarget : 20;
     this.attackersScore = 0;
     this.defendersScore = 0;
@@ -2577,12 +2983,14 @@ export class TacticalGameEngine {
     this.shield = mode === 'deathmatch' ? 50 : 0;
     this.maxShield = mode === 'deathmatch' ? 50 : 0;
     this.killFeed = [];
+    this.weaponRequests = [];
     this.ultPoints = 0;
     this.ultMaxPoints = this.getAgentUltMax(agent);
     this.resetCareerMatchTracking();
 
     this.clearActors();
-    this.createSoloBots();
+    // During Agent Select, load bot 3D meshes at LOW priority so they never starve the player's selected agent preview
+    this.createSoloBots(skipAgentSelect ? AssetPriority.HIGH : AssetPriority.LOW);
     this.ensureUniqueSoloAllyAgents();
 
     if (skipAgentSelect) {
@@ -2649,15 +3057,16 @@ export class TacticalGameEngine {
     this.actors = [];
   }
 
-  private createSoloBots() {
+  private createSoloBots(botPriority: AssetPriority = AssetPriority.HIGH) {
     const allyNamePool = ['RYU', 'SORA', 'KAI', 'REN'];
     const enemyNamePool = ['VIPER-AI', 'PHOENIX-AI', 'OMEN-AI', 'REYNA-AI', 'CYPHER-AI', 'RAZE-AI', 'SOVA-AI', 'JETT-AI', 'CHAMBER-AI'];
     const allyPool: AgentId[] = ['sova', 'sage', 'omen', 'clove', 'fade', 'killjoy'];
     const enemyPool: AgentId[] = ['reyna', 'phoenix', 'omen', 'viper', 'raze', 'cypher', 'chamber', 'jett', 'sova'];
     const enemyTeam: Team = this.playerTeam === 'attackers' ? 'defenders' : 'attackers';
 
-    let allyCount = this.mode === 'tactical' ? 2 : 0;
-    let enemyCount = this.mode === 'deathmatch' ? 5 : 3;
+    // Authentic VALORANT 5v5 default for tactical mode (4 ally bots + player vs 5 enemy bots)
+    let allyCount = this.mode === 'tactical' ? 4 : 0;
+    let enemyCount = this.mode === 'deathmatch' ? 7 : 5;
 
     if (this.customMatchConfig) {
       const totalBots = Math.max(0, Math.min(9, this.customMatchConfig.botCount));
@@ -2682,7 +3091,7 @@ export class TacticalGameEngine {
       usedAllyAgents.add(ag);
       const model = buildAgentModel(this.playerTeam, ag, this.textures, {
         textureScope: 'match',
-        priority: AssetPriority.HIGH,
+        priority: botPriority,
       });
       this.tintActorByPerspective(model, this.playerTeam);
       this.scene.add(model.root);
@@ -2697,7 +3106,7 @@ export class TacticalGameEngine {
       const ag = enemyPool[idx % enemyPool.length];
       const model = buildAgentModel(enemyTeam, ag, this.textures, {
         textureScope: 'match',
-        priority: AssetPriority.HIGH,
+        priority: botPriority,
       });
       this.tintActorByPerspective(model, enemyTeam);
       this.scene.add(model.root);
@@ -2849,8 +3258,12 @@ export class TacticalGameEngine {
   }
 
   private startSoloRound() {
+    if (this.playerAgent !== this.viewModelAgentId) {
+      this.rebuildViewModels(this.playerAgent);
+    }
+    const halftimeAfter = this.getEffectiveHalftimeRounds();
     let isHalftime = false;
-    if (this.mode === 'tactical' && this.roundNumber === ECONOMY.halftimeRoundsPlayed + 1) {
+    if (this.mode === 'tactical' && this.roundNumber === halftimeAfter + 1) {
       isHalftime = true;
       const prevAtt = this.attackersScore;
       this.attackersScore = this.defendersScore;
@@ -2884,7 +3297,7 @@ export class TacticalGameEngine {
       });
     }
 
-    this.resetLocalLoadoutForRound();
+    this.resetLocalLoadoutForRound(this.roundNumber === 1 || isHalftime);
 
     if (this.mode === 'deathmatch') {
       this.phase = 'combat';
@@ -2892,7 +3305,7 @@ export class TacticalGameEngine {
       this.setBarriersVisible(false);
     } else {
       this.phase = 'buy';
-      this.phaseTimer = this.customMatchConfig ? this.customMatchConfig.buyTimeSec : 12;
+      this.phaseTimer = this.customMatchConfig ? this.customMatchConfig.buyTimeSec : 18;
       this.setBarriersVisible(true);
     }
 
@@ -2912,7 +3325,7 @@ export class TacticalGameEngine {
     this.healFlash = 0;
     this.inSmokeIntensity = 0;
     this.dashSpeedEffect = 0;
-    this.roundPurchases = { primary: null, secondary: null, shield: null };
+    this.roundPurchases = { primary: null, secondary: null, shield: null, abilities: {} };
     this.actionProgress = 0;
     this.actionLabel = null;
     this.spectateTargetId = null;
@@ -2947,7 +3360,7 @@ export class TacticalGameEngine {
 
     this.spikeState = 'carried';
     this.spikeSite = null;
-    this.spikeFuseRemaining = 40;
+    this.spikeFuseRemaining = 45;
     this.spikeHalfDefused = false;
     this.spikeMesh.visible = false;
     if (this.mode === 'tactical') {
@@ -3051,14 +3464,16 @@ export class TacticalGameEngine {
     });
 
     this.assignUniqueBotPersonalitiesForRound();
+    this.generateSoloAllyWeaponRequests();
 
+    const tieScore = this.maxRoundsToWin - 1;
     this.roundBanner =
       this.mode === 'deathmatch'
-        ? { title: 'DEATHMATCH', subtitle: '20キル先取で勝利 — [B] 武器変更自由', tone: 'neutral' }
+        ? { title: 'DEATHMATCH', subtitle: `${this.deathmatchTarget}キル先取で勝利 — [B] 武器変更自由`, tone: 'neutral' }
         : isSuddenDeath
         ? {
-            title: 'SUDDEN DEATH — 最終決戦',
-            subtitle: `4-4 同点！勝利した陣営がマッチを制覇 (¤5,000支給)`,
+            title: 'OVERTIME — 最終決戦',
+            subtitle: `${tieScore}-${tieScore} 同点！勝利した陣営がマッチを制覇 (¤5,000支給)`,
             tone: this.playerTeam,
           }
         : isHalftime
@@ -3066,8 +3481,8 @@ export class TacticalGameEngine {
             title: 'HALF TIME — 攻守交代',
             subtitle:
               this.playerTeam === 'attackers'
-                ? '攻守交代（攻撃側）— スイフト後半戦 ¤800 [B]で購入'
-                : '攻守交代（防衛側）— スイフト後半戦 ¤800 [B]で購入',
+                ? '攻守交代（攻撃側）— ピストルラウンド ¤800 [B]で購入'
+                : '攻守交代（防衛側）— ピストルラウンド ¤800 [B]で購入',
             tone: this.playerTeam,
           }
         : {
@@ -3086,6 +3501,9 @@ export class TacticalGameEngine {
     this.map.barrierColliders.forEach((b) => {
       if (b.mesh) b.mesh.visible = visible;
     });
+    if (this.driveArena?.buyBarriersGroup) {
+      this.driveArena.buyBarriersGroup.visible = visible;
+    }
   }
 
   private getCurrentWeaponId(): WeaponId {
@@ -4218,8 +4636,12 @@ export class TacticalGameEngine {
     const rateMult = Math.min(baseRateMult, this.customModsCache.fireRateMult);
 
     if (cfg.fireMode === 'melee') {
-      this.fireCooldown = (isAltSpecial ? 0.85 : 60 / cfg.rpm) * rateMult;
-      this.weaponRecoilOffset = isAltSpecial ? 0.2 : 0.14;
+      this.fireCooldown = (isAltSpecial ? 0.82 : 60 / cfg.rpm) * rateMult;
+      this.weaponRecoilOffset = isAltSpecial ? 0.22 : 0.14;
+      this.meleeSwingHeavy = isAltSpecial;
+      this.meleeSwingDuration = isAltSpecial ? 0.44 : 0.30;
+      this.meleeSwingTimer = this.meleeSwingDuration;
+      this.meleeSwingDir = isAltSpecial ? 1 : -this.meleeSwingDir;
       audioEngine.playGunshot('knife', 0, 0, false);
       this.performMeleeHit(isAltSpecial ? 75 : 50);
       return;
@@ -4472,13 +4894,16 @@ export class TacticalGameEngine {
     if (horizSpeed <= deadzoneSpeed) {
       return { moveSpread: 0, isAccurate: true };
     }
+    const isWalking = this.isActionHeld('walk');
+    const isCrouching = this.isActionHeld('crouch');
     const overRatio = THREE.MathUtils.clamp(
       (horizSpeed - deadzoneSpeed) / Math.max(0.5, maxRunSpeed - deadzoneSpeed),
       0,
       1.25
     );
-    // Sharp running-gun penalty kicks in immediately above 27.5%
-    const moveSpread = cfg.moveSpread * (0.42 + overRatio * 0.95);
+    // Authentic VALORANT movement inaccuracy: sharp run-and-gun penalty, tighter when shift-walking/crouching
+    const paceMult = isCrouching ? 0.32 : isWalking ? 0.45 : 1.0;
+    const moveSpread = cfg.moveSpread * (0.45 + overRatio * 1.05) * paceMult;
     return { moveSpread, isAccurate: false };
   }
 
@@ -5215,28 +5640,31 @@ export class TacticalGameEngine {
     }
 
     const nextRound = this.roundNumber + 1;
-    const enteringHalftime = nextRound === ECONOMY.halftimeRoundsPlayed + 1;
+    const halftimeAfter = this.getEffectiveHalftimeRounds();
+    const enteringHalftime = nextRound === halftimeAfter + 1;
     const enteringSuddenDeath =
       this.attackersScore === this.maxRoundsToWin - 1 &&
       this.defendersScore === this.maxRoundsToWin - 1;
 
-    const nextGrant =
-      ECONOMY.swiftplayRoundGrants[(nextRound - 1) % ECONOMY.swiftplayHalfRounds] || 2400;
-
-    const applySwiftplayCredits = (current: number, won: boolean) => {
+    // Authentic VALORANT standard 5v5 economy (+3000 win, 1900 / 2400 / 2900 loss streak bonus)
+    const applyStandardEconomy = (current: number, team: Team) => {
       if (enteringHalftime) return ECONOMY.startCredits;
       if (enteringSuddenDeath) {
         return Math.min(ECONOMY.maxCredits, Math.max(ECONOMY.suddenDeathCredits, current));
       }
-      return Math.min(
-        ECONOMY.maxCredits,
-        current + nextGrant + (won ? ECONOMY.swiftplayWinBonus : 0)
-      );
+      const won = team === winner;
+      if (won) {
+        return Math.min(ECONOMY.maxCredits, current + ECONOMY.winReward);
+      }
+      const lossStreak = team === 'attackers' ? this.attackersLossStreak : this.defendersLossStreak;
+      const lossIdx = Math.min(ECONOMY.lossRewards.length - 1, Math.max(0, lossStreak - 1));
+      const lossBonus = ECONOMY.lossRewards[lossIdx] ?? 1900;
+      return Math.min(ECONOMY.maxCredits, current + lossBonus);
     };
 
-    this.credits = applySwiftplayCredits(this.credits, winner === this.playerTeam);
+    this.credits = applyStandardEconomy(this.credits, this.playerTeam);
     this.actors.forEach((b) => {
-      b.credits = applySwiftplayCredits(b.credits, b.team === winner);
+      b.credits = applyStandardEconomy(b.credits, b.team);
     });
 
     audioEngine.playRoundResult(winner === this.playerTeam);
@@ -5504,11 +5932,13 @@ export class TacticalGameEngine {
     // Solo round timers
     if (!this.isMultiplayer && this.mode === 'tactical') {
       if (this.phase === 'buy') {
+        this.tryAutoFulfillPlayerWeaponRequest(dt);
         this.phaseTimer -= dt;
         if (this.phaseTimer <= 0) {
           this.phase = 'combat';
-          this.roundPurchases = { primary: null, secondary: null, shield: null };
-          this.phaseTimer = this.customMatchConfig ? this.customMatchConfig.roundTimeSec : 95;
+          this.roundPurchases = { primary: null, secondary: null, shield: null, abilities: {} };
+          this.weaponRequests = [];
+          this.phaseTimer = this.customMatchConfig ? this.customMatchConfig.roundTimeSec : 100;
           this.setBarriersVisible(false);
           this.roundBanner = {
             title: 'ROUND START',
@@ -5539,14 +5969,20 @@ export class TacticalGameEngine {
       }
     }
 
-    // Spike audio beep + animation (both solo & multiplayer)
+    // Spike audio beep + animation (authentic 45s escalating cadence across 45s -> 20s -> 10s -> 5s)
     if (this.phase === 'planted' && this.spikeState === 'planted') {
       this.spikeBeepTimer -= dt;
       if (this.spikeBeepTimer <= 0) {
         const urgent = this.spikeFuseRemaining < 10;
         audioEngine.playSpikeBeep(urgent);
         this.spikeBeepTimer =
-          this.spikeFuseRemaining < 5 ? 0.16 : this.spikeFuseRemaining < 12 ? 0.35 : 0.75;
+          this.spikeFuseRemaining < 5
+            ? 0.14
+            : this.spikeFuseRemaining < 10
+            ? 0.28
+            : this.spikeFuseRemaining < 20
+            ? 0.5
+            : 0.95;
       }
       const core = this.spikeMesh.getObjectByName('spikeCore');
       const ring = this.spikeMesh.getObjectByName('spikeRing');
@@ -5800,10 +6236,39 @@ export class TacticalGameEngine {
         continue;
       }
       const prevX = a.pos.x;
+      const prevY = a.pos.y;
       const prevZ = a.pos.z;
-      a.pos.x = THREE.MathUtils.damp(a.pos.x, a.targetPos.x, 16, dt);
-      a.pos.y = THREE.MathUtils.damp(a.pos.y, a.targetPos.y, 16, dt);
-      a.pos.z = THREE.MathUtils.damp(a.pos.z, a.targetPos.z, 16, dt);
+      const nextX = THREE.MathUtils.damp(a.pos.x, a.targetPos.x, 16, dt);
+      const nextY = THREE.MathUtils.damp(a.pos.y, a.targetPos.y, 16, dt);
+      const nextZ = THREE.MathUtils.damp(a.pos.z, a.targetPos.z, 16, dt);
+
+      if (a.isBot && this.driveArena) {
+        const jumpDist = Math.hypot(a.targetPos.x - prevX, a.targetPos.z - prevZ);
+        if (jumpDist > 4.5) {
+          // Teleport/respawn snap: place cleanly on walkable ground at target
+          const gy = this.driveArena.physics.getGroundHeight(a.targetPos.x, a.targetPos.z, a.targetPos.y, 1.5);
+          a.pos.set(a.targetPos.x, gy !== null ? gy : a.targetPos.y, a.targetPos.z);
+          this.driveArena.physics.resolveHorizontalCollision(a.pos, PLAYER_RADIUS, PLAYER_HEIGHT);
+        } else {
+          // Enforce local 3D wall sliding & floor grounding so remote bots never clip visually through buildings
+          this.driveArena.physics.resolveCapsuleSlide(
+            a.pos,
+            nextX - prevX,
+            nextZ - prevZ,
+            PLAYER_RADIUS,
+            PLAYER_HEIGHT,
+            DRIVE_3D_STEP_HEIGHT - 0.02
+          );
+          const gy = this.driveArena.physics.getGroundHeight(a.pos.x, a.pos.z, prevY, DRIVE_3D_STEP_HEIGHT);
+          if (gy !== null && Math.abs(gy - prevY) <= 1.6) {
+            a.pos.y = gy;
+          } else {
+            a.pos.y = nextY;
+          }
+        }
+      } else {
+        a.pos.set(nextX, nextY, nextZ);
+      }
       a.yaw = this.lerpAngle(a.yaw, a.targetYaw, dt * 16);
 
       this.applyActorLocomotion(a, a.pos.x - prevX, a.pos.z - prevZ, dt, true);
@@ -5888,14 +6353,40 @@ export class TacticalGameEngine {
 
     const wasGrounded = this.playerGrounded;
     const prevVelY = this.playerVel.y;
+    const preSlideY = this.playerPos.y;
     this.playerVel.y -= GRAVITY * dt;
-    this.moveAndSlide(this.playerPos, this.playerVel.x * dt, this.playerVel.z * dt, PLAYER_RADIUS);
+    this.moveAndSlide(
+      this.playerPos,
+      this.playerVel.x * dt,
+      this.playerVel.z * dt,
+      PLAYER_RADIUS,
+      this.playerVel
+    );
 
-    this.playerPos.y += this.playerVel.y * dt;
+    const steppedUpThisFrame = this.playerPos.y > preSlideY + 0.01;
+    if (steppedUpThisFrame && this.playerVel.y < 0) {
+      this.playerVel.y = 0;
+    }
+
+    let nextY = this.playerPos.y + this.playerVel.y * dt;
+    // Prevent jumping head through low ceilings or arch lintels on 3D GLB maps
+    if (this.driveArena && this.playerVel.y > 0) {
+      _vecA.set(this.playerPos.x, this.playerPos.y + 0.5, this.playerPos.z);
+      _dir.set(0, 1, 0);
+      const headClear = PLAYER_HEIGHT - 0.5 + this.playerVel.y * dt + 0.08;
+      const ceilHit = this.driveArena.physics.raycast(_vecA, _dir, headClear);
+      if (ceilHit && ceilHit.dist < PLAYER_HEIGHT - 0.42) {
+        nextY = Math.min(nextY, this.playerPos.y);
+        this.playerVel.y = 0;
+      }
+    }
+    this.playerPos.y = nextY;
+
+    const stepAllowance = this.driveArena ? DRIVE_3D_STEP_HEIGHT : PLAYER_STEP_HEIGHT;
     const supportY = this.getSupportHeight(
       this.playerPos.x,
       this.playerPos.z,
-      this.playerPos.y + 0.35,
+      this.playerPos.y + stepAllowance,
       PLAYER_RADIUS
     );
     if (this.playerPos.y <= supportY) {
@@ -5992,13 +6483,31 @@ export class TacticalGameEngine {
     this.camera.quaternion.setFromEuler(_euler);
   }
 
-  private moveAndSlide(pos: THREE.Vector3, dx: number, dz: number, radius: number) {
+  private moveAndSlide(
+    pos: THREE.Vector3,
+    dx: number,
+    dz: number,
+    radius: number,
+    velToSlide?: THREE.Vector3
+  ) {
     if (this.driveArena) {
-      const bnd = this.driveArena.meta.bounds;
-      pos.x = THREE.MathUtils.clamp(pos.x + dx, bnd.minX + radius, bnd.maxX - radius);
-      pos.z = THREE.MathUtils.clamp(pos.z + dz, bnd.minZ + radius, bnd.maxZ - radius);
+      const slide = this.driveArena.physics.resolveCapsuleSlide(
+        pos,
+        dx,
+        dz,
+        radius,
+        PLAYER_HEIGHT,
+        DRIVE_3D_STEP_HEIGHT - 0.02
+      );
 
-      this.driveArena.physics.resolveHorizontalCollision(pos, radius, PLAYER_HEIGHT);
+      // Project horizontal velocity onto wall tangent so diagonal contact slides smoothly without snagging
+      if (velToSlide && slide.hitWall) {
+        const intoWall = velToSlide.x * slide.normalX + velToSlide.z * slide.normalZ;
+        if (intoWall < 0) {
+          velToSlide.x -= intoWall * slide.normalX;
+          velToSlide.z -= intoWall * slide.normalZ;
+        }
+      }
 
       // Keep teams within their spawn staging perimeter during Buy Phase
       if (this.phase === 'buy' && this.mode === 'tactical') {
@@ -6021,7 +6530,7 @@ export class TacticalGameEngine {
       // Dynamic Sage barrier walls still collide on top of real Drive maps
       for (const c of this.map.staticColliders) {
         if (!c.isDynamicWall) continue;
-        if (pos.y + 1.5 <= c.minY || pos.y >= c.maxY - 0.36) continue;
+        if (pos.y + PLAYER_HEIGHT <= c.minY || pos.y >= c.maxY - PLAYER_STEP_HEIGHT) continue;
         if (
           pos.x + radius > c.minX &&
           pos.x - radius < c.maxX &&
@@ -6052,7 +6561,7 @@ export class TacticalGameEngine {
     // 2-pass Circle-vs-OBB/AABB resolution so angled rotY walls and chamfered perimeters slide smoothly
     for (let pass = 0; pass < 2; pass++) {
       for (const c of colliders) {
-        if (pos.y + 1.5 <= c.minY || pos.y >= c.maxY - 0.36) continue;
+        if (pos.y + PLAYER_HEIGHT <= c.minY || pos.y >= c.maxY - PLAYER_STEP_HEIGHT) continue;
         if (c.rotY && c.cx !== undefined && c.cz !== undefined && c.halfW !== undefined && c.halfD !== undefined) {
           if (
             pos.x + radius <= c.minX ||
@@ -6137,8 +6646,8 @@ export class TacticalGameEngine {
 
   private getSupportHeight(x: number, z: number, maxStepY: number, radius: number): number {
     if (this.driveArena) {
-      const footY = maxStepY - 0.35;
-      const triY = this.driveArena.physics.getGroundHeight(x, z, footY, 0.78);
+      const footY = maxStepY - DRIVE_3D_STEP_HEIGHT;
+      const triY = this.driveArena.physics.getGroundHeight(x, z, footY, DRIVE_3D_STEP_HEIGHT);
       if (triY !== null) return triY;
       // If standing on a tiny seam between triangles, hold near current elevation or floor reference
       return Math.max(this.driveArena.meta.bounds.floorY - 4.0, footY - 0.5);
@@ -6249,6 +6758,9 @@ export class TacticalGameEngine {
 
     if (this.inspectTimer > 0) {
       this.inspectTimer = Math.max(0, this.inspectTimer - dt);
+    }
+    if (this.meleeSwingTimer > 0) {
+      this.meleeSwingTimer = Math.max(0, this.meleeSwingTimer - dt);
     }
 
     if (this.activeViewModel) {
@@ -6380,30 +6892,62 @@ export class TacticalGameEngine {
       const inspectRotY = inspProgress * 0.62;
       const inspectRotZ = inspProgress * -0.42;
 
+      // Crisp 2-stage Knife Slash / Heavy Right-Click Stab animation
+      let meleeX = 0;
+      let meleeY = 0;
+      let meleeZ = 0;
+      let meleeRotX = 0;
+      let meleeRotY = 0;
+      let meleeRotZ = 0;
+      if (wId === 'knife' && this.meleeSwingTimer > 0) {
+        const p = 1 - this.meleeSwingTimer / Math.max(0.15, this.meleeSwingDuration);
+        const arc = Math.sin(p * Math.PI);
+        if (this.meleeSwingHeavy) {
+          // Overhead heavy stab lunge
+          const windup = p < 0.28 ? -Math.sin((p / 0.28) * Math.PI * 0.5) : 0;
+          const thrust = p >= 0.28 ? Math.sin(((p - 0.28) / 0.72) * Math.PI) : 0;
+          meleeX = -0.09 * thrust;
+          meleeY = 0.08 * windup - 0.06 * thrust;
+          meleeZ = 0.06 * windup - 0.26 * thrust;
+          meleeRotX = 0.52 * windup - 0.68 * thrust;
+          meleeRotY = 0.38 * thrust;
+          meleeRotZ = -0.35 * thrust;
+        } else {
+          // Alternating left/right diagonal slash sweep
+          const sweep = (p * 2 - 1) * this.meleeSwingDir;
+          meleeX = -0.14 * arc - sweep * 0.14 * arc;
+          meleeY = -0.05 * arc;
+          meleeZ = -0.16 * arc;
+          meleeRotX = -0.38 * arc;
+          meleeRotY = sweep * 0.85 * arc;
+          meleeRotZ = -this.meleeSwingDir * 0.72 * arc;
+        }
+      }
+
       const recoilKickZ = this.weaponRecoilOffset * (this.isAds ? 0.6 : 1.0);
       const recoilKickPitch = this.weaponRecoilOffset * (this.isAds ? 0.72 : 1.35);
 
       vm.group.position.set(
-        baseX + bobX + inspectShiftX + relShiftX + this.viewModelSwayX + this.mouseSwayX,
-        baseY + bobY + equipDropY + inspectShiftY + relShiftY + this.viewModelSwayY + this.mouseSwayY,
-        baseZ + recoilKickZ
+        baseX + bobX + inspectShiftX + relShiftX + meleeX + this.viewModelSwayX + this.mouseSwayX,
+        baseY + bobY + equipDropY + inspectShiftY + relShiftY + meleeY + this.viewModelSwayY + this.mouseSwayY,
+        baseZ + recoilKickZ + meleeZ
       );
       vm.group.rotation.x = THREE.MathUtils.damp(
         vm.group.rotation.x,
-        baseRotX + equipPitch + relRotX + recoilKickPitch + inspProgress * 0.18,
-        16,
+        baseRotX + equipPitch + relRotX + recoilKickPitch + inspProgress * 0.18 + meleeRotX,
+        18,
         dt
       );
       vm.group.rotation.y = THREE.MathUtils.damp(
         vm.group.rotation.y,
-        baseRotY + relRotY + inspectRotY + knifeEquipSpin,
-        14,
+        baseRotY + relRotY + inspectRotY + knifeEquipSpin + meleeRotY,
+        16,
         dt
       );
       vm.group.rotation.z = THREE.MathUtils.damp(
         vm.group.rotation.z,
-        baseRotZ + relRotZ + inspectRotZ + bobRoll + this.mouseSwayRoll,
-        14,
+        baseRotZ + relRotZ + inspectRotZ + bobRoll + this.mouseSwayRoll + meleeRotZ,
+        16,
         dt
       );
     }
@@ -6415,8 +6959,8 @@ export class TacticalGameEngine {
       this.isActionHeld('equipSpike') || this.isActionHeld('signatureAbility');
 
     if (holdingInteract && this.canPlayerPlant()) {
-      this.actionLabel = 'スパイク設置中';
-      this.actionProgress += dt / 3.5;
+      this.actionLabel = 'スパイク設置中 (4.0s)';
+      this.actionProgress += dt / 4.0;
       if (this.actionProgress >= 1) {
         const site = this.map.sites.find(
           (s) => Math.hypot(this.playerPos.x - s.x, this.playerPos.z - s.z) <= s.radius
@@ -6482,7 +7026,7 @@ export class TacticalGameEngine {
     this.spikeMesh.position.copy(this.spikePos);
     this.spikeMesh.visible = true;
     this.phase = 'planted';
-    this.spikeFuseRemaining = 40;
+    this.spikeFuseRemaining = 45;
     this.spikeBeepTimer = 0.1;
     this.actionProgress = 0;
     this.actionLabel = null;
@@ -6568,6 +7112,37 @@ export class TacticalGameEngine {
     }
   }
 
+  /**
+   * Snaps a Bot's feet onto the exact walkable 3D floor beneath it every movement frame.
+   * Prevents floating, sinking, or stepping off into non-walkable void/interior geometry.
+   * Returns false (and reverts XZ/Y) if the target spot has no valid walkable ground.
+   */
+  private groundBotToWorld(bot: ActorEntity, prevX: number, prevY: number, prevZ: number): boolean {
+    if (this.driveArena) {
+      const groundY = this.driveArena.physics.getGroundHeight(
+        bot.pos.x,
+        bot.pos.z,
+        prevY,
+        DRIVE_3D_STEP_HEIGHT
+      );
+      if (groundY === null || prevY - groundY > 1.65 || groundY - prevY > DRIVE_3D_STEP_HEIGHT + 0.08) {
+        bot.pos.set(prevX, prevY, prevZ);
+        return false;
+      }
+      bot.pos.y = groundY;
+      return true;
+    }
+    const supportY = this.getSupportHeight(bot.pos.x, bot.pos.z, prevY + PLAYER_STEP_HEIGHT, PLAYER_RADIUS);
+    if (supportY < -4.0 || prevY - supportY > 1.55) {
+      bot.pos.set(prevX, prevY, prevZ);
+      return false;
+    }
+    if (Math.abs(supportY - prevY) <= 1.25) {
+      bot.pos.y = supportY;
+    }
+    return true;
+  }
+
   private updateSoloBots(dt: number) {
     if (this.mode === 'practice') {
       this.updatePracticeBots(dt);
@@ -6647,6 +7222,7 @@ export class TacticalGameEngine {
       }
 
       const prevX = bot.pos.x;
+      const prevY = bot.pos.y;
       const prevZ = bot.pos.z;
       const target = this.findBestTargetForBot(bot);
       bot.spottedByPlayer = this.canPlayerSeeActor(bot);
@@ -6678,14 +7254,15 @@ export class TacticalGameEngine {
         }
         const dist = Math.hypot(dx, dz);
         let isBotMoving = false;
+        let moveStepX = 0;
+        let moveStepZ = 0;
 
         if (bot.combatStyle === 'crouch') {
           // Crouch-sprayer plants feet and ducks down while fighting
           bot.crouching = dist > 4.5 && bot.reactionTimer <= 0.18;
           if (bot.burstPause > 0.35 && dist > 12 && dist < 24) {
-            const sx = Math.cos(bot.yaw) * bot.strafeDir * 0.95 * dt;
-            const sz = -Math.sin(bot.yaw) * bot.strafeDir * 0.95 * dt;
-            this.moveAndSlide(bot.pos, sx, sz, 0.42);
+            moveStepX = Math.cos(bot.yaw) * bot.strafeDir * 0.95 * dt;
+            moveStepZ = -Math.sin(bot.yaw) * bot.strafeDir * 0.95 * dt;
             isBotMoving = true;
           }
         } else if (bot.combatStyle === 'jiggle') {
@@ -6694,9 +7271,8 @@ export class TacticalGameEngine {
           const shouldJiggle = bot.burstPause > 0.06 && dist > 5.0 && dist < 26;
           if (shouldJiggle) {
             const jSpeed = 2.05 * bot.speedMult;
-            const sx = Math.cos(bot.yaw) * bot.strafeDir * jSpeed * dt;
-            const sz = -Math.sin(bot.yaw) * bot.strafeDir * jSpeed * dt;
-            this.moveAndSlide(bot.pos, sx, sz, 0.42);
+            moveStepX = Math.cos(bot.yaw) * bot.strafeDir * jSpeed * dt;
+            moveStepZ = -Math.sin(bot.yaw) * bot.strafeDir * jSpeed * dt;
             isBotMoving = true;
           }
         } else if (bot.combatStyle === 'push') {
@@ -6708,9 +7284,8 @@ export class TacticalGameEngine {
             const fwdZ = -Math.cos(bot.yaw);
             const sideX = Math.cos(bot.yaw) * bot.strafeDir;
             const sideZ = -Math.sin(bot.yaw) * bot.strafeDir;
-            const mx = (fwdX * 1.35 + sideX * 1.1) * bot.speedMult * dt;
-            const mz = (fwdZ * 1.35 + sideZ * 1.1) * bot.speedMult * dt;
-            this.moveAndSlide(bot.pos, mx, mz, 0.42);
+            moveStepX = (fwdX * 1.35 + sideX * 1.1) * bot.speedMult * dt;
+            moveStepZ = (fwdZ * 1.35 + sideZ * 1.1) * bot.speedMult * dt;
             isBotMoving = true;
           }
         } else {
@@ -6718,10 +7293,18 @@ export class TacticalGameEngine {
           bot.crouching = false;
           const shouldStep = bot.burstPause > 0.12 && dist > 6.5 && dist < 24;
           if (shouldStep) {
-            const sx = Math.cos(bot.yaw) * bot.strafeDir * 1.55 * bot.speedMult * dt;
-            const sz = -Math.sin(bot.yaw) * bot.strafeDir * 1.55 * bot.speedMult * dt;
-            this.moveAndSlide(bot.pos, sx, sz, 0.42);
+            moveStepX = Math.cos(bot.yaw) * bot.strafeDir * 1.55 * bot.speedMult * dt;
+            moveStepZ = -Math.sin(bot.yaw) * bot.strafeDir * 1.55 * bot.speedMult * dt;
             isBotMoving = true;
+          }
+        }
+
+        if (isBotMoving) {
+          this.moveAndSlide(bot.pos, moveStepX, moveStepZ, PLAYER_RADIUS);
+          const grounded = this.groundBotToWorld(bot, prevX, prevY, prevZ);
+          const actualMoved = Math.hypot(bot.pos.x - prevX, bot.pos.z - prevZ);
+          if (!grounded || actualMoved < Math.hypot(moveStepX, moveStepZ) * 0.25) {
+            bot.strafeDir *= -1;
           }
         }
 
@@ -6781,6 +7364,7 @@ export class TacticalGameEngine {
       bot.yaw = Math.atan2(-dx, -dz);
 
       const prevX = bot.pos.x;
+      const prevY = bot.pos.y;
       const prevZ = bot.pos.z;
       const slot = this.practiceController.getSlot(bot.id);
 
@@ -6808,10 +7392,10 @@ export class TacticalGameEngine {
           mx += this.practiceForwardDir.x * depthOsc;
           mz += this.practiceForwardDir.z * depthOsc;
         }
-        this.moveAndSlide(bot.pos, mx, mz, 0.42);
-        // Keep near slot anchor
+        this.moveAndSlide(bot.pos, mx, mz, PLAYER_RADIUS);
+        const grounded = this.groundBotToWorld(bot, prevX, prevY, prevZ);
         const dFromAnchor = Math.hypot(bot.pos.x - slot.anchorX, bot.pos.z - slot.anchorZ);
-        if (dFromAnchor > 3.6 + (idx % 3) * 0.45) {
+        if (!grounded || dFromAnchor > 3.6 + (idx % 3) * 0.45) {
           slot.strafeDir *= -1;
         }
       }
@@ -6862,9 +7446,16 @@ export class TacticalGameEngine {
     return best;
   }
 
-  private hasLineOfSight(from: THREE.Vector3, to: THREE.Vector3): boolean {
-    _vecA.set(from.x, from.y + 1.45, from.z);
-    _vecB.set(to.x, to.y + 1.45, to.z);
+  private hasLineOfSightRay(
+    fromX: number,
+    fromY: number,
+    fromZ: number,
+    toX: number,
+    toY: number,
+    toZ: number
+  ): boolean {
+    _vecA.set(fromX, fromY, fromZ);
+    _vecB.set(toX, toY, toZ);
     _dir.subVectors(_vecB, _vecA);
     const dist = _dir.length();
     if (dist < 0.2) return true;
@@ -6882,11 +7473,11 @@ export class TacticalGameEngine {
     }
 
     if (this.driveArena) {
-      const hit = this.driveArena.physics.raycast(_vecA, _dir, dist - 0.15);
+      const hit = this.driveArena.physics.raycast(_vecA, _dir, dist - 0.14);
       if (hit) return false;
     } else {
       _raycaster.set(_vecA, _dir);
-      _raycaster.far = dist;
+      _raycaster.far = dist - 0.12;
       if (_raycaster.intersectObjects(this.map.raycastMeshes, false).length > 0) {
         return false;
       }
@@ -6898,6 +7489,17 @@ export class TacticalGameEngine {
       if (_raycaster.intersectObjects(cwMeshes, false).length > 0) return false;
     }
     return true;
+  }
+
+  /**
+   * Strict 3D mesh Line-of-Sight occlusion test: checks both chest (+1.35m) and head (+1.55m) rays
+   * against the real 3D map geometry, smokes, and curtain walls.
+   */
+  private hasLineOfSight(from: THREE.Vector3, to: THREE.Vector3): boolean {
+    if (this.hasLineOfSightRay(from.x, from.y + 1.55, from.z, to.x, to.y + 1.55, to.z)) {
+      return true;
+    }
+    return this.hasLineOfSightRay(from.x, from.y + 1.35, from.z, to.x, to.y + 1.35, to.z);
   }
 
   private canPlayerSeeActor(actor: ActorEntity): boolean {
@@ -6934,25 +7536,30 @@ export class TacticalGameEngine {
       bot.burstPause = pauseBase + Math.random() * pauseJitter;
     }
 
-    const dist = bot.pos.distanceTo(target.pos);
-    const camDist = bot.pos.distanceTo(this.camera.position);
-    audioEngine.playGunshot(bot.weaponId, camDist, this.computeStereoPan(bot.pos), false);
-
-    const origin = new THREE.Vector3(bot.pos.x, bot.pos.y + 1.38, bot.pos.z);
-    const targetEye = new THREE.Vector3(target.pos.x, target.pos.y + 1.35, target.pos.z);
-    const aimDir = targetEye.clone().sub(origin).normalize();
-
-    const diffSpreadMult = diff === 'easy' ? 1.75 : diff === 'hard' ? 0.82 : 1.25;
+    const origin = new THREE.Vector3(bot.pos.x, bot.pos.y + 1.42, bot.pos.z);
+    const targetChest = new THREE.Vector3(target.pos.x, target.pos.y + 1.38, target.pos.z);
+    const dist = origin.distanceTo(targetChest);
 
     const botMods = this.customAbilities?.getEntityModifiers(bot.pos, bot.team, false, bot);
     if (botMods?.disarmedToMelee) return;
 
+    const camDist = bot.pos.distanceTo(this.camera.position);
+    audioEngine.playGunshot(bot.weaponId, camDist, this.computeStereoPan(bot.pos), false);
+
+    const aimDir = targetChest.clone().sub(origin).normalize();
+    const diffSpreadMult = diff === 'easy' ? 1.75 : diff === 'hard' ? 0.82 : 1.25;
     const inaccuracy =
       (0.075 + Math.min(0.075, dist * 0.0022)) * diffSpreadMult * (botMods?.spreadMult ?? 1.0);
     aimDir.x += (Math.random() - 0.5) * inaccuracy;
     aimDir.y += (Math.random() - 0.5) * inaccuracy;
     aimDir.z += (Math.random() - 0.5) * inaccuracy;
     aimDir.normalize();
+
+    const botSilenced =
+      bot.weaponId === 'phantom' || bot.weaponId === 'spectre' || bot.weaponId === 'ghost';
+    const botSniper =
+      bot.weaponId === 'operator' || bot.weaponId === 'outlaw' || bot.weaponId === 'marshal';
+    const tracerColor = bot.team !== this.playerTeam ? 0xff9466 : 0xffd180;
 
     // Check Oishi Firewall / Ube Wide Block blocking bot bullets
     const barrierBlock = this.customAbilities?.checkBulletAgainstBarriers(
@@ -6962,10 +7569,6 @@ export class TacticalGameEngine {
       bot.team,
       cfg.damageBody
     );
-    const botSilenced =
-      bot.weaponId === 'phantom' || bot.weaponId === 'spectre' || bot.weaponId === 'ghost';
-    const botSniper =
-      bot.weaponId === 'operator' || bot.weaponId === 'outlaw' || bot.weaponId === 'marshal';
     if (barrierBlock?.blocked && barrierBlock.hitPoint) {
       this.spawnTracer(origin, barrierBlock.hitPoint, 0xff9466, {
         silenced: botSilenced,
@@ -6976,8 +7579,34 @@ export class TacticalGameEngine {
       return;
     }
 
+    // Strict 3D map wall/building bullet occlusion: bots NEVER shoot through solid walls or crates!
+    let wallHitPoint: THREE.Vector3 | null = null;
+    const maxOcclusionDist = Math.max(0.25, dist - 0.16);
+    if (this.driveArena) {
+      const hit = this.driveArena.physics.raycast(origin, aimDir, maxOcclusionDist);
+      if (hit) {
+        wallHitPoint = hit.point;
+      }
+    } else {
+      _raycaster.set(origin, aimDir);
+      _raycaster.far = maxOcclusionDist;
+      const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+      if (hits.length > 0) {
+        wallHitPoint = hits[0].point;
+      }
+    }
+    if (wallHitPoint) {
+      this.spawnTracer(origin, wallHitPoint, tracerColor, {
+        silenced: botSilenced,
+        sniper: botSniper,
+        enemy: bot.team !== this.playerTeam,
+      });
+      this.spawnImpact(wallHitPoint, 0xfcd34d);
+      return;
+    }
+
     const endPt = origin.clone().addScaledVector(aimDir, Math.min(dist + 2, 50));
-    this.spawnTracer(origin, endPt, bot.team !== this.playerTeam ? 0xff9466 : 0xffd180, {
+    this.spawnTracer(origin, endPt, tracerColor, {
       silenced: botSilenced,
       sniper: botSniper,
       enemy: bot.team !== this.playerTeam,
@@ -7046,6 +7675,10 @@ export class TacticalGameEngine {
     }
   }
 
+  /**
+   * Dual-height obstacle avoidance ray probe (+0.60m waist/crates AND +1.35m chest/walls).
+   * Returns the nearest obstacle distance across both heights so bots never snag on low boxes or overhangs.
+   */
   private probeNavRayDistance(
     originX: number,
     originY: number,
@@ -7056,21 +7689,27 @@ export class TacticalGameEngine {
   ): number {
     const len = Math.hypot(dirX, dirZ);
     if (len < 1e-4) return maxDist;
-    _vecA.set(originX, originY + 1.0, originZ);
-    _dir.set(dirX / len, 0, dirZ / len);
+    const ndx = dirX / len;
+    const ndz = dirZ / len;
+    _dir.set(ndx, 0, ndz);
 
     let bestDist = maxDist;
-    if (this.driveArena) {
-      const hit = this.driveArena.physics.raycast(_vecA, _dir, maxDist);
-      if (hit && hit.dist < bestDist) {
-        bestDist = hit.dist;
-      }
-    } else {
-      _raycaster.set(_vecA, _dir);
-      _raycaster.far = maxDist;
-      const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
-      if (hits.length > 0 && hits[0].distance < bestDist) {
-        bestDist = hits[0].distance;
+    const probeHeights = [originY + 0.6, originY + 1.35];
+
+    for (let h = 0; h < probeHeights.length; h++) {
+      _vecA.set(originX, probeHeights[h], originZ);
+      if (this.driveArena) {
+        const hit = this.driveArena.physics.raycast(_vecA, _dir, bestDist);
+        if (hit && hit.dist < bestDist) {
+          bestDist = hit.dist;
+        }
+      } else {
+        _raycaster.set(_vecA, _dir);
+        _raycaster.far = bestDist;
+        const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+        if (hits.length > 0 && hits[0].distance < bestDist) {
+          bestDist = hits[0].distance;
+        }
       }
     }
 
@@ -7081,11 +7720,11 @@ export class TacticalGameEngine {
       // Quick ray-AABB slab check on XZ
       let tmin = 0;
       let tmax = bestDist;
-      if (Math.abs(_dir.x) < 1e-6) {
+      if (Math.abs(ndx) < 1e-6) {
         if (originX < c.minX || originX > c.maxX) continue;
       } else {
-        let t1 = (c.minX - originX) / _dir.x;
-        let t2 = (c.maxX - originX) / _dir.x;
+        let t1 = (c.minX - originX) / ndx;
+        let t2 = (c.maxX - originX) / ndx;
         if (t1 > t2) {
           const tmp = t1;
           t1 = t2;
@@ -7094,11 +7733,11 @@ export class TacticalGameEngine {
         tmin = Math.max(tmin, t1);
         tmax = Math.min(tmax, t2);
       }
-      if (Math.abs(_dir.z) < 1e-6) {
+      if (Math.abs(ndz) < 1e-6) {
         if (originZ < c.minZ || originZ > c.maxZ) continue;
       } else {
-        let t1 = (c.minZ - originZ) / _dir.z;
-        let t2 = (c.maxZ - originZ) / _dir.z;
+        let t1 = (c.minZ - originZ) / ndz;
+        let t2 = (c.maxZ - originZ) / ndz;
         if (t1 > t2) {
           const tmp = t1;
           t1 = t2;
@@ -7452,7 +8091,7 @@ export class TacticalGameEngine {
       }
     }
 
-    // Determine desired horizontal travel direction (with 3-whisker wall feeler avoidance)
+    // Determine desired horizontal travel direction with 5-ray fan whisker wall avoidance (0°, ±30°, ±60°)
     let moveDirX: number;
     let moveDirZ: number;
 
@@ -7464,34 +8103,96 @@ export class TacticalGameEngine {
       const desiredAngle = Math.atan2(dx, dz);
       const fwdX = dx / dist;
       const fwdZ = dz / dist;
-      const fwdClear = this.probeNavRayDistance(bot.pos.x, bot.pos.y, bot.pos.z, fwdX, fwdZ, 2.2);
+      const fwdClear = this.probeNavRayDistance(bot.pos.x, bot.pos.y, bot.pos.z, fwdX, fwdZ, 3.6);
+      const left30Ang = desiredAngle + 0.5236;
+      const right30Ang = desiredAngle - 0.5236;
+      const left30Clear = this.probeNavRayDistance(
+        bot.pos.x,
+        bot.pos.y,
+        bot.pos.z,
+        Math.sin(left30Ang),
+        Math.cos(left30Ang),
+        3.2
+      );
+      const right30Clear = this.probeNavRayDistance(
+        bot.pos.x,
+        bot.pos.y,
+        bot.pos.z,
+        Math.sin(right30Ang),
+        Math.cos(right30Ang),
+        3.2
+      );
 
-      if (fwdClear < 1.35) {
-        // Obstacle directly ahead — probe ±40°, ±80°, ±120° and pick widest opening
-        const offsets = [0.68, -0.68, 1.35, -1.35, 2.1, -2.1];
-        let bestAngle = desiredAngle + 1.35;
+      if (fwdClear < 2.05 || left30Clear < 1.1 || right30Clear < 1.1) {
+        // Proactive multi-ray obstacle avoidance: evaluate ±30°, ±60°, ±90°, ±120° and pick widest corridor
+        const left60Ang = desiredAngle + 1.0472;
+        const right60Ang = desiredAngle - 1.0472;
+        const left60Clear = this.probeNavRayDistance(
+          bot.pos.x,
+          bot.pos.y,
+          bot.pos.z,
+          Math.sin(left60Ang),
+          Math.cos(left60Ang),
+          3.6
+        );
+        const right60Clear = this.probeNavRayDistance(
+          bot.pos.x,
+          bot.pos.y,
+          bot.pos.z,
+          Math.sin(right60Ang),
+          Math.cos(right60Ang),
+          3.6
+        );
+
+        const candidates: Array<{ ang: number; clear: number; penalty: number }> = [
+          { ang: left30Ang, clear: left30Clear, penalty: 0.14 },
+          { ang: right30Ang, clear: right30Clear, penalty: 0.14 },
+          { ang: left60Ang, clear: left60Clear, penalty: 0.28 },
+          { ang: right60Ang, clear: right60Clear, penalty: 0.28 },
+        ];
+        if (fwdClear >= 1.35) {
+          candidates.push({ ang: desiredAngle, clear: fwdClear, penalty: 0 });
+        }
+
+        let bestAngle = left60Clear >= right60Clear ? left60Ang : right60Ang;
         let bestScore = -1;
-        for (const off of offsets) {
-          const candAng = desiredAngle + off;
-          const cx = Math.sin(candAng);
-          const cz = Math.cos(candAng);
-          const clear = this.probeNavRayDistance(bot.pos.x, bot.pos.y, bot.pos.z, cx, cz, 3.2);
-          // Slight preference for smaller turn angle if clearance is similar
-          const score = clear - Math.abs(off) * 0.25;
+        for (const cand of candidates) {
+          const score = cand.clear - cand.penalty;
           if (score > bestScore) {
             bestScore = score;
-            bestAngle = candAng;
+            bestAngle = cand.ang;
           }
         }
+
+        // If front & ±30°/±60° are all tight, probe wider ±95° / ±130° escape passages
+        if (bestScore < 1.35) {
+          const wideOffsets = [1.65, -1.65, 2.25, -2.25];
+          for (const off of wideOffsets) {
+            const candAng = desiredAngle + off;
+            const clear = this.probeNavRayDistance(
+              bot.pos.x,
+              bot.pos.y,
+              bot.pos.z,
+              Math.sin(candAng),
+              Math.cos(candAng),
+              4.0
+            );
+            const score = clear - Math.abs(off) * 0.22;
+            if (score > bestScore) {
+              bestScore = score;
+              bestAngle = candAng;
+            }
+          }
+          if (bestScore < 1.2) {
+            bot.blockedWaypoints.set(wp.id, performance.now() + 5000);
+            bot.steerAvoidYaw = bestAngle;
+            bot.steerAvoidTimer = 0.55;
+            bot.waypointTarget = this.pickNextWaypointForBot(bot, null);
+          }
+        }
+
         moveDirX = Math.sin(bestAngle);
         moveDirZ = Math.cos(bestAngle);
-        // If even side openings are tight, trigger a brief committed turn + fresh waypoint
-        if (bestScore < 1.1) {
-          bot.blockedWaypoints.set(wp.id, performance.now() + 5000);
-          bot.steerAvoidYaw = bestAngle;
-          bot.steerAvoidTimer = 0.55;
-          bot.waypointTarget = this.pickNextWaypointForBot(bot, null);
-        }
       } else {
         moveDirX = fwdX;
         moveDirZ = fwdZ;
@@ -7540,11 +8241,14 @@ export class TacticalGameEngine {
     const speed = 4.55 * bot.speedMult * slowMult;
     const vx = moveDirX * speed * dt;
     const vz = moveDirZ * speed * dt;
+    const prevNavX = bot.pos.x;
     const prevY = bot.pos.y;
-    this.moveAndSlide(bot.pos, vx, vz, 0.42);
-    const supportY = this.getSupportHeight(bot.pos.x, bot.pos.z, prevY + 0.45, 0.42);
-    if (Math.abs(supportY - prevY) <= 1.2) {
-      bot.pos.y = supportY;
+    const prevNavZ = bot.pos.z;
+    this.moveAndSlide(bot.pos, vx, vz, PLAYER_RADIUS);
+    const grounded = this.groundBotToWorld(bot, prevNavX, prevY, prevNavZ);
+    if (!grounded) {
+      bot.steerAvoidYaw = Math.atan2(-moveDirX, -moveDirZ) + (Math.random() < 0.5 ? 0.9 : -0.9);
+      bot.steerAvoidTimer = 0.55;
     }
     const moveYaw = Math.atan2(-moveDirX, -moveDirZ);
     bot.yaw = this.lerpAngle(bot.yaw, moveYaw, dt * (5.5 + bot.speedMult * 1.8));
@@ -8129,6 +8833,7 @@ export class TacticalGameEngine {
     this.scene.add(innerMesh);
 
     this.smokes.push({
+      id: `smoke_${this.smokeIdSeq++}`,
       mesh,
       innerMesh,
       pos: groundPos,
@@ -8137,6 +8842,7 @@ export class TacticalGameEngine {
       life: duration,
       maxLife: duration,
       age: 0,
+      colorHex,
     });
   }
 
@@ -8378,6 +9084,13 @@ export class TacticalGameEngine {
       killFeed: [...this.killFeed],
       scoreboard,
       minimapEntities,
+      minimapSmokes: this.smokes.map((s): MinimapSmoke => ({
+        id: s.id,
+        x: s.pos.x,
+        z: s.pos.z,
+        radius: Math.max(1.2, s.radius),
+        colorHex: s.colorHex,
+      })),
       pings: [...this.pings],
       playerPos: { x: this.playerPos.x, z: this.playerPos.z, yaw: this.playerYaw },
       callout: this.map.calloutAt(
@@ -8419,8 +9132,11 @@ export class TacticalGameEngine {
               secondaryCost: this.roundPurchases.secondary?.paid ?? 0,
               shieldTier: this.roundPurchases.shield?.tier ?? null,
               shieldCost: this.roundPurchases.shield?.paid ?? 0,
+              abilityCharges: { ...this.roundPurchases.abilities },
             }
           : undefined,
+      weaponRequests: this.phase === 'buy' ? [...this.weaponRequests] : [],
+      halftimeRoundsPlayed: this.getEffectiveHalftimeRounds(),
     });
   }
 
@@ -8512,6 +9228,7 @@ export class TacticalGameEngine {
     this.studioEnv?.dispose();
     this.studioEnv = null;
     clearScopedTextureCache('match');
+    clearWeaponSkinScopeTextures('match');
     if (this.textures) this.textures.dispose();
 
     if (this.renderer) {
