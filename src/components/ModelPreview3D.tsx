@@ -252,14 +252,35 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
 
       const agentParts = agentPartsRef.current;
       if (agentParts) {
-        const breathe = Math.sin(nowMs * 0.0026) * 0.006;
-        if (agentParts.root.userData.isHighPolyVmesh) {
-          agentParts.root.position.y = breathe * 0.5;
-          agentParts.torsoMesh.position.y = 1.15;
-          agentParts.headMesh.position.y = 1.56;
+        const inspectPulse = isInspecting
+          ? Math.sin(THREE.MathUtils.clamp(inspectRemainingRef.current / 2.2, 0, 1) * Math.PI)
+          : 0;
+        if (agentParts.updateLocomotion) {
+          agentParts.updateLocomotion({
+            walkPhase: 0,
+            speedRatio: 0,
+            localMoveX: 0,
+            localMoveZ: -1,
+            idleTime: nowMs * 0.001,
+            dt,
+            isAirborne: false,
+            velY: 0,
+            isRunning: false,
+            actionPulse: inspectPulse,
+            actionKind: 'inspect',
+            damagePulse: 0,
+          });
+          agentParts.root.position.y = 0;
         } else {
-          agentParts.torsoMesh.position.y = 1.15 + breathe;
-          agentParts.headMesh.position.y = 1.56 + breathe;
+          const breathe = Math.sin(nowMs * 0.0026) * 0.006;
+          if (agentParts.root.userData.isHighPolyVmesh) {
+            agentParts.root.position.y = breathe * 0.5;
+            agentParts.torsoMesh.position.y = 1.15;
+            agentParts.headMesh.position.y = 1.56;
+          } else {
+            agentParts.torsoMesh.position.y = 1.15 + breathe;
+            agentParts.headMesh.position.y = 1.56 + breathe;
+          }
         }
         // Keep wireframe in sync once async .vmesh finishes mounting
         if (wireframeRef.current && !agentParts.root.userData.wireframeApplied) {

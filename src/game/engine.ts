@@ -43,6 +43,7 @@ import { VALTRAINER_MAP_CATALOG } from './valTrainerLoader';
 import {
   AgentModelBundle,
   buildAgentModel,
+  CharacterActionKind,
   buildSpikeModel,
   buildWeaponViewModel,
   WeaponViewModel,
@@ -288,6 +289,10 @@ interface ActorEntity {
   wpOffsetX: number;
   wpOffsetZ: number;
   flinchTimer?: number;
+  damageDir?: number;
+  actionAnimTimer?: number;
+  actionAnimKind?: CharacterActionKind;
+  prevPosY?: number;
   deathAnimTimer?: number;
   deathFallProgress?: number;
   deathFallDir?: number;
@@ -1925,6 +1930,21 @@ export class TacticalGameEngine {
           this.ballisticFx?.spawnHeadshotBurst(end, null, this.camera.position);
         }
         this.spawnImpact(end, msg.headshot ? 0xff3b3b : 0xffdfa0);
+        // Trigger smooth shooting recoil animation on the firing remote actor
+        let shooter: ActorEntity | null = null;
+        let bestDist = 2.4;
+        for (const a of this.actors) {
+          if (!a.alive) continue;
+          const d = Math.hypot(a.pos.x - start.x, a.pos.z - start.z);
+          if (d < bestDist) {
+            bestDist = d;
+            shooter = a;
+          }
+        }
+        if (shooter) {
+          shooter.actionAnimTimer = 0.24;
+          shooter.actionAnimKind = 'shoot';
+        }
       },
       onReload: (msg) => {
         const pos = new THREE.Vector3(msg.pos.x, msg.pos.y, msg.pos.z);
@@ -2351,11 +2371,17 @@ export class TacticalGameEngine {
       }
 
       const wasActorAlive = actor.alive;
+      const prevHp = actor.hp;
+      const prevShield = actor.shield;
       actor.name = np.name;
       actor.agentLocked = np.agentLocked;
       actor.alive = np.alive;
       actor.hp = np.hp;
       actor.shield = np.shield;
+      if (wasActorAlive && np.alive && (np.hp < prevHp || np.shield < prevShield)) {
+        actor.flinchTimer = 0.28;
+        actor.damageDir = Math.random() > 0.5 ? 1 : -1;
+      }
       actor.credits = np.credits;
       actor.kills = np.kills;
       actor.deaths = np.deaths;
@@ -3919,6 +3945,11 @@ export class TacticalGameEngine {
   }) {
     const pos = new THREE.Vector3(msg.pos.x, msg.pos.y, msg.pos.z);
     const dir = new THREE.Vector3(msg.dir.x, msg.dir.y, msg.dir.z);
+    const caster = this.actors.find((a) => a.alive && a.name === msg.casterName);
+    if (caster) {
+      caster.actionAnimTimer = 0.48;
+      caster.actionAnimKind = 'ability';
+    }
     this.executeAbilityEffect(msg.abilityId, pos, dir, msg.yaw, msg.casterTeam, msg.casterName, false);
   }
 
@@ -5362,7 +5393,8 @@ export class TacticalGameEngine {
     bot.hp = Math.max(0, bot.hp - remaining);
     // Alert bot & trigger crisp hit-flinch recoil animation
     bot.alertTimer = 3.5;
-    bot.flinchTimer = 0.18;
+    bot.flinchTimer = 0.28;
+    bot.damageDir = Math.random() > 0.5 ? 1 : -1;
 
     if (attackerName === 'YOU') {
       if (this.mode === 'practice') {
@@ -6199,8 +6231,38 @@ export class TacticalGameEngine {
       localMoveZ = (dx * sinY + dz * cosY) / moveDist;
     }
 
-    const speedRatio = isMoving ? THREE.MathUtils.clamp(moveSpeed / 4.2, 0.15, 1.15) : 0;
+    const speedRatio = isMoving ? THREE.MathUtils.clamp(moveSpeed / 4.2, 0.15, 1.2) : 0;
+    const isRunning = isMoving && !actor.crouching && moveSpeed > 3.55;
     const idleTime = performance.now() * 0.001 + actor.idleOffset;
+
+    // Detect airborne Jump / Fall state from vertical velocity & ground clearance
+    const prevY = actor.prevPosY ?? actor.pos.y;
+    const velY = (actor.pos.y - prevY) / safeDt;
+    actor.prevPosY = actor.pos.y;
+    let groundClearance = 0;
+    if (this.driveArena) {
+      const gy = this.driveArena.physics.getGroundHeight(actor.pos.x, actor.pos.z, actor.pos.y + 0.25, 2.8);
+      if (gy !== null) {
+        groundClearance = Math.max(0, actor.pos.y - gy);
+      }
+    } else {
+      groundClearance = Math.max(0, actor.pos.y);
+    }
+    const isAirborne = groundClearance > 0.22 || Math.abs(velY) > 1.45;
+
+    // Smoothly decay action (shoot / ability) & damage (flinch) animation timers
+    let actionPulse = 0;
+    if (actor.actionAnimTimer && actor.actionAnimTimer > 0) {
+      actor.actionAnimTimer = Math.max(0, actor.actionAnimTimer - safeDt);
+      const maxDur = actor.actionAnimKind === 'ability' ? 0.48 : 0.24;
+      actionPulse = Math.sin(THREE.MathUtils.clamp(actor.actionAnimTimer / maxDur, 0, 1) * Math.PI);
+    }
+
+    let damagePulse = 0;
+    if (actor.flinchTimer && actor.flinchTimer > 0) {
+      actor.flinchTimer = Math.max(0, actor.flinchTimer - safeDt);
+      damagePulse = Math.sin(THREE.MathUtils.clamp(actor.flinchTimer / 0.28, 0, 1) * Math.PI);
+    }
 
     if (actor.model.updateLocomotion) {
       actor.model.updateLocomotion({
@@ -6209,7 +6271,15 @@ export class TacticalGameEngine {
         localMoveX,
         localMoveZ,
         idleTime,
-        dt,
+        dt: safeDt,
+        isAirborne,
+        velY,
+        isRunning,
+        isCrouching: actor.crouching,
+        actionPulse,
+        actionKind: actor.actionAnimKind ?? 'shoot',
+        damagePulse,
+        damageDir: actor.damageDir ?? 1,
       });
     } else {
       actor.model.leftLeg.rotation.x = isMoving ? Math.sin(actor.walkPhase) * 0.45 : 0;
@@ -7196,12 +7266,17 @@ export class TacticalGameEngine {
         continue;
       }
 
+      // Subtle root pitch assist during hit flinch (primary recoil handled smoothly by CharacterAnimationController)
       if (bot.flinchTimer && bot.flinchTimer > 0) {
-        bot.flinchTimer = Math.max(0, bot.flinchTimer - dt);
-        const fRatio = bot.flinchTimer / 0.18;
-        bot.model.root.rotation.x = -Math.sin(fRatio * Math.PI) * 0.22;
+        const fRatio = THREE.MathUtils.clamp(bot.flinchTimer / 0.28, 0, 1);
+        bot.model.root.rotation.x = THREE.MathUtils.damp(
+          bot.model.root.rotation.x,
+          -Math.sin(fRatio * Math.PI) * 0.08,
+          18,
+          dt
+        );
       } else if (Math.abs(bot.model.root.rotation.x) > 0.002) {
-        bot.model.root.rotation.x = THREE.MathUtils.damp(bot.model.root.rotation.x, 0, 16, dt);
+        bot.model.root.rotation.x = THREE.MathUtils.damp(bot.model.root.rotation.x, 0, 14, dt);
       }
 
       if (bot.reconTimer > 0) bot.reconTimer = Math.max(0, bot.reconTimer - dt);
@@ -7545,6 +7620,8 @@ export class TacticalGameEngine {
 
     const camDist = bot.pos.distanceTo(this.camera.position);
     audioEngine.playGunshot(bot.weaponId, camDist, this.computeStereoPan(bot.pos), false);
+    bot.actionAnimTimer = 0.24;
+    bot.actionAnimKind = 'shoot';
 
     const aimDir = targetChest.clone().sub(origin).normalize();
     const diffSpreadMult = diff === 'easy' ? 1.75 : diff === 'hard' ? 0.82 : 1.25;

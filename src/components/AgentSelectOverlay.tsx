@@ -356,6 +356,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
       }
       rafId = requestAnimationFrame(animate);
       if (nowMs - lastMs < interval) return;
+      const dt = lastMs > 0 ? Math.min((nowMs - lastMs) / 1000, 0.1) : 0.016;
       lastMs = nowMs;
 
       if (stageAgentGroupRef.current) {
@@ -363,14 +364,37 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
       }
       const bundle = activeAgentBundleRef.current;
       if (bundle) {
-        const breathe = Math.sin(nowMs * 0.0028) * 0.006;
-        if (bundle.root.userData.isHighPolyVmesh) {
-          bundle.root.position.y = breathe * 0.5;
-          bundle.torsoMesh.position.y = 1.15;
-          bundle.headMesh.position.y = 1.56;
+        const flourishRemain = Math.max(0, (bundle.root.userData.selectFlourishRemain ?? 0) - dt);
+        bundle.root.userData.selectFlourishRemain = flourishRemain;
+        const flourishPulse =
+          flourishRemain > 0 ? Math.sin(THREE.MathUtils.clamp(flourishRemain / 0.75, 0, 1) * Math.PI) : 0;
+
+        if (bundle.updateLocomotion) {
+          bundle.updateLocomotion({
+            walkPhase: 0,
+            speedRatio: 0,
+            localMoveX: 0,
+            localMoveZ: -1,
+            idleTime: nowMs * 0.001,
+            dt,
+            isAirborne: false,
+            velY: 0,
+            isRunning: false,
+            actionPulse: flourishPulse,
+            actionKind: 'inspect',
+            damagePulse: 0,
+          });
+          bundle.root.position.y = 0;
         } else {
-          bundle.torsoMesh.position.y = 1.15 + breathe;
-          bundle.headMesh.position.y = 1.56 + breathe;
+          const breathe = Math.sin(nowMs * 0.0028) * 0.006;
+          if (bundle.root.userData.isHighPolyVmesh) {
+            bundle.root.position.y = breathe * 0.5;
+            bundle.torsoMesh.position.y = 1.15;
+            bundle.headMesh.position.y = 1.56;
+          } else {
+            bundle.torsoMesh.position.y = 1.15 + breathe;
+            bundle.headMesh.position.y = 1.56 + breathe;
+          }
         }
       }
 
@@ -541,9 +565,10 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
         }
       },
     });
-    // Face the camera (+Z) cleanly on the VALORANT tarmac stage
+    // Face the camera (+Z) cleanly on the VALORANT tarmac stage & trigger smooth ready-pose flourish
     bundle.root.rotation.y = Math.PI;
     bundle.root.scale.setScalar(1.08);
+    bundle.root.userData.selectFlourishRemain = 0.75;
     group.add(bundle.root);
     activeAgentBundleRef.current = bundle;
 

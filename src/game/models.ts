@@ -33,6 +33,15 @@ import {
   LoadedGlbAgentAsset,
   resolvePublicAssetUrl,
 } from './assetManager';
+import {
+  attachCharacterAnimShaderToMaterial,
+  CHARACTER_IDENTITY_MAT4,
+  CharacterActionKind,
+  CharacterAnimationController,
+  CharacterAnimInput,
+  CharacterAnimState,
+  measureModelArmRelaxAngle,
+} from './characterAnimator';
 
 export type WeaponViewCategory =
   | 'melee'
@@ -2955,14 +2964,8 @@ function createAgentBadgeTexture(agentName: string, roleLabel: string, teamBlue:
   return tex;
 }
 
-export interface AgentLocomotionParams {
-  walkPhase: number;
-  speedRatio: number;
-  localMoveX: number;
-  localMoveZ: number;
-  idleTime: number;
-  dt: number;
-}
+export type AgentLocomotionParams = CharacterAnimInput;
+export type { CharacterAnimState, CharacterActionKind };
 
 export interface AgentModelBundle {
   root: THREE.Group;
@@ -2976,176 +2979,7 @@ export interface AgentModelBundle {
   setTeamPerspective?: (isBlueTeam: boolean) => void;
   setWeapon?: (weaponId: WeaponId) => void;
   updateLocomotion?: (params: AgentLocomotionParams) => void;
-}
-
-interface CharacterLocomotionUniforms {
-  uRpWalkPhase: { value: number };
-  uRpWalkAmp: { value: number };
-  uRpMoveX: { value: number };
-  uRpMoveZ: { value: number };
-  uRpIdleTime: { value: number };
-}
-
-const IDENTITY_MAT4 = new THREE.Matrix4();
-
-function attachProceduralWalkShaderToMaterial(
-  mat: THREE.Material,
-  sharedUniforms: CharacterLocomotionUniforms,
-  toCharMat: THREE.Matrix4,
-  fromCharMat: THREE.Matrix4
-): void {
-  if (mat.userData.__rpWalkShaderAttached) return;
-  mat.userData.__rpWalkShaderAttached = true;
-
-  const prevCompile = mat.onBeforeCompile;
-  const prevCacheKey = mat.customProgramCacheKey ? mat.customProgramCacheKey.bind(mat) : null;
-  const toCharUniform = { value: toCharMat.clone() };
-  const fromCharUniform = { value: fromCharMat.clone() };
-
-  mat.customProgramCacheKey = () => {
-    const base = prevCacheKey ? prevCacheKey() : '';
-    return base ? `${base}_rp_walk_v2` : 'rp_walk_v2';
-  };
-
-  mat.onBeforeCompile = (shader, renderer) => {
-    if (prevCompile) {
-      prevCompile(shader, renderer);
-    }
-
-    shader.uniforms.uRpWalkPhase = sharedUniforms.uRpWalkPhase;
-    shader.uniforms.uRpWalkAmp = sharedUniforms.uRpWalkAmp;
-    shader.uniforms.uRpMoveX = sharedUniforms.uRpMoveX;
-    shader.uniforms.uRpMoveZ = sharedUniforms.uRpMoveZ;
-    shader.uniforms.uRpIdleTime = sharedUniforms.uRpIdleTime;
-    shader.uniforms.uRpToChar = toCharUniform;
-    shader.uniforms.uRpFromChar = fromCharUniform;
-
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-uniform float uRpWalkPhase;
-uniform float uRpWalkAmp;
-uniform float uRpMoveX;
-uniform float uRpMoveZ;
-uniform float uRpIdleTime;
-uniform mat4 uRpToChar;
-uniform mat4 uRpFromChar;`
-      )
-      .replace(
-        '#include <project_vertex>',
-        `{
-  vec3 rpP = (uRpToChar * vec4(transformed, 1.0)).xyz;
-  float rpAmp = clamp(uRpWalkAmp, 0.0, 1.25);
-  float rpFwdSign = (uRpMoveZ <= 0.15) ? 1.0 : -1.0;
-  float rpMoveLen = max(0.001, length(vec2(uRpMoveX, uRpMoveZ)));
-  float rpFwdRatio = abs(uRpMoveZ) / rpMoveLen;
-  float rpStrafeRatio = abs(uRpMoveX) / rpMoveLen;
-  float rpStrafeSign = (uRpMoveX >= 0.0) ? 1.0 : -1.0;
-
-  // Smooth left/right weights with zero seam discontinuity across centerline
-  float rpWL = smoothstep(0.03, -0.09, rpP.x);
-  float rpWR = smoothstep(-0.03, 0.09, rpP.x);
-
-  float rpSL = sin(uRpWalkPhase);
-  float rpCL = cos(uRpWalkPhase);
-  float rpSR = -rpSL;
-  float rpCR = -rpCL;
-
-  // 1) Organic alternating leg stride, knee flexion & foot clearance
-  float rpHipY = 0.86;
-  float rpLegW = smoothstep(0.92, 0.62, rpP.y);
-  float rpKneeW = smoothstep(0.54, 0.16, rpP.y);
-  float rpFootW = smoothstep(0.42, 0.04, rpP.y);
-  float rpDy = min(0.0, rpP.y - rpHipY);
-
-  float rpSwingAmt = (rpWL * rpSL + rpWR * rpSR);
-  float rpForwardStepZ = rpSwingAmt * (-0.42) * rpFwdSign * (0.48 + 0.52 * rpFwdRatio) * rpLegW * (-rpDy) * rpAmp;
-  float rpStrafeStepX = rpSwingAmt * 0.25 * rpStrafeRatio * rpStrafeSign * rpLegW * (-rpDy) * rpAmp;
-
-  float rpLiftPhase = (rpWL * max(0.0, rpCL * rpFwdSign) + rpWR * max(0.0, rpCR * rpFwdSign));
-  float rpFootLiftY = rpLiftPhase * 0.105 * rpFootW * rpAmp;
-  float rpKneeBendZ = rpLiftPhase * 0.15 * rpKneeW * rpAmp;
-
-  rpP.z += rpForwardStepZ + rpKneeBendZ;
-  rpP.x += rpStrafeStepX;
-  rpP.y += rpFootLiftY;
-
-  // 2) Pelvis vertical gait bounce & natural lateral weight shift
-  float rpGroundPin = smoothstep(0.05, 0.30, rpP.y);
-  float rpBobY = (abs(rpCL) - 0.45) * 0.052 * rpAmp * rpGroundPin;
-  float rpMidW = smoothstep(0.24, 0.85, rpP.y);
-  float rpHipSwayX = rpSL * 0.026 * rpAmp * rpMidW;
-  rpP.y += rpBobY;
-  rpP.x += rpHipSwayX;
-
-  // 3) Upper-body counter-twist, athletic lean into movement & subtle idle breathing
-  float rpUpperW = smoothstep(0.86, 1.32, rpP.y);
-  float rpTwistAng = rpSL * 0.115 * rpAmp * rpFwdSign * rpUpperW;
-  float rpCT = cos(rpTwistAng);
-  float rpST = sin(rpTwistAng);
-  float rpRx = rpP.x * rpCT - rpP.z * rpST;
-  float rpRz = rpP.x * rpST + rpP.z * rpCT;
-  rpP.x = rpRx;
-  rpP.z = rpRz;
-
-  float rpAboveHip = max(0.0, rpP.y - 0.86);
-  rpP.z += uRpMoveZ * 0.095 * rpAmp * rpAboveHip * rpUpperW;
-  rpP.x += uRpMoveX * 0.075 * rpAmp * rpAboveHip * rpUpperW;
-
-  float rpBreath = sin(uRpIdleTime * 2.15);
-  rpP.y += rpBreath * 0.009 * rpUpperW;
-  float rpChestBand = smoothstep(0.98, 1.32, rpP.y) * smoothstep(1.56, 1.32, rpP.y);
-  rpP.z -= rpBreath * 0.006 * rpChestBand;
-
-  // 4) Natural arm counter-swing opposite to legs
-  float rpArmW = smoothstep(0.16, 0.27, abs(rpP.x)) * smoothstep(1.52, 1.28, rpP.y) * smoothstep(0.66, 0.94, rpP.y);
-  rpP.z += rpSwingAmt * 0.17 * rpFwdSign * rpArmW * rpAmp;
-  rpP.y += abs(rpSL) * 0.018 * rpArmW * rpAmp;
-
-  // Keep feet cleanly grounded
-  rpP.y = max(rpP.y, 0.0);
-
-  transformed = (uRpFromChar * vec4(rpP, 1.0)).xyz;
-}
-#include <project_vertex>`
-      );
-  };
-
-  mat.needsUpdate = true;
-}
-
-function attachLocomotionToHierarchy(
-  root: THREE.Group,
-  visualGroup: THREE.Object3D,
-  sharedUniforms: CharacterLocomotionUniforms
-): void {
-  const prevPos = root.position.clone();
-  const prevQuat = root.quaternion.clone();
-  const prevScale = root.scale.clone();
-  root.position.set(0, 0, 0);
-  root.quaternion.identity();
-  root.scale.set(1, 1, 1);
-  root.updateMatrixWorld(true);
-
-  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
-  const toChar = new THREE.Matrix4();
-  const fromChar = new THREE.Matrix4();
-
-  visualGroup.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh)) return;
-    toChar.multiplyMatrices(rootInv, obj.matrixWorld);
-    fromChar.copy(toChar).invert();
-    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    for (const m of mats) {
-      if (m) attachProceduralWalkShaderToMaterial(m, sharedUniforms, toChar, fromChar);
-    }
-  });
-
-  root.position.copy(prevPos);
-  root.quaternion.copy(prevQuat);
-  root.scale.copy(prevScale);
-  root.updateMatrixWorld(true);
+  getAnimState?: () => CharacterAnimState;
 }
 
 export interface BuildAgentOptions {
@@ -3168,13 +3002,20 @@ export function buildAgentModel(
   options?: BuildAgentOptions
 ): AgentModelBundle {
   const root = new THREE.Group();
-  const locomotionUniforms: CharacterLocomotionUniforms = {
-    uRpWalkPhase: { value: 0 },
-    uRpWalkAmp: { value: 0 },
-    uRpMoveX: { value: 0 },
-    uRpMoveZ: { value: -1 },
-    uRpIdleTime: { value: Math.random() * 10 },
+  const animController = new CharacterAnimationController();
+  const locomotionUniforms = animController.uniforms;
+  const attachDisposeHook = (fn: () => void) => {
+    const prev = root.userData.onDispose;
+    root.userData.onDispose = () => {
+      try {
+        fn();
+      } catch {
+        // ignore cleanup errors
+      }
+      if (typeof prev === 'function') prev();
+    };
   };
+  attachDisposeHook(() => animController.dispose());
   const agent = AGENTS[agentId] || AGENTS.jett;
   const traits = AGENT_VISUAL_TRAITS[agentId] || AGENT_VISUAL_TRAITS.jett;
   const textureScope = options?.textureScope || 'match';
@@ -4097,7 +3938,7 @@ export function buildAgentModel(
         }
       });
       root.add(customModelGroup);
-      attachLocomotionToHierarchy(root, customModelGroup, locomotionUniforms);
+      animController.bindModel(root, customModelGroup, driveModelOverride.animations);
       root.userData.isHighPolyVmesh = true;
 
       const keepSet = new Set<THREE.Object3D>([
@@ -4179,9 +4020,7 @@ export function buildAgentModel(
           if (typeof prevDispose === 'function') prevDispose();
         };
         root.add(glbGroup);
-        if (!options?.isShowcase) {
-          attachLocomotionToHierarchy(root, glbGroup, locomotionUniforms);
-        }
+        animController.bindModel(root, glbGroup, loaded.animations);
         root.userData.isHighPolyVmesh = true;
         options?.onModelReady?.();
       };
@@ -4512,17 +4351,15 @@ export function buildAgentModel(
         while (leftLeg.children.length > 0) leftLeg.remove(leftLeg.children[0]);
         while (rightLeg.children.length > 0) rightLeg.remove(rightLeg.children[0]);
 
-        // Attach smooth GPU walk-cycle locomotion shader ONLY in active matches (not showcase previews)
-        // so Lobby & Agent Select reuse Three.js's built-in PBR shader cache with zero compile stutter.
-        if (!options?.isShowcase) {
-          for (const mat of multiMats) {
-            attachProceduralWalkShaderToMaterial(
-              mat,
-              locomotionUniforms,
-              IDENTITY_MAT4,
-              IDENTITY_MAT4
-            );
-          }
+        // Attach smooth GPU animation state-machine shader in BOTH active matches & showcases
+        // so every character immediately releases A-pose and breathes/moves naturally everywhere.
+        for (const mat of multiMats) {
+          attachCharacterAnimShaderToMaterial(
+            mat,
+            locomotionUniforms,
+            CHARACTER_IDENTITY_MAT4,
+            CHARACTER_IDENTITY_MAT4
+          );
         }
 
         // Render full high-poly .vmesh as a single seamless visual mesh (zero leg/hip seam cracking + 4x fewer draw calls)
@@ -4537,6 +4374,7 @@ export function buildAgentModel(
         vmeshVisualMesh.receiveShadow = true;
         disableRaycast(vmeshVisualMesh);
         root.add(vmeshVisualMesh);
+        locomotionUniforms.uRpArmRelaxAngle.value = measureModelArmRelaxAngle(root, vmeshVisualMesh);
         keepSet.add(vmeshVisualMesh);
 
         // Keep headMesh / torsoMesh / leftLeg / rightLeg as exact invisible hitZone raycast proxies
@@ -4737,58 +4575,76 @@ export function buildAgentModel(
 
   const baseWeaponPos = weaponGroup.position.clone();
   const baseWeaponRot = weaponGroup.rotation.clone();
-  let smoothAmp = 0;
-  let smoothMoveX = 0;
-  let smoothMoveZ = -1;
 
-  const updateLocomotion = ({
-    walkPhase,
-    speedRatio,
-    localMoveX,
-    localMoveZ,
-    idleTime,
-    dt,
-  }: AgentLocomotionParams) => {
-    const clampedSpeed = Math.max(0, Math.min(1.2, speedRatio));
-    smoothAmp = THREE.MathUtils.damp(smoothAmp, clampedSpeed, 11, dt);
-    if (clampedSpeed > 0.04) {
-      smoothMoveX = THREE.MathUtils.damp(smoothMoveX, localMoveX, 10, dt);
-      smoothMoveZ = THREE.MathUtils.damp(smoothMoveZ, localMoveZ, 10, dt);
-    } else {
-      smoothMoveX = THREE.MathUtils.damp(smoothMoveX, 0, 7, dt);
-      smoothMoveZ = THREE.MathUtils.damp(smoothMoveZ, -1, 7, dt);
-    }
+  const updateLocomotion = (params: AgentLocomotionParams) => {
+    const res = animController.update(params);
+    const {
+      smoothAmp,
+      smoothRunWeight,
+      smoothAirWeight,
+      smoothActionWeight,
+      smoothDamageWeight,
+      smoothMoveX,
+      smoothMoveZ,
+      breath,
+    } = res;
+    const groundedAmp = smoothAmp * (1 - smoothAirWeight);
 
-    locomotionUniforms.uRpWalkPhase.value = walkPhase;
-    locomotionUniforms.uRpWalkAmp.value = smoothAmp;
-    locomotionUniforms.uRpMoveX.value = smoothMoveX;
-    locomotionUniforms.uRpMoveZ.value = smoothMoveZ;
-    locomotionUniforms.uRpIdleTime.value = idleTime;
+    // Sync 3P weapon pose smoothly with torso stride, sprint lean, jump lift, recoil & hit flinch
+    const s = Math.sin(params.walkPhase);
+    const c = Math.cos(params.walkPhase);
+    const isAbilityAct = params.actionKind === 'ability' ? 1 : 0;
+    const isShootAct = params.actionKind === 'shoot' || !params.actionKind ? 1 : 0;
 
-    // Sync 3P weapon pose smoothly with torso stride, breathing & shoulder counter-twist
-    const s = Math.sin(walkPhase);
-    const c = Math.cos(walkPhase);
-    const breath = Math.sin(idleTime * 2.15);
     weaponGroup.position.set(
-      baseWeaponPos.x + s * 0.022 * smoothAmp + smoothMoveX * 0.024 * smoothAmp,
-      baseWeaponPos.y + (Math.abs(c) - 0.45) * 0.036 * smoothAmp + breath * 0.008,
-      baseWeaponPos.z + smoothMoveZ * 0.028 * smoothAmp + Math.sin(walkPhase * 2) * 0.008 * smoothAmp
+      baseWeaponPos.x +
+        s * (0.022 + 0.014 * smoothRunWeight) * groundedAmp +
+        smoothMoveX * 0.024 * groundedAmp +
+        smoothDamageWeight * 0.04,
+      baseWeaponPos.y +
+        (Math.abs(c) - 0.45) * (0.036 + 0.026 * smoothRunWeight) * groundedAmp +
+        breath * 0.008 +
+        smoothAirWeight * 0.065 +
+        smoothActionWeight * (isShootAct * 0.032 - isAbilityAct * 0.03) -
+        smoothDamageWeight * 0.035,
+      baseWeaponPos.z +
+        smoothMoveZ * (0.028 + 0.024 * smoothRunWeight) * groundedAmp +
+        Math.sin(params.walkPhase * 2) * 0.008 * groundedAmp +
+        smoothActionWeight * isShootAct * 0.075 +
+        smoothDamageWeight * 0.09
     );
     weaponGroup.rotation.set(
-      baseWeaponRot.x + smoothMoveZ * 0.06 * smoothAmp + breath * 0.015,
-      baseWeaponRot.y + s * 0.095 * smoothAmp,
-      baseWeaponRot.z - smoothMoveX * 0.07 * smoothAmp
+      baseWeaponRot.x +
+        smoothMoveZ * (0.06 + 0.05 * smoothRunWeight) * groundedAmp +
+        breath * 0.015 -
+        smoothAirWeight * 0.14 +
+        smoothActionWeight * isShootAct * 0.20 +
+        smoothDamageWeight * 0.24,
+      baseWeaponRot.y +
+        s * (0.095 + 0.06 * smoothRunWeight) * groundedAmp +
+        smoothActionWeight * isAbilityAct * -0.22 +
+        smoothDamageWeight * 0.22,
+      baseWeaponRot.z - smoothMoveX * 0.07 * groundedAmp - smoothAirWeight * 0.08
     );
 
     // Fallback procedural rig limb animation when .vmesh / GLB is not mounted
     if (!root.userData.isHighPolyVmesh) {
-      const swing = s * 0.52 * smoothAmp;
-      leftLeg.rotation.x = swing;
-      rightLeg.rotation.x = -swing;
-      leftLeg.rotation.z = s * 0.16 * Math.abs(smoothMoveX) * smoothAmp;
-      rightLeg.rotation.z = -s * 0.16 * Math.abs(smoothMoveX) * smoothAmp;
-      torsoMesh.rotation.y = s * 0.1 * smoothAmp;
-      torsoMesh.position.y = 1.15 + (Math.abs(c) - 0.45) * 0.03 * smoothAmp + breath * 0.007;
+      const strideMult = 1 + smoothRunWeight * 0.45;
+      const swing = s * 0.52 * strideMult * groundedAmp;
+      leftLeg.rotation.x = swing - smoothAirWeight * 0.52;
+      rightLeg.rotation.x = -swing - smoothAirWeight * 0.28;
+      leftLeg.rotation.z = s * 0.16 * Math.abs(smoothMoveX) * groundedAmp;
+      rightLeg.rotation.z = -s * 0.16 * Math.abs(smoothMoveX) * groundedAmp;
+      torsoMesh.rotation.y =
+        s * (0.1 + 0.06 * smoothRunWeight) * groundedAmp +
+        smoothDamageWeight * 0.26 * (params.damageDir ?? 1);
+      torsoMesh.rotation.x =
+        smoothMoveZ * (0.08 + 0.10 * smoothRunWeight) * groundedAmp + smoothDamageWeight * 0.22;
+      torsoMesh.position.y =
+        1.15 +
+        (Math.abs(c) - 0.45) * (0.03 + 0.025 * smoothRunWeight) * groundedAmp +
+        breath * 0.007 -
+        smoothDamageWeight * 0.03;
     } else {
       leftLeg.rotation.set(0, 0, 0);
       rightLeg.rotation.set(0, 0, 0);
@@ -4808,6 +4664,7 @@ export function buildAgentModel(
     setTeamPerspective,
     setWeapon,
     updateLocomotion,
+    getAnimState: () => animController.getState(),
   };
 }
 

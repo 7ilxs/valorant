@@ -295,6 +295,9 @@ export class DriveMapPhysics {
           _mat4.copy(obj.matrixWorld);
         }
 
+        // Preserve outward winding on mirrored Blender meshes (negative scale -> determinant < 0)
+        const isMirrored = _mat4.determinant() < 0;
+
         // Bake EVERY triangle of valid architectural/terrain meshes (step = 1 -> zero missing wall holes)
         for (let t = 0; t < triTotal; t++) {
           const i0 = index ? index.getX(t * 3) : t * 3;
@@ -304,7 +307,11 @@ export class DriveMapPhysics {
           _vA.fromBufferAttribute(posAttr, i0).applyMatrix4(_mat4);
           _vB.fromBufferAttribute(posAttr, i1).applyMatrix4(_mat4);
           _vC.fromBufferAttribute(posAttr, i2).applyMatrix4(_mat4);
-          pushTriangle(_vA.x, _vA.y, _vA.z, _vB.x, _vB.y, _vB.z, _vC.x, _vC.y, _vC.z);
+          if (isMirrored) {
+            pushTriangle(_vA.x, _vA.y, _vA.z, _vC.x, _vC.y, _vC.z, _vB.x, _vB.y, _vB.z);
+          } else {
+            pushTriangle(_vA.x, _vA.y, _vA.z, _vB.x, _vB.y, _vB.z, _vC.x, _vC.y, _vC.z);
+          }
         }
       }
     });
@@ -1850,6 +1857,248 @@ export function sanitizeDriveMapMaterial(
  * into THREE.InstancedMesh objects (~10x fewer WebGL draw calls -> smooth 60 FPS) while preserving
  * exact world transforms and non-collidable classification tags.
  */
+/**
+ * Checks whether a loaded 3D scene root (or its immediate Blender/glTF pivot child)
+ * ALREADY carries a ±90° X-axis conversion (Z-up -> Y-up), preventing double rotation.
+ */
+function hasExistingZUpToYUpRotation(root: THREE.Object3D): boolean {
+  const candidates: THREE.Object3D[] = [root, ...root.children];
+  const euler = new THREE.Euler();
+  const up = new THREE.Vector3();
+  for (const node of candidates) {
+    euler.setFromQuaternion(node.quaternion, 'XYZ');
+    const absRx = Math.abs(euler.x);
+    if (Math.abs(absRx - Math.PI / 2) < 0.08) {
+      return true;
+    }
+    // Also detect non-identity rotation mapping local +Z to world ±Y
+    up.set(0, 0, 1).applyQuaternion(node.quaternion);
+    if (Math.abs(up.y) > 0.96) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Inspects finalized world-space geometry to detect raw Z-up Blender exports that were NOT
+ * converted to Y-up by the exporter. Guaranteed to return false if an X-axis conversion is
+ * already present on the root hierarchy (prevents double rotation).
+ */
+function isSceneStillZUp(root: THREE.Object3D): boolean {
+  if (hasExistingZUpToYUpRotation(root)) return false;
+
+  root.updateMatrixWorld(true);
+  const box = computeExactSceneWorldBox(root);
+  if (box.isEmpty()) return false;
+  const size = box.getSize(new THREE.Vector3());
+
+  // Architectural maps are much wider horizontally than tall vertically.
+  // In a raw un-rotated Z-up map, the two large horizontal axes are X & Y while Z is short height.
+  if (size.z < 1e-3 || size.y <= size.z * 1.85 || size.x <= size.z * 1.4) {
+    return false;
+  }
+
+  // Confirm via sampled world-space triangle normals: Z-up floors have |nz| > 0.85, Y-up floors have |ny| > 0.85
+  let yFlatArea = 0;
+  let zFlatArea = 0;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const instM = new THREE.Matrix4();
+  let sampledMeshes = 0;
+
+  root.traverse((obj) => {
+    if (sampledMeshes >= 120) return;
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry || !obj.visible) return;
+    const posAttr = obj.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!posAttr) return;
+    const index = obj.geometry.getIndex();
+    const triTotal = index ? Math.floor(index.count / 3) : Math.floor(posAttr.count / 3);
+    if (triTotal === 0) return;
+    sampledMeshes++;
+
+    const worldMat =
+      obj instanceof THREE.InstancedMesh && obj.count > 0
+        ? (obj.getMatrixAt(0, instM), instM.premultiply(obj.matrixWorld))
+        : obj.matrixWorld;
+
+    const step = Math.max(1, Math.floor(triTotal / 40));
+    for (let t = 0; t < triTotal; t += step) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+      a.fromBufferAttribute(posAttr, i0).applyMatrix4(worldMat);
+      b.fromBufferAttribute(posAttr, i1).applyMatrix4(worldMat);
+      c.fromBufferAttribute(posAttr, i2).applyMatrix4(worldMat);
+      e1.subVectors(b, a);
+      e2.subVectors(c, a);
+      n.crossVectors(e1, e2);
+      const area2 = n.length();
+      if (area2 < 1e-4) continue;
+      const absNy = Math.abs(n.y) / area2;
+      const absNz = Math.abs(n.z) / area2;
+      if (absNy > 0.85) yFlatArea += area2;
+      if (absNz > 0.85) zFlatArea += area2;
+    }
+  });
+
+  return zFlatArea > yFlatArea * 2.2;
+}
+
+/**
+ * Computes the exact world-space bounding box of a loaded hierarchy including both regular Meshes
+ * and GPU InstancedMeshes (EXT_mesh_gpu_instancing), respecting every parent Empty transform.
+ */
+export function computeExactSceneWorldBox(
+  root: THREE.Object3D,
+  onlyCollidable = false,
+  fullBoxRef?: THREE.Box3
+): THREE.Box3 {
+  root.updateMatrixWorld(true);
+  const out = new THREE.Box3();
+  const tmpBox = new THREE.Box3();
+  const instMat = new THREE.Matrix4();
+  const worldMat = new THREE.Matrix4();
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (cur.visible === false) return;
+      cur = cur.parent;
+    }
+    if (onlyCollidable && !isCollidableMapMesh(obj, fullBoxRef)) return;
+    if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+    const localBBox = obj.geometry.boundingBox;
+    if (!localBBox || localBBox.isEmpty()) return;
+
+    if (obj instanceof THREE.InstancedMesh) {
+      for (let i = 0; i < obj.count; i++) {
+        obj.getMatrixAt(i, instMat);
+        worldMat.multiplyMatrices(obj.matrixWorld, instMat);
+        tmpBox.copy(localBBox).applyMatrix4(worldMat);
+        if (Number.isFinite(tmpBox.min.x) && Number.isFinite(tmpBox.max.x)) {
+          out.union(tmpBox);
+        }
+      }
+    } else {
+      tmpBox.copy(localBBox).applyMatrix4(obj.matrixWorld);
+      if (Number.isFinite(tmpBox.min.x) && Number.isFinite(tmpBox.max.x)) {
+        out.union(tmpBox);
+      }
+    }
+  });
+
+  return out;
+}
+
+/**
+ * Safely wraps a Blender-exported / free 3D map scene inside outer normalization groups so the
+ * original scene's root position, rotation, and scale are NEVER clobbered:
+ * 1. Immediately executes updateMatrixWorld(true) to finalize every Empty/parent/child transform.
+ * 2. Protects against double Z-up -> Y-up rotation, fixing Z-up ONLY if the raw file actually needs it.
+ * 3. Normalizes abnormal Blender scales (e.g. 100x cm or 0.01x mm) and optional XZ-center / floor grounding
+ *    on the outer wrapper, then locks all final world matrices via updateMatrixWorld(true).
+ */
+export function normalizeBlenderMapHierarchy(
+  rawScene: THREE.Object3D,
+  options: {
+    autoFixZUp?: boolean;
+    autoCenterAndGround?: boolean;
+    minHorizSpan?: number;
+    maxHorizSpan?: number;
+    smallTargetSpan?: number;
+    largeTargetSpan?: number;
+  } = {}
+): {
+  root: THREE.Group;
+  scaleFactor: number;
+  appliedZUpFix: boolean;
+  worldBox: THREE.Box3;
+} {
+  const {
+    autoFixZUp = false,
+    autoCenterAndGround = false,
+    minHorizSpan = 22,
+    maxHorizSpan = 240,
+    smallTargetSpan = 56,
+    largeTargetSpan = 96,
+  } = options;
+
+  // Step 1: Wrap rawScene without mutating its own position/rotation/scale and lock world matrices
+  const axisWrapper = new THREE.Group();
+  axisWrapper.name = 'BlenderAxisWrapper';
+  axisWrapper.add(rawScene);
+  axisWrapper.updateMatrixWorld(true);
+
+  // Step 2: Z-up -> Y-up integrity check (never double-rotates glTF/Blender scenes already in Y-up)
+  let appliedZUpFix = false;
+  if (autoFixZUp && isSceneStillZUp(axisWrapper)) {
+    axisWrapper.rotation.x = -Math.PI / 2;
+    axisWrapper.updateMatrixWorld(true);
+    appliedZUpFix = true;
+  }
+
+  const fullBox = computeExactSceneWorldBox(axisWrapper, false);
+  const collidableBox = computeExactSceneWorldBox(axisWrapper, true, fullBox);
+  const activeBox = collidableBox.isEmpty() ? fullBox : collidableBox;
+
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  if (!activeBox.isEmpty()) {
+    activeBox.getSize(size);
+    activeBox.getCenter(center);
+  }
+
+  const horizSpan = Math.max(size.x, size.z);
+  let scaleFactor = 1.0;
+  if (horizSpan > 0.05 && horizSpan < minHorizSpan) {
+    scaleFactor = smallTargetSpan / horizSpan;
+  } else if (horizSpan > maxHorizSpan) {
+    scaleFactor = largeTargetSpan / horizSpan;
+  }
+
+  // Step 3: Apply scale & optional centering/grounding on a clean outer group (never overwrites rawScene!)
+  const normRoot = new THREE.Group();
+  normRoot.name = 'NormalizedBlenderMapRoot';
+  normRoot.add(axisWrapper);
+  if (Math.abs(scaleFactor - 1.0) >= 0.01) {
+    normRoot.scale.setScalar(scaleFactor);
+  }
+  if (autoCenterAndGround && !activeBox.isEmpty()) {
+    normRoot.position.set(
+      -center.x * scaleFactor,
+      -activeBox.min.y * scaleFactor,
+      -center.z * scaleFactor
+    );
+  }
+  normRoot.updateMatrixWorld(true);
+
+  const worldBox = computeExactSceneWorldBox(normRoot, false);
+  return { root: normRoot, scaleFactor, appliedZUpFix, worldBox };
+}
+
+/**
+ * Copies a finalized 4x4 world matrix onto a standalone extracted mesh WITHOUT losing
+ * non-uniform parent scale + child rotation (shear) or Blender negative/mirror scales.
+ */
+function applyExactWorldTransformToMesh(mesh: THREE.Mesh, worldMat: THREE.Matrix4): void {
+  worldMat.decompose(mesh.position, mesh.quaternion, mesh.scale);
+  mesh.matrix.copy(worldMat);
+  mesh.matrixAutoUpdate = false;
+  mesh.matrixWorldNeedsUpdate = true;
+}
+
+/**
+ * Optimizes a loaded GLB scene by collapsing identical (geometry, material, collidable) Mesh nodes
+ * into THREE.InstancedMesh objects (~10x fewer WebGL draw calls -> smooth 60 FPS) while preserving
+ * 100% of Blender's finalized world transforms (Empty parents, 100x scale, negative/mirror scale,
+ * non-uniform parent shear, EXT_mesh_gpu_instancing InstancedMeshes, and multi-material slots).
+ */
 function buildInstancedSceneGroup(
   rawScene: THREE.Object3D,
   maxAniso: number,
@@ -1857,7 +2106,7 @@ function buildInstancedSceneGroup(
   mapId = 'ascent'
 ): THREE.Group {
   rawScene.updateMatrixWorld(true);
-  const sceneWorldBox = new THREE.Box3().setFromObject(rawScene);
+  const sceneWorldBox = computeExactSceneWorldBox(rawScene, false);
   const outGroup = new THREE.Group();
   outGroup.name = 'DriveMapInstancedGroup';
 
@@ -1869,6 +2118,7 @@ function buildInstancedSceneGroup(
       matrices: THREE.Matrix4[];
       castShadow: boolean;
       collidable: boolean;
+      hasNegativeScale: boolean;
     }
   >();
 
@@ -1884,24 +2134,63 @@ function buildInstancedSceneGroup(
   const doorSize = new THREE.Vector3();
   const doorCenter = new THREE.Vector3();
   const openShutterOffsetMat = new THREE.Matrix4();
+  const tmpInstMat = new THREE.Matrix4();
+  const tmpWorldMat = new THREE.Matrix4();
+
+  const ensureMaterialTuned = (mat: THREE.Material, fallbackName: string) => {
+    if (tunedMats.has(mat)) return;
+    tunedMats.add(mat);
+    sanitizeDriveMapMaterial(
+      mat,
+      fallbackName,
+      maxAniso,
+      pbrBank,
+      isSoftwareGl,
+      embeddedNormalCache,
+      mapId,
+      pendingNormals
+    );
+  };
 
   // Pre-collect walkable floor XZ bounding rects so we can open any conditional corridor door
   // that has walkable floor on BOTH sides of its thin axis (never opening decorative exterior facade doors)
   const floorRects: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; y: number }> = [];
   rawScene.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (cur.visible === false) return;
+      cur = cur.parent;
+    }
     if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
-    if (!obj.geometry.boundingBox) return;
-    doorBox.copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld);
-    doorBox.getSize(doorSize);
-    if (doorSize.y <= 3.2 && doorSize.x >= 1.8 && doorSize.z >= 1.8 && doorBox.min.y > -5 && doorBox.max.y < 6) {
-      floorRects.push({
-        minX: doorBox.min.x,
-        maxX: doorBox.max.x,
-        minZ: doorBox.min.z,
-        maxZ: doorBox.max.z,
-        y: doorBox.max.y,
-      });
+    const localBBox = obj.geometry.boundingBox;
+    if (!localBBox) return;
+
+    const instCount = obj instanceof THREE.InstancedMesh ? obj.count : 1;
+    for (let i = 0; i < instCount; i++) {
+      if (obj instanceof THREE.InstancedMesh) {
+        obj.getMatrixAt(i, tmpInstMat);
+        tmpWorldMat.multiplyMatrices(obj.matrixWorld, tmpInstMat);
+      } else {
+        tmpWorldMat.copy(obj.matrixWorld);
+      }
+      doorBox.copy(localBBox).applyMatrix4(tmpWorldMat);
+      doorBox.getSize(doorSize);
+      if (
+        doorSize.y <= 3.2 &&
+        doorSize.x >= 1.8 &&
+        doorSize.z >= 1.8 &&
+        doorBox.min.y > -5 &&
+        doorBox.max.y < 6
+      ) {
+        floorRects.push({
+          minX: doorBox.min.x,
+          maxX: doorBox.max.x,
+          minZ: doorBox.min.z,
+          maxZ: doorBox.max.z,
+          y: doorBox.max.y,
+        });
+      }
     }
   });
 
@@ -1924,112 +2213,141 @@ function buildInstancedSceneGroup(
       cur = cur.parent;
     }
 
-    const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-    if (!mat) return;
+    const rawMaterials = Array.isArray(obj.material) ? obj.material : [obj.material];
+    const validMaterials = rawMaterials.filter((m): m is THREE.Material => Boolean(m));
+    if (validMaterials.length === 0) return;
+
+    const isMultiMat = Array.isArray(obj.material) && validMaterials.length > 1;
+    const primaryMat = validMaterials[0];
 
     if (!obj.geometry.boundingBox) {
       obj.geometry.computeBoundingBox();
     }
 
-    const matName = mat.name || '';
+    // Collect every finalized world matrix for this Mesh (expanding Blender EXT_mesh_gpu_instancing!)
+    const instanceWorldMats: THREE.Matrix4[] = [];
+    if (obj instanceof THREE.InstancedMesh) {
+      for (let i = 0; i < obj.count; i++) {
+        obj.getMatrixAt(i, tmpInstMat);
+        const wm = new THREE.Matrix4().multiplyMatrices(obj.matrixWorld, tmpInstMat);
+        // Skip degenerate zero-scale instances
+        if (Math.abs(wm.determinant()) < 1e-12) continue;
+        instanceWorldMats.push(wm);
+      }
+    } else {
+      if (Math.abs(obj.matrixWorld.determinant()) >= 1e-12) {
+        instanceWorldMats.push(obj.matrixWorld.clone());
+      }
+    }
+    if (instanceWorldMats.length === 0) return;
+
+    const matName = primaryMat.name || '';
     const fullLabel = `${obj.name || ''} ${matName}`;
-    let worldMat = obj.matrixWorld.clone();
-    let forceNonCollidable = false;
 
-    if (obj.geometry.boundingBox) {
-      doorBox.copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld);
-      doorBox.getSize(doorSize);
-      doorBox.getCenter(doorCenter);
-      const inVerticalBand = doorBox.min.y < 5.4 && doorBox.max.y > -4.2;
-      const inPlayableBand = inVerticalBand && doorSize.y >= 0.9;
+    // Classify base collidability BEFORE material mutations
+    const baseCollidable = isCollidableMapMesh(obj, sceneWorldBox);
+    for (const m of validMaterials) {
+      ensureMaterialTuned(m, obj.name || '');
+    }
 
-      // Remove low canal archway blocker slab at Ascent Site B Main canal (-38, y=-3..-1.4, -34.6)
-      const isAscentCanalSlab =
-        /BMainArchway_0_MI/i.test(fullLabel) &&
-        doorSize.y <= 2.15 &&
-        Math.min(doorSize.x, doorSize.z) <= 0.65 &&
-        doorBox.min.y < -1.4;
-      if (isAscentCanalSlab) {
-        return;
+    for (let mi = 0; mi < instanceWorldMats.length; mi++) {
+      const worldMat = instanceWorldMats[mi];
+      let forceNonCollidable = false;
+      let skipInstance = false;
+
+      if (obj.geometry.boundingBox) {
+        doorBox.copy(obj.geometry.boundingBox).applyMatrix4(worldMat);
+        doorBox.getSize(doorSize);
+        doorBox.getCenter(doorCenter);
+        const inVerticalBand = doorBox.min.y < 5.4 && doorBox.max.y > -4.2;
+        const inPlayableBand = inVerticalBand && doorSize.y >= 0.9;
+
+        // Remove low canal archway blocker slab at Ascent Site B Main canal (-38, y=-3..-1.4, -34.6)
+        const isAscentCanalSlab =
+          /BMainArchway_0_MI/i.test(fullLabel) &&
+          doorSize.y <= 2.15 &&
+          Math.min(doorSize.x, doorSize.z) <= 0.65 &&
+          doorBox.min.y < -1.4;
+        if (isAscentCanalSlab) {
+          skipInstance = true;
+        } else if (inPlayableBand && ALWAYS_OPEN_SHUTTER_RE.test(fullLabel)) {
+          // Visually raise Ascent/Bind mechanical slated shutters into the upper lintel (OPEN state!)
+          // and remove collision so players & bots pass freely underneath.
+          openShutterOffsetMat.makeTranslation(0, Math.min(3.1, Math.max(2.35, doorSize.y * 0.88)), 0);
+          worldMat.premultiply(openShutterOffsetMat);
+          forceNonCollidable = true;
+        } else if (inVerticalBand && doorSize.y >= 0.08 && ALWAYS_OPEN_PASSAGE_BLOCKER_RE.test(fullLabel)) {
+          // Remove closed blast doors, multi-piece split doors (e.g. Door_1_M0_Pizza_MI 0.7m panels),
+          // spawn gates, curtains, window panes, and construction barriers anywhere in playable elevation
+          skipInstance = true;
+        } else if (inVerticalBand && doorSize.y >= 0.15 && CONDITIONAL_DOOR_RE.test(fullLabel)) {
+          const isThinTeleporterPanel =
+            /KingdomTech_1_M[02]_Teleporter_MI/i.test(matName) &&
+            Math.min(doorSize.x, doorSize.z) <= 1.5 &&
+            doorSize.y <= 4.8;
+          if (isThinTeleporterPanel) {
+            skipInstance = true;
+          } else {
+            // For conditional doorway panels & arches, open if walkable floor exists on both sides of thin axis
+            const thinX = doorSize.x < doorSize.z;
+            const ox = thinX ? 1.35 : 0;
+            const oz = thinX ? 0 : 1.35;
+            if (
+              hasFloorAt(doorCenter.x + ox, doorCenter.z + oz, doorBox.min.y) &&
+              hasFloorAt(doorCenter.x - ox, doorCenter.z - oz, doorBox.min.y)
+            ) {
+              skipInstance = true;
+            }
+          }
+        }
       }
 
-      if (inPlayableBand && ALWAYS_OPEN_SHUTTER_RE.test(fullLabel)) {
-        // Visually raise Ascent/Bind mechanical slated shutters into the upper lintel (OPEN state!)
-        // and remove collision so players & bots pass freely underneath.
-        openShutterOffsetMat.makeTranslation(0, Math.min(3.1, Math.max(2.35, doorSize.y * 0.88)), 0);
-        worldMat.premultiply(openShutterOffsetMat);
-        forceNonCollidable = true;
-      } else if (inVerticalBand && doorSize.y >= 0.08 && ALWAYS_OPEN_PASSAGE_BLOCKER_RE.test(fullLabel)) {
-        // Remove closed blast doors, multi-piece split doors (e.g. Door_1_M0_Pizza_MI 0.7m panels),
-        // spawn gates, curtains, window panes, and construction barriers anywhere in playable elevation
-        return;
-      } else if (inVerticalBand && doorSize.y >= 0.15 && CONDITIONAL_DOOR_RE.test(fullLabel)) {
-        const isThinTeleporterPanel =
-          /KingdomTech_1_M[02]_Teleporter_MI/i.test(matName) &&
-          Math.min(doorSize.x, doorSize.z) <= 1.5 &&
-          doorSize.y <= 4.8;
-        if (isThinTeleporterPanel) {
-          return;
-        }
-        // For conditional doorway panels & arches, open if walkable floor exists on both sides of thin axis
-        const thinX = doorSize.x < doorSize.z;
-        const ox = thinX ? 1.35 : 0;
-        const oz = thinX ? 0 : 1.35;
-        if (
-          hasFloorAt(doorCenter.x + ox, doorCenter.z + oz, doorBox.min.y) &&
-          hasFloorAt(doorCenter.x - ox, doorCenter.z - oz, doorBox.min.y)
-        ) {
-          return;
-        }
+      if (skipInstance) continue;
+
+      const collidable = forceNonCollidable ? false : baseCollidable;
+      const worldSize = obj.geometry.boundingBox ? doorSize : null;
+      const isStructuralCaster =
+        collidable && Boolean(worldSize && worldSize.y > 0.55 && Math.max(worldSize.x, worldSize.z) < 95);
+      const isNegScale = worldMat.determinant() < 0;
+
+      // Preserve multi-material meshes verbatim with exact 4x4 world matrix (never drop material slots 1..N)
+      if (isMultiMat) {
+        const mesh = new THREE.Mesh(obj.geometry, obj.material);
+        applyExactWorldTransformToMesh(mesh, worldMat);
+        mesh.userData.__isCollidable = collidable;
+        mesh.frustumCulled = !isNegScale;
+        mesh.receiveShadow = !isSoftwareGl;
+        mesh.castShadow = !isSoftwareGl && isStructuralCaster;
+        outGroup.add(mesh);
+        continue;
       }
+
+      const key = `${obj.geometry.uuid}_${primaryMat.uuid}_${collidable ? 'c' : 'n'}`;
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = {
+          geo: obj.geometry,
+          mat: primaryMat,
+          matrices: [],
+          castShadow: isStructuralCaster,
+          collidable,
+          hasNegativeScale: isNegScale,
+        };
+        buckets.set(key, bucket);
+      } else if (isNegScale) {
+        bucket.hasNegativeScale = true;
+      }
+      bucket.matrices.push(worldMat);
     }
-
-    // Classify collidability BEFORE material mutations
-    const collidable = forceNonCollidable ? false : isCollidableMapMesh(obj, sceneWorldBox);
-
-    if (!tunedMats.has(mat)) {
-      tunedMats.add(mat);
-      sanitizeDriveMapMaterial(
-        mat,
-        obj.name || '',
-        maxAniso,
-        pbrBank,
-        isSoftwareGl,
-        embeddedNormalCache,
-        mapId,
-        pendingNormals
-      );
-    }
-
-    const geoSize = obj.geometry.boundingBox
-      ? obj.geometry.boundingBox.getSize(new THREE.Vector3())
-      : null;
-    const isStructuralCaster =
-      collidable && Boolean(geoSize && geoSize.y > 0.55 && Math.max(geoSize.x, geoSize.z) < 95);
-
-    const key = `${obj.geometry.uuid}_${mat.uuid}_${collidable ? 'c' : 'n'}`;
-    let bucket = buckets.get(key);
-    if (!bucket) {
-      bucket = {
-        geo: obj.geometry,
-        mat,
-        matrices: [],
-        castShadow: isStructuralCaster,
-        collidable,
-      };
-      buckets.set(key, bucket);
-    }
-    bucket.matrices.push(worldMat);
   });
 
-  buckets.forEach(({ geo, mat, matrices, castShadow, collidable }) => {
+  buckets.forEach(({ geo, mat, matrices, castShadow, collidable, hasNegativeScale }) => {
     if (matrices.length === 1) {
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.applyMatrix4(matrices[0]);
+      // Preserves exact 4x4 world matrix (including shear / non-uniform parent scale / negative scale)
+      applyExactWorldTransformToMesh(mesh, matrices[0]);
       mesh.userData.__isCollidable = collidable;
-      mesh.frustumCulled = true;
-      mesh.matrixAutoUpdate = false;
-      mesh.updateMatrix();
+      mesh.frustumCulled = !hasNegativeScale;
       mesh.receiveShadow = !isSoftwareGl;
       mesh.castShadow = !isSoftwareGl && castShadow;
       outGroup.add(mesh);
@@ -2039,9 +2357,11 @@ function buildInstancedSceneGroup(
         im.setMatrixAt(i, matrices[i]);
       }
       im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingBox();
       im.computeBoundingSphere();
       im.userData.__isCollidable = collidable;
-      im.frustumCulled = true;
+      // Disable frustum culling when any instance uses Blender negative/mirror scale so parts never blink out
+      im.frustumCulled = !hasNegativeScale;
       im.matrixAutoUpdate = false;
       im.updateMatrix();
       im.receiveShadow = !isSoftwareGl;
@@ -2153,40 +2473,19 @@ function buildInstancedSceneGroup(
 function calibrateGlbScaleToPlayer(
   rawScene: THREE.Object3D,
   meta: DriveMapMeta
-): DriveMapMeta {
-  rawScene.updateMatrixWorld(true);
-  const fullBox = new THREE.Box3().setFromObject(rawScene);
-  const collidableBox = new THREE.Box3();
-  const tmpBox = new THREE.Box3();
-
-  rawScene.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
-    if (!isCollidableMapMesh(obj, fullBox)) return;
-    if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
-    if (!obj.geometry.boundingBox) return;
-    tmpBox.copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld);
-    collidableBox.union(tmpBox);
+): { root: THREE.Group; meta: DriveMapMeta } {
+  const { root, scaleFactor } = normalizeBlenderMapHierarchy(rawScene, {
+    autoFixZUp: false, // Pre-compiled Drive GLBs already carry DriveMapRoot Z-up -> Y-up transform
+    autoCenterAndGround: false,
+    minHorizSpan: 24,
+    maxHorizSpan: 380,
+    smallTargetSpan: 96,
+    largeTargetSpan: 112,
   });
 
-  const activeBox = collidableBox.isEmpty() ? fullBox : collidableBox;
-  if (activeBox.isEmpty()) return meta;
-
-  const size = activeBox.getSize(new THREE.Vector3());
-  const horizSpan = Math.max(size.x, size.z);
-  let scaleFactor = 1.0;
-
-  if (horizSpan > 0.1 && horizSpan < 24) {
-    scaleFactor = 96 / horizSpan;
-  } else if (horizSpan > 380) {
-    scaleFactor = 112 / horizSpan;
-  }
-
   if (Math.abs(scaleFactor - 1.0) < 0.01) {
-    return meta;
+    return { root, meta };
   }
-
-  rawScene.scale.multiplyScalar(scaleFactor);
-  rawScene.updateMatrixWorld(true);
 
   const scalePt = (p: { x: number; y: number; z: number }) => ({
     x: p.x * scaleFactor,
@@ -2195,30 +2494,33 @@ function calibrateGlbScaleToPlayer(
   });
 
   return {
-    ...meta,
-    bounds: {
-      minX: meta.bounds.minX * scaleFactor,
-      maxX: meta.bounds.maxX * scaleFactor,
-      minZ: meta.bounds.minZ * scaleFactor,
-      maxZ: meta.bounds.maxZ * scaleFactor,
-      floorY: meta.bounds.floorY * scaleFactor,
+    root,
+    meta: {
+      ...meta,
+      bounds: {
+        minX: meta.bounds.minX * scaleFactor,
+        maxX: meta.bounds.maxX * scaleFactor,
+        minZ: meta.bounds.minZ * scaleFactor,
+        maxZ: meta.bounds.maxZ * scaleFactor,
+        floorY: meta.bounds.floorY * scaleFactor,
+      },
+      attackerSpawns: meta.attackerSpawns.map(scalePt),
+      defenderSpawns: meta.defenderSpawns.map(scalePt),
+      deathmatchSpawns: meta.deathmatchSpawns.map(scalePt),
+      sites: meta.sites.map((s) => ({
+        ...s,
+        x: s.x * scaleFactor,
+        y: s.y * scaleFactor,
+        z: s.z * scaleFactor,
+        radius: s.radius * scaleFactor,
+      })),
+      waypoints: meta.waypoints.map((w) => ({
+        ...w,
+        x: w.x * scaleFactor,
+        y: w.y * scaleFactor,
+        z: w.z * scaleFactor,
+      })),
     },
-    attackerSpawns: meta.attackerSpawns.map(scalePt),
-    defenderSpawns: meta.defenderSpawns.map(scalePt),
-    deathmatchSpawns: meta.deathmatchSpawns.map(scalePt),
-    sites: meta.sites.map((s) => ({
-      ...s,
-      x: s.x * scaleFactor,
-      y: s.y * scaleFactor,
-      z: s.z * scaleFactor,
-      radius: s.radius * scaleFactor,
-    })),
-    waypoints: meta.waypoints.map((w) => ({
-      ...w,
-      x: w.x * scaleFactor,
-      y: w.y * scaleFactor,
-      z: w.z * scaleFactor,
-    })),
   };
 }
 
@@ -2615,16 +2917,16 @@ export async function loadDriveMapArena(
     const baseDir = glbUrl.slice(0, glbUrl.lastIndexOf('/') + 1);
     const gltf = await created.loader.parseAsync(buffer, baseDir);
 
-    // Lock world-space hierarchy transforms & verify 1 unit = 1m VALORANT player scale BEFORE instancing/colliders
+    // Lock world-space hierarchy transforms via wrapper & verify 1 unit = 1m VALORANT player scale BEFORE instancing/colliders
     gltf.scene.updateMatrixWorld(true);
-    const calibratedMeta = calibrateGlbScaleToPlayer(gltf.scene, meta);
+    const { root: normalizedRoot, meta: calibratedMeta } = calibrateGlbScaleToPlayer(gltf.scene, meta);
 
     onProgress?.(`VALORANT高品質PBRテクスチャ・法線マップ・異方性フィルタリング最適化中...`, 88);
     await baseTexPromise;
-    const instancedGroup = buildInstancedSceneGroup(gltf.scene, maxAniso, isSoftwareGl, mapId);
+    const instancedGroup = buildInstancedSceneGroup(normalizedRoot, maxAniso, isSoftwareGl, mapId);
 
     // Ensure valid bounding box & floor grounding alignment
-    const worldBox = new THREE.Box3().setFromObject(instancedGroup);
+    const worldBox = computeExactSceneWorldBox(instancedGroup, false);
     if (!Number.isFinite(worldBox.min.y) || worldBox.isEmpty()) {
       throw new Error('読み込んだGLB内に描画可能な3Dメッシュが見つかりませんでした');
     }
@@ -2736,32 +3038,20 @@ export async function buildCustomGlbCombatArena(
   } finally {
     draco.dispose();
   }
-  const rawRoot = gltf.scene;
-  rawRoot.updateMatrixWorld(true);
-
-  // Normalize custom GLB scale & center onto playable arena dimensions (~60-90m across, floor at Y=0)
-  const box = new THREE.Box3().setFromObject(rawRoot);
-  const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
-  box.getSize(size);
-  box.getCenter(center);
-
-  const horizSpan = Math.max(size.x, size.z, 1);
-  let scaleFactor = 1.0;
-  if (horizSpan < 22) scaleFactor = 56 / horizSpan;
-  else if (horizSpan > 240) scaleFactor = 96 / horizSpan;
-
-  rawRoot.scale.multiplyScalar(scaleFactor);
-  rawRoot.position.set(
-    -center.x * scaleFactor,
-    -box.min.y * scaleFactor,
-    -center.z * scaleFactor
-  );
-  rawRoot.updateMatrixWorld(true);
+  // Finalize all Blender Empty/parent transforms first, guard against double Z-up -> Y-up rotation,
+  // and normalize scale & floor grounding on an outer wrapper (never overwriting gltf.scene's root transform!)
+  const { root: normalizedRoot } = normalizeBlenderMapHierarchy(gltf.scene, {
+    autoFixZUp: true,
+    autoCenterAndGround: true,
+    minHorizSpan: 22,
+    maxHorizSpan: 240,
+    smallTargetSpan: 56,
+    largeTargetSpan: 96,
+  });
 
   await preloadValorantBaseTextures().catch(() => undefined);
-  const instancedGroup = buildInstancedSceneGroup(rawRoot, maxAniso, isSoftwareGl, 'ascent');
-  const finalBox = new THREE.Box3().setFromObject(instancedGroup);
+  const instancedGroup = buildInstancedSceneGroup(normalizedRoot, maxAniso, isSoftwareGl, 'ascent');
+  const finalBox = computeExactSceneWorldBox(instancedGroup, false);
 
   const minX = Math.max(-68, finalBox.min.x + 2);
   const maxX = Math.min(68, finalBox.max.x - 2);

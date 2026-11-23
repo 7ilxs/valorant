@@ -626,35 +626,55 @@ export async function loadDroppedLocalMapFile(file: File): Promise<BuiltValTrain
 
   const root = new THREE.Group();
   root.name = `dropped_map_${file.name}`;
-  root.add(rawObject);
+
+  // Wrap rawObject inside outer normalization groups so the imported file's own root
+  // position / rotation / scale (and Empty parent chains) are NEVER overwritten.
+  const axisWrapper = new THREE.Group();
+  axisWrapper.name = 'DroppedAxisWrapper';
+  axisWrapper.add(rawObject);
+
+  const normWrapper = new THREE.Group();
+  normWrapper.name = 'DroppedNormWrapper';
+  normWrapper.add(axisWrapper);
+  root.add(normWrapper);
   root.updateMatrixWorld(true);
 
-  // Measure raw bounds and auto-scale to comfortable ~55m playable arena if tiny or gigantic
-  const rawBox = new THREE.Box3().setFromObject(rawObject);
+  // Measure raw bounds in finalized world space
+  const rawBox = new THREE.Box3().setFromObject(axisWrapper);
   const rawSize = new THREE.Vector3();
-  const rawCenter = new THREE.Vector3();
   rawBox.getSize(rawSize);
-  rawBox.getCenter(rawCenter);
-  const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z, 0.001);
 
-  if (maxDim < 8 || maxDim > 220) {
-    const targetSpan = 58;
-    const scaleFactor = targetSpan / maxDim;
-    rawObject.scale.multiplyScalar(scaleFactor);
-    rawObject.updateMatrixWorld(true);
+  // Guard against double Z-up -> Y-up rotation: only fix Z-up when NO root ±90° X rotation
+  // already exists AND the model is clearly lying sideways (X & Y wide, Z thin height).
+  const hasRootXRot = [rawObject, ...rawObject.children].some((node) => {
+    const e = new THREE.Euler().setFromQuaternion(node.quaternion, 'XYZ');
+    return Math.abs(Math.abs(e.x) - Math.PI / 2) < 0.08;
+  });
+  if (!hasRootXRot && rawSize.z > 0.01 && rawSize.y > rawSize.z * 1.85 && rawSize.x > rawSize.z * 1.4) {
+    axisWrapper.rotation.x = -Math.PI / 2;
+    root.updateMatrixWorld(true);
   }
 
-  const normBox = new THREE.Box3().setFromObject(rawObject);
-  const normCenter = new THREE.Vector3();
-  const normSize = new THREE.Vector3();
-  normBox.getCenter(normCenter);
-  normBox.getSize(normSize);
+  const orientedBox = new THREE.Box3().setFromObject(axisWrapper);
+  const orientedSize = new THREE.Vector3();
+  const orientedCenter = new THREE.Vector3();
+  orientedBox.getSize(orientedSize);
+  orientedBox.getCenter(orientedCenter);
+  const horizSpan = Math.max(orientedSize.x, orientedSize.z, 0.001);
 
-  // Center XZ at origin and ground min.y at 0
-  rawObject.position.x -= normCenter.x;
-  rawObject.position.z -= normCenter.z;
-  rawObject.position.y -= normBox.min.y;
-  rawObject.updateMatrixWorld(true);
+  let scaleFactor = 1.0;
+  if (horizSpan < 8 || horizSpan > 220) {
+    scaleFactor = 58 / horizSpan;
+    normWrapper.scale.setScalar(scaleFactor);
+  }
+
+  // Center XZ at origin and ground min.y at 0 on the outer wrapper
+  normWrapper.position.set(
+    -orientedCenter.x * scaleFactor,
+    -orientedBox.min.y * scaleFactor,
+    -orientedCenter.z * scaleFactor
+  );
+  root.updateMatrixWorld(true);
 
   let meshCount = 0;
   let triangleCount = 0;
@@ -670,6 +690,9 @@ export async function loadDroppedLocalMapFile(file: File): Promise<BuiltValTrain
       meshCount++;
       child.castShadow = true;
       child.receiveShadow = true;
+      if (child.matrixWorld.determinant() < 0) {
+        child.frustumCulled = false;
+      }
       if (child.geometry) {
         if (!child.geometry.attributes.normal) {
           child.geometry.computeVertexNormals();

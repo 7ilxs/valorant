@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { AgentId } from './types';
 import { AGENT_IDS } from './agentsData';
 import { getDriveAccessToken, googleSignInForDrive } from './driveTerrainLoader';
@@ -29,6 +30,8 @@ export interface DriveCustomModelEntry {
   parentFolderName: string;
   sizeBytes?: number;
   templateGroup: THREE.Group;
+  animations: THREE.AnimationClip[];
+  hasSkinnedMesh: boolean;
   triangleCount: number;
   appliedFaceImageId: string | null;
   appliedBodyImageId: string | null;
@@ -224,6 +227,7 @@ async function downloadDriveBinary(fileId: string, accessToken: string): Promise
 function normalizeCharacterGroup(rawObj: THREE.Object3D): {
   group: THREE.Group;
   triangleCount: number;
+  hasSkinnedMesh: boolean;
 } {
   const wrapper = new THREE.Group();
   rawObj.updateMatrixWorld(true);
@@ -259,8 +263,12 @@ function normalizeCharacterGroup(rawObj: THREE.Object3D): {
   rawObj.updateMatrixWorld(true);
 
   let triangleCount = 0;
+  let hasSkinnedMesh = false;
   rawObj.traverse((child) => {
     if (child instanceof THREE.Mesh) {
+      if ((child as THREE.SkinnedMesh).isSkinnedMesh) {
+        hasSkinnedMesh = true;
+      }
       child.castShadow = true;
       child.receiveShadow = true;
       const geo = child.geometry;
@@ -312,7 +320,7 @@ function normalizeCharacterGroup(rawObj: THREE.Object3D): {
   });
 
   wrapper.add(rawObj);
-  return { group: wrapper, triangleCount };
+  return { group: wrapper, triangleCount, hasSkinnedMesh };
 }
 
 /**
@@ -403,27 +411,32 @@ export function applyTexturesToDriveModel(
 async function parseModelBuffer(
   buffer: ArrayBuffer,
   ext: string
-): Promise<{ object: THREE.Object3D; flipY: boolean }> {
+): Promise<{ object: THREE.Object3D; flipY: boolean; animations: THREE.AnimationClip[] }> {
   if (ext === 'glb' || ext === 'gltf' || ext === 'vrm') {
     const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
     const loader = new GLTFLoader();
-    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
-      loader.parse(buffer, '', resolve, reject);
-    });
-    return { object: gltf.scene, flipY: false };
+    const gltf = await new Promise<{ scene: THREE.Group; animations?: THREE.AnimationClip[] }>(
+      (resolve, reject) => {
+        loader.parse(buffer, '', resolve, reject);
+      }
+    );
+    return { object: gltf.scene, flipY: false, animations: gltf.animations ?? [] };
   }
   if (ext === 'fbx') {
     const { FBXLoader } = await import('three/addons/loaders/FBXLoader.js');
     const loader = new FBXLoader();
     const group = loader.parse(buffer, '');
-    return { object: group, flipY: true };
+    const clips = Array.isArray((group as THREE.Group & { animations?: THREE.AnimationClip[] }).animations)
+      ? ((group as THREE.Group & { animations?: THREE.AnimationClip[] }).animations ?? [])
+      : [];
+    return { object: group, flipY: true, animations: clips };
   }
   if (ext === 'obj') {
     const { OBJLoader } = await import('three/addons/loaders/OBJLoader.js');
     const loader = new OBJLoader();
     const text = new TextDecoder('utf-8').decode(buffer);
     const group = loader.parse(text);
-    return { object: group, flipY: true };
+    return { object: group, flipY: true, animations: [] };
   }
   if (ext === 'dae') {
     const { ColladaLoader } = await import('three/addons/loaders/ColladaLoader.js');
@@ -433,7 +446,12 @@ async function parseModelBuffer(
     if (!collada?.scene) {
       throw new Error('Collada (.dae) シーンの解析に失敗しました');
     }
-    return { object: collada.scene, flipY: true };
+    const clips = Array.isArray(
+      (collada.scene as THREE.Object3D & { animations?: THREE.AnimationClip[] }).animations
+    )
+      ? ((collada.scene as THREE.Object3D & { animations?: THREE.AnimationClip[] }).animations ?? [])
+      : [];
+    return { object: collada.scene, flipY: true, animations: clips };
   }
   if (ext === 'stl') {
     const { STLLoader } = await import('three/addons/loaders/STLLoader.js');
@@ -443,7 +461,7 @@ async function parseModelBuffer(
       geo,
       new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.72, metalness: 0.08 })
     );
-    return { object: mesh, flipY: true };
+    return { object: mesh, flipY: true, animations: [] };
   }
   throw new Error(`未対応の3Dモデル形式です: .${ext}`);
 }
@@ -535,7 +553,7 @@ export async function syncCustomModelsFromDriveFolder(
     try {
       const buf = await downloadDriveBinary(mf.id, token);
       const parsed = await parseModelBuffer(buf, ext);
-      const { group, triangleCount } = normalizeCharacterGroup(parsed.object);
+      const { group, triangleCount, hasSkinnedMesh } = normalizeCharacterGroup(parsed.object);
       const matchedAgentId = inferAgentIdFromName(mf.name, mf.parentFolderName);
       const entry: DriveCustomModelEntry = {
         fileId: mf.id,
@@ -546,6 +564,8 @@ export async function syncCustomModelsFromDriveFolder(
         parentFolderName: mf.parentFolderName,
         sizeBytes: mf.size ? Number(mf.size) : undefined,
         templateGroup: group,
+        animations: parsed.animations,
+        hasSkinnedMesh,
         triangleCount,
         appliedFaceImageId: null,
         appliedBodyImageId: null,
@@ -610,7 +630,9 @@ export async function syncCustomModelsFromDriveFolder(
  * Clones a loaded Drive 3D model template cleanly for either ModelPreview3D or in-match rendering
  */
 export function cloneDriveModelForScene(entry: DriveCustomModelEntry): THREE.Group {
-  const clone = entry.templateGroup.clone(true);
+  const clone = (
+    entry.hasSkinnedMesh ? SkeletonUtils.clone(entry.templateGroup) : entry.templateGroup.clone(true)
+  ) as THREE.Group;
   clone.traverse((child) => {
     if (child instanceof THREE.Mesh) {
       child.castShadow = true;

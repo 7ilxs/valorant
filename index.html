@@ -12,6 +12,23 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+JP:wght@500;600;700&family=Oswald:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Rajdhani:wght@600;700&family=Teko:wght@500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      window.addEventListener(
+        'error',
+        function (ev) {
+          var src = (ev && ev.filename) || '';
+          var msg = (ev && ev.message) || '';
+          if (
+            src.indexOf('chrome-extension://') === 0 &&
+            msg.indexOf('Cannot set property fetch') !== -1
+          ) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+          }
+        },
+        true
+      );
+    </script>
   </head>
   <body class="bg-[#0f1923] text-[#ece8e1] overflow-hidden select-none">
     <div id="root"></div>
