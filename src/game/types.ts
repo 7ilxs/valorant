@@ -267,11 +267,14 @@ export interface PracticeStats {
 }
 
 export type BotDifficulty = 'easy' | 'normal' | 'hard';
+export type CustomModePreset = 'standard' | 'swiftplay' | 'deathmatch';
+export type CustomRoomVisibility = 'open' | 'closed';
 
 export interface CustomMatchConfig {
   mapPref: MapPreference;
   mode: 'tactical' | 'deathmatch';
-  maxRoundsToWin: number; // 1..13
+  modePreset?: CustomModePreset;
+  maxRoundsToWin: number; // 1..13 (Standard=13, Swiftplay=5)
   teamSize: number; // 1..5
   botCount: number; // 0..9
   botDifficulty: BotDifficulty;
@@ -280,6 +283,12 @@ export interface CustomMatchConfig {
   friendlyFire: boolean;
   infiniteAmmo: boolean;
   infiniteAbilities: boolean;
+  infiniteCredits?: boolean;
+  invulnerable?: boolean;
+  allowCheats?: boolean;
+  overtimeWinByTwo?: boolean; // true = 12-12 Win by 2, false = Sudden Death
+  autoBalance?: boolean; // Auto-fill remaining empty slots with Bots on start
+  roomVisibility?: CustomRoomVisibility;
   roundTimeSec: number;
   buyTimeSec: number;
   deathmatchTarget: number;

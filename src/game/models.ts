@@ -42,8 +42,10 @@ import {
   CharacterAnimationController,
   CharacterAnimInput,
   CharacterAnimState,
+  CharacterWeaponCategory,
   createEnemyHighlightUniforms,
-  measureModelArmRelaxAngle,
+  getWeaponAnimCategory,
+  measureModelArmBindProfile,
 } from './characterAnimator';
 
 export type WeaponViewCategory =
@@ -940,50 +942,98 @@ function getFirstPersonWeaponPose(weaponId: WeaponId): WeaponVmeshPose {
   }
 }
 
+/**
+ * Calibrated third-person weapon transform in RightHandSocket local space.
+ * Origin (0, 0, 0) is the exact center of the right palm gripping the pistol grip / knife handle,
+ * with barrel facing -Z and top rail facing +Y so the weapon never floats away from the hand.
+ */
 function getThirdPersonWeaponPose(weaponId: WeaponId): {
   pos: [number, number, number];
   rot: [number, number, number];
   scale: [number, number, number];
 } {
-  if (weaponId === 'knife') {
-    return {
-      pos: [0.22, 1.13, -0.26],
-      rot: [-1.18, 0.25, -0.15],
-      scale: [0.9, 0.9, 0.9],
-    };
+  switch (weaponId) {
+    case 'knife':
+      return {
+        pos: [0.0, 0.012, -0.048],
+        rot: [-1.18, 0.24, -0.18],
+        scale: [0.92, 0.92, 0.92],
+      };
+    case 'classic':
+    case 'frenzy':
+      return {
+        pos: [0.0, 0.056, -0.072],
+        rot: [0, 0, 0],
+        scale: [0.94, 0.94, 0.94],
+      };
+    case 'ghost':
+    case 'sheriff':
+      return {
+        pos: [0.0, 0.060, -0.102],
+        rot: [0, 0, 0],
+        scale: [0.92, 0.92, 0.92],
+      };
+    case 'shorty':
+      return {
+        pos: [0.0, 0.045, -0.115],
+        rot: [0, 0, 0],
+        scale: [0.92, 0.92, 0.92],
+      };
+    case 'stinger':
+    case 'spectre':
+      return {
+        pos: [0.0, 0.056, -0.082],
+        rot: [0, 0, 0],
+        scale: [0.90, 0.90, 0.90],
+      };
+    case 'bucky':
+    case 'judge':
+      return {
+        pos: [0.0, 0.044, -0.175],
+        rot: [0, 0, 0],
+        scale: [0.90, 0.90, 0.90],
+      };
+    case 'bulldog':
+      return {
+        pos: [0.0, 0.054, -0.140],
+        rot: [0, 0, 0],
+        scale: [0.90, 0.90, 0.90],
+      };
+    case 'guardian':
+    case 'marshal':
+    case 'outlaw':
+      return {
+        pos: [0.0, 0.048, -0.215],
+        rot: [0, 0, 0],
+        scale: [0.88, 0.88, 0.88],
+      };
+    case 'operator':
+      return {
+        pos: [0.0, 0.058, -0.265],
+        rot: [0, 0, 0],
+        scale: [0.88, 0.88, 0.88],
+      };
+    case 'odin':
+      return {
+        pos: [0.008, 0.048, -0.165],
+        rot: [0, 0, 0],
+        scale: [0.86, 0.86, 0.86],
+      };
+    case 'ares':
+      return {
+        pos: [0.006, 0.048, -0.155],
+        rot: [0, 0, 0],
+        scale: [0.76, 0.82, 0.80],
+      };
+    case 'vandal':
+    case 'phantom':
+    default:
+      return {
+        pos: [0.0, 0.054, -0.175],
+        rot: [0, 0, 0],
+        scale: [0.90, 0.90, 0.90],
+      };
   }
-  if (
-    weaponId === 'classic' ||
-    weaponId === 'frenzy' ||
-    weaponId === 'ghost' ||
-    weaponId === 'sheriff' ||
-    weaponId === 'shorty'
-  ) {
-    return {
-      pos: [0.16, 1.18, -0.34],
-      rot: [0, 0, 0],
-      scale: [0.92, 0.92, 0.92],
-    };
-  }
-  if (weaponId === 'ares') {
-    return {
-      pos: [0.16, 1.14, -0.40],
-      rot: [0, 0, 0],
-      scale: [0.76, 0.82, 0.80],
-    };
-  }
-  if (weaponId === 'operator') {
-    return {
-      pos: [0.16, 1.15, -0.44],
-      rot: [0, 0, 0],
-      scale: [0.86, 0.86, 0.86],
-    };
-  }
-  return {
-    pos: [0.16, 1.15, -0.38],
-    rot: [0, 0, 0],
-    scale: [0.88, 0.88, 0.88],
-  };
 }
 
 function createSculptedFirstPersonHand(
@@ -2968,7 +3018,7 @@ function createAgentBadgeTexture(agentName: string, roleLabel: string, teamBlue:
 }
 
 export type AgentLocomotionParams = CharacterAnimInput;
-export type { CharacterAnimState, CharacterActionKind };
+export type { CharacterAnimState, CharacterActionKind, CharacterWeaponCategory };
 
 export interface AgentModelBundle {
   root: THREE.Group;
@@ -2976,6 +3026,7 @@ export interface AgentModelBundle {
   torsoMesh: THREE.Mesh;
   leftLeg: THREE.Mesh;
   rightLeg: THREE.Mesh;
+  rightHandJoint: THREE.Group;
   weaponGroup: THREE.Group;
   reconOutlineMat: THREE.MeshBasicMaterial;
   reconShell: THREE.Group;
@@ -3173,38 +3224,19 @@ export function buildAgentModel(
       ? 0.96
       : 1.03;
 
-  // 1. Anatomically Sculpted Legs (Hip-pivoted at y=0.80 -> ground y=0.00) + Multi-part Boots & Holsters
+  // 1. Articulated 3-Segment Legs (Hip -> Thigh -> Knee Pivot -> Shin -> Foot Pivot, ground flush at Y=0)
+  // Enables true knee-bent crouching & crouch-walking with ZERO scale.y distortion!
   const legR = traits.build === 'heavy' ? 0.098 : 0.086;
-  const legGeo = makeAnatomicalLegGeometry(legR);
+  const thighGeo = new THREE.CylinderGeometry(legR * 1.04, legR * 0.84, 0.42, 10);
+  thighGeo.translate(0, -0.21, 0);
+  const shinGeo = new THREE.CylinderGeometry(legR * 0.82, legR * 0.64, 0.36, 10);
+  shinGeo.translate(0, -0.18, 0);
 
   const buildLegAssembly = (side: -1 | 1) => {
-    const leg = new THREE.Mesh(legGeo, trouserMat);
-    leg.position.set(side * 0.115, 0.8, 0);
+    const leg = new THREE.Mesh(thighGeo, trouserMat);
+    leg.position.set(side * 0.115, 0.80, 0);
     leg.castShadow = true;
     leg.userData.hitZone = 'limb';
-
-    // Multi-part tactical combat boot (upper cuff + armored toe cap + tread sole)
-    const bootUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.072, 0.14, 10), vestMat);
-    bootUpper.position.set(0, -0.705, 0.0);
-    bootUpper.userData.hitZone = 'limb';
-
-    const bootFoot = new THREE.Mesh(new THREE.BoxGeometry(0.125, 0.078, 0.23), vestMat);
-    bootFoot.position.set(0, -0.745, -0.042);
-    bootFoot.userData.hitZone = 'limb';
-
-    const bootToe = new THREE.Mesh(new THREE.SphereGeometry(0.064, 10, 8), secondaryMat);
-    bootToe.scale.set(0.95, 0.62, 1.05);
-    bootToe.position.set(0, -0.745, -0.145);
-    bootToe.userData.hitZone = 'limb';
-
-    const bootSole = new THREE.Mesh(new THREE.BoxGeometry(0.132, 0.024, 0.265), vestMat);
-    bootSole.position.set(0, -0.788, -0.05);
-    bootSole.userData.hitZone = 'limb';
-
-    // Articulated knee pad + tactical shin strap
-    const kneePad = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.095, 0.075), secondaryMat);
-    kneePad.position.set(0, -0.38, -0.058);
-    kneePad.userData.hitZone = 'limb';
 
     // Thigh holster on right leg / utility pouch on left leg
     const holster = new THREE.Mesh(
@@ -3214,7 +3246,44 @@ export function buildAgentModel(
     holster.position.set(side * 0.088, -0.18, 0);
     disableRaycast(holster);
 
-    leg.add(bootUpper, bootFoot, bootToe, bootSole, kneePad, holster);
+    // Knee pivot at y = -0.40 (world Y = 0.40 when standing)
+    const kneePivot = new THREE.Group();
+    kneePivot.position.set(0, -0.40, 0);
+
+    const shinMesh = new THREE.Mesh(shinGeo, trouserMat);
+    shinMesh.castShadow = true;
+    shinMesh.userData.hitZone = 'limb';
+
+    const kneePad = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.095, 0.075), secondaryMat);
+    kneePad.position.set(0, 0.015, -0.058);
+    kneePad.userData.hitZone = 'limb';
+
+    // Ankle / foot pivot at y = -0.35 (world Y = 0.05 when standing; sole sits flush at Y = 0.00)
+    const footPivot = new THREE.Group();
+    footPivot.position.set(0, -0.35, 0);
+
+    const bootUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.072, 0.12, 10), vestMat);
+    bootUpper.position.set(0, 0.035, 0.0);
+    bootUpper.userData.hitZone = 'limb';
+
+    const bootFoot = new THREE.Mesh(new THREE.BoxGeometry(0.125, 0.068, 0.23), vestMat);
+    bootFoot.position.set(0, -0.008, -0.042);
+    bootFoot.userData.hitZone = 'limb';
+
+    const bootToe = new THREE.Mesh(new THREE.SphereGeometry(0.064, 10, 8), secondaryMat);
+    bootToe.scale.set(0.95, 0.62, 1.05);
+    bootToe.position.set(0, -0.010, -0.145);
+    bootToe.userData.hitZone = 'limb';
+
+    const bootSole = new THREE.Mesh(new THREE.BoxGeometry(0.132, 0.022, 0.265), vestMat);
+    bootSole.position.set(0, -0.039, -0.05);
+    bootSole.userData.hitZone = 'limb';
+
+    footPivot.add(bootUpper, bootFoot, bootToe, bootSole);
+    kneePivot.add(shinMesh, kneePad, footPivot);
+    leg.add(holster, kneePivot);
+    leg.userData.kneePivot = kneePivot;
+    leg.userData.footPivot = footPivot;
     return leg;
   };
 
@@ -3817,26 +3886,36 @@ export function buildAgentModel(
   }
   backGroup.traverse(disableRaycast);
 
-  // 6. Third-person held weapon group (fallback crude boxes kept hidden unless .vmesh fails completely)
+  // 6. RightHand Socket Joint & Third-Person Held Weapon Group (weapon is ALWAYS parented to RightHand!)
+  // Local origin (0, 0, 0) of weaponGroup is exact right-palm grip center so weapons never float.
+  const rightHandJoint = new THREE.Group();
+  rightHandJoint.name = 'RightHandSocket';
+  rightHandJoint.position.set(0.115, 1.225, -0.265);
+
   const weaponGroup = new THREE.Group();
-  const tpReceiver = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.078, 0.44), vestMat);
-  tpReceiver.position.set(0.18, 1.16, -0.34);
-  const tpBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.34, 8), trouserMat);
+  weaponGroup.name = 'ThirdPersonWeaponGroup';
+  const tpReceiver = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.072, 0.42), vestMat);
+  tpReceiver.position.set(0.0, 0.052, -0.145);
+  const tpBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.32, 8), trouserMat);
   tpBarrel.rotation.x = Math.PI / 2;
-  tpBarrel.position.set(0.18, 1.18, -0.66);
-  const tpMag = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.14, 0.05), vestMat);
-  tpMag.position.set(0.18, 1.07, -0.36);
-  tpMag.rotation.x = -0.2;
-  const tpTrim = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.014, 0.32), rimHighlightMat);
-  tpTrim.position.set(0.18, 1.185, -0.34);
+  tpBarrel.position.set(0.0, 0.068, -0.45);
+  const tpGrip = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.095, 0.044), vestMat);
+  tpGrip.position.set(0.0, -0.005, 0.0);
+  tpGrip.rotation.x = 0.22;
+  const tpMag = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.135, 0.048), vestMat);
+  tpMag.position.set(0.0, -0.035, -0.165);
+  tpMag.rotation.x = -0.18;
+  const tpTrim = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.012, 0.30), rimHighlightMat);
+  tpTrim.position.set(0.0, 0.076, -0.145);
   tpTrim.userData.isTeamTrim = true;
-  const tpFallbackParts = [tpReceiver, tpBarrel, tpMag, tpTrim];
+  const tpFallbackParts = [tpReceiver, tpBarrel, tpGrip, tpMag, tpTrim];
   for (const part of tpFallbackParts) {
     part.visible = false;
     part.userData.isTpFallback = true;
     disableRaycast(part);
   }
-  weaponGroup.add(tpReceiver, tpBarrel, tpMag, tpTrim);
+  weaponGroup.add(tpReceiver, tpBarrel, tpGrip, tpMag, tpTrim);
+  rightHandJoint.add(weaponGroup);
 
   // 7. Crisp Floating Agent Nameplate Sprite (occluded by walls via depthTest: true, never raycasted)
   const roleShort =
@@ -3915,13 +3994,14 @@ export function buildAgentModel(
     headMesh,
     visor,
     backGroup,
-    weaponGroup,
+    rightHandJoint,
     badgeSprite,
     reconShell,
     enemyRimShell
   );
 
   if (options?.hideWeapon) {
+    rightHandJoint.visible = false;
     weaponGroup.visible = false;
   }
   if (options?.hideBadge) {
@@ -3979,7 +4059,7 @@ export function buildAgentModel(
         reconShell,
         customModelGroup,
       ]);
-      if (!options?.hideWeapon) keepSet.add(weaponGroup);
+      if (!options?.hideWeapon) keepSet.add(rightHandJoint);
       if (!options?.hideBadge) keepSet.add(badgeSprite);
       for (const child of root.children) {
         if (!keepSet.has(child)) {
@@ -3996,7 +4076,7 @@ export function buildAgentModel(
         headMesh,
         reconShell,
       ]);
-      if (!options?.hideWeapon) keepSet.add(weaponGroup);
+      if (!options?.hideWeapon) keepSet.add(rightHandJoint);
       if (!options?.hideBadge) keepSet.add(badgeSprite);
       for (const child of root.children) {
         if (!keepSet.has(child)) {
@@ -4218,7 +4298,7 @@ export function buildAgentModel(
         headMesh,
         reconShell,
       ]);
-      if (!options?.hideWeapon) keepSet.add(weaponGroup);
+      if (!options?.hideWeapon) keepSet.add(rightHandJoint);
       if (!options?.hideBadge) keepSet.add(badgeSprite);
 
       // Hide all procedural visual parts up front so simplified mannequins NEVER flash before official Sketchfab/KA .vmesh mounts
@@ -4427,7 +4507,11 @@ export function buildAgentModel(
         vmeshVisualMesh.receiveShadow = true;
         disableRaycast(vmeshVisualMesh);
         root.add(vmeshVisualMesh);
-        locomotionUniforms.uRpArmRelaxAngle.value = measureModelArmRelaxAngle(root, vmeshVisualMesh);
+        const armProfile = measureModelArmBindProfile(root, vmeshVisualMesh);
+        locomotionUniforms.uRpArmRelaxAngle.value = armProfile.relaxAngle;
+        locomotionUniforms.uRpArmBindLen.value = armProfile.bindLen;
+        locomotionUniforms.uRpArmBindDirR.value.copy(armProfile.bindDirR);
+        locomotionUniforms.uRpArmBindDirL.value.copy(armProfile.bindDirL);
         keepSet.add(vmeshVisualMesh);
 
         // Keep headMesh / torsoMesh / leftLeg / rightLeg as exact invisible hitZone raycast proxies
@@ -4521,7 +4605,7 @@ export function buildAgentModel(
             // Only restore fallback visuals if all network retries failed
             for (const child of root.children) {
               if (child === reconShell) continue;
-              if (child === weaponGroup && options?.hideWeapon) continue;
+              if (child === rightHandJoint && options?.hideWeapon) continue;
               if (child === badgeSprite && options?.hideBadge) continue;
               child.visible = true;
             }
@@ -4647,79 +4731,154 @@ export function buildAgentModel(
     }
   };
 
-  const baseWeaponPos = weaponGroup.position.clone();
-  const baseWeaponRot = weaponGroup.rotation.clone();
+  // Scratch helpers for zero-allocation RightHandSocket & procedural 2-bone limb alignment
+  const _limbDir = new THREE.Vector3();
+  const _limbMid = new THREE.Vector3();
+  const _yAxisUp = new THREE.Vector3(0, 1, 0);
+  const _boneWorldPos = new THREE.Vector3();
+  const _boneLocalPos = new THREE.Vector3();
+
+  const alignLimbCylinder = (mesh: THREE.Mesh, start: THREE.Vector3, end: THREE.Vector3) => {
+    _limbMid.addVectors(start, end).multiplyScalar(0.5);
+    _limbDir.subVectors(end, start);
+    const len = _limbDir.length();
+    mesh.position.copy(_limbMid);
+    if (len > 1e-4) {
+      _limbDir.multiplyScalar(1 / len);
+      mesh.quaternion.setFromUnitVectors(_yAxisUp, _limbDir);
+    }
+    mesh.scale.set(1, 1, 1);
+  };
+
+  // Capture procedural upper-body meshes' rest Y offsets once so crouch drops them rigidly (scale=1)
+  const procUpperBaseY: Array<{ obj: THREE.Object3D; baseY: number }> = [
+    { obj: chestVest, baseY: chestVest.position.y },
+    { obj: chestAccent, baseY: chestAccent.position.y },
+    { obj: utilityBelt, baseY: utilityBelt.position.y },
+    { obj: chestBeacon, baseY: chestBeacon.position.y },
+    { obj: shoulderTrimL, baseY: shoulderTrimL.position.y },
+    { obj: shoulderTrimR, baseY: shoulderTrimR.position.y },
+    { obj: neck, baseY: neck.position.y },
+    { obj: visor, baseY: visor.position.y },
+    { obj: backGroup, baseY: backGroup.position.y },
+  ];
 
   const updateLocomotion = (params: AgentLocomotionParams) => {
-    const res = animController.update(params);
+    // Enforce uniform (1,1,1) scale ALWAYS — crouch NEVER distorts character or weapon mesh!
+    root.scale.set(1, 1, 1);
+
+    const effectiveWeaponCategory: CharacterWeaponCategory = options?.hideWeapon
+      ? 'unarmed'
+      : params.weaponCategory ?? getWeaponAnimCategory(currentTpWeaponId ?? options?.initialWeaponId ?? 'vandal');
+
+    const res = animController.update({
+      ...params,
+      weaponCategory: effectiveWeaponCategory,
+    });
     const {
       smoothAmp,
       smoothRunWeight,
+      smoothCrouchWeight,
+      smoothAimPitch,
       smoothAirWeight,
-      smoothActionWeight,
       smoothDamageWeight,
       smoothMoveX,
-      smoothMoveZ,
       breath,
+      hipDropY,
     } = res;
     const groundedAmp = smoothAmp * (1 - smoothAirWeight);
-
-    // Sync 3P weapon pose smoothly with torso stride, sprint lean, jump lift, recoil & hit flinch
     const s = Math.sin(params.walkPhase);
     const c = Math.cos(params.walkPhase);
-    const isAbilityAct = params.actionKind === 'ability' ? 1 : 0;
-    const isShootAct = params.actionKind === 'shoot' || !params.actionKind ? 1 : 0;
 
-    weaponGroup.position.set(
-      baseWeaponPos.x +
-        s * (0.022 + 0.014 * smoothRunWeight) * groundedAmp +
-        smoothMoveX * 0.024 * groundedAmp +
-        smoothDamageWeight * 0.04,
-      baseWeaponPos.y +
-        (Math.abs(c) - 0.45) * (0.036 + 0.026 * smoothRunWeight) * groundedAmp +
-        breath * 0.008 +
-        smoothAirWeight * 0.065 +
-        smoothActionWeight * (isShootAct * 0.032 - isAbilityAct * 0.03) -
-        smoothDamageWeight * 0.035,
-      baseWeaponPos.z +
-        smoothMoveZ * (0.028 + 0.024 * smoothRunWeight) * groundedAmp +
-        Math.sin(params.walkPhase * 2) * 0.008 * groundedAmp +
-        smoothActionWeight * isShootAct * 0.075 +
-        smoothDamageWeight * 0.09
-    );
-    weaponGroup.rotation.set(
-      baseWeaponRot.x +
-        smoothMoveZ * (0.06 + 0.05 * smoothRunWeight) * groundedAmp +
-        breath * 0.015 -
-        smoothAirWeight * 0.14 +
-        smoothActionWeight * isShootAct * 0.20 +
-        smoothDamageWeight * 0.24,
-      baseWeaponRot.y +
-        s * (0.095 + 0.06 * smoothRunWeight) * groundedAmp +
-        smoothActionWeight * isAbilityAct * -0.22 +
-        smoothDamageWeight * 0.22,
-      baseWeaponRot.z - smoothMoveX * 0.07 * groundedAmp - smoothAirWeight * 0.08
-    );
-
-    // Fallback procedural rig limb animation when .vmesh / GLB is not mounted
-    if (!root.userData.isHighPolyVmesh) {
-      const strideMult = 1 + smoothRunWeight * 0.45;
-      const swing = s * 0.52 * strideMult * groundedAmp;
-      leftLeg.rotation.x = swing - smoothAirWeight * 0.52;
-      rightLeg.rotation.x = -swing - smoothAirWeight * 0.28;
-      leftLeg.rotation.z = s * 0.16 * Math.abs(smoothMoveX) * groundedAmp;
-      rightLeg.rotation.z = -s * 0.16 * Math.abs(smoothMoveX) * groundedAmp;
-      torsoMesh.rotation.y =
-        s * (0.1 + 0.06 * smoothRunWeight) * groundedAmp +
-        smoothDamageWeight * 0.26 * (params.damageDir ?? 1);
-      torsoMesh.rotation.x =
-        smoothMoveZ * (0.08 + 0.10 * smoothRunWeight) * groundedAmp + smoothDamageWeight * 0.22;
-      torsoMesh.position.y =
-        1.15 +
-        (Math.abs(c) - 0.45) * (0.03 + 0.025 * smoothRunWeight) * groundedAmp +
-        breath * 0.007 -
-        smoothDamageWeight * 0.03;
+    // 1. Attach RightHandSocket (parent of weaponGroup) cleanly to the character's right palm
+    //    - Tier 2 skeletal bone rig: lock socket position to actual RightHand bone (with unit scale)
+    //    - Tier 3 .vmesh / static GLB & procedural rig: lock socket to exact solved 2-bone IK rightHand
+    const realRightHandBone = animController.getRightHandBone();
+    if (realRightHandBone && animController.getBackendMode() !== 'vertex-shader') {
+      root.updateMatrixWorld(true);
+      realRightHandBone.getWorldPosition(_boneWorldPos);
+      _boneLocalPos.copy(_boneWorldPos);
+      root.worldToLocal(_boneLocalPos);
+      rightHandJoint.position.copy(_boneLocalPos);
+      rightHandJoint.quaternion.copy(res.rightHandQuat);
     } else {
+      rightHandJoint.position.copy(res.rightHand);
+      rightHandJoint.quaternion.copy(res.rightHandQuat);
+    }
+    rightHandJoint.scale.set(1, 1, 1);
+    weaponGroup.position.set(0, 0, 0);
+    weaponGroup.rotation.set(0, 0, 0);
+    weaponGroup.scale.set(1, 1, 1);
+
+    // 2. Sync floating nameplate & recon wireframe smoothly with crouch hip drop (no scaling!)
+    badgeSprite.position.y = 2.06 - hipDropY;
+    reconShell.position.y = -hipDropY * 0.48;
+
+    // 3. Articulated procedural rig & hitbox synchronization (ZERO scale.y distortion!)
+    const bobY =
+      (Math.abs(c) - 0.45) *
+        ((1 - smoothCrouchWeight) * (0.03 + 0.025 * smoothRunWeight) + smoothCrouchWeight * 0.015) *
+        groundedAmp +
+      breath * 0.007 -
+      smoothDamageWeight * 0.028;
+
+    if (!root.userData.isHighPolyVmesh) {
+      // Articulated Thigh -> Knee -> Shin -> Foot crouch & gait (feet stay flat at Y=0!)
+      leftLeg.position.y = 0.80 - hipDropY;
+      rightLeg.position.y = 0.80 - hipDropY;
+      leftLeg.rotation.x = res.thighAngleL;
+      rightLeg.rotation.x = res.thighAngleR;
+      leftLeg.rotation.z = s * 0.14 * Math.abs(smoothMoveX) * groundedAmp * (1 - smoothCrouchWeight * 0.5);
+      rightLeg.rotation.z = -s * 0.14 * Math.abs(smoothMoveX) * groundedAmp * (1 - smoothCrouchWeight * 0.5);
+
+      const lKnee = leftLeg.userData.kneePivot as THREE.Group | undefined;
+      const rKnee = rightLeg.userData.kneePivot as THREE.Group | undefined;
+      const lFoot = leftLeg.userData.footPivot as THREE.Group | undefined;
+      const rFoot = rightLeg.userData.footPivot as THREE.Group | undefined;
+      if (lKnee) lKnee.rotation.x = res.kneeAngleL;
+      if (rKnee) rKnee.rotation.x = res.kneeAngleR;
+      if (lFoot) lFoot.rotation.x = -(res.thighAngleL + res.kneeAngleL) * smoothCrouchWeight;
+      if (rFoot) rFoot.rotation.x = -(res.thighAngleR + res.kneeAngleR) * smoothCrouchWeight;
+
+      // Upper torso & head rigidly lower by hipDropY and pitch with real-time aimPitch
+      const upperDrop = -hipDropY + bobY;
+      torsoMesh.position.y = 1.13 + upperDrop;
+      torsoMesh.rotation.y = res.chestTwistY;
+      torsoMesh.rotation.x = res.spinePitchX;
+
+      headMesh.position.y = 1.62 + upperDrop;
+      headMesh.position.z = Math.sin(smoothAimPitch * 0.45) * 0.06 - smoothCrouchWeight * 0.04;
+      headMesh.rotation.x = smoothAimPitch * 0.72;
+
+      for (let i = 0; i < procUpperBaseY.length; i++) {
+        procUpperBaseY[i].obj.position.y = procUpperBaseY[i].baseY + upperDrop;
+      }
+
+      // Exact 2-bone IK arm positioning connecting shoulders -> elbows -> gloved palms -> weapon!
+      shoulderCapL.position.copy(res.leftShoulder);
+      shoulderCapR.position.copy(res.rightShoulder);
+      alignLimbCylinder(leftUpperArm, res.leftShoulder, res.leftElbow);
+      alignLimbCylinder(leftForearm, res.leftElbow, res.leftHand);
+      leftHand.position.copy(res.leftHand);
+      leftHand.quaternion.copy(res.rightHandQuat);
+
+      alignLimbCylinder(rightUpperArm, res.rightShoulder, res.rightElbow);
+      alignLimbCylinder(rightForearm, res.rightElbow, res.rightHand);
+      rightHand.position.copy(res.rightHand);
+      rightHand.quaternion.copy(res.rightHandQuat);
+    } else {
+      // High-poly .vmesh / GLB mode: visual mesh is animated by CharacterAnimationController (GPU/Bones);
+      // keep invisible combat raycast hit proxies (head/torso/legs) rigidly aligned to crouch height!
+      if (!options?.isShowcase) {
+        headMesh.position.set(
+          0,
+          1.56 - hipDropY + bobY,
+          Math.sin(smoothAimPitch * 0.45) * 0.08 - smoothCrouchWeight * 0.04
+        );
+        torsoMesh.position.set(0, 1.15 - hipDropY + bobY, -smoothCrouchWeight * 0.025);
+        leftLeg.position.set(-0.105, 0.82 - hipDropY * 0.52, -smoothCrouchWeight * 0.10);
+        rightLeg.position.set(0.105, 0.82 - hipDropY * 0.52, -smoothCrouchWeight * 0.10);
+      }
       leftLeg.rotation.set(0, 0, 0);
       rightLeg.rotation.set(0, 0, 0);
     }
@@ -4732,6 +4891,7 @@ export function buildAgentModel(
     torsoMesh,
     leftLeg,
     rightLeg,
+    rightHandJoint,
     weaponGroup,
     reconOutlineMat,
     reconShell,

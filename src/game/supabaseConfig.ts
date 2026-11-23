@@ -80,7 +80,7 @@ export function getSupabaseClient(): SupabaseClient | null {
         },
         realtime: {
           params: {
-            eventsPerSecond: 10,
+            eventsPerSecond: 20,
           },
         },
       });

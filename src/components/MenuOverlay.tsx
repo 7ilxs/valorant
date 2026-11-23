@@ -42,6 +42,7 @@ import {
   fetchOnlineCustomRooms,
   generateRoomCode,
   OnlineCustomRoomListing,
+  subscribeOnlineCustomRooms,
 } from '../game/supabaseOnline';
 import {
   SKETCHFAB_AGENTS,
@@ -51,6 +52,7 @@ import {
 import {
   AgentId,
   CustomMatchConfig,
+  CustomRoomVisibility,
   GameMode,
   GameSettings,
   HudSnapshot,
@@ -104,10 +106,13 @@ interface MenuOverlayProps {
   onCreateOnlineCustomRoom: (
     roomId: string,
     config: CustomMatchConfig,
-    fillBots: boolean
-  ) => void;
+    fillBots: boolean,
+    visibility?: CustomRoomVisibility
+  ) => Promise<void> | void;
   onQuickMatch: () => Promise<void>;
-  onJoinMultiplayer: (role: ParticipantRole, targetRoomId?: string) => void;
+  onJoinMultiplayer: (role: ParticipantRole, targetRoomId?: string) => Promise<void> | void;
+  customRoomError?: string | null;
+  onClearCustomRoomError?: () => void;
   onOpenSocial: () => void;
   onOpenSoundManager: () => void;
   onLeaveRoom: () => void;
@@ -211,6 +216,8 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
   onCreateOnlineCustomRoom,
   onQuickMatch,
   onJoinMultiplayer,
+  customRoomError,
+  onClearCustomRoomError,
   onOpenSocial,
   onOpenSoundManager,
   onLeaveRoom,
@@ -467,9 +474,12 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
   }, []);
 
   useEffect(() => {
-    if (playCategory === 'multiplayer') {
-      refreshRooms();
-    }
+    if (playCategory !== 'multiplayer') return;
+    void refreshRooms();
+    const unsub = subscribeOnlineCustomRooms((list) => {
+      setSupabaseRooms(list);
+    });
+    return () => unsub();
   }, [playCategory, refreshRooms]);
 
   const handleAutoCreateRoom = async () => {
@@ -479,7 +489,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
     onChangeRoomId(generated);
     setCreatingRoom(false);
     setRoomNotice(
-      `招待コード「${generated}」を発行しました。「入室 / ホスト開始」を押すとPeerJS P2Pルームを起動します。`
+      `招待コード「${generated}」を発行しました。「カスタム開始 / 入室」を押すとSupabaseリアルタイムルームを作成します。`
     );
   };
 
@@ -490,7 +500,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
     onChangeRoomId(targetId);
     setCreatingRoom(false);
     setRoomNotice(
-      `カスタムコード「${targetId}」をセットしました。フレンドにこのコードを共有して「入室 / ホスト開始」してください。`
+      `カスタムコード「${targetId}」をセットしました。フレンドにこのコードを共有して「カスタム開始 / 入室」してください。`
     );
   };
 
@@ -1162,6 +1172,20 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                       {roomNotice}
                     </div>
                   )}
+                  {customRoomError && (
+                    <div className="mt-1.5 flex items-center justify-between gap-2 border border-[#ff4655] bg-[#2a1117] px-2.5 py-1.5 text-[11px] text-[#ffd0d4]">
+                      <span>{customRoomError}</span>
+                      {onClearCustomRoomError && (
+                        <button
+                          type="button"
+                          onClick={onClearCustomRoomError}
+                          className="cursor-pointer border border-white/20 px-1.5 py-0.5 text-[10px] font-bold text-white"
+                        >
+                          閉じる
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <label className="flex cursor-pointer items-center justify-between pt-1 text-xs text-[#cbd5e1]">
@@ -1175,11 +1199,11 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                 </label>
               </div>
 
-              {/* Active Rooms List (Supabase PeerJS Custom Rooms + Local Rooms) */}
+              {/* Active Rooms List (Supabase Realtime Custom Rooms + Local Rooms) */}
               <div className="flex flex-col border border-white/15 bg-[#0f1923]/90 p-4 lg:col-span-6">
                 <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-2">
                   <span className="font-valorant text-2xl font-bold tracking-wider text-[#ece8e1]">
-                    ACTIVE CUSTOM ROOMS ({supabaseRooms.length + rooms.length})
+                    OPEN CUSTOM ROOMS ({supabaseRooms.length + rooms.length})
                   </span>
                   <button
                     type="button"
@@ -1194,7 +1218,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                   {supabaseRooms.length === 0 && rooms.length === 0 ? (
                     <div className="border border-white/10 bg-[#0a1119] px-4 py-6 text-center text-xs text-[#7f93a8]">
                       公開中のカスタムルームはありません。<br />
-                      左の「自動生成」で招待コードを発行して「カスタム開始 / 入室」を押すと、最大5v5のPeerJS P2Pロビーが開設されます。
+                      上部「カスタム」タブ、または左の招待コード作成からオープンカスタムロビーを開設するとここに即座に表示されます。
                     </div>
                   ) : (
                     <>
@@ -1210,7 +1234,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                                 {MAPS_DATA[sr.mapId]?.codename || sr.mapId.toUpperCase()}
                               </span>{' '}
                               <span className="ml-1 text-[10px] font-normal text-[#ECE8A1]">
-                                · P2P
+                                · REALTIME
                               </span>
                             </div>
                             <div className="text-[11px] text-[#7f93a8]">
@@ -1383,13 +1407,53 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                   </button>
                 </>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => onJoinMultiplayer('player')}
-                  className="min-w-[240px] cursor-pointer bg-[#18E6B8] px-10 py-2.5 font-valorant text-3xl font-bold leading-none tracking-[0.14em] text-[#0f1923] shadow-lg transition-colors hover:bg-[#5ef3d1] whitespace-nowrap"
-                >
-                  カスタム開始 / 入室
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const code = roomId.trim().toUpperCase() || generateRoomCode('VAL');
+                      onChangeRoomId(code);
+                      void onCreateOnlineCustomRoom(
+                        code,
+                        {
+                          mapPref: selectedMap,
+                          mode: selectedMode === 'deathmatch' ? 'deathmatch' : 'tactical',
+                          modePreset: selectedMode === 'deathmatch' ? 'deathmatch' : 'swiftplay',
+                          maxRoundsToWin: selectedMode === 'deathmatch' ? 1 : 5,
+                          teamSize: 5,
+                          botCount: fillBots ? 9 : 0,
+                          botDifficulty: 'normal',
+                          startCredits: 800,
+                          unrestrictedBuy: false,
+                          friendlyFire: false,
+                          infiniteAmmo: false,
+                          infiniteAbilities: false,
+                          infiniteCredits: false,
+                          invulnerable: false,
+                          allowCheats: false,
+                          overtimeWinByTwo: true,
+                          autoBalance: fillBots,
+                          roomVisibility: 'open',
+                          roundTimeSec: 95,
+                          buyTimeSec: 12,
+                          deathmatchTarget: 40,
+                        },
+                        fillBots,
+                        'open'
+                      );
+                    }}
+                    className="min-w-[210px] cursor-pointer bg-[#ff4655] px-7 py-2.5 font-valorant text-3xl font-bold leading-none tracking-[0.14em] text-white shadow-lg transition-colors hover:bg-[#ff5e6c] whitespace-nowrap"
+                  >
+                    新規カスタム作成
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onJoinMultiplayer('player', roomId)}
+                    className="min-w-[190px] cursor-pointer bg-[#18E6B8] px-7 py-2.5 font-valorant text-3xl font-bold leading-none tracking-[0.14em] text-[#0f1923] shadow-lg transition-colors hover:bg-[#5ef3d1] whitespace-nowrap"
+                  >
+                    コードで参加
+                  </button>
+                </>
               )}
 
               {playCategory === 'multiplayer' ? (
@@ -1498,6 +1562,10 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
           <CustomMatchView
             onStartLocalCustom={onStartCustomMatch}
             onCreateOnlineRoom={onCreateOnlineCustomRoom}
+            onJoinOnlineRoom={(code, role) => onJoinMultiplayer(role, code)}
+            onLaunchPracticeRange={() => onStartPracticeRange()}
+            customRoomError={customRoomError}
+            onClearError={onClearCustomRoomError}
           />
         </div>
       )}

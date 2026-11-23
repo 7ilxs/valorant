@@ -1,4 +1,4 @@
-import Peer, { DataConnection } from 'peerjs';
+import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import { AGENT_IDS, AGENTS, WEAPONS } from './constants';
 import { MAP_IDS, MAPS_DATA } from './mapsData';
 import type {
@@ -9,9 +9,12 @@ import type {
   RoomSnapshot,
   ServerToClientMessage,
 } from './netTypes';
+import { getSupabaseClient } from './supabaseConfig';
 import type {
   AgentId,
   CustomMatchConfig,
+  CustomModePreset,
+  CustomRoomVisibility,
   GameMode,
   KillFeedEntry,
   MapId,
@@ -34,6 +37,7 @@ export interface PeerTransportCallbacks {
   onAbilityFx: (msg: Extract<ServerToClientMessage, { type: 'ability:fx' }>) => void;
   onChat: (message: ChatMessage) => void;
   onPingSync?: (pings: TacticalPing[]) => void;
+  onKicked?: (reason: string) => void;
   onError?: (message: string) => void;
   onDisconnect: () => void;
 }
@@ -41,28 +45,29 @@ export interface PeerTransportCallbacks {
 export interface PeerJoinOptions {
   roomId: string;
   name: string;
+  userId?: string;
+  displayTag?: string;
   role: ParticipantRole;
   team: TeamPreference;
   agentId: AgentId;
   mode: GameMode;
   fillBots: boolean;
   mapPref?: MapPreference;
+  visibility?: CustomRoomVisibility;
   customConfig?: Partial<CustomMatchConfig>;
-  /** Explicit Host PeerJS ID (from Supabase matchmaking/custom room). If omitted, derived deterministically from roomId. */
+  /** Explicit Host Peer ID (kept for compatibility with matchmaking & directory lookups). */
   hostPeerId?: string;
-  /** Force creating as host (e.g. host elected by Supabase matchmaking or Custom Room creator). */
+  /** Force creating as host (e.g. Custom Room creator or Matchmaking elected host). */
   preferHost?: boolean;
   /** Jump directly into Agent Select instead of waiting in Custom Lobby (used by Auto-Matchmaking). */
   autoStartAgentSelect?: boolean;
-  /** Party identifier so party members are automatically placed on the same team. */
+  /** Party identifier so party members are automatically placed on the same team on join. */
   partyId?: string;
+  /** Optional offline/test flag to bypass Supabase Realtime channel subscription. */
+  localOnly?: boolean;
+  /** Optional SupabaseClient override (used for isolated multi-client tests). */
+  supabaseClient?: SupabaseClient;
 }
-
-type PeerPacket =
-  | { kind: 'c2s'; msg: ClientToServerMessage }
-  | { kind: 's2c'; msg: ServerToClientMessage }
-  | { kind: 'ping'; ts: number }
-  | { kind: 'pong'; ts: number };
 
 export interface HostArenaAdapter {
   mapId: MapId;
@@ -126,6 +131,7 @@ interface HostRoomState {
   mapPref: MapPreference;
   mode: GameMode;
   fillBots: boolean;
+  visibility: CustomRoomVisibility;
   phase: RoundPhase | 'lobby';
   roundNumber: number;
   maxRoundsToWin: number;
@@ -152,13 +158,66 @@ interface HostRoomState {
   halftimeSwapped: boolean;
 }
 
+interface SerializedHostRoomState {
+  roomId: string;
+  hostId: string;
+  mapId: MapId;
+  mapPref: MapPreference;
+  mode: GameMode;
+  fillBots: boolean;
+  visibility: CustomRoomVisibility;
+  phase: RoundPhase | 'lobby';
+  roundNumber: number;
+  maxRoundsToWin: number;
+  attackersScore: number;
+  defendersScore: number;
+  phaseTimer: number;
+  spikeState: 'carried' | 'dropped' | 'planted' | 'defused' | 'detonated';
+  spikePos: { x: number; y: number; z: number };
+  spikeSite: SiteId | null;
+  spikeFuseRemaining: number;
+  spikeHalfDefused: boolean;
+  spikeCarrierId: string | null;
+  roundBanner: HostRoomState['roundBanner'];
+  players: NetPlayerState[];
+  killFeed: KillFeedEntry[];
+  pings: TacticalPing[];
+  customConfig: CustomMatchConfig;
+  roundEndHoldTimer: number;
+  halftimeSwapped: boolean;
+}
+
+interface RoomPresencePayload {
+  clientId: string;
+  userId?: string;
+  name: string;
+  isHost: boolean;
+}
+
 const BOT_NAMES = [
   'KAZE', 'REN', 'SORA', 'YUKI', 'HARU', 'TAKU', 'MINA', 'KAI', 'REI', 'SHIN',
 ];
 
+const MAX_SPECTATOR_SLOTS = 2;
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
 export function makeDeterministicRoomPeerId(roomCode: string): string {
   const clean = roomCode.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24) || 'alpha01';
   return `valtrainer-p2p-room-${clean}`;
+}
+
+function makeRoomChannelName(roomCode: string): string {
+  const clean = roomCode.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24) || 'ALPHA01';
+  return `val-room-${clean}`;
+}
+
+function makeClientId(): string {
+  return `cli_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
 function pickMap(pref?: MapPreference): MapId {
@@ -166,11 +225,60 @@ function pickMap(pref?: MapPreference): MapId {
   return MAP_IDS[Math.floor(Math.random() * MAP_IDS.length)] || 'ascent';
 }
 
-function defaultCustomConfig(mode: GameMode, fillBots: boolean, mapPref: MapPreference): CustomMatchConfig {
+function applyModePresetToConfig(
+  cfg: CustomMatchConfig,
+  preset: CustomModePreset
+): { mode: GameMode; config: CustomMatchConfig } {
+  if (preset === 'standard') {
+    return {
+      mode: 'tactical',
+      config: {
+        ...cfg,
+        mode: 'tactical',
+        modePreset: 'standard',
+        maxRoundsToWin: 13,
+        roundTimeSec: 100,
+        buyTimeSec: 15,
+      },
+    };
+  }
+  if (preset === 'deathmatch') {
+    return {
+      mode: 'deathmatch',
+      config: {
+        ...cfg,
+        mode: 'deathmatch',
+        modePreset: 'deathmatch',
+        maxRoundsToWin: 1,
+        deathmatchTarget: cfg.deathmatchTarget || 40,
+      },
+    };
+  }
+  return {
+    mode: 'tactical',
+    config: {
+      ...cfg,
+      mode: 'tactical',
+      modePreset: 'swiftplay',
+      maxRoundsToWin: 5,
+      roundTimeSec: 95,
+      buyTimeSec: 12,
+    },
+  };
+}
+
+function defaultCustomConfig(
+  mode: GameMode,
+  fillBots: boolean,
+  mapPref: MapPreference,
+  visibility: CustomRoomVisibility = 'open'
+): CustomMatchConfig {
+  const isDm = mode === 'deathmatch';
   return {
     mapPref,
-    mode: mode === 'deathmatch' ? 'deathmatch' : 'tactical',
-    maxRoundsToWin: 5,
+    mode: isDm ? 'deathmatch' : 'tactical',
+    modePreset: isDm ? 'deathmatch' : 'swiftplay',
+    maxRoundsToWin: isDm ? 1 : 5,
     teamSize: 5,
     botCount: fillBots ? 9 : 0,
     botDifficulty: 'normal',
@@ -179,9 +287,15 @@ function defaultCustomConfig(mode: GameMode, fillBots: boolean, mapPref: MapPref
     friendlyFire: false,
     infiniteAmmo: false,
     infiniteAbilities: false,
+    infiniteCredits: false,
+    invulnerable: false,
+    allowCheats: false,
+    overtimeWinByTwo: true,
+    autoBalance: fillBots,
+    roomVisibility: visibility,
     roundTimeSec: 95,
     buyTimeSec: 12,
-    deathmatchTarget: 20,
+    deathmatchTarget: 40,
   };
 }
 
@@ -312,7 +426,11 @@ function hasFallbackObstacleLos(
     } else {
       let t1 = (-hw - ox) / lx;
       let t2 = (hw - ox) / lx;
-      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
       tmin = Math.max(tmin, t1);
       tmax = Math.min(tmax, t2);
     }
@@ -321,7 +439,11 @@ function hasFallbackObstacleLos(
     } else {
       let t1 = (-hd - oz) / lz;
       let t2 = (hd - oz) / lz;
-      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
       tmin = Math.max(tmin, t1);
       tmax = Math.min(tmax, t2);
     }
@@ -338,21 +460,28 @@ function computeWeaponDamage(weaponId: WeaponId, zone: 'head' | 'body' | 'limb',
   let dmg = w.damageBody;
   if (zone === 'head') dmg = w.damageHead;
   else if (zone === 'limb') dmg = w.damageLeg;
-  if (dist > 30 && weaponId !== 'vandal' && weaponId !== 'operator' && weaponId !== 'marshal' && weaponId !== 'guardian') {
+  if (
+    dist > 30 &&
+    weaponId !== 'vandal' &&
+    weaponId !== 'operator' &&
+    weaponId !== 'marshal' &&
+    weaponId !== 'guardian'
+  ) {
     dmg = Math.max(8, Math.round(dmg * 0.85));
   }
   return Math.max(1, Math.round(dmg));
 }
 
 /**
- * Ultra-low-latency PeerJS WebRTC P2P Match Transport (Host-Star Authoritative Simulation).
- * Drop-in compatible with TacticalNetClient callbacks so TacticalGameEngine runs over free P2P WebRTC
- * with zero backend game-server load.
+ * Authoritative Host-Star Match Transport powered by Supabase Realtime Broadcast + Presence.
+ * Works reliably through NAT/firewalls/iframes via HTTPS/WSS without WebRTC signaling failures
+ * or silent split-brain rooms.
  */
 export class PeerMatchTransport {
-  private peer: Peer | null = null;
-  private hostConn: DataConnection | null = null;
-  private guestConns = new Map<string, DataConnection>();
+  private channel: RealtimeChannel | null = null;
+  private sbClient: SupabaseClient | null = null;
+  private connectSeq = 0;
+  private channelSubscribed = false;
   private callbacks: PeerTransportCallbacks;
   private joinOpts: PeerJoinOptions | null = null;
   private manualClose = false;
@@ -361,31 +490,30 @@ export class PeerMatchTransport {
   public myClientId = '';
   public hostPeerId = '';
 
-  // Authoritative Host state (only active when this browser is the Host Peer)
+  // Authoritative Host state (only active when this client is the current room Host)
   private hostState: HostRoomState | null = null;
   private arenaAdapter: HostArenaAdapter | null = null;
-  private hostTickInterval: number | null = null;
-  private pingInterval: number | null = null;
-  private pendingTimers = new Set<number>();
+  private hostTickInterval: ReturnType<typeof setInterval> | null = null;
+  private pingInterval: ReturnType<typeof setInterval> | null = null;
+  private guestJoinRetryInterval: ReturnType<typeof setInterval> | null = null;
+  private pendingTimers = new Set<ReturnType<typeof setTimeout>>();
   private lastTickMs = 0;
+  private lastPeriodicBroadcastMs = 0;
+  private guestWelcomed = false;
+  private manualBotSeq = 1;
 
   // Network telemetry
   private bytesSentWindow = 0;
   private bytesRecvWindow = 0;
   private bytesSentPerSec = 0;
   private bytesRecvPerSec = 0;
-  private lastWindowResetMs = performance.now();
+  private lastWindowResetMs = nowMs();
   private lastPingMs: number | null = null;
 
   constructor(callbacks: PeerTransportCallbacks) {
     this.callbacks = callbacks;
   }
 
-  /**
-   * Registers the host browser's live 3D arena collision & validated spawn adapter.
-   * When a 3D GLB/ValTrainer map finishes loading on the host, all active players & bots
-   * in Buy/Start phase are immediately re-snapped to exact 3D arena spawns and broadcast.
-   */
   public setHostArenaAdapter(adapter: HostArenaAdapter | null): void {
     this.arenaAdapter = adapter;
     const r = this.hostState;
@@ -395,7 +523,6 @@ export class PeerMatchTransport {
       this.repositionAllEntitiesToActiveSpawns();
       this.broadcastSnapshot();
     } else if (r.phase === 'combat') {
-      // Re-ground any bots currently stuck outside bounds or inside walls after late GLB mount
       const occupied: Array<{ x: number; y: number; z: number }> = [];
       r.players.forEach((p) => {
         if (p.role === 'player' && p.alive && !p.isBot) {
@@ -456,7 +583,8 @@ export class PeerMatchTransport {
           : adapter.defenderSpawns.length > 0
           ? adapter.defenderSpawns
           : adapter.attackerSpawns;
-      const raw = pool[index % Math.max(1, pool.length)] || { x: 0, y: adapter.bounds.floorY + 0.1, z: 0 };
+      const raw =
+        pool[index % Math.max(1, pool.length)] || { x: 0, y: adapter.bounds.floorY + 0.1, z: 0 };
       const safe = adapter.resolveSafeSpawn(raw, occupied, mode === 'deathmatch' ? 2.2 : 1.65);
       let yaw = 0;
       if (mode === 'deathmatch') {
@@ -514,7 +642,7 @@ export class PeerMatchTransport {
     if (!this.connected) {
       return { pingMs: null, bytesSentPerSec: null, bytesRecvPerSec: null };
     }
-    const now = performance.now();
+    const now = nowMs();
     const elapsed = (now - this.lastWindowResetMs) / 1000;
     if (elapsed >= 1.0) {
       this.bytesSentPerSec = Math.round(this.bytesSentWindow / elapsed);
@@ -533,239 +661,357 @@ export class PeerMatchTransport {
   public connectAndJoin(opts: PeerJoinOptions): void {
     this.disconnect();
     this.manualClose = false;
+    const seq = ++this.connectSeq;
     this.joinOpts = opts;
+    this.guestWelcomed = false;
+    this.hostPeerId = opts.hostPeerId || makeDeterministicRoomPeerId(opts.roomId);
+    this.myClientId = opts.preferHost ? this.hostPeerId : makeClientId();
 
-    const targetHostPeerId = opts.hostPeerId || makeDeterministicRoomPeerId(opts.roomId);
-    this.hostPeerId = targetHostPeerId;
+    const sb = opts.localOnly ? null : (opts.supabaseClient ?? getSupabaseClient());
+    this.sbClient = sb;
+    if (!sb) {
+      if (opts.preferHost || opts.localOnly) {
+        this.startLocalHostState(this.myClientId, opts);
+      } else {
+        this.callbacks.onError?.('Supabase Realtime接続が利用できないためルームに参加できません。');
+        this.callbacks.onDisconnect();
+      }
+      return;
+    }
 
-    if (opts.preferHost) {
-      this.initAsHost(targetHostPeerId, opts);
-    } else if (opts.hostPeerId) {
-      // Explicit remote host peer ID supplied by Supabase matchmaking/room invite -> connect directly as guest
-      this.initAsGuest(targetHostPeerId, opts);
-    } else {
-      // Deterministic room code: try claiming the room PeerID as host; if already claimed, join as guest!
-      this.initAsHost(targetHostPeerId, opts, true);
+    void this.setupRealtimeChannel(sb, opts, seq);
+  }
+
+  private async setupRealtimeChannel(
+    sb: SupabaseClient,
+    opts: PeerJoinOptions,
+    seq: number
+  ): Promise<void> {
+    const channelName = makeRoomChannelName(opts.roomId);
+    // Clean up any stale channel with the exact same topic (e.g. rapid leave + rejoin in the same tab)
+    // so Supabase Realtime never throws "cannot add presence callbacks after subscribe()".
+    const existing = sb
+      .getChannels()
+      .filter((c) => c.topic === `realtime:${channelName}` || c.topic === channelName);
+    if (existing.length > 0) {
+      await Promise.all(
+        existing.map(async (stale) => {
+          try {
+            await stale.untrack();
+          } catch {
+            // ignore
+          }
+          try {
+            await sb.removeChannel(stale);
+          } catch {
+            // ignore
+          }
+        })
+      );
+    }
+
+    if (this.manualClose || seq !== this.connectSeq) return;
+
+    const ch = sb.channel(channelName, {
+      config: {
+        broadcast: { self: false, ack: false },
+        presence: { key: this.myClientId },
+      },
+    });
+    this.channel = ch;
+
+    // 1. Incoming Client -> Host messages
+    ch.on('broadcast', { event: 'c2s' }, ({ payload }) => {
+      if (this.manualClose || !this.isHost) return;
+      const data = payload as { from?: string; msg?: ClientToServerMessage } | null;
+      if (!data?.from || !data.msg) return;
+      this.bytesRecvWindow += 120;
+      this.handleHostMessage(data.from, data.msg);
+    });
+
+    // 2. Incoming Host -> Client messages
+    ch.on('broadcast', { event: 's2c' }, ({ payload }) => {
+      if (this.manualClose || this.isHost) return;
+      const data = payload as {
+        to?: string;
+        exclude?: string;
+        msg?: ServerToClientMessage;
+      } | null;
+      if (!data?.msg) return;
+      if (data.to && data.to !== this.myClientId) return;
+      if (data.exclude && data.exclude === this.myClientId) return;
+      this.bytesRecvWindow += 140;
+      if (data.msg.type === 'room:welcome') {
+        this.handleGuestWelcomed();
+      }
+      if (data.msg.type === 'room:kicked') {
+        this.callbacks.onKicked?.(data.msg.reason);
+        this.callbacks.onError?.(data.msg.reason);
+        this.disconnect();
+        return;
+      }
+      this.dispatchServerMsg(data.msg);
+    });
+
+    // 3. Ping / Pong latency telemetry
+    ch.on('broadcast', { event: 'ping' }, ({ payload }) => {
+      if (this.manualClose || !this.isHost) return;
+      const data = payload as { from?: string; ts?: number } | null;
+      if (!data?.from || typeof data.ts !== 'number') return;
+      this.sendBroadcast('pong', { to: data.from, ts: data.ts });
+    });
+
+    ch.on('broadcast', { event: 'pong' }, ({ payload }) => {
+      if (this.manualClose || this.isHost) return;
+      const data = payload as { to?: string; ts?: number } | null;
+      if (!data || data.to !== this.myClientId || typeof data.ts !== 'number') return;
+      const rtt = Math.round(nowMs() - data.ts);
+      if (rtt >= 0 && rtt < 3000) {
+        this.lastPingMs =
+          this.lastPingMs === null ? rtt : Math.round(this.lastPingMs * 0.7 + rtt * 0.3);
+      }
+    });
+
+    // 4. Host authority handoff (`room:transferHost`)
+    ch.on('broadcast', { event: 'host:handoff' }, ({ payload }) => {
+      if (this.manualClose) return;
+      const data = payload as { to?: string; state?: SerializedHostRoomState } | null;
+      if (!data || data.to !== this.myClientId || !data.state) return;
+      this.acceptHostHandoff(data.state);
+    });
+
+    // 5. Presence leave detection (cleanly removes disconnected guests or notifies on host drop)
+    ch.on('presence', { event: 'leave' }, ({ key, leftPresences }) => {
+      if (this.manualClose) return;
+      const entries = (leftPresences || []) as unknown as RoomPresencePayload[];
+      const leftClientIds = new Set<string>();
+      if (key) leftClientIds.add(key);
+      entries.forEach((e) => {
+        if (e?.clientId) leftClientIds.add(e.clientId);
+      });
+
+      if (this.isHost && this.hostState) {
+        let removedAny = false;
+        leftClientIds.forEach((cid) => {
+          if (cid !== this.myClientId && this.hostState!.players.has(cid)) {
+            this.hostState!.players.delete(cid);
+            removedAny = true;
+          }
+        });
+        if (removedAny) {
+          this.syncBotsIfNeeded();
+          this.broadcastSnapshot();
+        }
+      } else if (!this.isHost && this.guestWelcomed) {
+        const hostLeft = entries.some((e) => e?.isHost);
+        if (hostLeft) {
+          // Wait briefly in case host transferred authority right before leaving
+          const dropTimer = setTimeout(() => {
+            this.pendingTimers.delete(dropTimer);
+            if (!this.manualClose && !this.isHost && this.connected) {
+              const state = ch.presenceState<RoomPresencePayload>();
+              const stillHasHost = Object.values(state).some((arr) =>
+                arr.some((p) => p?.isHost)
+              );
+              if (!stillHasHost) {
+                this.callbacks.onError?.('ホストがルームから退出したため接続が終了しました。');
+                this.connected = false;
+                this.callbacks.onDisconnect();
+              }
+            }
+          }, 1800);
+          this.pendingTimers.add(dropTimer);
+        }
+      }
+    });
+
+    // Timeout guard for Supabase channel subscription itself
+    const subTimeout = setTimeout(() => {
+      this.pendingTimers.delete(subTimeout);
+      if (this.manualClose || this.channelSubscribed) return;
+      if (opts.preferHost) {
+        this.callbacks.onError?.(
+          'Supabase Realtimeへの接続がタイムアウトしました。ローカルホストとして継続します。'
+        );
+        this.startLocalHostState(this.myClientId, opts);
+      } else {
+        this.callbacks.onError?.(
+          'ルームチャンネルへの接続がタイムアウトしました。ネットワーク状態を確認してください。'
+        );
+        this.disconnect();
+        this.callbacks.onDisconnect();
+      }
+    }, 6500);
+    this.pendingTimers.add(subTimeout);
+
+    ch.subscribe(async (status) => {
+      if (this.manualClose || this.channel !== ch) return;
+      if (status === 'SUBSCRIBED') {
+        clearTimeout(subTimeout);
+        this.pendingTimers.delete(subTimeout);
+        this.channelSubscribed = true;
+
+        if (opts.preferHost) {
+          this.startLocalHostState(this.myClientId, opts);
+          try {
+            await ch.track({
+              clientId: this.myClientId,
+              userId: opts.userId,
+              name: opts.name,
+              isHost: true,
+            } satisfies RoomPresencePayload);
+          } catch {
+            // ignore transient presence track failure
+          }
+        } else {
+          // Guest mode: track presence & send room:join until host welcomes us (NO split-brain!)
+          try {
+            await ch.track({
+              clientId: this.myClientId,
+              userId: opts.userId,
+              name: opts.name,
+              isHost: false,
+            } satisfies RoomPresencePayload);
+          } catch {
+            // ignore
+          }
+          this.beginGuestHandshake(opts);
+        }
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        clearTimeout(subTimeout);
+        this.pendingTimers.delete(subTimeout);
+        if (!this.connected) {
+          this.callbacks.onError?.(
+            'リアルタイムルーム接続に失敗しました。もう一度お試しください。'
+          );
+          this.disconnect();
+          this.callbacks.onDisconnect();
+        }
+      }
+    });
+  }
+
+  private beginGuestHandshake(opts: PeerJoinOptions): void {
+    this.isHost = false;
+    const joinMsg: ClientToServerMessage = {
+      type: 'room:join',
+      roomId: opts.roomId,
+      name: opts.name,
+      userId: opts.userId,
+      displayTag: opts.displayTag,
+      role: opts.role,
+      team: opts.team,
+      agentId: opts.agentId,
+      mode: opts.mode,
+      fillBots: opts.fillBots,
+      mapPref: opts.mapPref,
+      visibility: opts.visibility,
+      customConfig: opts.customConfig,
+      partyId: opts.partyId,
+    };
+
+    const sendJoin = () => {
+      if (this.manualClose || this.guestWelcomed || this.isHost) return;
+      this.sendBroadcast('c2s', { from: this.myClientId, msg: joinMsg });
+    };
+
+    // Send immediately and retry every 1.1s while waiting for host welcome
+    sendJoin();
+    this.guestJoinRetryInterval = setInterval(sendJoin, 1100);
+
+    const welcomeTimeout = setTimeout(() => {
+      this.pendingTimers.delete(welcomeTimeout);
+      if (this.manualClose || this.guestWelcomed || this.isHost) return;
+      if (this.guestJoinRetryInterval !== null) {
+        clearInterval(this.guestJoinRetryInterval);
+        this.guestJoinRetryInterval = null;
+      }
+      this.callbacks.onError?.(
+        `ルーム「${opts.roomId}」のホストから応答がありません。コードを確認するか、ホストがロビーにいるか確認してください。`
+      );
+      this.disconnect();
+      this.callbacks.onDisconnect();
+    }, 6500);
+    this.pendingTimers.add(welcomeTimeout);
+  }
+
+  private handleGuestWelcomed(): void {
+    if (this.guestWelcomed) return;
+    this.guestWelcomed = true;
+    this.connected = true;
+    this.lastWindowResetMs = nowMs();
+    if (this.guestJoinRetryInterval !== null) {
+      clearInterval(this.guestJoinRetryInterval);
+      this.guestJoinRetryInterval = null;
+    }
+    if (this.pingInterval === null) {
+      this.pingInterval = setInterval(() => {
+        if (!this.manualClose && this.connected && !this.isHost) {
+          this.sendBroadcast('ping', { from: this.myClientId, ts: nowMs() });
+        }
+      }, 2500);
     }
   }
 
-  private createPeerInstance(peerId?: string): Peer {
-    const config: ConstructorParameters<typeof Peer>[1] = {
-      debug: 0,
-      config: {
-        iceServers: [
-          { urls: 'stun:stun.l.google.com:19302' },
-          { urls: 'stun:stun1.l.google.com:19302' },
-          { urls: 'stun:stun2.l.google.com:19302' },
-        ],
-      },
-    };
-    return peerId ? new Peer(peerId, config) : new Peer(config);
+  private sendBroadcast(event: string, payload: Record<string, unknown>): void {
+    if (!this.channel || !this.channelSubscribed) return;
+    try {
+      this.bytesSentWindow += 120;
+      void this.channel.send({
+        type: 'broadcast',
+        event,
+        payload,
+      });
+    } catch {
+      // ignore transient channel send error
+    }
   }
 
-  private initAsHost(hostId: string, opts: PeerJoinOptions, fallbackToGuestIfTaken = false): void {
-    let settled = false;
-    const peer = this.createPeerInstance(hostId);
-    this.peer = peer;
-
-    // Timeout safety: if PeerJS signaling server is unreachable, still run local host match seamlessly
-    const openTimeout = window.setTimeout(() => {
-      this.pendingTimers.delete(openTimeout);
-      if (settled || this.manualClose) return;
-      settled = true;
-      this.startLocalHostState(hostId, opts);
-    }, 4500);
-    this.pendingTimers.add(openTimeout);
-
-    peer.on('open', (assignedId) => {
-      if (this.manualClose) return;
-      window.clearTimeout(openTimeout);
-      if (!settled) {
-        settled = true;
-        this.startLocalHostState(assignedId, opts);
-      }
-    });
-
-    peer.on('connection', (conn) => {
-      this.attachGuestConnection(conn);
-    });
-
-    peer.on('error', (err) => {
-      const errType = (err as { type?: string })?.type || '';
-      if (!settled && fallbackToGuestIfTaken && errType === 'unavailable-id') {
-        settled = true;
-        window.clearTimeout(openTimeout);
-        try {
-          peer.destroy();
-        } catch {
-          // ignore
-        }
-        this.peer = null;
-        this.initAsGuest(hostId, opts);
-        return;
-      }
-      if (!settled) {
-        settled = true;
-        window.clearTimeout(openTimeout);
-        // Offline / signaling unreachable fallback: run full host room locally with AI bots
-        this.startLocalHostState(hostId, opts);
-      }
-    });
-  }
-
-  private initAsGuest(targetHostPeerId: string, opts: PeerJoinOptions): void {
-    const peer = this.createPeerInstance();
-    this.peer = peer;
-    let connectedToHost = false;
-
-    const connectTimeout = window.setTimeout(() => {
-      this.pendingTimers.delete(connectTimeout);
-      if (connectedToHost || this.manualClose) return;
-      // Host unavailable -> gracefully promote to local host with AI bots so user is never stuck
-      this.callbacks.onError?.('ホストに接続できなかったため、新規ホストとしてルームを起動します');
-      try {
-        peer.destroy();
-      } catch {
-        // ignore
-      }
-      this.peer = null;
-      this.startLocalHostState(`local-host-${Date.now().toString(36)}`, opts);
-    }, 6500);
-    this.pendingTimers.add(connectTimeout);
-
-    peer.on('open', (myId) => {
-      if (this.manualClose) return;
-      this.myClientId = myId;
-      this.isHost = false;
-      const conn = peer.connect(targetHostPeerId, { reliable: true });
-      this.hostConn = conn;
-
-      conn.on('open', () => {
-        if (this.manualClose) return;
-        connectedToHost = true;
-        window.clearTimeout(connectTimeout);
-        this.connected = true;
-        this.lastWindowResetMs = performance.now();
-        this.sendToConn(conn, {
-          kind: 'c2s',
-          msg: {
-            type: 'room:join',
-            roomId: opts.roomId,
-            name: opts.name,
-            role: opts.role,
-            team: opts.team,
-            agentId: opts.agentId,
-            mode: opts.mode,
-            fillBots: opts.fillBots,
-            mapPref: opts.mapPref,
-            customConfig: opts.customConfig,
-            partyId: opts.partyId,
-          },
-        });
-
-        this.pingInterval = window.setInterval(() => {
-          if (this.hostConn && this.hostConn.open) {
-            this.sendToConn(this.hostConn, { kind: 'ping', ts: performance.now() });
-          }
-        }, 1500);
-      });
-
-      conn.on('data', (raw) => {
-        const pkt = raw as PeerPacket;
-        this.bytesRecvWindow += 96;
-        if (!pkt || typeof pkt !== 'object') return;
-        if (pkt.kind === 'pong') {
-          const rtt = Math.round(performance.now() - pkt.ts);
-          if (rtt >= 0 && rtt < 2500) {
-            this.lastPingMs =
-              this.lastPingMs === null ? rtt : Math.round(this.lastPingMs * 0.7 + rtt * 0.3);
-          }
-          return;
-        }
-        if (pkt.kind === 's2c') {
-          this.dispatchServerMsg(pkt.msg);
-        }
-      });
-
-      conn.on('close', () => {
-        this.connected = false;
-        this.hostConn = null;
-        if (!this.manualClose) {
-          this.callbacks.onDisconnect();
-        }
-      });
-
-      conn.on('error', () => {
-        if (!connectedToHost && !this.manualClose) {
-          window.clearTimeout(connectTimeout);
-          this.callbacks.onError?.('ホストP2P接続に失敗しました。ホストとして開始します');
-          this.startLocalHostState(`local-host-${Date.now().toString(36)}`, opts);
-        }
-      });
-    });
-
-    peer.on('error', () => {
-      if (!connectedToHost && !this.manualClose) {
-        window.clearTimeout(connectTimeout);
-        this.startLocalHostState(`local-host-${Date.now().toString(36)}`, opts);
-      }
-    });
-  }
-
-  private attachGuestConnection(conn: DataConnection): void {
-    const guestId = conn.peer;
-    conn.on('open', () => {
-      this.guestConns.set(guestId, conn);
-    });
-    conn.on('data', (raw) => {
-      const pkt = raw as PeerPacket;
-      this.bytesRecvWindow += 96;
-      if (!pkt || typeof pkt !== 'object') return;
-      if (pkt.kind === 'ping') {
-        this.sendToConn(conn, { kind: 'pong', ts: pkt.ts });
-        return;
-      }
-      if (pkt.kind === 'c2s') {
-        this.guestConns.set(guestId, conn);
-        this.handleHostMessage(guestId, pkt.msg);
-      }
-    });
-    conn.on('close', () => {
-      this.guestConns.delete(guestId);
-      if (this.hostState && this.hostState.players.has(guestId)) {
-        this.hostState.players.delete(guestId);
-        this.syncBotsIfNeeded();
-        this.broadcastSnapshot();
-      }
-    });
-  }
-
-  private startLocalHostState(hostPeerId: string, opts: PeerJoinOptions): void {
+  private startLocalHostState(hostClientId: string, opts: PeerJoinOptions): void {
     this.isHost = true;
     this.connected = true;
-    this.myClientId = hostPeerId;
-    this.hostPeerId = hostPeerId;
-    this.lastWindowResetMs = performance.now();
+    this.myClientId = hostClientId;
+    this.hostPeerId = hostClientId;
+    this.lastWindowResetMs = nowMs();
 
     const mapPref: MapPreference = opts.mapPref || 'ascent';
     const mapId = pickMap(mapPref);
-    const customConfig: CustomMatchConfig = {
-      ...defaultCustomConfig(opts.mode, opts.fillBots, mapPref),
+    const visibility: CustomRoomVisibility =
+      opts.visibility || opts.customConfig?.roomVisibility || 'open';
+
+    let customConfig: CustomMatchConfig = {
+      ...defaultCustomConfig(opts.mode, opts.fillBots, mapPref, visibility),
       ...(opts.customConfig || {}),
       mapPref,
-      mode: opts.mode === 'deathmatch' ? 'deathmatch' : 'tactical',
+      roomVisibility: visibility,
     };
+
+    let resolvedMode: GameMode = opts.mode;
+    if (opts.customConfig?.modePreset) {
+      const applied = applyModePresetToConfig(customConfig, opts.customConfig.modePreset);
+      resolvedMode = applied.mode;
+      customConfig = {
+        ...applied.config,
+        ...(opts.customConfig || {}),
+        mapPref,
+        roomVisibility: visibility,
+      };
+    }
+
+    const fillBots =
+      typeof customConfig.autoBalance === 'boolean' ? customConfig.autoBalance : opts.fillBots;
 
     const room: HostRoomState = {
       roomId: opts.roomId,
-      hostId: hostPeerId,
+      hostId: hostClientId,
       mapId,
       mapPref,
-      mode: opts.mode,
-      fillBots: opts.fillBots,
+      mode: resolvedMode,
+      fillBots,
+      visibility,
       phase: 'lobby',
       roundNumber: 0,
-      maxRoundsToWin: customConfig.maxRoundsToWin,
+      maxRoundsToWin: customConfig.maxRoundsToWin || (resolvedMode === 'deathmatch' ? 1 : 5),
       attackersScore: 0,
       defendersScore: 0,
       phaseTimer: 0,
@@ -787,16 +1033,19 @@ export class PeerMatchTransport {
     this.hostState = room;
 
     // Add host player immediately
-    this.handleHostMessage(hostPeerId, {
+    this.handleHostMessage(hostClientId, {
       type: 'room:join',
       roomId: opts.roomId,
       name: opts.name,
+      userId: opts.userId,
+      displayTag: opts.displayTag,
       role: opts.role,
       team: opts.team,
       agentId: opts.agentId,
-      mode: opts.mode,
-      fillBots: opts.fillBots,
+      mode: resolvedMode,
+      fillBots,
       mapPref,
+      visibility,
       customConfig,
       partyId: opts.partyId,
     });
@@ -805,29 +1054,115 @@ export class PeerMatchTransport {
       this.startMatchInHostRoom();
     }
 
-    // 20Hz authoritative simulation & snapshot broadcast loop
-    this.lastTickMs = performance.now();
-    this.hostTickInterval = window.setInterval(() => {
+    this.startHostTickLoop();
+  }
+
+  private startHostTickLoop(): void {
+    if (this.hostTickInterval !== null) {
+      clearInterval(this.hostTickInterval);
+    }
+    this.lastTickMs = nowMs();
+    this.lastPeriodicBroadcastMs = nowMs();
+    this.hostTickInterval = setInterval(() => {
       this.stepHostSimulation();
     }, 50);
+  }
+
+  private acceptHostHandoff(state: SerializedHostRoomState): void {
+    if (this.pingInterval !== null) {
+      clearInterval(this.pingInterval);
+      this.pingInterval = null;
+    }
+    const players = new Map<string, NetPlayerState>();
+    const botBrains = new Map<string, HostBotBrain>();
+    for (const p of state.players) {
+      players.set(p.id, { ...p });
+      if (p.isBot) {
+        botBrains.set(p.id, {
+          waypointId: null,
+          lastWaypointId: null,
+          waypointX: p.x,
+          waypointY: p.y,
+          waypointZ: p.z,
+          fireCooldown: 0.7,
+          decisionTimer: 0.5,
+          strafeDir: Math.random() > 0.5 ? 1 : -1,
+          stuckTimer: 0,
+          lastCheckX: p.x,
+          lastCheckZ: p.z,
+          avoidYaw: p.yaw,
+          avoidTimer: 0,
+        });
+      }
+    }
+    this.hostState = {
+      ...state,
+      hostId: this.myClientId,
+      players,
+      botBrains,
+    };
+    this.isHost = true;
+    this.connected = true;
+    this.guestWelcomed = true;
+    this.hostPeerId = this.myClientId;
+    if (this.channel && this.channelSubscribed && this.joinOpts) {
+      void this.channel.track({
+        clientId: this.myClientId,
+        userId: this.joinOpts.userId,
+        name: this.joinOpts.name,
+        isHost: true,
+      } satisfies RoomPresencePayload);
+    }
+    this.startHostTickLoop();
+    this.broadcastSnapshot();
+  }
+
+  private serializeHostState(): SerializedHostRoomState {
+    const r = this.hostState!;
+    return {
+      roomId: r.roomId,
+      hostId: r.hostId,
+      mapId: r.mapId,
+      mapPref: r.mapPref,
+      mode: r.mode,
+      fillBots: r.fillBots,
+      visibility: r.visibility,
+      phase: r.phase,
+      roundNumber: r.roundNumber,
+      maxRoundsToWin: r.maxRoundsToWin,
+      attackersScore: r.attackersScore,
+      defendersScore: r.defendersScore,
+      phaseTimer: r.phaseTimer,
+      spikeState: r.spikeState,
+      spikePos: { ...r.spikePos },
+      spikeSite: r.spikeSite,
+      spikeFuseRemaining: r.spikeFuseRemaining,
+      spikeHalfDefused: r.spikeHalfDefused,
+      spikeCarrierId: r.spikeCarrierId,
+      roundBanner: r.roundBanner ? { ...r.roundBanner } : null,
+      players: Array.from(r.players.values()).map((p) => ({ ...p })),
+      killFeed: [...r.killFeed],
+      pings: [...r.pings],
+      customConfig: { ...r.customConfig },
+      roundEndHoldTimer: r.roundEndHoldTimer,
+      halftimeSwapped: r.halftimeSwapped,
+    };
   }
 
   public send(msg: ClientToServerMessage): void {
     if (this.isHost) {
       this.handleHostMessage(this.myClientId, msg);
-    } else if (this.hostConn && this.hostConn.open) {
-      this.sendToConn(this.hostConn, { kind: 'c2s', msg });
+    } else if (this.channel && this.channelSubscribed) {
+      this.sendBroadcast('c2s', { from: this.myClientId, msg });
     }
   }
 
-  private sendToConn(conn: DataConnection, pkt: PeerPacket): void {
-    try {
-      if (conn.open) {
-        this.bytesSentWindow += 96;
-        conn.send(pkt);
-      }
-    } catch {
-      // ignore transient datachannel drop
+  /**
+   * Exposed for unit/behavioral testing of host-authoritative messages in local mode.
+   */
+  public injectClientMessageForTest(senderId: string, msg: ClientToServerMessage): void {
+    if (this.isHost) {
+      this.handleHostMessage(senderId, msg);
     }
   }
 
@@ -836,21 +1171,14 @@ export class PeerMatchTransport {
       this.dispatchServerMsg(msg);
       return;
     }
-    const conn = this.guestConns.get(clientId);
-    if (conn && conn.open) {
-      this.sendToConn(conn, { kind: 's2c', msg });
-    }
+    this.sendBroadcast('s2c', { to: clientId, msg });
   }
 
   private broadcastAll(msg: ServerToClientMessage, excludeId?: string): void {
     if (excludeId !== this.myClientId) {
       this.dispatchServerMsg(msg);
     }
-    this.guestConns.forEach((conn, peerId) => {
-      if (peerId !== excludeId && conn.open) {
-        this.sendToConn(conn, { kind: 's2c', msg });
-      }
-    });
+    this.sendBroadcast('s2c', { exclude: excludeId, msg });
   }
 
   private dispatchServerMsg(msg: ServerToClientMessage): void {
@@ -882,6 +1210,9 @@ export class PeerMatchTransport {
       case 'ping:sync':
         this.callbacks.onPingSync?.(msg.pings);
         break;
+      case 'room:kicked':
+        this.callbacks.onKicked?.(msg.reason);
+        break;
       case 'room:error':
         this.callbacks.onError?.(msg.message);
         break;
@@ -897,6 +1228,7 @@ export class PeerMatchTransport {
       mapPref: r.mapPref,
       mode: r.mode,
       fillBots: r.fillBots,
+      visibility: r.visibility,
       phase: r.phase,
       roundNumber: r.roundNumber,
       maxRoundsToWin: r.maxRoundsToWin,
@@ -918,34 +1250,75 @@ export class PeerMatchTransport {
 
   private broadcastSnapshot(): void {
     if (!this.hostState) return;
+    this.lastPeriodicBroadcastMs = nowMs();
     this.broadcastAll({ type: 'room:snapshot', snapshot: this.buildSnapshot() });
+  }
+
+  private getSlotCapacity(role: ParticipantRole): number {
+    if (role === 'spectator') return MAX_SPECTATOR_SLOTS;
+    return Math.max(1, Math.min(5, this.hostState?.customConfig.teamSize || 5));
+  }
+
+  private findFreeSlot(
+    role: ParticipantRole,
+    team: Team,
+    excludeId?: string,
+    preferredSlot?: number
+  ): number {
+    const r = this.hostState!;
+    const maxSlots = this.getSlotCapacity(role);
+    const taken = new Set<number>();
+    r.players.forEach((p) => {
+      if (p.id === excludeId) return;
+      if (p.role !== role) return;
+      if (role === 'player' && p.team !== team) return;
+      if (typeof p.slotIndex === 'number' && p.slotIndex >= 0 && p.slotIndex < maxSlots) {
+        taken.add(p.slotIndex);
+      }
+    });
+    if (
+      typeof preferredSlot === 'number' &&
+      preferredSlot >= 0 &&
+      preferredSlot < maxSlots &&
+      !taken.has(preferredSlot)
+    ) {
+      return preferredSlot;
+    }
+    for (let i = 0; i < maxSlots; i++) {
+      if (!taken.has(i)) return i;
+    }
+    return -1;
   }
 
   private chooseBalancedTeam(pref: TeamPreference, partyId?: string): Team {
     if (pref === 'attackers' || pref === 'defenders') return pref;
     const r = this.hostState!;
-    const teamLimit = Math.max(1, Math.min(5, r.customConfig.teamSize || 5));
+    const teamLimit = this.getSlotCapacity('player');
 
     let atk = 0;
     let def = 0;
     let partyTeam: Team | null = null;
     r.players.forEach((p) => {
-      if (!p.isBot && p.role === 'player') {
+      if (p.role === 'player') {
         if (p.team === 'attackers') atk++;
         else def++;
-        if (partyId && p.partyId && p.partyId === partyId && !partyTeam) {
+        if (!p.isBot && partyId && p.partyId && p.partyId === partyId && !partyTeam) {
           partyTeam = p.team;
         }
       }
     });
 
-    // Always place party members on the same team whenever there is space
     if (partyTeam) {
       if (partyTeam === 'attackers' && atk < teamLimit) return 'attackers';
       if (partyTeam === 'defenders' && def < teamLimit) return 'defenders';
     }
 
-    return atk <= def ? 'attackers' : 'defenders';
+    if (atk < teamLimit && def < teamLimit) {
+      return atk <= def ? 'attackers' : 'defenders';
+    }
+    if (atk < teamLimit) return 'attackers';
+    if (def < teamLimit) return 'defenders';
+    return 'attackers';
   }
 
   private pickUnusedAgent(team: Team, preferred?: AgentId, excludePlayerId?: string): AgentId {
@@ -963,88 +1336,130 @@ export class PeerMatchTransport {
     return 'jett';
   }
 
+  private createBotPlayer(
+    id: string,
+    team: Team,
+    slotIndex: number,
+    nameIdx: number
+  ): NetPlayerState {
+    const r = this.hostState!;
+    const agentId = this.pickUnusedAgent(
+      team,
+      AGENT_IDS[(nameIdx * 3 + slotIndex) % AGENT_IDS.length]
+    );
+    const occupied = Array.from(r.players.values())
+      .filter((p) => p.role === 'player')
+      .map((p) => ({ x: p.x, y: p.y, z: p.z }));
+    const sp = this.pickSpawnForPlayer(team, slotIndex + 1, r.mode, occupied);
+
+    const bot: NetPlayerState = {
+      id,
+      name: `${BOT_NAMES[nameIdx % BOT_NAMES.length]} [BOT]`,
+      role: 'player',
+      team,
+      slotIndex,
+      ready: true,
+      invulnerable: false,
+      agentId,
+      agentLocked: true,
+      isBot: true,
+      alive: true,
+      hp: 100,
+      maxHp: 100,
+      shield: r.mode === 'deathmatch' ? 50 : 25,
+      credits: r.customConfig.startCredits || 800,
+      kills: 0,
+      deaths: 0,
+      assists: 0,
+      x: sp.x,
+      y: sp.y,
+      z: sp.z,
+      yaw: sp.yaw,
+      pitch: 0,
+      crouching: false,
+      walkPhase: 0,
+      weaponId: r.mode === 'deathmatch' ? 'vandal' : 'classic',
+      primaryWeapon: r.mode === 'deathmatch' ? 'vandal' : null,
+      secondaryWeapon: 'classic',
+      blindTimer: 0,
+      reconTimer: 0,
+    };
+
+    r.botBrains.set(id, {
+      waypointId: null,
+      lastWaypointId: null,
+      waypointX: sp.x,
+      waypointY: sp.y,
+      waypointZ: sp.z,
+      fireCooldown: 0.8 + Math.random() * 0.8,
+      decisionTimer: 0.4 + Math.random() * 0.6,
+      strafeDir: Math.random() > 0.5 ? 1 : -1,
+      stuckTimer: 0,
+      lastCheckX: sp.x,
+      lastCheckZ: sp.z,
+      avoidYaw: sp.yaw,
+      avoidTimer: 0,
+    });
+
+    return bot;
+  }
+
+  /**
+   * Synchronizes auto-fill Bots ONLY when outside the Lobby, preserving any manually placed lobby Bots!
+   */
   private syncBotsIfNeeded(): void {
     const r = this.hostState;
     if (!r) return;
-    // Clear existing bots first
+
+    // Only strip auto-generated bots; manually added lobby bots (`bot_manual_*`) are always preserved.
     for (const [id, p] of r.players.entries()) {
-      if (p.isBot) {
+      if (p.isBot && id.startsWith('bot_auto_')) {
         r.players.delete(id);
         r.botBrains.delete(id);
       }
     }
-    if (!r.fillBots || r.phase === 'lobby') return;
 
-    const teamLimit = Math.max(1, Math.min(5, r.customConfig.teamSize || 5));
-    const humanAtk = Array.from(r.players.values()).filter(
-      (p) => !p.isBot && p.role === 'player' && p.team === 'attackers'
-    ).length;
-    const humanDef = Array.from(r.players.values()).filter(
-      (p) => !p.isBot && p.role === 'player' && p.team === 'defenders'
-    ).length;
+    const shouldAutoFill = r.fillBots || Boolean(r.customConfig.autoBalance);
+    if (!shouldAutoFill || r.phase === 'lobby') return;
 
-    const needAtk = Math.max(0, teamLimit - humanAtk);
-    const needDef = Math.max(0, teamLimit - humanDef);
+    const teamLimit = this.getSlotCapacity('player');
     let botIdx = 0;
 
-    const spawnTeamBots = (team: Team, count: number) => {
-      for (let i = 0; i < count; i++) {
-        const id = `bot_${team}_${i + 1}`;
-        const agentId = this.pickUnusedAgent(team, AGENT_IDS[(botIdx * 3 + i) % AGENT_IDS.length]);
-        const occupied = Array.from(r.players.values())
-          .filter((p) => p.role === 'player')
-          .map((p) => ({ x: p.x, y: p.y, z: p.z }));
-        const sp = this.pickSpawnForPlayer(team, i + 1, r.mode, occupied);
-        r.players.set(id, {
-          id,
-          name: `${BOT_NAMES[botIdx % BOT_NAMES.length]} [BOT]`,
-          role: 'player',
-          team,
-          agentId,
-          agentLocked: true,
-          isBot: true,
-          alive: true,
-          hp: 100,
-          maxHp: 100,
-          shield: r.mode === 'deathmatch' ? 50 : 25,
-          credits: r.customConfig.startCredits || 800,
-          kills: 0,
-          deaths: 0,
-          assists: 0,
-          x: sp.x,
-          y: sp.y,
-          z: sp.z,
-          yaw: sp.yaw,
-          pitch: 0,
-          crouching: false,
-          walkPhase: 0,
-          weaponId: r.mode === 'deathmatch' ? 'vandal' : 'classic',
-          primaryWeapon: r.mode === 'deathmatch' ? 'vandal' : null,
-          secondaryWeapon: 'classic',
-          blindTimer: 0,
-          reconTimer: 0,
-        });
-        r.botBrains.set(id, {
-          waypointId: null,
-          lastWaypointId: null,
-          waypointX: sp.x,
-          waypointY: sp.y,
-          waypointZ: sp.z,
-          fireCooldown: 0.8 + Math.random() * 0.8,
-          decisionTimer: 0.4 + Math.random() * 0.6,
-          strafeDir: Math.random() > 0.5 ? 1 : -1,
-          stuckTimer: 0,
-          lastCheckX: sp.x,
-          lastCheckZ: sp.z,
-          avoidYaw: sp.yaw,
-          avoidTimer: 0,
-        });
-        botIdx++;
+    const fillTeam = (team: Team) => {
+      const currentCount = Array.from(r.players.values()).filter(
+        (p) => p.role === 'player' && p.team === team
+      ).length;
+      const need = Math.max(0, teamLimit - currentCount);
+      for (let i = 0; i < need; i++) {
+        const slot = this.findFreeSlot('player', team);
+        if (slot < 0) break;
+        const id = `bot_auto_${team}_${slot}`;
+        const bot = this.createBotPlayer(id, team, slot, botIdx++);
+        r.players.set(id, bot);
       }
     };
 
-    spawnTeamBots('attackers', needAtk);
-    spawnTeamBots('defenders', needDef);
+    fillTeam('attackers');
+    fillTeam('defenders');
+  }
+
+  private ensureNoDuplicateTeamAgents(): void {
+    const r = this.hostState;
+    if (!r) return;
+    // Humans take priority, then bots get re-assigned if there is any overlap
+    const usedByTeam: Record<Team, Set<AgentId>> = {
+      attackers: new Set(),
+      defenders: new Set(),
+    };
+    const ordered = Array.from(r.players.values()).sort((a, b) => Number(a.isBot) - Number(b.isBot));
+    for (const p of ordered) {
+      if (p.role !== 'player') continue;
+      if (usedByTeam[p.team].has(p.agentId)) {
+        const replacement = AGENT_IDS.find((id) => !usedByTeam[p.team].has(id)) || 'jett';
+        p.agentId = replacement;
+      }
+      usedByTeam[p.team].add(p.agentId);
+    }
   }
 
   private startMatchInHostRoom(): void {
@@ -1057,23 +1472,33 @@ export class PeerMatchTransport {
     r.halftimeSwapped = false;
     r.killFeed = [];
     r.phase = 'agentSelect';
-    r.phaseTimer = 35;
     r.roundBanner = null;
 
     r.players.forEach((p) => {
+      p.kills = 0;
+      p.deaths = 0;
+      p.assists = 0;
+      p.invulnerable = false;
+      p.credits = r.customConfig.infiniteCredits ? 9000 : r.customConfig.startCredits || 800;
+      p.primaryWeapon = r.mode === 'deathmatch' ? 'vandal' : null;
+      p.secondaryWeapon = 'classic';
+      p.weaponId = r.mode === 'deathmatch' ? 'vandal' : 'classic';
       if (!p.isBot) {
         p.agentLocked = false;
-        p.kills = 0;
-        p.deaths = 0;
-        p.assists = 0;
-        p.credits = r.customConfig.startCredits || 800;
-        p.primaryWeapon = r.mode === 'deathmatch' ? 'vandal' : null;
-        p.secondaryWeapon = 'classic';
-        p.weaponId = r.mode === 'deathmatch' ? 'vandal' : 'classic';
+      } else {
+        p.agentLocked = true;
       }
     });
 
     this.syncBotsIfNeeded();
+    this.ensureNoDuplicateTeamAgents();
+
+    const humanPlayers = Array.from(r.players.values()).filter(
+      (p) => !p.isBot && p.role === 'player'
+    );
+    // If all human participants are spectators (e.g. spectating bots), advance Agent Select quickly
+    r.phaseTimer = humanPlayers.length > 0 ? 35 : 4;
+
     this.broadcastSnapshot();
   }
 
@@ -1082,23 +1507,37 @@ export class PeerMatchTransport {
     if (!r) return;
     r.roundNumber += 1;
 
-    // Halftime swap in tactical mode
-    const halfRound = Math.max(2, Math.floor((r.maxRoundsToWin * 2 - 1) / 2));
-    if (r.mode === 'tactical' && !r.halftimeSwapped && r.roundNumber === halfRound + 1) {
-      r.halftimeSwapped = true;
+    const otThreshold = Math.max(1, r.maxRoundsToWin - 1);
+    const inOvertime =
+      r.mode === 'tactical' &&
+      Boolean(r.customConfig.overtimeWinByTwo) &&
+      r.attackersScore >= otThreshold &&
+      r.defendersScore >= otThreshold;
+
+    const swapSides = (resetCredits: number) => {
       const tmp = r.attackersScore;
       r.attackersScore = r.defendersScore;
       r.defendersScore = tmp;
       r.players.forEach((p) => {
         if (p.role === 'player') {
           p.team = p.team === 'attackers' ? 'defenders' : 'attackers';
-          p.credits = 800;
+          p.credits = r.customConfig.infiniteCredits ? 9000 : resetCredits;
           p.primaryWeapon = null;
           p.secondaryWeapon = 'classic';
           p.weaponId = 'classic';
           p.shield = 0;
         }
       });
+    };
+
+    // Authentic VALORANT Halftime swap (after 12R in Standard 13R, after 4R in Swiftplay 5R)
+    const halfRound = Math.max(2, r.maxRoundsToWin - 1);
+    if (r.mode === 'tactical' && !r.halftimeSwapped && r.roundNumber === halfRound + 1) {
+      r.halftimeSwapped = true;
+      swapSides(r.customConfig.startCredits || 800);
+    } else if (inOvertime) {
+      // Authentic VALORANT Overtime: swap sides every round + ¤5000 economy reset
+      swapSides(5000);
     }
 
     r.phase = r.mode === 'deathmatch' ? 'combat' : 'buy';
@@ -1111,8 +1550,18 @@ export class PeerMatchTransport {
     r.spikeCarrierId = null;
     r.pings = [];
     r.roundBanner = {
-      title: r.mode === 'deathmatch' ? 'DEATHMATCH' : `ROUND ${r.roundNumber}`,
-      subtitle: r.mode === 'deathmatch' ? '全プレイヤーで撃ち合い開始' : '購入フェーズ [B]',
+      title:
+        r.mode === 'deathmatch'
+          ? 'DEATHMATCH'
+          : inOvertime
+          ? `OVERTIME · ROUND ${r.roundNumber}`
+          : `ROUND ${r.roundNumber}`,
+      subtitle:
+        r.mode === 'deathmatch'
+          ? '全プレイヤーで撃ち合い開始'
+          : inOvertime
+          ? '2本差決着オーバータイム · ¤5000支給'
+          : '購入フェーズ [B]',
       tone: 'neutral',
     };
 
@@ -1136,6 +1585,9 @@ export class PeerMatchTransport {
       p.crouching = false;
       p.blindTimer = 0;
       p.reconTimer = 0;
+      if (r.customConfig.infiniteCredits && !p.isBot) {
+        p.credits = 9000;
+      }
       const brain = r.botBrains.get(p.id);
       if (brain) {
         brain.waypointId = null;
@@ -1154,7 +1606,7 @@ export class PeerMatchTransport {
         p.weaponId = p.primaryWeapon;
         p.shield = 50;
       } else if (p.isBot) {
-        if (r.roundNumber >= 2 && p.credits >= 2900) {
+        if ((r.roundNumber >= 2 || inOvertime) && p.credits >= 2900) {
           p.primaryWeapon = Math.random() > 0.45 ? 'vandal' : 'phantom';
           p.weaponId = p.primaryWeapon;
           p.shield = 50;
@@ -1188,13 +1640,22 @@ export class PeerMatchTransport {
     // Economy payout
     r.players.forEach((p) => {
       if (p.role !== 'player') return;
+      if (r.customConfig.infiniteCredits && !p.isBot) {
+        p.credits = 9000;
+        return;
+      }
       const won = p.team === winner;
       p.credits = Math.min(9000, p.credits + (won ? 3000 : 1900));
     });
 
-    const reachedWin =
+    const reachedTarget =
       r.attackersScore >= r.maxRoundsToWin || r.defendersScore >= r.maxRoundsToWin;
-    if (reachedWin) {
+    const scoreDiff = Math.abs(r.attackersScore - r.defendersScore);
+    const matchDecided = r.customConfig.overtimeWinByTwo
+      ? reachedTarget && scoreDiff >= 2
+      : reachedTarget;
+
+    if (matchDecided) {
       r.phase = 'matchEnd';
       r.phaseTimer = 0;
       r.roundBanner = {
@@ -1205,9 +1666,14 @@ export class PeerMatchTransport {
     } else {
       r.phase = 'roundEnd';
       r.phaseTimer = 4.5;
+      const otThreshold = Math.max(1, r.maxRoundsToWin - 1);
+      const isOvertimeNext =
+        r.customConfig.overtimeWinByTwo &&
+        r.attackersScore >= otThreshold &&
+        r.defendersScore >= otThreshold;
       r.roundBanner = {
         title: winner === 'attackers' ? 'ATTACKERS WIN' : 'DEFENDERS WIN',
-        subtitle: reason,
+        subtitle: isOvertimeNext ? `${reason} · オーバータイム継続` : reason,
         tone: winner,
       };
     }
@@ -1219,12 +1685,22 @@ export class PeerMatchTransport {
     if (!r || r.mode !== 'tactical' || r.phase !== 'combat') return;
     let atkAlive = 0;
     let defAlive = 0;
+    let atkTotal = 0;
+    let defTotal = 0;
     r.players.forEach((p) => {
-      if (p.role === 'player' && p.alive) {
-        if (p.team === 'attackers') atkAlive++;
-        else defAlive++;
+      if (p.role === 'player') {
+        if (p.team === 'attackers') {
+          atkTotal++;
+          if (p.alive) atkAlive++;
+        } else {
+          defTotal++;
+          if (p.alive) defAlive++;
+        }
       }
     });
+    // Allow solo practice / custom testing when one side intentionally has 0 players
+    if (atkTotal === 0 || defTotal === 0) return;
+
     if (defAlive === 0) {
       this.finishRound('attackers', 'ディフェンダー全滅');
     } else if (atkAlive === 0 && r.spikeState !== 'planted') {
@@ -1241,6 +1717,7 @@ export class PeerMatchTransport {
   ): void {
     const r = this.hostState;
     if (!r || !victim.alive) return;
+    if (victim.invulnerable && r.customConfig.allowCheats) return;
     const isDm = r.mode === 'deathmatch';
     if (!isDm && attacker.team === victim.team && !r.customConfig.friendlyFire) return;
 
@@ -1271,7 +1748,9 @@ export class PeerMatchTransport {
       victim.alive = false;
       victim.deaths += 1;
       attacker.kills += 1;
-      attacker.credits = Math.min(9000, attacker.credits + 200);
+      attacker.credits = r.customConfig.infiniteCredits && !attacker.isBot
+        ? 9000
+        : Math.min(9000, attacker.credits + 200);
       if (r.spikeCarrierId === victim.id && r.spikeState === 'carried') {
         r.spikeState = 'dropped';
         r.spikeCarrierId = null;
@@ -1291,7 +1770,7 @@ export class PeerMatchTransport {
       r.killFeed = [...r.killFeed.slice(-7), kf];
 
       if (isDm) {
-        if (attacker.kills >= (r.customConfig.deathmatchTarget || 20)) {
+        if (attacker.kills >= (r.customConfig.deathmatchTarget || 40)) {
           r.phase = 'matchEnd';
           r.roundBanner = {
             title: `${attacker.name} WINS`,
@@ -1299,8 +1778,7 @@ export class PeerMatchTransport {
             tone: attacker.team,
           };
         } else {
-          // Respawn dead player after 2.2s in Deathmatch
-          const respawnTimer = window.setTimeout(() => {
+          const respawnTimer = setTimeout(() => {
             this.pendingTimers.delete(respawnTimer);
             if (!this.hostState || this.hostState.phase !== 'combat' || this.manualClose) return;
             const target = this.hostState.players.get(victim.id);
@@ -1344,18 +1822,67 @@ export class PeerMatchTransport {
     if (!r) return;
 
     if (msg.type === 'room:join') {
-      const team = this.chooseBalancedTeam(msg.team, msg.partyId);
+      const existing = r.players.get(senderId);
+      if (existing) {
+        if (msg.partyId) existing.partyId = msg.partyId;
+        if (msg.userId) existing.userId = msg.userId;
+        if (msg.displayTag) existing.displayTag = msg.displayTag;
+        const snap = this.buildSnapshot();
+        this.sendToClient(senderId, { type: 'room:welcome', clientId: senderId, snapshot: snap });
+        return;
+      }
+
+      let role: ParticipantRole = msg.role || 'player';
+      let team: Team = this.chooseBalancedTeam(msg.team, msg.partyId);
+      let slotIndex = this.findFreeSlot(role, team, senderId);
+
+      // Overflow handling: try opposite team first, then spectator
+      if (slotIndex < 0 && role === 'player') {
+        const otherTeam: Team = team === 'attackers' ? 'defenders' : 'attackers';
+        const altSlot = this.findFreeSlot('player', otherTeam, senderId);
+        if (altSlot >= 0) {
+          team = otherTeam;
+          slotIndex = altSlot;
+        } else {
+          const specSlot = this.findFreeSlot('spectator', team, senderId);
+          if (specSlot >= 0) {
+            role = 'spectator';
+            slotIndex = specSlot;
+          } else {
+            this.sendToClient(senderId, {
+              type: 'room:error',
+              message: 'このカスタムルームはプレイヤー・観戦枠ともに満員です。',
+            });
+            return;
+          }
+        }
+      } else if (slotIndex < 0 && role === 'spectator') {
+        this.sendToClient(senderId, {
+          type: 'room:error',
+          message: '観戦スロット（最大2名）が満員です。',
+        });
+        return;
+      }
+
       const occupied = Array.from(r.players.values())
         .filter((p) => p.role === 'player')
         .map((p) => ({ x: p.x, y: p.y, z: p.z }));
-      const sp = this.pickSpawnForPlayer(team, r.players.size, r.mode, occupied);
-      const existing = r.players.get(senderId);
-      const player: NetPlayerState = existing || {
+      const sp = this.pickSpawnForPlayer(team, Math.max(0, slotIndex), r.mode, occupied);
+
+      const player: NetPlayerState = {
         id: senderId,
+        userId: msg.userId,
         name: (msg.name || 'AGENT').trim().slice(0, 16) || 'AGENT',
-        role: msg.role || 'player',
+        displayTag: msg.displayTag,
+        role,
         team,
-        agentId: this.pickUnusedAgent(team, msg.agentId, senderId),
+        slotIndex,
+        ready: senderId === r.hostId,
+        invulnerable: false,
+        agentId:
+          role === 'player'
+            ? this.pickUnusedAgent(team, msg.agentId, senderId)
+            : msg.agentId,
         agentLocked: false,
         isBot: false,
         partyId: msg.partyId,
@@ -1363,7 +1890,7 @@ export class PeerMatchTransport {
         hp: 100,
         maxHp: 100,
         shield: r.mode === 'deathmatch' ? 50 : 0,
-        credits: r.customConfig.startCredits || 800,
+        credits: r.customConfig.infiniteCredits ? 9000 : r.customConfig.startCredits || 800,
         kills: 0,
         deaths: 0,
         assists: 0,
@@ -1380,10 +1907,8 @@ export class PeerMatchTransport {
         blindTimer: 0,
         reconTimer: 0,
       };
-      if (existing && msg.partyId) {
-        existing.partyId = msg.partyId;
-      }
       r.players.set(senderId, player);
+
       if (r.phase !== 'lobby') {
         this.syncBotsIfNeeded();
       }
@@ -1400,14 +1925,39 @@ export class PeerMatchTransport {
       case 'room:updateConfig': {
         if (senderId !== r.hostId || r.phase !== 'lobby') return;
         if (msg.mode) r.mode = msg.mode;
-        if (typeof msg.fillBots === 'boolean') r.fillBots = msg.fillBots;
+        if (typeof msg.fillBots === 'boolean') {
+          r.fillBots = msg.fillBots;
+          r.customConfig.autoBalance = msg.fillBots;
+        }
+        if (msg.visibility) {
+          r.visibility = msg.visibility;
+          r.customConfig.roomVisibility = msg.visibility;
+        }
         if (msg.mapPref) {
           r.mapPref = msg.mapPref;
           r.mapId = pickMap(msg.mapPref);
+          r.customConfig.mapPref = msg.mapPref;
         }
         if (msg.customConfig) {
-          r.customConfig = { ...r.customConfig, ...msg.customConfig };
-          r.maxRoundsToWin = r.customConfig.maxRoundsToWin || 5;
+          let nextCfg: CustomMatchConfig = { ...r.customConfig, ...msg.customConfig };
+          if (msg.customConfig.modePreset) {
+            const applied = applyModePresetToConfig(nextCfg, msg.customConfig.modePreset);
+            r.mode = applied.mode;
+            nextCfg = {
+              ...applied.config,
+              ...msg.customConfig,
+              maxRoundsToWin:
+                msg.customConfig.maxRoundsToWin ?? applied.config.maxRoundsToWin,
+            };
+          }
+          if (typeof msg.customConfig.autoBalance === 'boolean') {
+            r.fillBots = msg.customConfig.autoBalance;
+          }
+          if (msg.customConfig.roomVisibility) {
+            r.visibility = msg.customConfig.roomVisibility;
+          }
+          r.customConfig = nextCfg;
+          r.maxRoundsToWin = nextCfg.maxRoundsToWin || (r.mode === 'deathmatch' ? 1 : 5);
         }
         this.broadcastSnapshot();
         break;
@@ -1415,13 +1965,139 @@ export class PeerMatchTransport {
 
       case 'room:switchRole': {
         if (r.phase !== 'lobby') return;
+        const targetSlot = this.findFreeSlot(msg.role, msg.team, sender.id, msg.slotIndex);
+        if (targetSlot < 0) {
+          this.sendToClient(sender.id, {
+            type: 'room:error',
+            message:
+              msg.role === 'spectator'
+                ? '観戦スロット（最大2名）が満員です。'
+                : '移動先チームのスロットが満員です。',
+          });
+          return;
+        }
         sender.role = msg.role;
         sender.team = msg.team;
+        sender.slotIndex = targetSlot;
+        sender.ready = sender.id === r.hostId ? sender.ready : false;
         sender.agentId =
           msg.role === 'player'
             ? this.pickUnusedAgent(msg.team, msg.agentId, sender.id)
             : msg.agentId;
         this.broadcastSnapshot();
+        break;
+      }
+
+      case 'room:toggleReady': {
+        if (r.phase !== 'lobby') return;
+        sender.ready = typeof msg.ready === 'boolean' ? msg.ready : !sender.ready;
+        this.broadcastSnapshot();
+        break;
+      }
+
+      case 'room:addBot': {
+        if (senderId !== r.hostId || r.phase !== 'lobby') return;
+        const slot = this.findFreeSlot('player', msg.team, undefined, msg.slotIndex);
+        if (slot < 0) {
+          this.sendToClient(sender.id, {
+            type: 'room:error',
+            message: 'そのチームのスロットはすでに満員です。',
+          });
+          return;
+        }
+        const botId = `bot_manual_${msg.team}_${this.manualBotSeq++}`;
+        const bot = this.createBotPlayer(botId, msg.team, slot, this.manualBotSeq);
+        r.players.set(botId, bot);
+        this.broadcastSnapshot();
+        break;
+      }
+
+      case 'room:removeBot': {
+        if (senderId !== r.hostId || r.phase !== 'lobby') return;
+        const target = r.players.get(msg.botId);
+        if (!target || !target.isBot) return;
+        r.players.delete(msg.botId);
+        r.botBrains.delete(msg.botId);
+        this.broadcastSnapshot();
+        break;
+      }
+
+      case 'room:kickPlayer': {
+        if (senderId !== r.hostId) return;
+        if (msg.targetId === r.hostId) return;
+        const target = r.players.get(msg.targetId);
+        if (!target) return;
+        if (!target.isBot) {
+          this.sendToClient(target.id, {
+            type: 'room:kicked',
+            reason: 'ホストによってカスタムルームからキックされました。',
+          });
+        }
+        r.players.delete(msg.targetId);
+        r.botBrains.delete(msg.targetId);
+        this.broadcastSnapshot();
+        break;
+      }
+
+      case 'room:transferHost': {
+        if (senderId !== r.hostId) return;
+        if (msg.targetId === r.hostId) return;
+        const target = r.players.get(msg.targetId);
+        if (!target || target.isBot) {
+          this.sendToClient(sender.id, {
+            type: 'room:error',
+            message: 'ホスト権限は接続中のプレイヤーにのみ譲渡できます。',
+          });
+          return;
+        }
+        r.hostId = target.id;
+        target.ready = true;
+        const serialized = this.serializeHostState();
+        // Hand off authoritative simulation to the new host over Supabase Broadcast
+        this.sendBroadcast('host:handoff', { to: target.id, state: serialized });
+        if (this.hostTickInterval !== null) {
+          clearInterval(this.hostTickInterval);
+          this.hostTickInterval = null;
+        }
+        this.isHost = false;
+        this.hostState = null;
+        this.guestWelcomed = true;
+        if (this.channel && this.channelSubscribed && this.joinOpts) {
+          void this.channel.track({
+            clientId: this.myClientId,
+            userId: this.joinOpts.userId,
+            name: this.joinOpts.name,
+            isHost: false,
+          } satisfies RoomPresencePayload);
+        }
+        this.dispatchServerMsg({
+          type: 'room:snapshot',
+          snapshot: {
+            roomId: serialized.roomId,
+            hostId: serialized.hostId,
+            mapId: serialized.mapId,
+            mapPref: serialized.mapPref,
+            mode: serialized.mode,
+            fillBots: serialized.fillBots,
+            visibility: serialized.visibility,
+            phase: serialized.phase,
+            roundNumber: serialized.roundNumber,
+            maxRoundsToWin: serialized.maxRoundsToWin,
+            attackersScore: serialized.attackersScore,
+            defendersScore: serialized.defendersScore,
+            phaseTimer: Math.max(0, serialized.phaseTimer),
+            spikeState: serialized.spikeState,
+            spikePos: serialized.spikePos,
+            spikeSite: serialized.spikeSite,
+            spikeFuseRemaining: Math.max(0, serialized.spikeFuseRemaining),
+            spikeHalfDefused: serialized.spikeHalfDefused,
+            spikeCarrierId: serialized.spikeCarrierId,
+            roundBanner: serialized.roundBanner,
+            players: serialized.players,
+            killFeed: serialized.killFeed.slice(-6),
+            customConfig: serialized.customConfig,
+          },
+        });
         break;
       }
 
@@ -1431,10 +2107,85 @@ export class PeerMatchTransport {
         break;
       }
 
+      case 'room:cheat': {
+        if (!r.customConfig.allowCheats) {
+          this.sendToClient(sender.id, {
+            type: 'room:error',
+            message: 'このマッチではチートが許可されていません（ロビー設定でチート許可をONにしてください）。',
+          });
+          return;
+        }
+        switch (msg.action) {
+          case 'endRound': {
+            if (r.phase === 'buy' || r.phase === 'combat') {
+              const winTeam = msg.winnerTeam || sender.team;
+              this.finishRound(winTeam, 'チート: ラウンド強制終了');
+            }
+            break;
+          }
+          case 'toggleInvulnerable': {
+            const nextVal = typeof msg.value === 'boolean' ? msg.value : !sender.invulnerable;
+            sender.invulnerable = nextVal;
+            if (sender.id === r.hostId) {
+              r.customConfig.invulnerable = nextVal;
+            }
+            this.broadcastSnapshot();
+            break;
+          }
+          case 'toggleInfiniteAmmo': {
+            r.customConfig.infiniteAmmo =
+              typeof msg.value === 'boolean' ? msg.value : !r.customConfig.infiniteAmmo;
+            this.broadcastSnapshot();
+            break;
+          }
+          case 'toggleInfiniteCredits': {
+            const nextVal =
+              typeof msg.value === 'boolean' ? msg.value : !r.customConfig.infiniteCredits;
+            r.customConfig.infiniteCredits = nextVal;
+            if (nextVal) {
+              r.players.forEach((p) => {
+                if (!p.isBot && p.role === 'player') p.credits = 9000;
+              });
+            }
+            this.broadcastSnapshot();
+            break;
+          }
+          case 'toggleInfiniteAbilities': {
+            r.customConfig.infiniteAbilities =
+              typeof msg.value === 'boolean' ? msg.value : !r.customConfig.infiniteAbilities;
+            this.broadcastSnapshot();
+            break;
+          }
+          case 'skipBuy': {
+            if (r.phase === 'buy') {
+              r.phase = 'combat';
+              r.phaseTimer = r.customConfig.roundTimeSec || 95;
+              r.roundBanner = null;
+              this.broadcastSnapshot();
+            }
+            break;
+          }
+          case 'respawn': {
+            if (sender.role === 'player' && (r.phase === 'buy' || r.phase === 'combat')) {
+              const sp = this.pickSpawnForPlayer(sender.team, sender.slotIndex || 0, r.mode);
+              sender.alive = true;
+              sender.hp = 100;
+              sender.shield = 50;
+              sender.x = sp.x;
+              sender.y = sp.y;
+              sender.z = sp.z;
+              sender.yaw = sp.yaw;
+              this.broadcastSnapshot();
+            }
+            break;
+          }
+        }
+        break;
+      }
+
       case 'room:selectAgent': {
         if (r.phase !== 'agentSelect') return;
-        if (sender.agentLocked) return;
-        // Strictly prevent same-team duplicate agents (humans AND ally bots)
+        if (sender.role !== 'player' || sender.agentLocked) return;
         let takenByTeammate = false;
         r.players.forEach((other) => {
           if (
@@ -1456,7 +2207,6 @@ export class PeerMatchTransport {
         }
         sender.agentId = msg.agentId;
         sender.agentLocked = msg.lock;
-        // Check if all human players are locked
         const humans = Array.from(r.players.values()).filter(
           (p) => !p.isBot && p.role === 'player'
         );
@@ -1538,8 +2288,9 @@ export class PeerMatchTransport {
 
       case 'player:buy': {
         if (r.phase !== 'buy' && !r.customConfig.unrestrictedBuy && r.mode !== 'deathmatch') return;
+        const freeCredits = Boolean(r.customConfig.infiniteCredits && r.customConfig.allowCheats);
         if (msg.kind === 'shield') {
-          const cost = msg.itemId === 'heavy' ? 1000 : 400;
+          const cost = freeCredits ? 0 : msg.itemId === 'heavy' ? 1000 : 400;
           const targetShield = msg.itemId === 'heavy' ? 50 : 25;
           if (sender.credits >= cost && sender.shield < targetShield) {
             sender.credits -= cost;
@@ -1549,7 +2300,7 @@ export class PeerMatchTransport {
         } else if (msg.kind === 'weapon') {
           const w = WEAPONS[msg.itemId as WeaponId];
           if (!w) return;
-          const cost = r.mode === 'deathmatch' ? 0 : w.cost;
+          const cost = r.mode === 'deathmatch' || freeCredits ? 0 : w.cost;
           if (sender.credits < cost) return;
           sender.credits -= cost;
           if (w.slot === 1) sender.primaryWeapon = w.id;
@@ -1579,7 +2330,11 @@ export class PeerMatchTransport {
 
       case 'spike:action': {
         if (r.mode !== 'tactical' || r.phase !== 'combat') return;
-        if (msg.action === 'plant_complete' && sender.team === 'attackers' && r.spikeState !== 'planted') {
+        if (
+          msg.action === 'plant_complete' &&
+          sender.team === 'attackers' &&
+          r.spikeState !== 'planted'
+        ) {
           r.spikeState = 'planted';
           r.spikeCarrierId = null;
           r.spikePos = { ...msg.pos };
@@ -1592,13 +2347,25 @@ export class PeerMatchTransport {
             tone: 'attackers',
           };
           this.broadcastSnapshot();
-        } else if (msg.action === 'defuse_half' && sender.team === 'defenders' && r.spikeState === 'planted') {
+        } else if (
+          msg.action === 'defuse_half' &&
+          sender.team === 'defenders' &&
+          r.spikeState === 'planted'
+        ) {
           r.spikeHalfDefused = true;
           this.broadcastSnapshot();
-        } else if (msg.action === 'defuse_complete' && sender.team === 'defenders' && r.spikeState === 'planted') {
+        } else if (
+          msg.action === 'defuse_complete' &&
+          sender.team === 'defenders' &&
+          r.spikeState === 'planted'
+        ) {
           r.spikeState = 'defused';
           this.finishRound('defenders', 'スパイク解除成功');
-        } else if (msg.action === 'pickup' && sender.team === 'attackers' && r.spikeState === 'dropped') {
+        } else if (
+          msg.action === 'pickup' &&
+          sender.team === 'attackers' &&
+          r.spikeState === 'dropped'
+        ) {
           r.spikeState = 'carried';
           r.spikeCarrierId = sender.id;
           this.broadcastSnapshot();
@@ -1657,9 +2424,14 @@ export class PeerMatchTransport {
   private stepHostSimulation(): void {
     const r = this.hostState;
     if (!r) return;
-    const now = performance.now();
+    const now = nowMs();
     const dt = Math.min(0.12, Math.max(0.01, (now - this.lastTickMs) / 1000));
     this.lastTickMs = now;
+
+    if (r.phase === 'lobby' || r.phase === 'matchEnd') {
+      // Lobby & MatchEnd are strictly event-driven to keep Supabase Realtime bandwidth ultra-clean
+      return;
+    }
 
     if (r.phase === 'agentSelect') {
       r.phaseTimer -= dt;
@@ -1670,12 +2442,20 @@ export class PeerMatchTransport {
         this.startNextRoundInHostRoom();
         return;
       }
-    } else if (r.phase === 'buy') {
+      if (now - this.lastPeriodicBroadcastMs >= 1000) {
+        this.broadcastSnapshot();
+      }
+      return;
+    }
+
+    if (r.phase === 'buy') {
       r.phaseTimer -= dt;
       if (r.phaseTimer <= 0) {
         r.phase = 'combat';
         r.phaseTimer = r.customConfig.roundTimeSec || 95;
         r.roundBanner = null;
+        this.broadcastSnapshot();
+        return;
       }
     } else if (r.phase === 'combat') {
       if (r.mode === 'tactical') {
@@ -1708,7 +2488,6 @@ export class PeerMatchTransport {
         }
       }
 
-      // Simple Host AI Bot movement & combat for bot-filled slots
       this.stepHostBots(dt);
     } else if (r.phase === 'roundEnd') {
       r.phaseTimer -= dt;
@@ -1716,9 +2495,16 @@ export class PeerMatchTransport {
         this.startNextRoundInHostRoom();
         return;
       }
+      if (now - this.lastPeriodicBroadcastMs >= 1000) {
+        this.broadcastSnapshot();
+      }
+      return;
     }
 
-    this.broadcastSnapshot();
+    // 10Hz periodic snapshot during Buy/Combat (stays well under Supabase Realtime rate limits)
+    if (now - this.lastPeriodicBroadcastMs >= 100) {
+      this.broadcastSnapshot();
+    }
   }
 
   private stepHostBots(dt: number): void {
@@ -1729,7 +2515,13 @@ export class PeerMatchTransport {
     const waypoints =
       adapter && adapter.waypoints.length > 0
         ? adapter.waypoints
-        : map.waypoints.map((w) => ({ id: w.id, x: w.x, y: 0, z: w.z, neighbors: w.neighbors || [] }));
+        : map.waypoints.map((w) => ({
+            id: w.id,
+            x: w.x,
+            y: 0,
+            z: w.z,
+            neighbors: w.neighbors || [],
+          }));
     const allPlayers = Array.from(r.players.values()).filter((p) => p.role === 'player' && p.alive);
     const diffAcc =
       r.customConfig.botDifficulty === 'hard'
@@ -1738,7 +2530,14 @@ export class PeerMatchTransport {
         ? 0.14
         : 0.22;
 
-    const hasLos = (ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean => {
+    const hasLos = (
+      ax: number,
+      ay: number,
+      az: number,
+      bx: number,
+      by: number,
+      bz: number
+    ): boolean => {
       if (adapter) return adapter.hasLineOfSight(ax, ay, az, bx, by, bz);
       return hasFallbackObstacleLos(r.mapId, ax, ay, az, bx, by, bz);
     };
@@ -1772,11 +2571,11 @@ export class PeerMatchTransport {
       let candidates = current
         ? current.neighbors
             .map((id) => waypoints.find((w) => w.id === id))
-            .filter((w): w is { id: string; x: number; y: number; z: number; neighbors: string[] } =>
-              Boolean(w && w.id !== brain.lastWaypointId)
+            .filter(
+              (w): w is { id: string; x: number; y: number; z: number; neighbors: string[] } =>
+                Boolean(w && w.id !== brain.lastWaypointId)
             )
         : [];
-      // Filter to unobstructed LOS corridors from bot's current position
       const clearCands = candidates.filter((w) =>
         hasLos(bot.x, bot.y + 1.0, bot.z, w.x, w.y + 1.0, w.z)
       );
@@ -1788,11 +2587,13 @@ export class PeerMatchTransport {
           const d = Math.hypot(w.x - bot.x, w.z - bot.z);
           return d >= 2.0 && d <= 28 && hasLos(bot.x, bot.y + 1.0, bot.z, w.x, w.y + 1.0, w.z);
         });
-        candidates = nearbyClear.length > 0 ? nearbyClear : waypoints.filter((w) => w.id !== brain.waypointId);
+        candidates =
+          nearbyClear.length > 0
+            ? nearbyClear
+            : waypoints.filter((w) => w.id !== brain.waypointId);
       }
       if (candidates.length === 0) candidates = waypoints;
 
-      // Bias toward spike when planted or toward bomb sites in tactical mode
       const sites = adapter && adapter.sites.length > 0 ? adapter.sites : map.sites;
       const targetObj =
         r.phase === 'planted'
@@ -1824,7 +2625,6 @@ export class PeerMatchTransport {
       brain.decisionTimer -= dt;
       brain.fireCooldown -= dt;
 
-      // Pick nearest enemy WITH REAL LINE-OF-SIGHT (never see or shoot through walls!)
       let nearest: NetPlayerState | null = null;
       let bestDist = 30;
       for (const other of allPlayers) {
@@ -1842,7 +2642,6 @@ export class PeerMatchTransport {
         const ez = nearest.z - bot.z;
         bot.yaw = Math.atan2(-ex, -ez);
 
-        // Combat strafe strictly constrained by wall collision
         if (brain.decisionTimer <= 0) {
           brain.decisionTimer = 0.65 + Math.random() * 0.75;
           brain.strafeDir *= -1;
@@ -1891,7 +2690,6 @@ export class PeerMatchTransport {
         continue;
       }
 
-      // Navigation along wall-free waypoints with whisker wall-avoidance & stuck recovery
       if (!brain.waypointId) {
         pickNextWaypoint(bot, brain);
       }
@@ -1915,7 +2713,6 @@ export class PeerMatchTransport {
         brain.lastCheckZ = bot.z;
         brain.stuckTimer = 0;
         if (progressed < 0.35) {
-          // Pick widest open escape direction using 8-way probe
           let bestAng = Math.atan2(dx, dz) + Math.PI * 0.55;
           let bestClear = -1;
           for (let k = 0; k < 8; k++) {
@@ -1924,7 +2721,15 @@ export class PeerMatchTransport {
             const rz = Math.cos(ang);
             const clear = adapter
               ? adapter.probeClearDistance(bot.x, bot.y, bot.z, rx, rz, 6.0)
-              : hasFallbackObstacleLos(r.mapId, bot.x, bot.y + 1.0, bot.z, bot.x + rx * 4, bot.y + 1.0, bot.z + rz * 4)
+              : hasFallbackObstacleLos(
+                  r.mapId,
+                  bot.x,
+                  bot.y + 1.0,
+                  bot.z,
+                  bot.x + rx * 4,
+                  bot.y + 1.0,
+                  bot.z + rz * 4
+                )
               ? 4.0
               : 0.5;
             if (clear > bestClear) {
@@ -1978,46 +2783,45 @@ export class PeerMatchTransport {
 
   public disconnect(): void {
     this.manualClose = true;
+    this.connectSeq++;
     this.connected = false;
     this.isHost = false;
+    this.guestWelcomed = false;
+    this.channelSubscribed = false;
     this.lastPingMs = null;
 
     if (this.hostTickInterval !== null) {
-      window.clearInterval(this.hostTickInterval);
+      clearInterval(this.hostTickInterval);
       this.hostTickInterval = null;
     }
     if (this.pingInterval !== null) {
-      window.clearInterval(this.pingInterval);
+      clearInterval(this.pingInterval);
       this.pingInterval = null;
     }
+    if (this.guestJoinRetryInterval !== null) {
+      clearInterval(this.guestJoinRetryInterval);
+      this.guestJoinRetryInterval = null;
+    }
     this.pendingTimers.forEach((timerId) => {
-      window.clearTimeout(timerId);
+      clearTimeout(timerId);
     });
     this.pendingTimers.clear();
-    if (this.hostConn) {
+
+    if (this.channel) {
+      const ch = this.channel;
+      this.channel = null;
+      const sb = this.sbClient ?? getSupabaseClient();
       try {
-        this.hostConn.close();
+        void ch.untrack();
       } catch {
         // ignore
       }
-      this.hostConn = null;
+      if (sb) {
+        void sb.removeChannel(ch);
+      }
     }
-    this.guestConns.forEach((c) => {
-      try {
-        c.close();
-      } catch {
-        // ignore
-      }
-    });
-    this.guestConns.clear();
-    if (this.peer) {
-      try {
-        this.peer.destroy();
-      } catch {
-        // ignore
-      }
-      this.peer = null;
-    }
+    this.sbClient = null;
+
     this.hostState = null;
   }
 }

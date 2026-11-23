@@ -20,9 +20,14 @@ export interface RoomSummary {
 
 export interface NetPlayerState {
   id: string;
+  userId?: string;
   name: string;
+  displayTag?: string;
   role: ParticipantRole;
   team: Team;
+  slotIndex?: number;
+  ready?: boolean;
+  invulnerable?: boolean;
   agentId: AgentId;
   agentLocked: boolean;
   isBot: boolean;
@@ -83,6 +88,7 @@ export interface RoomSnapshot {
     subtitle: string;
     tone: 'attackers' | 'defenders' | 'neutral';
   } | null;
+  visibility?: 'open' | 'closed';
   players: NetPlayerState[];
   killFeed: KillFeedEntry[];
   customConfig?: CustomMatchConfig;
@@ -93,6 +99,8 @@ export type ClientToServerMessage =
       type: 'room:join';
       roomId: string;
       name: string;
+      userId?: string;
+      displayTag?: string;
       role: ParticipantRole;
       team: TeamPreference;
       agentId: AgentId;
@@ -101,12 +109,14 @@ export type ClientToServerMessage =
       mapPref?: MapPreference;
       customConfig?: Partial<CustomMatchConfig>;
       partyId?: string;
+      visibility?: 'open' | 'closed';
     }
   | {
       type: 'room:updateConfig';
       mode?: GameMode;
       fillBots?: boolean;
       mapPref?: MapPreference;
+      visibility?: 'open' | 'closed';
       customConfig?: Partial<CustomMatchConfig>;
     }
   | {
@@ -114,6 +124,41 @@ export type ClientToServerMessage =
       role: ParticipantRole;
       team: Team;
       agentId: AgentId;
+      slotIndex?: number;
+    }
+  | {
+      type: 'room:toggleReady';
+      ready?: boolean;
+    }
+  | {
+      type: 'room:addBot';
+      team: Team;
+      slotIndex?: number;
+    }
+  | {
+      type: 'room:removeBot';
+      botId: string;
+    }
+  | {
+      type: 'room:kickPlayer';
+      targetId: string;
+    }
+  | {
+      type: 'room:transferHost';
+      targetId: string;
+    }
+  | {
+      type: 'room:cheat';
+      action:
+        | 'endRound'
+        | 'toggleInvulnerable'
+        | 'toggleInfiniteAmmo'
+        | 'toggleInfiniteCredits'
+        | 'toggleInfiniteAbilities'
+        | 'skipBuy'
+        | 'respawn';
+      winnerTeam?: Team;
+      value?: boolean;
     }
   | {
       type: 'room:selectAgent';
@@ -224,6 +269,7 @@ export type ServerToClientMessage =
     }
   | { type: 'ping:sync'; pings: TacticalPing[] }
   | { type: 'chat:message'; message: ChatMessage }
+  | { type: 'room:kicked'; reason: string }
   | { type: 'room:error'; message: string };
 
 export type SocialStatus = 'online' | 'in_lobby' | 'in_match' | 'away' | 'offline';

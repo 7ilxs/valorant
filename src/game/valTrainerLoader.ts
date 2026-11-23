@@ -509,6 +509,7 @@ export function buildValTrainerMapGroup(
 
   if (includeTacticalOverlay) {
     const enemyGeo = new THREE.CapsuleGeometry(0.28, 1.12, 6, 12);
+    const crouchEnemyGeo = new THREE.CapsuleGeometry(0.28, 0.62, 6, 12);
     const enemyMat = new THREE.MeshStandardMaterial({
       color: 0xff4655,
       emissive: 0x991b1b,
@@ -530,14 +531,14 @@ export function buildValTrainerMapGroup(
       color: 0x65e8cb,
       side: THREE.DoubleSide,
     });
-    geometries.push(enemyGeo, smokeGeo, spawnRingGeo);
+    geometries.push(enemyGeo, crouchEnemyGeo, smokeGeo, spawnRingGeo);
     overlayMaterials.push(enemyMat, smokeMat, spawnMat);
 
     for (const e of mapData.enemies) {
-      const hOffset = e.stance === 'crouch' ? 0.62 : 0.86;
-      const m = new THREE.Mesh(enemyGeo, enemyMat);
+      const isCrouch = e.stance === 'crouch';
+      const hOffset = isCrouch ? 0.59 : 0.84;
+      const m = new THREE.Mesh(isCrouch ? crouchEnemyGeo : enemyGeo, enemyMat);
       m.position.set(e.feet[0], e.feet[1] + hOffset, e.feet[2]);
-      if (e.stance === 'crouch') m.scale.y = 0.72;
       m.castShadow = true;
       m.userData.__isCollidable = false;
       tacticalOverlayGroup.add(m);

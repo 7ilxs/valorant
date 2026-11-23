@@ -52,9 +52,12 @@ import {
   publishOpenMatchRoom,
   registerOnlineCustomRoom,
   unpublishOpenMatchRoom,
+  unregisterOnlineCustomRoom,
+  updateOnlineCustomRoom,
 } from './game/supabaseOnline';
 import {
   CustomMatchConfig,
+  CustomRoomVisibility,
   GameMode,
   GameSettings,
   HudSnapshot,
@@ -104,6 +107,9 @@ export default function App() {
   const [roomSnapshot, setRoomSnapshot] = useState<RoomSnapshot | null>(null);
   const [myNetId, setMyNetId] = useState<string | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [roomConnectionError, setRoomConnectionError] = useState<string | null>(null);
+  const roomSnapshotRef = useRef<RoomSnapshot | null>(null);
+  const activeHostedRoomCodeRef = useRef<string | null>(null);
 
   const [selectedMode, setSelectedMode] = useState<GameMode>('tactical');
   const [selectedTeam, setSelectedTeam] = useState<TeamPreference>('random');
@@ -177,13 +183,49 @@ export default function App() {
         setChatMessages((prev) => [...prev.slice(-49), chatMsg]);
       },
       (snap, clientId) => {
+        roomSnapshotRef.current = snap;
         setRoomSnapshot(snap);
         setMyNetId(clientId);
+        setRoomConnectionError(null);
+      }
+    );
+    engine.setMultiplayerErrorCallbacks(
+      (message) => {
+        setRoomConnectionError(message);
+        // If we haven't entered the room yet, immediately exit the "Connecting..." spinner back to Menu so user sees the error
+        if (!roomSnapshotRef.current) {
+          engine.exitMatchToLobby();
+          setHasStarted(false);
+          setMenuOpen(true);
+        }
+      },
+      (reason) => {
+        setRoomConnectionError(reason);
+        roomSnapshotRef.current = null;
+        setRoomSnapshot(null);
+        setMyNetId(null);
+        setChatMessages([]);
+        setPauseMenuOpen(false);
+        setBuyMenuOpen(false);
+        engine.exitMatchToLobby();
+        setHasStarted(false);
+        setMenuOpen(true);
       }
     );
     engineRef.current = engine;
     engine.updateSettings(initialSettingsRef.current);
+    const onBeforeUnload = () => {
+      if (activeHostedRoomCodeRef.current) {
+        void unregisterOnlineCustomRoom(activeHostedRoomCodeRef.current);
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      if (activeHostedRoomCodeRef.current) {
+        void unregisterOnlineCustomRoom(activeHostedRoomCodeRef.current);
+        activeHostedRoomCodeRef.current = null;
+      }
       engine.dispose();
       engineRef.current = null;
     };
@@ -300,6 +342,47 @@ export default function App() {
       unpublishOpenMatchRoom();
     }
   }, [menuOpen, hasStarted, roomSnapshot?.phase]);
+
+  // Keep Supabase custom_rooms directory synced whenever this client is the active Custom Room host
+  useEffect(() => {
+    if (!roomSnapshot || !myNetId) return;
+    if (roomSnapshot.hostId !== myNetId) {
+      if (activeHostedRoomCodeRef.current === roomSnapshot.roomId) {
+        activeHostedRoomCodeRef.current = null;
+      }
+      return;
+    }
+    activeHostedRoomCodeRef.current = roomSnapshot.roomId;
+    const vis: CustomRoomVisibility =
+      roomSnapshot.visibility || roomSnapshot.customConfig?.roomVisibility || 'open';
+    const nextStatus =
+      roomSnapshot.phase === 'lobby'
+        ? vis === 'open'
+          ? 'lobby'
+          : 'closed'
+        : 'in_match';
+    const humanAndBotPlayers = roomSnapshot.players.filter((p) => p.role === 'player').length;
+    void updateOnlineCustomRoom({
+      roomCode: roomSnapshot.roomId,
+      hostUserId: identityRef.current.userId,
+      hostDisplayTag: socialState?.me?.displayTag || `${playerName}#${playerTag}`,
+      mode: roomSnapshot.mode,
+      modePreset: roomSnapshot.customConfig?.modePreset,
+      mapPref: roomSnapshot.mapPref,
+      mapId: roomSnapshot.mapId,
+      fillBots: roomSnapshot.fillBots,
+      visibility: vis,
+      status: nextStatus,
+      playerCount: humanAndBotPlayers,
+      maxPlayers: (roomSnapshot.customConfig?.teamSize || 5) * 2,
+    });
+  }, [
+    myNetId,
+    playerName,
+    playerTag,
+    roomSnapshot,
+    socialState?.me?.displayTag,
+  ]);
 
   // Pause main match WebGL rendering while full-screen Menu/AgentSelect/Lobby overlays occlude it
   // (frees GPU & prevents multi-context VRAM pressure with ModelPreview3D)
@@ -667,6 +750,7 @@ export default function App() {
       preferHost?: boolean;
       role?: ParticipantRole;
       fillBots?: boolean;
+      visibility?: CustomRoomVisibility;
       customConfig?: Partial<CustomMatchConfig>;
     }) => {
       const cleanRoom = (params.roomCode || roomId || 'VAL-A01').trim().toUpperCase() || 'VAL-A01';
@@ -675,8 +759,10 @@ export default function App() {
       const resolvedMapPref: MapPreference = params.mapId ?? params.mapPref ?? selectedMap;
       const resolvedFillBots = params.fillBots ?? fillBots;
 
+      setRoomConnectionError(null);
       setPlayCategory('multiplayer');
       setRoomId(cleanRoom);
+      roomSnapshotRef.current = null;
       setRoomSnapshot(null);
       setMyNetId(null);
       setChatMessages([]);
@@ -692,16 +778,20 @@ export default function App() {
 
       const resolvedPartyId =
         socialClientRef.current?.getPartyState()?.partyId || socialState?.party?.partyId;
+      const displayTag = socialState?.me?.displayTag || `${cleanName}#${playerTag}`;
 
       engineRef.current?.joinMultiplayerRoom({
         roomId: cleanRoom,
         name: cleanName,
+        userId: identityRef.current.userId,
+        displayTag,
         role: params.role ?? 'player',
         team: selectedTeam,
         agentId: 'jett',
         mode: resolvedMode,
         fillBots: resolvedFillBots,
         mapPref: resolvedMapPref,
+        visibility: params.visibility ?? params.customConfig?.roomVisibility,
         customConfig: params.customConfig,
         transport: 'peerjs',
         hostPeerId: params.hostPeerId,
@@ -710,7 +800,17 @@ export default function App() {
         partyId: resolvedPartyId,
       });
     },
-    [fillBots, playerName, roomId, selectedMap, selectedMode, selectedTeam, socialState?.party?.partyId]
+    [
+      fillBots,
+      playerName,
+      playerTag,
+      roomId,
+      selectedMap,
+      selectedMode,
+      selectedTeam,
+      socialState?.me?.displayTag,
+      socialState?.party?.partyId,
+    ]
   );
 
   useEffect(() => {
@@ -772,9 +872,13 @@ export default function App() {
   const handleCreateOnlineCustomRoom = async (
     targetRoomId: string,
     config: CustomMatchConfig,
-    bots: boolean
+    bots: boolean,
+    visibilityOverride?: CustomRoomVisibility
   ) => {
+    setRoomConnectionError(null);
     const cleanRoom = targetRoomId.trim().toUpperCase() || generateRoomCode('VAL');
+    const visibility: CustomRoomVisibility =
+      visibilityOverride ?? config.roomVisibility ?? 'open';
     const resolvedMapId: MapId =
       config.mapPref !== 'random' && MAPS_DATA[config.mapPref] ? config.mapPref : 'ascent';
     setSelectedMap(config.mapPref);
@@ -787,10 +891,23 @@ export default function App() {
       hostUserId: identityRef.current.userId,
       hostDisplayTag: socialState?.me?.displayTag || `${playerName}#${playerTag}`,
       mode: config.mode,
+      modePreset: config.modePreset,
       mapPref: config.mapPref,
       mapId: resolvedMapId,
       fillBots: bots,
+      visibility,
+      playerCount: 1,
+      maxPlayers: (config.teamSize || 5) * 2,
     });
+
+    if (!registered.ok) {
+      setRoomConnectionError(
+        registered.error || 'カスタムルームの登録に失敗しました。接続状態を確認してください。'
+      );
+      return;
+    }
+
+    activeHostedRoomCodeRef.current = cleanRoom;
 
     const partyCount = socialState?.party?.members.length || 1;
     if (partyCount > 1) {
@@ -809,9 +926,10 @@ export default function App() {
       mapPref: config.mapPref,
       mode: config.mode,
       fillBots: bots,
+      visibility,
       preferHost: true,
       autoStartAgentSelect: false,
-      customConfig: config,
+      customConfig: { ...config, roomVisibility: visibility, autoBalance: bots },
     });
   };
 
@@ -825,45 +943,41 @@ export default function App() {
       customConfig?: Partial<CustomMatchConfig>;
     }
   ) => {
-    const cleanRoom = (targetRoomId || roomId || 'VAL-A01').trim().toUpperCase() || 'VAL-A01';
-    const resolvedMode = overrides?.mode ?? selectedMode;
-    const resolvedMapPref = overrides?.mapPref ?? selectedMap;
-    const resolvedFillBots = overrides?.fillBots ?? fillBots;
-    const resolvedMapId: MapId =
-      resolvedMapPref !== 'random' && MAPS_DATA[resolvedMapPref] ? resolvedMapPref : 'ascent';
+    setRoomConnectionError(null);
+    const cleanRoom = (targetRoomId || roomId || '').trim().toUpperCase();
+    if (!cleanRoom) {
+      setRoomConnectionError('参加するルームコードを入力してください（例: VAL-4829）。');
+      return;
+    }
 
     const existing = await lookupOnlineCustomRoom(cleanRoom);
-    // Register room record in Supabase custom_rooms if joining via fresh/custom code as player
-    if (role === 'player' && !existing.mode) {
-      await registerOnlineCustomRoom({
-        roomCode: cleanRoom,
-        hostUserId: identityRef.current.userId,
-        hostDisplayTag: socialState?.me?.displayTag || `${playerName}#${playerTag}`,
-        mode: resolvedMode,
-        mapPref: resolvedMapPref,
-        mapId: resolvedMapId,
-        fillBots: resolvedFillBots,
-      });
+    if (!existing.found) {
+      setRoomConnectionError(
+        existing.error ||
+          `ルーム「${cleanRoom}」が見つかりませんでした。コードを確認してください。`
+      );
+      return;
+    }
+    if (existing.status === 'in_match' && role === 'player') {
+      setRoomConnectionError(
+        `ルーム「${cleanRoom}」は現在試合進行中です。観戦として参加するか、ロビー待機中のルームへ参加してください。`
+      );
+      return;
     }
 
-    const partyCount = socialState?.party?.members.length || 1;
-    if (role === 'player' && partyCount > 1) {
-      socialClientRef.current?.broadcastPartyLaunch({
-        roomCode: cleanRoom,
-        hostPeerId: existing.hostPeerId,
-        mapId: existing.mapId || resolvedMapId,
-        mode: existing.mode || resolvedMode,
-        autoStartAgentSelect: false,
-      });
-    }
+    const resolvedMode = existing.mode ?? overrides?.mode ?? selectedMode;
+    const resolvedMapPref = existing.mapPref ?? overrides?.mapPref ?? selectedMap;
+    const resolvedFillBots = existing.fillBots ?? overrides?.fillBots ?? fillBots;
 
     launchPeerMultiplayer({
       roomCode: cleanRoom,
       hostPeerId: existing.hostPeerId,
-      mapPref: existing.mapPref ?? resolvedMapPref,
-      mode: existing.mode ?? resolvedMode,
-      fillBots: existing.fillBots ?? resolvedFillBots,
+      mapPref: resolvedMapPref,
+      mode: resolvedMode,
+      fillBots: resolvedFillBots,
+      visibility: existing.visibility,
       role,
+      preferHost: false,
       autoStartAgentSelect: false,
       customConfig: overrides?.customConfig,
     });
@@ -1030,8 +1144,13 @@ export default function App() {
   const handleReturnToLobby = useCallback(() => {
     matchmakerRef.current?.cancel();
     unpublishOpenMatchRoom();
+    if (activeHostedRoomCodeRef.current) {
+      void unregisterOnlineCustomRoom(activeHostedRoomCodeRef.current);
+      activeHostedRoomCodeRef.current = null;
+    }
     setMatchmakingStatus(null);
     engineRef.current?.exitMatchToLobby();
+    roomSnapshotRef.current = null;
     setRoomSnapshot(null);
     setMyNetId(null);
     setChatMessages([]);
@@ -1227,13 +1346,20 @@ export default function App() {
             (socialState?.incomingRequests.length || 0) +
             (socialState?.pendingInvites.length || 0)
           }
+          roomError={roomConnectionError}
+          onClearRoomError={() => setRoomConnectionError(null)}
           onInviteFriend={(uid) => void handleInviteFriend(uid)}
           onOpenSocial={() => setSocialOpen(true)}
-          onSwitchRole={(role, team, agentId) =>
-            engineRef.current?.switchMultiplayerRole(role, team, agentId)
+          onSwitchRole={(role, team, agentId, slotIndex) =>
+            engineRef.current?.switchMultiplayerRole(role, team, agentId, slotIndex)
           }
-          onUpdateConfig={(mode, bots, mapPref, customConfig) =>
-            engineRef.current?.updateRoomConfig(mode, bots, mapPref, customConfig)
+          onToggleReady={() => engineRef.current?.toggleLobbyReady()}
+          onAddBot={(team, slotIndex) => engineRef.current?.addLobbyBot(team, slotIndex)}
+          onRemoveBot={(botId) => engineRef.current?.removeLobbyBot(botId)}
+          onKickPlayer={(targetId) => engineRef.current?.kickLobbyPlayer(targetId)}
+          onTransferHost={(targetId) => engineRef.current?.transferRoomHost(targetId)}
+          onUpdateConfig={(mode, bots, mapPref, customConfig, visibility) =>
+            engineRef.current?.updateRoomConfig(mode, bots, mapPref, customConfig, visibility)
           }
           onStartMatch={() => engineRef.current?.startMultiplayerMatch()}
           onSendChat={(text) => engineRef.current?.sendChat(text, 'all')}
@@ -1556,6 +1682,107 @@ export default function App() {
                   サウンドマネージャー
                 </button>
 
+                {/* Authentic VALORANT Custom Game Cheats Panel (Only when allowCheats is ON) */}
+                {hud?.customConfig?.allowCheats && (
+                  <div className="mt-2 border border-[#65e8cb]/40 bg-[#0b1822]/90 p-3">
+                    <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-1.5">
+                      <span className="font-mono text-[10px] font-bold tracking-[0.22em] text-[#65e8cb]">
+                        CUSTOM CHEATS · チート機能
+                      </span>
+                      <span className="font-mono text-[10px] text-emerald-300">ENABLED</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.applyCustomCheat('toggleInvulnerable')}
+                        className={`cursor-pointer border px-2 py-1.5 text-left transition ${
+                          hud.customConfig.invulnerable ||
+                          roomSnapshot?.players.find((p) => p.id === myNetId)?.invulnerable
+                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                            : 'border-white/15 bg-white/5 text-white/80 hover:border-[#65e8cb]'
+                        }`}
+                      >
+                        無敵:{' '}
+                        {hud.customConfig.invulnerable ||
+                        roomSnapshot?.players.find((p) => p.id === myNetId)?.invulnerable
+                          ? 'ON'
+                          : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.applyCustomCheat('toggleInfiniteAmmo')}
+                        className={`cursor-pointer border px-2 py-1.5 text-left transition ${
+                          hud.customConfig.infiniteAmmo
+                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                            : 'border-white/15 bg-white/5 text-white/80 hover:border-[#65e8cb]'
+                        }`}
+                      >
+                        無限弾薬: {hud.customConfig.infiniteAmmo ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.applyCustomCheat('toggleInfiniteCredits')}
+                        className={`cursor-pointer border px-2 py-1.5 text-left transition ${
+                          hud.customConfig.infiniteCredits
+                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                            : 'border-white/15 bg-white/5 text-white/80 hover:border-[#65e8cb]'
+                        }`}
+                      >
+                        無限クレジット: {hud.customConfig.infiniteCredits ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          engineRef.current?.applyCustomCheat('toggleInfiniteAbilities')
+                        }
+                        className={`cursor-pointer border px-2 py-1.5 text-left transition ${
+                          hud.customConfig.infiniteAbilities
+                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                            : 'border-white/15 bg-white/5 text-white/80 hover:border-[#65e8cb]'
+                        }`}
+                      >
+                        クールダウンなし: {hud.customConfig.infiniteAbilities ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.applyCustomCheat('skipBuy')}
+                        className="cursor-pointer border border-white/15 bg-white/5 px-2 py-1.5 text-center text-white/85 hover:border-[#65e8cb] hover:text-[#65e8cb]"
+                      >
+                        購入フェーズ終了
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.applyCustomCheat('respawn')}
+                        className="cursor-pointer border border-white/15 bg-white/5 px-2 py-1.5 text-center text-white/85 hover:border-[#65e8cb] hover:text-[#65e8cb]"
+                      >
+                        即時リスポーン
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          engineRef.current?.applyCustomCheat('endRound', {
+                            winnerTeam: 'attackers',
+                          })
+                        }
+                        className="cursor-pointer border border-[#4fd1c5]/45 bg-[#4fd1c5]/12 px-2 py-1.5 text-center text-[#4fd1c5] hover:bg-[#4fd1c5]/25"
+                      >
+                        ラウンド終了 (攻撃勝)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          engineRef.current?.applyCustomCheat('endRound', {
+                            winnerTeam: 'defenders',
+                          })
+                        }
+                        className="cursor-pointer border border-[#ff4655]/45 bg-[#ff4655]/12 px-2 py-1.5 text-center text-[#ff8b94] hover:bg-[#ff4655]/25"
+                      >
+                        ラウンド終了 (防衛勝)
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="my-1.5 h-px bg-white/10" />
 
                 <button
@@ -1607,8 +1834,8 @@ export default function App() {
           onLaunchSolo={handleLaunchSolo}
           onStartPracticeRange={handleStartPracticeRange}
           onStartCustomMatch={handleStartCustomMatch}
-          onCreateOnlineCustomRoom={(rId, cfg, fb) =>
-            void handleCreateOnlineCustomRoom(rId, cfg, fb)
+          onCreateOnlineCustomRoom={(rId, cfg, fb, vis) =>
+            handleCreateOnlineCustomRoom(rId, cfg, fb, vis)
           }
           onQuickMatch={handleQuickMatch}
           onStartOnlineMatchmaking={handleStartOnlineMatchmaking}
@@ -1619,7 +1846,9 @@ export default function App() {
             setProfileEditMode(true);
             setProfileModalOpen(true);
           }}
-          onJoinMultiplayer={(role, targetId) => void handleJoinMultiplayer(role, targetId)}
+          onJoinMultiplayer={(role, targetId) => handleJoinMultiplayer(role, targetId)}
+          customRoomError={roomConnectionError}
+          onClearCustomRoomError={() => setRoomConnectionError(null)}
           onOpenSocial={() => setSocialOpen(true)}
           onOpenSoundManager={() => setSoundManagerOpen(true)}
           onLeaveRoom={handleLeaveRoom}

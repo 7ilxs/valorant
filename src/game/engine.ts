@@ -8,6 +8,7 @@ import {
   saveMatchHistoryRecord,
   uploadMatchHistoryRecord,
 } from './careerStore';
+import { getWeaponAnimCategory } from './characterAnimator';
 import {
   AGENT_IDS,
   AGENTS,
@@ -70,6 +71,7 @@ import {
   AgentId,
   CombatReportEntry,
   CustomMatchConfig,
+  CustomRoomVisibility,
   GameMode,
   GameSettings,
   GraphicsQuality,
@@ -345,7 +347,8 @@ const _raycaster = new THREE.Raycaster();
 
 // Exact VALORANT 1 unit = 1m Player Physics Constants
 const PLAYER_RADIUS = 0.35; // Capsule radius 0.35m (clean doorway & corridor clearance)
-const PLAYER_HEIGHT = 1.75; // Capsule height 1.75m
+const PLAYER_HEIGHT = 1.75; // Standing capsule height 1.75m
+const CROUCH_PLAYER_HEIGHT = 1.25; // Crouching capsule height 1.25m (lowers collider ONLY, zero mesh scale.y)
 const PLAYER_STEP_HEIGHT = 0.45; // Smooth auto step-up height (procedural maps)
 const DRIVE_3D_STEP_HEIGHT = 0.56; // Smooth auto step-up height for steep 3D GLB & ValTrainer stairs (keeps >= 1m cover solid)
 const STAND_EYE_HEIGHT = 1.60; // Standing eye height 1.60m
@@ -373,6 +376,8 @@ export class TacticalGameEngine {
   private onHudUpdate: (hud: HudSnapshot) => void;
   private onChatCallback?: (msg: ChatMessage) => void;
   private onRoomSnapshotCallback?: (snap: RoomSnapshot, clientId: string) => void;
+  private onNetErrorCallback?: (message: string) => void;
+  private onRoomKickedCallback?: (reason: string) => void;
 
   private renderer!: THREE.WebGLRenderer;
   private studioEnv: StudioEnvironmentHandle | null = null;
@@ -1958,16 +1963,27 @@ export class TacticalGameEngine {
     };
   }
 
+  public setMultiplayerErrorCallbacks(
+    onError?: (message: string) => void,
+    onKicked?: (reason: string) => void
+  ) {
+    this.onNetErrorCallback = onError;
+    this.onRoomKickedCallback = onKicked;
+  }
+
   // --- Multiplayer Launcher ---
   public joinMultiplayerRoom(params: {
     roomId: string;
     name: string;
+    userId?: string;
+    displayTag?: string;
     role: ParticipantRole;
     team: TeamPreference;
     agentId: AgentId;
     mode: GameMode;
     fillBots: boolean;
     mapPref?: MapPreference;
+    visibility?: CustomRoomVisibility;
     customConfig?: Partial<CustomMatchConfig>;
     transport?: 'peerjs' | 'websocket';
     hostPeerId?: string;
@@ -2105,14 +2121,26 @@ export class TacticalGameEngine {
       onPingSync: (pings) => {
         this.applyServerPings(pings);
       },
+      onKicked: (reason) => {
+        this.roundBanner = {
+          title: 'KICKED',
+          subtitle: reason,
+          tone: 'neutral',
+        };
+        this.roundBannerTimer = 4.0;
+        audioEngine.playUiClick(false);
+        this.onRoomKickedCallback?.(reason);
+        this.emitHud();
+      },
       onError: (message) => {
         this.roundBanner = {
           title: 'NOTICE',
           subtitle: message,
           tone: 'neutral',
         };
-        this.roundBannerTimer = 2.6;
+        this.roundBannerTimer = 3.2;
         audioEngine.playUiClick(false);
+        this.onNetErrorCallback?.(message);
         this.emitHud();
       },
       onDisconnect: () => {
@@ -2153,11 +2181,117 @@ export class TacticalGameEngine {
     this.netClient?.send({ type: 'room:startMatch' });
   }
 
-  public switchMultiplayerRole(role: ParticipantRole, team: Team, agentId: AgentId) {
+  public switchMultiplayerRole(
+    role: ParticipantRole,
+    team: Team,
+    agentId: AgentId,
+    slotIndex?: number
+  ) {
     this.myRole = role;
     this.playerTeam = team;
     this.playerAgent = agentId;
-    this.netClient?.send({ type: 'room:switchRole', role, team, agentId });
+    this.netClient?.send({ type: 'room:switchRole', role, team, agentId, slotIndex });
+  }
+
+  public toggleLobbyReady(ready?: boolean) {
+    this.netClient?.send({ type: 'room:toggleReady', ready });
+  }
+
+  public addLobbyBot(team: Team, slotIndex?: number) {
+    this.netClient?.send({ type: 'room:addBot', team, slotIndex });
+  }
+
+  public removeLobbyBot(botId: string) {
+    this.netClient?.send({ type: 'room:removeBot', botId });
+  }
+
+  public kickLobbyPlayer(targetId: string) {
+    this.netClient?.send({ type: 'room:kickPlayer', targetId });
+  }
+
+  public transferRoomHost(targetId: string) {
+    this.netClient?.send({ type: 'room:transferHost', targetId });
+  }
+
+  public applyCustomCheat(
+    action:
+      | 'endRound'
+      | 'toggleInvulnerable'
+      | 'toggleInfiniteAmmo'
+      | 'toggleInfiniteCredits'
+      | 'toggleInfiniteAbilities'
+      | 'skipBuy'
+      | 'respawn',
+    opts?: { winnerTeam?: Team; value?: boolean }
+  ) {
+    if (this.isMultiplayer) {
+      this.netClient?.send({
+        type: 'room:cheat',
+        action,
+        winnerTeam: opts?.winnerTeam,
+        value: opts?.value,
+      });
+      return;
+    }
+    if (!this.customMatchConfig?.allowCheats) return;
+    switch (action) {
+      case 'endRound': {
+        if (this.mode === 'tactical' && (this.phase === 'buy' || this.phase === 'combat' || this.phase === 'planted')) {
+          this.endSoloRound(opts?.winnerTeam || this.playerTeam, 'チート: ラウンド強制終了');
+        }
+        break;
+      }
+      case 'toggleInvulnerable': {
+        this.customMatchConfig.invulnerable =
+          typeof opts?.value === 'boolean' ? opts.value : !this.customMatchConfig.invulnerable;
+        break;
+      }
+      case 'toggleInfiniteAmmo': {
+        this.customMatchConfig.infiniteAmmo =
+          typeof opts?.value === 'boolean' ? opts.value : !this.customMatchConfig.infiniteAmmo;
+        break;
+      }
+      case 'toggleInfiniteCredits': {
+        const nextVal =
+          typeof opts?.value === 'boolean' ? opts.value : !this.customMatchConfig.infiniteCredits;
+        this.customMatchConfig.infiniteCredits = nextVal;
+        if (nextVal) this.credits = ECONOMY.maxCredits;
+        break;
+      }
+      case 'toggleInfiniteAbilities': {
+        this.customMatchConfig.infiniteAbilities =
+          typeof opts?.value === 'boolean' ? opts.value : !this.customMatchConfig.infiniteAbilities;
+        if (this.customMatchConfig.infiniteAbilities) {
+          this.abilities.forEach((a) => {
+            a.charges = a.maxCharges;
+            a.cooldownRemaining = 0;
+          });
+        }
+        break;
+      }
+      case 'skipBuy': {
+        if (this.phase === 'buy') {
+          this.phaseTimer = 0.05;
+        }
+        break;
+      }
+      case 'respawn': {
+        if (this.phase === 'buy' || this.phase === 'combat' || this.phase === 'planted') {
+          const spList =
+            this.playerTeam === 'attackers' ? this.map.attackerSpawns : this.map.defenderSpawns;
+          const sp = spList[0] || new THREE.Vector3(0, 0.1, 0);
+          const safe = this.resolveSafeArenaSpawn(sp, [], 1.5);
+          this.playerPos.copy(safe);
+          this.playerVel.set(0, 0, 0);
+          this.playerAlive = true;
+          this.hp = 100;
+          this.shield = 50;
+          this.maxShield = 50;
+        }
+        break;
+      }
+    }
+    this.emitHud();
   }
 
   public selectAgent(agentId: AgentId, lock: boolean) {
@@ -2196,13 +2330,15 @@ export class TacticalGameEngine {
     mode: GameMode,
     fillBots: boolean,
     mapPref?: MapPreference,
-    customConfig?: Partial<CustomMatchConfig>
+    customConfig?: Partial<CustomMatchConfig>,
+    visibility?: CustomRoomVisibility
   ) {
     this.netClient?.send({
       type: 'room:updateConfig',
       mode,
       fillBots,
       mapPref,
+      visibility,
       customConfig,
     });
   }
@@ -2717,7 +2853,10 @@ export class TacticalGameEngine {
     if (this.mode === 'tactical' && this.phase !== 'buy' && !unrestricted) {
       return { ok: false, reason: '購入フェーズ中のみ購入可能です' };
     }
-    const cost = unrestricted ? 0 : cfg.cost;
+    const freeCredits = Boolean(
+      this.customMatchConfig?.infiniteCredits && this.customMatchConfig?.allowCheats
+    );
+    const cost = unrestricted || freeCredits ? 0 : cfg.cost;
     if (this.credits < cost) {
       audioEngine.playUiClick(false);
       return { ok: false, reason: 'クレジットが不足しています' };
@@ -2787,7 +2926,10 @@ export class TacticalGameEngine {
       return { ok: false, reason: '購入フェーズ中のみ購入可能です' };
     }
     const opt = SHIELD_OPTIONS.find((s) => s.id === tier)!;
-    const cost = unrestricted ? 0 : opt.cost;
+    const freeCredits = Boolean(
+      this.customMatchConfig?.infiniteCredits && this.customMatchConfig?.allowCheats
+    );
+    const cost = unrestricted || freeCredits ? 0 : opt.cost;
     if (this.shield >= opt.shield) {
       return { ok: false, reason: '既に同等以上のシールドを装備しています' };
     }
@@ -3447,8 +3589,37 @@ export class TacticalGameEngine {
       });
     }
 
+    const otThreshold = Math.max(1, this.maxRoundsToWin - 1);
+    const isOvertimeWinByTwo =
+      this.mode === 'tactical' &&
+      Boolean(this.customMatchConfig?.overtimeWinByTwo) &&
+      this.attackersScore >= otThreshold &&
+      this.defendersScore >= otThreshold;
+
+    if (isOvertimeWinByTwo && !isHalftime) {
+      const prevAtt = this.attackersScore;
+      this.attackersScore = this.defendersScore;
+      this.defendersScore = prevAtt;
+      this.playerTeam = this.playerTeam === 'attackers' ? 'defenders' : 'attackers';
+      this.credits = this.customMatchConfig?.infiniteCredits
+        ? ECONOMY.maxCredits
+        : ECONOMY.suddenDeathCredits;
+      this.primaryWeapon = null;
+      this.secondaryWeapon = 'classic';
+      this.shield = 0;
+      this.maxShield = 0;
+      this.actors.forEach((b) => {
+        b.team = b.team === 'attackers' ? 'defenders' : 'attackers';
+        b.credits = ECONOMY.suddenDeathCredits;
+        b.weaponId = 'classic';
+        b.shield = 0;
+        this.tintActorByPerspective(b.model, b.team);
+      });
+    }
+
     const isSuddenDeath =
       this.mode === 'tactical' &&
+      !this.customMatchConfig?.overtimeWinByTwo &&
       this.attackersScore === this.maxRoundsToWin - 1 &&
       this.defendersScore === this.maxRoundsToWin - 1;
 
@@ -3457,6 +3628,10 @@ export class TacticalGameEngine {
       this.actors.forEach((b) => {
         b.credits = Math.min(ECONOMY.maxCredits, Math.max(ECONOMY.suddenDeathCredits, b.credits));
       });
+    }
+
+    if (this.customMatchConfig?.infiniteCredits && this.customMatchConfig?.allowCheats) {
+      this.credits = ECONOMY.maxCredits;
     }
 
     this.resetLocalLoadoutForRound(this.roundNumber === 1 || isHalftime);
@@ -6134,6 +6309,7 @@ export class TacticalGameEngine {
   ) {
     if (!this.playerAlive || this.phase === 'roundEnd' || this.phase === 'matchEnd') return;
     if (this.mode === 'practice' && this.practiceController.getConfig().godMode) return;
+    if (this.customMatchConfig?.allowCheats && this.customMatchConfig?.invulnerable) return;
     // Brief invulnerability (Reyna Dismiss / Yoru Drift / Waylay Refract / Clove Self-Revive)
     if (this.playerInvulnTimer > 0) return;
     // Veto Evolution: complete immunity to enemy ability damage (only gunshots deal damage)
@@ -6343,7 +6519,13 @@ export class TacticalGameEngine {
       reason: hudReason,
     });
 
-    if (this.attackersScore >= this.maxRoundsToWin || this.defendersScore >= this.maxRoundsToWin) {
+    const reachedTarget =
+      this.attackersScore >= this.maxRoundsToWin || this.defendersScore >= this.maxRoundsToWin;
+    const soloMatchDecided = this.customMatchConfig?.overtimeWinByTwo
+      ? reachedTarget && Math.abs(this.attackersScore - this.defendersScore) >= 2
+      : reachedTarget;
+
+    if (soloMatchDecided) {
       this.finishSoloMatch(winner);
       return;
     }
@@ -6351,7 +6533,12 @@ export class TacticalGameEngine {
     const nextRound = this.roundNumber + 1;
     const halftimeAfter = this.getEffectiveHalftimeRounds();
     const enteringHalftime = nextRound === halftimeAfter + 1;
+    const enteringOvertime =
+      Boolean(this.customMatchConfig?.overtimeWinByTwo) &&
+      this.attackersScore >= this.maxRoundsToWin - 1 &&
+      this.defendersScore >= this.maxRoundsToWin - 1;
     const enteringSuddenDeath =
+      !this.customMatchConfig?.overtimeWinByTwo &&
       this.attackersScore === this.maxRoundsToWin - 1 &&
       this.defendersScore === this.maxRoundsToWin - 1;
 
@@ -6371,7 +6558,10 @@ export class TacticalGameEngine {
       return Math.min(ECONOMY.maxCredits, current + lossBonus);
     };
 
-    this.credits = applyStandardEconomy(this.credits, this.playerTeam);
+    this.credits =
+      this.customMatchConfig?.infiniteCredits && this.customMatchConfig?.allowCheats
+        ? ECONOMY.maxCredits
+        : applyStandardEconomy(this.credits, this.playerTeam);
     this.actors.forEach((b) => {
       b.credits = applyStandardEconomy(b.credits, b.team);
     });
@@ -6381,6 +6571,8 @@ export class TacticalGameEngine {
       title: winner === this.playerTeam ? 'ROUND WON' : 'ROUND LOST',
       subtitle: enteringHalftime
         ? `${reason} — 次ラウンド：ハーフタイム攻守交代`
+        : enteringOvertime
+        ? `${reason} — 次ラウンド：オーバータイム (2本差決着 / ¤5,000)`
         : enteringSuddenDeath
         ? `${reason} — 次ラウンド：サドンデス (¤5,000)`
         : reason,
@@ -7004,8 +7196,8 @@ export class TacticalGameEngine {
 
     actor.model.root.position.copy(actor.pos);
     actor.model.root.rotation.y = actor.yaw;
-    const targetScaleY = actor.crouching ? 0.8 : 1.0;
-    actor.model.root.scale.y = THREE.MathUtils.damp(actor.model.root.scale.y, targetScaleY, 12, safeDt);
+    // Strict unit scale (1, 1, 1) — crouching is purely articulated via hips drop + knee/thigh joints (never scale.y!)
+    actor.model.root.scale.set(1, 1, 1);
 
     let localMoveX = 0;
     let localMoveZ = -1;
@@ -7062,6 +7254,8 @@ export class TacticalGameEngine {
         velY,
         isRunning,
         isCrouching: actor.crouching,
+        aimPitch: actor.pitch,
+        weaponCategory: getWeaponAnimCategory(actor.weaponId),
         actionPulse,
         actionKind: actor.actionAnimKind ?? 'shoot',
         damagePulse,
@@ -7100,11 +7294,12 @@ export class TacticalGameEngine {
 
       if (a.isBot && this.driveArena) {
         const jumpDist = Math.hypot(a.targetPos.x - prevX, a.targetPos.z - prevZ);
+        const actorColliderH = a.crouching ? CROUCH_PLAYER_HEIGHT : PLAYER_HEIGHT;
         if (jumpDist > 4.5) {
           // Teleport/respawn snap: place cleanly on walkable ground at target
           const gy = this.driveArena.physics.getGroundHeight(a.targetPos.x, a.targetPos.z, a.targetPos.y, 1.5);
           a.pos.set(a.targetPos.x, gy !== null ? gy : a.targetPos.y, a.targetPos.z);
-          this.driveArena.physics.resolveHorizontalCollision(a.pos, PLAYER_RADIUS, PLAYER_HEIGHT);
+          this.driveArena.physics.resolveHorizontalCollision(a.pos, PLAYER_RADIUS, actorColliderH);
         } else {
           // Enforce local 3D wall sliding & floor grounding so remote bots never clip visually through buildings
           this.driveArena.physics.resolveCapsuleSlide(
@@ -7112,7 +7307,7 @@ export class TacticalGameEngine {
             nextX - prevX,
             nextZ - prevZ,
             PLAYER_RADIUS,
-            PLAYER_HEIGHT,
+            actorColliderH,
             DRIVE_3D_STEP_HEIGHT - 0.02
           );
           const gy = this.driveArena.physics.getGroundHeight(a.pos.x, a.pos.z, prevY, DRIVE_3D_STEP_HEIGHT);
@@ -7141,9 +7336,10 @@ export class TacticalGameEngine {
     const weaponCfg = WEAPONS[wId];
     const isWalking = this.isActionHeld('walk');
     const isCrouching = this.isActionHeld('crouch');
+    const activePlayerHeight = isCrouching ? CROUCH_PLAYER_HEIGHT : PLAYER_HEIGHT;
 
     const targetEye = isCrouching ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT;
-    this.eyeHeight = THREE.MathUtils.damp(this.eyeHeight, targetEye, 14, dt);
+    this.eyeHeight = THREE.MathUtils.damp(this.eyeHeight, targetEye, 20, dt);
 
     let slowMult = 1.0;
     for (const f of this.slowFields) {
@@ -7314,7 +7510,8 @@ export class TacticalGameEngine {
       this.playerVel.x * dt,
       this.playerVel.z * dt,
       PLAYER_RADIUS,
-      this.playerVel
+      this.playerVel,
+      activePlayerHeight
     );
 
     const steppedUpThisFrame = this.playerPos.y > preSlideY + 0.01;
@@ -7327,9 +7524,9 @@ export class TacticalGameEngine {
     if (this.driveArena && this.playerVel.y > 0) {
       _vecA.set(this.playerPos.x, this.playerPos.y + 0.5, this.playerPos.z);
       _dir.set(0, 1, 0);
-      const headClear = PLAYER_HEIGHT - 0.5 + this.playerVel.y * dt + 0.08;
+      const headClear = activePlayerHeight - 0.5 + this.playerVel.y * dt + 0.08;
       const ceilHit = this.driveArena.physics.raycast(_vecA, _dir, headClear);
-      if (ceilHit && ceilHit.dist < PLAYER_HEIGHT - 0.42) {
+      if (ceilHit && ceilHit.dist < activePlayerHeight - 0.42) {
         nextY = Math.min(nextY, this.playerPos.y);
         this.playerVel.y = 0;
       }
@@ -7337,10 +7534,11 @@ export class TacticalGameEngine {
     this.playerPos.y = nextY;
 
     const stepAllowance = this.driveArena ? DRIVE_3D_STEP_HEIGHT : PLAYER_STEP_HEIGHT;
+    const sweepMaxSupportY = Math.max(preSlideY, this.playerPos.y) + stepAllowance;
     const supportY = this.getSupportHeight(
       this.playerPos.x,
       this.playerPos.z,
-      this.playerPos.y + stepAllowance,
+      sweepMaxSupportY,
       PLAYER_RADIUS
     );
     if (this.playerPos.y <= supportY) {
@@ -7442,7 +7640,8 @@ export class TacticalGameEngine {
     dx: number,
     dz: number,
     radius: number,
-    velToSlide?: THREE.Vector3
+    velToSlide?: THREE.Vector3,
+    capsuleHeight = PLAYER_HEIGHT
   ) {
     if (this.driveArena) {
       const slide = this.driveArena.physics.resolveCapsuleSlide(
@@ -7450,7 +7649,7 @@ export class TacticalGameEngine {
         dx,
         dz,
         radius,
-        PLAYER_HEIGHT,
+        capsuleHeight,
         DRIVE_3D_STEP_HEIGHT - 0.02
       );
 
@@ -7484,7 +7683,7 @@ export class TacticalGameEngine {
       // Dynamic Sage barrier walls still collide on top of real Drive maps
       for (const c of this.map.staticColliders) {
         if (!c.isDynamicWall) continue;
-        if (pos.y + PLAYER_HEIGHT <= c.minY || pos.y >= c.maxY - PLAYER_STEP_HEIGHT) continue;
+        if (pos.y + capsuleHeight <= c.minY || pos.y >= c.maxY - PLAYER_STEP_HEIGHT) continue;
         if (
           pos.x + radius > c.minX &&
           pos.x - radius < c.maxX &&
@@ -7515,7 +7714,7 @@ export class TacticalGameEngine {
     // 2-pass Circle-vs-OBB/AABB resolution so angled rotY walls and chamfered perimeters slide smoothly
     for (let pass = 0; pass < 2; pass++) {
       for (const c of colliders) {
-        if (pos.y + PLAYER_HEIGHT <= c.minY || pos.y >= c.maxY - PLAYER_STEP_HEIGHT) continue;
+        if (pos.y + capsuleHeight <= c.minY || pos.y >= c.maxY - PLAYER_STEP_HEIGHT) continue;
         if (c.rotY && c.cx !== undefined && c.cz !== undefined && c.halfW !== undefined && c.halfD !== undefined) {
           if (
             pos.x + radius <= c.minX ||
@@ -8180,6 +8379,7 @@ export class TacticalGameEngine {
         // Each bot looks around & shifts stance independently during buy phase
         const lookWave = Math.sin(nowSec * (0.55 + (bot.speedMult - 0.8) * 1.4) + bot.scanPhase);
         bot.yaw = this.lerpAngle(bot.yaw, bot.scanBaseYaw + lookWave * 0.36, dt * 2.5);
+        bot.pitch = THREE.MathUtils.damp(bot.pitch, 0, 6, dt);
         bot.crouching = bot.botRole === 'anchor' && lookWave > 0.65;
         this.applyActorLocomotion(bot, 0, 0, dt, false);
         continue;
@@ -8210,6 +8410,16 @@ export class TacticalGameEngine {
         const baseTurn = diff === 'hard' ? 7.2 : diff === 'easy' ? 4.0 : 5.2;
         const turnSpeed = baseTurn * (0.88 + (bot.speedMult - 0.8) * 0.7);
         bot.yaw = this.lerpAngle(bot.yaw, targetYaw, dt * turnSpeed);
+
+        // Real-time vertical aim pitch toward target eye height (high ground / crouched target)
+        const botEyeY = bot.pos.y + (bot.crouching ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT);
+        const targetEyeY = target.pos.y + (target.crouching ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT);
+        const targetPitch = THREE.MathUtils.clamp(
+          Math.atan2(targetEyeY - botEyeY, Math.max(0.5, Math.hypot(dx, dz))),
+          -1.0,
+          1.0
+        );
+        bot.pitch = THREE.MathUtils.damp(bot.pitch, targetPitch, turnSpeed * 1.35, dt);
 
         bot.strafeTimer -= dt;
         if (bot.strafeTimer <= 0) {
@@ -8288,6 +8498,7 @@ export class TacticalGameEngine {
         const roleReactBonus = bot.botRole === 'anchor' ? -0.06 : bot.botRole === 'lurker' ? 0.05 : 0;
         bot.reactionTimer = Math.max(0.22, baseReact + roleReactBonus + Math.random() * reactJitter);
         bot.duelShotsFired = 0;
+        bot.pitch = THREE.MathUtils.damp(bot.pitch, 0, 6.5, dt);
         this.updateBotNavigation(bot, dt);
       }
 
@@ -8328,10 +8539,18 @@ export class TacticalGameEngine {
       bot.model.reconShell.visible = bot.reconTimer > 0;
       bot.spottedByPlayer = true;
 
-      // Always face player cleanly
+      // Always face player cleanly (both horizontal yaw and vertical elevation pitch)
       const dx = this.playerPos.x - bot.pos.x;
       const dz = this.playerPos.z - bot.pos.z;
       bot.yaw = Math.atan2(-dx, -dz);
+      const botEyeY = bot.pos.y + (bot.crouching ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT);
+      const playerEyeY = this.playerPos.y + this.eyeHeight;
+      const targetPracticePitch = THREE.MathUtils.clamp(
+        Math.atan2(playerEyeY - botEyeY, Math.max(0.5, Math.hypot(dx, dz))),
+        -1.0,
+        1.0
+      );
+      bot.pitch = THREE.MathUtils.damp(bot.pitch, targetPracticePitch, 8, dt);
 
       const prevX = bot.pos.x;
       const prevY = bot.pos.y;
@@ -8387,8 +8606,16 @@ export class TacticalGameEngine {
     return dot > -0.18;
   }
 
-  private findBestTargetForBot(bot: ActorEntity): { id: string; pos: THREE.Vector3; isPlayer: boolean } | null {
-    let best: { id: string; pos: THREE.Vector3; isPlayer: boolean; dist: number } | null = null;
+  private findBestTargetForBot(
+    bot: ActorEntity
+  ): { id: string; pos: THREE.Vector3; isPlayer: boolean; crouching: boolean } | null {
+    let best: {
+      id: string;
+      pos: THREE.Vector3;
+      isPlayer: boolean;
+      crouching: boolean;
+      dist: number;
+    } | null = null;
 
     if (this.playerAlive && bot.team !== this.playerTeam) {
       const dist = bot.pos.distanceTo(this.playerPos);
@@ -8397,7 +8624,13 @@ export class TacticalGameEngine {
         this.isTargetInBotPerception(bot, this.playerPos, dist) &&
         this.hasLineOfSight(bot.pos, this.playerPos)
       ) {
-        best = { id: 'player', pos: this.playerPos, isPlayer: true, dist };
+        best = {
+          id: 'player',
+          pos: this.playerPos,
+          isPlayer: true,
+          crouching: this.isActionHeld('crouch'),
+          dist,
+        };
       }
     }
 
@@ -8410,7 +8643,7 @@ export class TacticalGameEngine {
         this.isTargetInBotPerception(bot, other.pos, dist) &&
         this.hasLineOfSight(bot.pos, other.pos)
       ) {
-        best = { id: other.id, pos: other.pos, isPlayer: false, dist };
+        best = { id: other.id, pos: other.pos, isPlayer: false, crouching: other.crouching, dist };
       }
     }
     return best;

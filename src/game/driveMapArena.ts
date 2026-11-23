@@ -102,10 +102,10 @@ const _tmpSceneSize = new THREE.Vector3();
  * `Kingdom_M0_Concrete_Light_MI`, and ground terrain `Grass_M0_Dirtblend_A`.
  */
 const NON_COLLIDABLE_NAME_RE =
-  /(^|[_\-\s./])(sky|skydome|skybox|dome|cloud|clouds|fog|mist|background|backdrop|horizon|water|ocean|sea|river|lake|puddle|glass|windowglass|fx|vfx|particle|particles|trigger|triggers|zone|volume|lamp|lamps|lampglow|sconce|spotlight|lantern|fluorescent|glow|flare|decal|decals|foliage|leaf|leaves|vine|vines|ivy|bush|cloth|curtain|curtains|tarp|awning|awnings|banner|banners|flag|flags|laundry|towel|rug|rugs|wire|wires|cable|cables|rope|chain|grate|grates|papers|graffiti|sign|signs|smoke|steam|audio|sound|collision_ignore|nocollide|noncollidable)([_\-\s./0-9]|$)/i;
+  /(^|[_\-\s./])(sky|skydome|skybox|dome|cloud|clouds|fog|mist|background|backdrop|horizon|water|ocean|sea|river|lake|puddle|glass|windowglass|fx|vfx|particle|particles|trigger|triggers|zone|volume|lamp|lamps|lampglow|sconce|spotlight|lantern|fluorescent|glow|flare|decal|decals|foliage|leaf|leaves|vine|vines|ivy|bush|cloth|curtain|curtains|tarp|awning|awnings|banner|banners|flag|flags|laundry|towel|rug|rugs|wire|wires|cable|cables|rope|chain|papers|graffiti|sign|signs|smoke|steam|audio|sound|collision_ignore|nocollide|noncollidable)([_\-\s./0-9]|$)/i;
 
 const NON_COLLIDABLE_SUBSTR_RE =
-  /(clothwrap|dualitybcloth|hanginga|curtain|awning|tarp|glasswarped|glassstylized|glassshard|lightfixtureglass|walkwayfence|sewergrate|spicesigns|lanternsigns|signframe|laundrykit|papers_0_m0|graffiti_)/i;
+  /(clothwrap|dualitybcloth|hanginga|curtain|awning|tarp|glasswarped|glassstylized|glassshard|lightfixtureglass|spicesigns|lanternsigns|signframe|laundrykit|papers_0_m0|graffiti_)/i;
 
 const NON_COLLIDABLE_PREFIX_RE = /^(light|lights|grass_m0_cards|grass_4_dry|grass_m0_a_mi)/i;
 
@@ -158,7 +158,9 @@ export function isCollidableMapMesh(
       continue;
     }
     const opacity = typeof m.opacity === 'number' ? m.opacity : 1;
-    const isTransparentNonSolid = (m.transparent === true && opacity < 0.8) || opacity < 0.8;
+    const isAlphaCutout = typeof m.alphaTest === 'number' && m.alphaTest > 0;
+    const isTransparentNonSolid =
+      !isAlphaCutout && ((m.transparent === true && opacity < 0.8) || opacity < 0.8);
     if (!isTransparentNonSolid) {
       allMaterialsNonSolid = false;
       break;
@@ -260,9 +262,13 @@ export class DriveMapPhysics {
       const ny = e1z * e2x - e1x * e2z;
       const nz = e1x * e2y - e1y * e2x;
       const area2 = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      // Skip degenerate micro-slivers (< 0.004 m^2)
-      if (area2 < 0.008) return;
+      if (area2 < 1e-6) return;
       const invLen = 1 / area2;
+      const absNyNorm = Math.abs(ny) * invLen;
+      // Retain finely tessellated horizontal metal grate/slat floor triangles (>= 0.0006 m^2),
+      // while still filtering degenerate wall micro-slivers (< 0.004 m^2) that snag capsules.
+      const minArea2 = absNyNorm >= 0.55 ? 0.0012 : 0.008;
+      if (area2 < minArea2) return;
       triData.push(
         ax, ay, az,
         bx, by, bz,
@@ -385,15 +391,19 @@ export class DriveMapPhysics {
     const minYAllowed = footY - 8.0;
     let bestY = -Infinity;
 
-    // Sample center + 4 perimeter footprint points (radius 0.22m) and ALWAYS take the highest
-    // walkable floor/stair tread within stepUp so ascending stairs lifts feet smoothly BEFORE
-    // the capsule front edge collides with the next stair riser.
+    // Sample center + 8 perimeter footprint points (cardinal 0.24m + diagonal 0.17m) and ALWAYS take
+    // the highest walkable floor/grate/stair tread within stepUp so ascending stairs lifts feet smoothly
+    // and walking across metal grate slats or mesh floor seams never drops through.
     const sampleOffsets = [
       [0, 0],
-      [0.22, 0],
-      [-0.22, 0],
-      [0, 0.22],
-      [0, -0.22],
+      [0.24, 0],
+      [-0.24, 0],
+      [0, 0.24],
+      [0, -0.24],
+      [0.17, 0.17],
+      [-0.17, 0.17],
+      [0.17, -0.17],
+      [-0.17, -0.17],
     ];
 
     for (let s = 0; s < sampleOffsets.length; s++) {
@@ -427,9 +437,9 @@ export class DriveMapPhysics {
 
         const invD = 1 / denom;
         const u = (dot11 * dot02 - dot01 * dot12) * invD;
-        if (u < -0.008 || u > 1.008) continue;
+        if (u < -0.015 || u > 1.015) continue;
         const v = (dot00 * dot12 - dot01 * dot02) * invD;
-        if (v < -0.008 || u + v > 1.008) continue;
+        if (v < -0.015 || u + v > 1.015) continue;
 
         const hy = ay + u * (cy - ay) + v * (by - ay);
         if (hy <= maxYAllowed && hy >= minYAllowed && hy > bestY) {
@@ -2253,6 +2263,7 @@ function buildInstancedSceneGroup(
     for (let mi = 0; mi < instanceWorldMats.length; mi++) {
       const worldMat = instanceWorldMats[mi];
       let forceNonCollidable = false;
+      let forceCollidable = false;
       let skipInstance = false;
 
       if (obj.geometry.boundingBox) {
@@ -2262,11 +2273,22 @@ function buildInstancedSceneGroup(
         const inVerticalBand = doorBox.min.y < 5.4 && doorBox.max.y > -4.2;
         const inPlayableBand = inVerticalBand && doorSize.y >= 0.9;
 
+        // Flat horizontal walkable floor/grate/hatch/glass deck slabs MUST NEVER be deleted as
+        // doorway blockers (e.g. metal mesh walkways `Construction_M0_WalkwayFenceVent_MI`,
+        // horizontal floor grates/hatches `FTDoor_0_M0_C_MI`, or flat glass-over-grate floors).
+        const horizMin = Math.min(doorSize.x, doorSize.z);
+        const horizMax = Math.max(doorSize.x, doorSize.z);
+        const isFlatHorizontalSlab =
+          doorSize.y <= 0.45 &&
+          horizMin >= 0.45 &&
+          horizMax >= 0.65 &&
+          horizMax > doorSize.y * 4.0;
+
         // Remove low canal archway blocker slab at Ascent Site B Main canal (-38, y=-3..-1.4, -34.6)
         const isAscentCanalSlab =
           /BMainArchway_0_MI/i.test(fullLabel) &&
           doorSize.y <= 2.15 &&
-          Math.min(doorSize.x, doorSize.z) <= 0.65 &&
+          horizMin <= 0.65 &&
           doorBox.min.y < -1.4;
         if (isAscentCanalSlab) {
           skipInstance = true;
@@ -2276,14 +2298,24 @@ function buildInstancedSceneGroup(
           openShutterOffsetMat.makeTranslation(0, Math.min(3.1, Math.max(2.35, doorSize.y * 0.88)), 0);
           worldMat.premultiply(openShutterOffsetMat);
           forceNonCollidable = true;
-        } else if (inVerticalBand && doorSize.y >= 0.08 && ALWAYS_OPEN_PASSAGE_BLOCKER_RE.test(fullLabel)) {
-          // Remove closed blast doors, multi-piece split doors (e.g. Door_1_M0_Pizza_MI 0.7m panels),
-          // spawn gates, curtains, window panes, and construction barriers anywhere in playable elevation
+        } else if (
+          !isFlatHorizontalSlab &&
+          inVerticalBand &&
+          doorSize.y >= 0.08 &&
+          ALWAYS_OPEN_PASSAGE_BLOCKER_RE.test(fullLabel)
+        ) {
+          // Remove vertical closed blast doors, multi-piece split doors (e.g. Door_1_M0_Pizza_MI 0.7m panels),
+          // spawn gates, curtains, window panes, vertical walkway fences, and construction barriers
           skipInstance = true;
-        } else if (inVerticalBand && doorSize.y >= 0.15 && CONDITIONAL_DOOR_RE.test(fullLabel)) {
+        } else if (
+          !isFlatHorizontalSlab &&
+          inVerticalBand &&
+          doorSize.y >= 0.15 &&
+          CONDITIONAL_DOOR_RE.test(fullLabel)
+        ) {
           const isThinTeleporterPanel =
             /KingdomTech_1_M[02]_Teleporter_MI/i.test(matName) &&
-            Math.min(doorSize.x, doorSize.z) <= 1.5 &&
+            horizMin <= 1.5 &&
             doorSize.y <= 4.8;
           if (isThinTeleporterPanel) {
             skipInstance = true;
@@ -2300,11 +2332,24 @@ function buildInstancedSceneGroup(
             }
           }
         }
+
+        // Guarantee solid floor collision on horizontal metal-grate, catwalk, and floor-glass decks
+        // (even if the material name contains "Glass", "Walkway", or "Grate") while never turning
+        // decorative rugs, puddles, decals, cloth, foliage, or water into floors.
+        if (
+          !skipInstance &&
+          isFlatHorizontalSlab &&
+          inVerticalBand &&
+          /(walkway|grate|catwalk|scaffold|grid|glass_m0d|glassstylized_m3|ftdoor_0_m0_c)/i.test(fullLabel) &&
+          !/(rug|decal|puddle|foliage|leaf|cloth|curtain|tarp|awning|water|wire|paper|graffiti)/i.test(fullLabel)
+        ) {
+          forceCollidable = true;
+        }
       }
 
       if (skipInstance) continue;
 
-      const collidable = forceNonCollidable ? false : baseCollidable;
+      const collidable = forceNonCollidable ? false : forceCollidable ? true : baseCollidable;
       const worldSize = obj.geometry.boundingBox ? doorSize : null;
       const isStructuralCaster =
         collidable && Boolean(worldSize && worldSize.y > 0.55 && Math.max(worldSize.x, worldSize.z) < 95);

@@ -18,6 +18,7 @@ export interface NetClientCallbacks {
   onAbilityFx: (msg: Extract<ServerToClientMessage, { type: 'ability:fx' }>) => void;
   onChat: (message: ChatMessage) => void;
   onPingSync?: (pings: TacticalPing[]) => void;
+  onKicked?: (reason: string) => void;
   onError?: (message: string) => void;
   onDisconnect: () => void;
 }
@@ -113,12 +114,15 @@ export class TacticalNetClient {
     const peerOpts: PeerJoinOptions = {
       roomId: joinMsg.roomId,
       name: joinMsg.name,
+      userId: joinMsg.userId,
+      displayTag: joinMsg.displayTag,
       role: joinMsg.role,
       team: joinMsg.team,
       agentId: joinMsg.agentId,
       mode: joinMsg.mode,
       fillBots: joinMsg.fillBots,
       mapPref: joinMsg.mapPref,
+      visibility: joinMsg.visibility,
       customConfig: joinMsg.customConfig,
       hostPeerId: joinMsg.hostPeerId,
       preferHost: joinMsg.preferHost,
@@ -138,6 +142,7 @@ export class TacticalNetClient {
       onAbilityFx: (m) => this.callbacks.onAbilityFx(m),
       onChat: (c) => this.callbacks.onChat(c),
       onPingSync: (p) => this.callbacks.onPingSync?.(p),
+      onKicked: (reason) => this.callbacks.onKicked?.(reason),
       onError: (e) => this.callbacks.onError?.(e),
       onDisconnect: () => {
         this.connected = false;
@@ -222,6 +227,10 @@ export class TacticalNetClient {
           break;
         case 'ping:sync':
           this.callbacks.onPingSync?.(Array.isArray(msg.pings) ? msg.pings : []);
+          break;
+        case 'room:kicked':
+          this.callbacks.onKicked?.(msg.reason);
+          this.callbacks.onError?.(msg.reason);
           break;
         case 'room:error':
           this.callbacks.onError?.(msg.message);

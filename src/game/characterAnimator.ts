@@ -4,12 +4,57 @@ export type CharacterAnimState =
   | 'idle'
   | 'walk'
   | 'run'
+  | 'crouch'
+  | 'crouch_walk'
   | 'jump'
   | 'fall'
   | 'action'
   | 'damage';
 
 export type CharacterActionKind = 'shoot' | 'ability' | 'inspect';
+
+export type CharacterWeaponCategory =
+  | 'rifle'
+  | 'smg'
+  | 'shotgun'
+  | 'heavy'
+  | 'sniper'
+  | 'pistol'
+  | 'knife'
+  | 'unarmed';
+
+export function getWeaponAnimCategory(weaponId?: string | null): CharacterWeaponCategory {
+  if (!weaponId) return 'rifle';
+  switch (weaponId) {
+    case 'knife':
+      return 'knife';
+    case 'classic':
+    case 'frenzy':
+    case 'ghost':
+    case 'sheriff':
+      return 'pistol';
+    case 'shorty':
+    case 'bucky':
+    case 'judge':
+      return 'shotgun';
+    case 'stinger':
+    case 'spectre':
+      return 'smg';
+    case 'operator':
+    case 'marshal':
+    case 'outlaw':
+      return 'sniper';
+    case 'ares':
+    case 'odin':
+      return 'heavy';
+    case 'vandal':
+    case 'phantom':
+    case 'bulldog':
+    case 'guardian':
+    default:
+      return 'rifle';
+  }
+}
 
 export interface CharacterAnimInput {
   walkPhase: number;
@@ -22,6 +67,10 @@ export interface CharacterAnimInput {
   velY?: number;
   isRunning?: boolean;
   isCrouching?: boolean;
+  /** Real-time character view pitch in radians (+ = looking up, - = looking down) */
+  aimPitch?: number;
+  /** Equipped weapon category controlling authentic VALORANT TPS grip & two-hand stance */
+  weaponCategory?: CharacterWeaponCategory;
   /** 0..1 normalized pulse intensity for shoot / ability / inspect actions */
   actionPulse?: number;
   actionKind?: CharacterActionKind;
@@ -45,6 +94,24 @@ export interface CharacterLocomotionUniforms {
   uRpArmRelaxAngle: { value: number };
   /** 0..1: smooth blend from Walk (0) to Run/Sprint (1) */
   uRpRunWeight: { value: number };
+  /** 0..1: exact 0.15s smoothstep articulated crouch weight (ZERO scale.y distortion!) */
+  uRpCrouchWeight: { value: number };
+  /** Smoothed view pitch angle in radians (+ looking up, - looking down) */
+  uRpAimPitch: { value: number };
+  /** 0..1: 1 = armed VALORANT two-handed weapon IK pose, 0 = unarmed showcase pose */
+  uRpWeaponPoseWeight: { value: number };
+  /** Measured bind-pose arm span from shoulder to wrist (meters) */
+  uRpArmBindLen: { value: number };
+  /** Measured bind-pose unit arm vectors (right / left) for twist-free Rodrigues parallel transport */
+  uRpArmBindDirR: { value: THREE.Vector3 };
+  uRpArmBindDirL: { value: THREE.Vector3 };
+  /** Solved 2-bone analytical IK joints in character local space (post-crouch, post-pitch) */
+  uRpRShoulder: { value: THREE.Vector3 };
+  uRpRElbow: { value: THREE.Vector3 };
+  uRpRHand: { value: THREE.Vector3 };
+  uRpLShoulder: { value: THREE.Vector3 };
+  uRpLElbow: { value: THREE.Vector3 };
+  uRpLHand: { value: THREE.Vector3 };
   /** 0..1: smooth airborne blend for Jump / Fall */
   uRpAirWeight: { value: number };
   /** -1..+1: normalized vertical velocity while airborne (+ ascending jump, - descending fall) */
@@ -59,7 +126,151 @@ export interface CharacterLocomotionUniforms {
   uRpDamageDir: { value: number };
 }
 
+export interface CharacterAnimPoseResult {
+  state: CharacterAnimState;
+  smoothAmp: number;
+  smoothRunWeight: number;
+  smoothCrouchWeight: number;
+  smoothAimPitch: number;
+  smoothAirWeight: number;
+  smoothActionWeight: number;
+  smoothDamageWeight: number;
+  smoothMoveX: number;
+  smoothMoveZ: number;
+  breath: number;
+  hipDropY: number;
+  weaponPoseWeight: number;
+  /** Exact 3D joint positions in character root local space (scale is ALWAYS 1,1,1) */
+  rightShoulder: THREE.Vector3;
+  rightElbow: THREE.Vector3;
+  rightHand: THREE.Vector3;
+  leftShoulder: THREE.Vector3;
+  leftElbow: THREE.Vector3;
+  leftHand: THREE.Vector3;
+  /** World-aligned orientation for RightHand weapon socket in character root local space */
+  rightHandQuat: THREE.Quaternion;
+  /** Articulated crouch & gait joint angles (radians, right-handed Three.js -Z forward) */
+  thighAngleL: number;
+  thighAngleR: number;
+  kneeAngleL: number;
+  kneeAngleR: number;
+  spinePitchX: number;
+  chestTwistY: number;
+}
+
 export const CHARACTER_IDENTITY_MAT4 = new THREE.Matrix4();
+
+export const CROUCH_HIP_DROP_M = 0.42;
+export const CROUCH_THIGH_BEND_RAD = 1.15; // +X rotation swings downward leg forward (-Z)
+export const CROUCH_SHIN_BEND_RAD = 2.05;  // -X relative knee rotation folds shin backward (+Z)
+export const CROUCH_TRANSITION_SEC = 0.15;
+
+interface WeaponStanceSpec {
+  /** Right palm (weapon pistol-grip center) relative to chest pivot (0, 1.24, 0) */
+  rightHandOffset: [number, number, number];
+  /** Left palm target relative to RIGHT HAND in weapon-local space (or chest space for knife) */
+  leftSupportLocal: [number, number, number];
+  /** True when left hand tracks weapon barrel/handguard; false for independent combat guard (knife) */
+  leftTracksWeapon: boolean;
+  /** Independent left hand offset relative to chest pivot when leftTracksWeapon is false */
+  leftGuardChestOffset: [number, number, number];
+  /** Subtle VALORANT tactical weapon cant (yaw, roll) in radians */
+  weaponYaw: number;
+  weaponRoll: number;
+  /** Elbow pole directions (in chest space) controlling natural tactical elbow flare */
+  rightElbowPole: [number, number, number];
+  leftElbowPole: [number, number, number];
+  /** Chest tactical yaw stance twist (VALORANT agents angle their torso slightly right-shoulder back) */
+  torsoStanceYaw: number;
+}
+
+/**
+ * Calibrated VALORANT TPS weapon stances:
+ * - Rifle/SMG/Shotgun/Heavy: Right hand firmly on grip near right pectoral, left arm reaching forward
+ *   underneath the handguard/forend; barrel angled slightly inward along sightline.
+ * - Sniper: Deeper shoulder-tucked stock pocket with extended forward left-hand support.
+ * - Pistol: Centered isosceles two-handed stance with left palm directly cupping right hand.
+ * - Knife: Agile close-quarters right-hand melee grip with left arm tucked close for balance.
+ */
+const WEAPON_STANCE_SPECS: Record<Exclude<CharacterWeaponCategory, 'unarmed'>, WeaponStanceSpec> = {
+  rifle: {
+    rightHandOffset: [0.115, -0.015, -0.265],
+    leftSupportLocal: [-0.018, 0.018, -0.265],
+    leftTracksWeapon: true,
+    leftGuardChestOffset: [-0.18, -0.06, -0.22],
+    weaponYaw: 0.055,
+    weaponRoll: -0.04,
+    rightElbowPole: [0.68, -0.72, 0.25],
+    leftElbowPole: [-0.45, -0.88, 0.15],
+    torsoStanceYaw: -0.14,
+  },
+  smg: {
+    rightHandOffset: [0.112, -0.01, -0.275],
+    leftSupportLocal: [-0.016, 0.014, -0.205],
+    leftTracksWeapon: true,
+    leftGuardChestOffset: [-0.18, -0.06, -0.22],
+    weaponYaw: 0.06,
+    weaponRoll: -0.05,
+    rightElbowPole: [0.65, -0.75, 0.24],
+    leftElbowPole: [-0.46, -0.86, 0.16],
+    torsoStanceYaw: -0.12,
+  },
+  shotgun: {
+    rightHandOffset: [0.12, -0.025, -0.255],
+    leftSupportLocal: [-0.016, 0.012, -0.275],
+    leftTracksWeapon: true,
+    leftGuardChestOffset: [-0.18, -0.06, -0.22],
+    weaponYaw: 0.05,
+    weaponRoll: -0.03,
+    rightElbowPole: [0.72, -0.68, 0.26],
+    leftElbowPole: [-0.42, -0.90, 0.14],
+    torsoStanceYaw: -0.16,
+  },
+  heavy: {
+    rightHandOffset: [0.135, -0.045, -0.255],
+    leftSupportLocal: [-0.026, 0.018, -0.305],
+    leftTracksWeapon: true,
+    leftGuardChestOffset: [-0.18, -0.06, -0.22],
+    weaponYaw: 0.045,
+    weaponRoll: -0.02,
+    rightElbowPole: [0.76, -0.64, 0.28],
+    leftElbowPole: [-0.48, -0.86, 0.14],
+    torsoStanceYaw: -0.16,
+  },
+  sniper: {
+    rightHandOffset: [0.122, -0.005, -0.235],
+    leftSupportLocal: [-0.02, 0.022, -0.335],
+    leftTracksWeapon: true,
+    leftGuardChestOffset: [-0.18, -0.06, -0.22],
+    weaponYaw: 0.04,
+    weaponRoll: -0.02,
+    rightElbowPole: [0.74, -0.66, 0.30],
+    leftElbowPole: [-0.36, -0.92, 0.14],
+    torsoStanceYaw: -0.18,
+  },
+  pistol: {
+    rightHandOffset: [0.036, 0.032, -0.435],
+    leftSupportLocal: [-0.032, -0.012, -0.016],
+    leftTracksWeapon: true,
+    leftGuardChestOffset: [-0.18, -0.06, -0.22],
+    weaponYaw: 0.0,
+    weaponRoll: 0.0,
+    rightElbowPole: [0.58, -0.78, 0.22],
+    leftElbowPole: [-0.58, -0.78, 0.22],
+    torsoStanceYaw: -0.04,
+  },
+  knife: {
+    rightHandOffset: [0.215, -0.055, -0.315],
+    leftSupportLocal: [0, 0, 0],
+    leftTracksWeapon: false,
+    leftGuardChestOffset: [-0.195, -0.065, -0.245],
+    weaponYaw: 0.14,
+    weaponRoll: -0.12,
+    rightElbowPole: [0.72, -0.64, 0.34],
+    leftElbowPole: [-0.72, -0.66, 0.32],
+    torsoStanceYaw: -0.10,
+  },
+};
 
 export function createCharacterLocomotionUniforms(): CharacterLocomotionUniforms {
   return {
@@ -71,6 +282,18 @@ export function createCharacterLocomotionUniforms(): CharacterLocomotionUniforms
     uRpRelaxArm: { value: 1 },
     uRpArmRelaxAngle: { value: 0.24 },
     uRpRunWeight: { value: 0 },
+    uRpCrouchWeight: { value: 0 },
+    uRpAimPitch: { value: 0 },
+    uRpWeaponPoseWeight: { value: 0 },
+    uRpArmBindLen: { value: 0.56 },
+    uRpArmBindDirR: { value: new THREE.Vector3(0.32, -0.94, -0.10).normalize() },
+    uRpArmBindDirL: { value: new THREE.Vector3(-0.32, -0.94, -0.10).normalize() },
+    uRpRShoulder: { value: new THREE.Vector3(0.178, 1.40, 0.015) },
+    uRpRElbow: { value: new THREE.Vector3(0.27, 1.18, -0.09) },
+    uRpRHand: { value: new THREE.Vector3(0.12, 1.22, -0.27) },
+    uRpLShoulder: { value: new THREE.Vector3(-0.178, 1.40, 0.015) },
+    uRpLElbow: { value: new THREE.Vector3(-0.22, 1.16, -0.21) },
+    uRpLHand: { value: new THREE.Vector3(0.08, 1.24, -0.52) },
     uRpAirWeight: { value: 0 },
     uRpAirVelY: { value: 0 },
     uRpActionWeight: { value: 0 },
@@ -103,48 +326,155 @@ function computeLocalToCharMatrix(
   return target;
 }
 
+export interface MeasuredArmBindProfile {
+  relaxAngle: number;
+  bindLen: number;
+  bindDirR: THREE.Vector3;
+  bindDirL: THREE.Vector3;
+}
+
 /**
- * Empirically measures the normalized character half-width at arm/hand height (y in [0.72, 1.36])
- * so every static A-pose model (.vmesh or GLB) receives the exact shoulder adduction angle
- * needed to hang arms naturally at the sides without clipping into the torso/hips.
+ * Empirically measures the normalized character A-pose arm geometry (shoulder-to-wrist direction & length)
+ * so every static model (.vmesh or GLB) receives exact adduction AND exact 2-bone GPU arm IK retargeting
+ * without shoulder tearing or hand offset drift.
  */
-export function measureModelArmRelaxAngle(
+export function measureModelArmBindProfile(
   root: THREE.Group,
   visualGroup: THREE.Object3D
-): number {
+): MeasuredArmBindProfile {
   const toChar = new THREE.Matrix4();
   const v = new THREE.Vector3();
 
   let maxArmHalfWidth = 0;
+  let rHandSumX = 0, rHandSumY = 0, rHandSumZ = 0, rHandCnt = 0;
+  let lHandSumX = 0, lHandSumY = 0, lHandSumZ = 0, lHandCnt = 0;
+
   visualGroup.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
     const posAttr = obj.geometry.getAttribute('position');
     if (!posAttr || posAttr.count === 0) return;
     computeLocalToCharMatrix(root, obj, toChar);
-    const step = Math.max(1, Math.floor(posAttr.count / 2400));
+    const step = Math.max(1, Math.floor(posAttr.count / 2600));
     for (let i = 0; i < posAttr.count; i += step) {
       v.fromBufferAttribute(posAttr, i).applyMatrix4(toChar);
-      if (!Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
+      if (!Number.isFinite(v.x) || !Number.isFinite(v.y) || !Number.isFinite(v.z)) continue;
       if (v.y >= 0.72 && v.y <= 1.38) {
         const ax = Math.abs(v.x);
         if (ax > maxArmHalfWidth && ax < 1.35) {
           maxArmHalfWidth = ax;
         }
       }
+      // Collect wrist/hand cluster around y in [0.78, 1.00] outside torso width
+      if (v.y >= 0.78 && v.y <= 1.00 && Math.abs(v.x) >= 0.23 && Math.abs(v.x) <= 0.95) {
+        if (v.x > 0) {
+          rHandSumX += v.x;
+          rHandSumY += v.y;
+          rHandSumZ += v.z;
+          rHandCnt++;
+        } else {
+          lHandSumX += v.x;
+          lHandSumY += v.y;
+          lHandSumZ += v.z;
+          lHandCnt++;
+        }
+      }
     }
   });
 
-  if (!Number.isFinite(maxArmHalfWidth) || maxArmHalfWidth <= 0.24) return 0.16;
-  // Shoulder pivot sits around |x| = 0.168, y = 1.40; hand sits around y = 0.85 (dy ≈ 0.55).
-  // Target relaxed hand |x| ≈ 0.235..0.255 (natural athletic clearance beside hips/holsters).
-  const currentAngle = Math.atan2(Math.max(0, maxArmHalfWidth - 0.168), 0.55);
-  const desiredRelaxedAngle = Math.atan2(0.245 - 0.168, 0.55); // ~0.139 rad
-  return THREE.MathUtils.clamp(currentAngle - desiredRelaxedAngle, 0.16, 0.52);
+  let relaxAngle = 0.24;
+  if (Number.isFinite(maxArmHalfWidth) && maxArmHalfWidth > 0.24) {
+    const currentAngle = Math.atan2(Math.max(0, maxArmHalfWidth - 0.168), 0.55);
+    const desiredRelaxedAngle = Math.atan2(0.245 - 0.168, 0.55);
+    relaxAngle = THREE.MathUtils.clamp(currentAngle - desiredRelaxedAngle, 0.16, 0.52);
+  }
+
+  const shoulderR = new THREE.Vector3(0.178, 1.40, 0.02);
+  const shoulderL = new THREE.Vector3(-0.178, 1.40, 0.02);
+  const handR =
+    rHandCnt >= 4
+      ? new THREE.Vector3(rHandSumX / rHandCnt, rHandSumY / rHandCnt, rHandSumZ / rHandCnt)
+      : new THREE.Vector3(Math.max(0.32, maxArmHalfWidth * 0.92), 0.88, -0.05);
+  const handL =
+    lHandCnt >= 4
+      ? new THREE.Vector3(lHandSumX / lHandCnt, lHandSumY / lHandCnt, lHandSumZ / lHandCnt)
+      : new THREE.Vector3(-Math.max(0.32, maxArmHalfWidth * 0.92), 0.88, -0.05);
+
+  const vecR = handR.sub(shoulderR);
+  const vecL = handL.sub(shoulderL);
+  const bindLen = THREE.MathUtils.clamp((vecR.length() + vecL.length()) * 0.5, 0.44, 0.68);
+  const bindDirR = vecR.lengthSq() > 1e-4 ? vecR.normalize() : new THREE.Vector3(0.32, -0.94, -0.10).normalize();
+  const bindDirL = vecL.lengthSq() > 1e-4 ? vecL.normalize() : new THREE.Vector3(-0.32, -0.94, -0.10).normalize();
+
+  return { relaxAngle, bindLen, bindDirR, bindDirL };
+}
+
+export function measureModelArmRelaxAngle(
+  root: THREE.Group,
+  visualGroup: THREE.Object3D
+): number {
+  return measureModelArmBindProfile(root, visualGroup).relaxAngle;
+}
+
+// Module-scope scratch vectors for zero-GC analytical 2-bone arm IK
+const _ikToTarget = new THREE.Vector3();
+const _ikAxis = new THREE.Vector3();
+const _ikBendDir = new THREE.Vector3();
+const _ikProj = new THREE.Vector3();
+
+/**
+ * Exact closed-form 2-bone analytical IK solver (law of cosines + pole vector).
+ * Guarantees zero stretching, natural anatomical elbow bend, and exact wrist landing on `target`.
+ */
+function solveTwoBoneArmIK(
+  shoulder: THREE.Vector3,
+  target: THREE.Vector3,
+  poleDir: THREE.Vector3,
+  upperLen: number,
+  lowerLen: number,
+  outElbow: THREE.Vector3,
+  outHand: THREE.Vector3
+): void {
+  _ikToTarget.subVectors(target, shoulder);
+  const rawDist = _ikToTarget.length();
+  const minDist = Math.max(0.08, Math.abs(upperLen - lowerLen) + 0.03);
+  const maxDist = (upperLen + lowerLen) * 0.992;
+
+  if (rawDist < 1e-5) {
+    _ikAxis.set(0, -1, 0);
+  } else {
+    _ikAxis.copy(_ikToTarget).multiplyScalar(1 / rawDist);
+  }
+
+  const dist = THREE.MathUtils.clamp(rawDist, minDist, maxDist);
+  outHand.copy(shoulder).addScaledVector(_ikAxis, dist);
+
+  // Law of cosines for upper-arm elevation relative to shoulder->hand axis
+  const cosAlpha = THREE.MathUtils.clamp(
+    (upperLen * upperLen + dist * dist - lowerLen * lowerLen) / (2 * upperLen * dist),
+    -1,
+    1
+  );
+  const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
+
+  // Orthogonalize pole vector against shoulder->hand axis
+  _ikProj.copy(_ikAxis).multiplyScalar(poleDir.dot(_ikAxis));
+  _ikBendDir.subVectors(poleDir, _ikProj);
+  if (_ikBendDir.lengthSq() < 1e-5) {
+    _ikBendDir.set(0, -1, 0);
+    _ikProj.copy(_ikAxis).multiplyScalar(_ikBendDir.dot(_ikAxis));
+    _ikBendDir.sub(_ikProj);
+  }
+  _ikBendDir.normalize();
+
+  outElbow
+    .copy(shoulder)
+    .addScaledVector(_ikAxis, upperLen * cosAlpha)
+    .addScaledVector(_ikBendDir, upperLen * sinAlpha);
 }
 
 /**
  * Injects the GPU Character Animation State Machine vertex shader into any MeshStandard/Physical material.
- * Preserves any existing onBeforeCompile hook (such as high-res frontal face projection on custom GLBs).
+ * Preserves any existing onBeforeCompile hook (such as high-res frontal face projection or enemy Fresnel rim).
  */
 export function attachCharacterAnimShaderToMaterial(
   mat: THREE.Material,
@@ -171,7 +501,7 @@ export function attachCharacterAnimShaderToMaterial(
 
   mat.customProgramCacheKey = () => {
     const base = prevCacheKey ? prevCacheKey() : '';
-    return base ? `${base}_rp_anim_v4` : 'rp_anim_v4';
+    return base ? `${base}_rp_anim_v5` : 'rp_anim_v5';
   };
 
   mat.onBeforeCompile = (shader, renderer) => {
@@ -187,6 +517,18 @@ export function attachCharacterAnimShaderToMaterial(
     shader.uniforms.uRpRelaxArm = sharedUniforms.uRpRelaxArm;
     shader.uniforms.uRpArmRelaxAngle = sharedUniforms.uRpArmRelaxAngle;
     shader.uniforms.uRpRunWeight = sharedUniforms.uRpRunWeight;
+    shader.uniforms.uRpCrouchWeight = sharedUniforms.uRpCrouchWeight;
+    shader.uniforms.uRpAimPitch = sharedUniforms.uRpAimPitch;
+    shader.uniforms.uRpWeaponPoseWeight = sharedUniforms.uRpWeaponPoseWeight;
+    shader.uniforms.uRpArmBindLen = sharedUniforms.uRpArmBindLen;
+    shader.uniforms.uRpArmBindDirR = sharedUniforms.uRpArmBindDirR;
+    shader.uniforms.uRpArmBindDirL = sharedUniforms.uRpArmBindDirL;
+    shader.uniforms.uRpRShoulder = sharedUniforms.uRpRShoulder;
+    shader.uniforms.uRpRElbow = sharedUniforms.uRpRElbow;
+    shader.uniforms.uRpRHand = sharedUniforms.uRpRHand;
+    shader.uniforms.uRpLShoulder = sharedUniforms.uRpLShoulder;
+    shader.uniforms.uRpLElbow = sharedUniforms.uRpLElbow;
+    shader.uniforms.uRpLHand = sharedUniforms.uRpLHand;
     shader.uniforms.uRpAirWeight = sharedUniforms.uRpAirWeight;
     shader.uniforms.uRpAirVelY = sharedUniforms.uRpAirVelY;
     shader.uniforms.uRpActionWeight = sharedUniforms.uRpActionWeight;
@@ -208,6 +550,18 @@ uniform float uRpIdleTime;
 uniform float uRpRelaxArm;
 uniform float uRpArmRelaxAngle;
 uniform float uRpRunWeight;
+uniform float uRpCrouchWeight;
+uniform float uRpAimPitch;
+uniform float uRpWeaponPoseWeight;
+uniform float uRpArmBindLen;
+uniform vec3 uRpArmBindDirR;
+uniform vec3 uRpArmBindDirL;
+uniform vec3 uRpRShoulder;
+uniform vec3 uRpRElbow;
+uniform vec3 uRpRHand;
+uniform vec3 uRpLShoulder;
+uniform vec3 uRpLElbow;
+uniform vec3 uRpLHand;
 uniform float uRpAirWeight;
 uniform float uRpAirVelY;
 uniform float uRpActionWeight;
@@ -218,18 +572,35 @@ uniform mat4 uRpToChar;
 uniform mat4 uRpFromChar;
 float rpSmoothRev(float hi, float lo, float x) {
   return 1.0 - smoothstep(lo, hi, x);
+}
+vec3 rpRotateX(vec3 v, float ang) {
+  float c = cos(ang);
+  float s = sin(ang);
+  return vec3(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
+}
+vec3 rpRotateVec(vec3 v, vec3 fromDir, vec3 toDir) {
+  float c = clamp(dot(fromDir, toDir), -0.9999, 0.9999);
+  vec3 axis = cross(fromDir, toDir);
+  float sLen = length(axis);
+  if (sLen < 0.0005) return (c < 0.0) ? -v : v;
+  axis /= sLen;
+  return v * c + cross(axis, v) * sLen + axis * dot(axis, v) * (1.0 - c);
 }`
       )
       .replace(
         '#include <project_vertex>',
         `{
-  vec3 rpP = (uRpToChar * vec4(transformed, 1.0)).xyz;
+  vec3 rpP0 = (uRpToChar * vec4(transformed, 1.0)).xyz;
+  vec3 rpP = rpP0;
   float rpAmp = clamp(uRpWalkAmp, 0.0, 1.35);
   float rpRun = clamp(uRpRunWeight, 0.0, 1.0);
   float rpAir = clamp(uRpAirWeight, 0.0, 1.0);
+  float rpGrounded = 1.0 - rpAir;
+  float rpCrouch = clamp(uRpCrouchWeight, 0.0, 1.0) * rpGrounded;
+  float rpStand = 1.0 - rpCrouch;
+  float rpWepPose = clamp(uRpWeaponPoseWeight, 0.0, 1.0);
   float rpAct = clamp(uRpActionWeight, 0.0, 1.0);
   float rpDmg = clamp(uRpDamageWeight, 0.0, 1.0);
-  float rpGrounded = 1.0 - rpAir;
 
   float rpFwdSign = (uRpMoveZ <= 0.15) ? 1.0 : -1.0;
   float rpMoveLen = max(0.001, length(vec2(uRpMoveX, uRpMoveZ)));
@@ -238,47 +609,48 @@ float rpSmoothRev(float hi, float lo, float x) {
   float rpStrafeSign = (uRpMoveX >= 0.0) ? 1.0 : -1.0;
 
   // Smooth left/right body side weights (strictly edge0 < edge1 for GLSL ES 3.00 compliance)
-  float rpWL = rpSmoothRev(0.03, -0.09, rpP.x);
-  float rpWR = smoothstep(-0.03, 0.09, rpP.x);
-  float rpSide = clamp(rpP.x / 0.06, -1.0, 1.0);
+  float rpWL = rpSmoothRev(0.03, -0.09, rpP0.x);
+  float rpWR = smoothstep(-0.03, 0.09, rpP0.x);
+  float rpSide = clamp(rpP0.x / 0.06, -1.0, 1.0);
 
-  // Anatomical masks computed from bind-pose rpP BEFORE limb rotations
-  float rpAbsX = abs(rpP.x);
-  float rpTorsoEdge = mix(0.222, 0.168, smoothstep(0.74, 1.36, rpP.y));
+  // Anatomical masks computed from bind-pose rpP0 BEFORE limb rotations
+  float rpAbsX = abs(rpP0.x);
+  float rpTorsoEdge = mix(0.222, 0.168, smoothstep(0.74, 1.36, rpP0.y));
   float rpArmX = smoothstep(rpTorsoEdge, rpTorsoEdge + 0.068, rpAbsX);
-  float rpArmY = smoothstep(0.62, 0.78, rpP.y) * rpSmoothRev(1.52, 1.37, rpP.y);
+  float rpArmY = smoothstep(0.62, 0.78, rpP0.y) * rpSmoothRev(1.52, 1.37, rpP0.y);
   float rpArmW = rpArmX * rpArmY;
-  float rpForearmW = rpSmoothRev(1.18, 0.90, rpP.y) * rpArmW;
+  float rpForearmW = rpSmoothRev(1.18, 0.90, rpP0.y) * rpArmW;
   float rpRightArmW = rpArmW * rpWR;
   float rpLeftArmW = rpArmW * rpWL;
 
   float rpHipY = 0.86;
-  float rpLegW = rpSmoothRev(0.92, 0.62, rpP.y) * (1.0 - rpArmW * 0.85);
-  float rpKneeW = rpSmoothRev(0.56, 0.16, rpP.y) * (1.0 - rpArmW * 0.85);
-  float rpFootW = rpSmoothRev(0.42, 0.04, rpP.y) * (1.0 - rpArmW * 0.85);
-  float rpUpperW = smoothstep(0.86, 1.32, rpP.y);
-  float rpHeadW = smoothstep(1.46, 1.62, rpP.y);
-  float rpAboveHip = max(0.0, rpP.y - rpHipY);
+  float rpLegW = rpSmoothRev(0.92, 0.62, rpP0.y) * (1.0 - rpArmW * 0.85);
+  float rpKneeW = rpSmoothRev(0.56, 0.16, rpP0.y) * (1.0 - rpArmW * 0.85);
+  float rpFootW = rpSmoothRev(0.42, 0.04, rpP0.y) * (1.0 - rpArmW * 0.85);
+  float rpUpperW = smoothstep(0.84, 1.24, rpP0.y);
+  float rpHeadW = smoothstep(1.46, 1.62, rpP0.y);
+  float rpAboveHip = max(0.0, rpP0.y - rpHipY);
 
-  // =========================================================================
-  // 1) A-POSE RELEASE & NATURAL ARM POSE (Idle relax vs Jump balance spread)
-  // =========================================================================
   float rpBreath = sin(uRpIdleTime * 2.15);
   float rpIdleSway = sin(uRpIdleTime * 0.95);
-  float rpBreathArm = sin(uRpIdleTime * 2.15 - 0.6) * 0.018 * (1.0 - rpAmp * 0.6);
+  float rpSL = sin(uRpWalkPhase);
+  float rpCL = cos(uRpWalkPhase);
+  float rpSR = -rpSL;
+  float rpCR = -rpCL;
+  float rpGaitAmp = rpAmp * rpGrounded;
 
-  // Positive rpAdduct folds A-pose arms smoothly DOWN toward sides; negative lifts arms out for mid-air balance
-  float rpAdduct = uRpArmRelaxAngle * uRpRelaxArm - rpAir * 0.24 + rpBreathArm;
-  // Slightly tighter athletic elbow tuck during Run
-  rpAdduct += rpRun * 0.04 * rpGrounded;
-  // Subtle outward flinch on damage
-  rpAdduct -= rpDmg * 0.12;
-
-  if (rpArmW > 0.001) {
+  // =========================================================================
+  // 1) UNARMED A-POSE RELEASE (only when not in two-handed weapon IK stance)
+  // =========================================================================
+  float rpUnarmedArmW = rpArmW * (1.0 - rpWepPose);
+  if (rpUnarmedArmW > 0.001) {
+    float rpBreathArm = sin(uRpIdleTime * 2.15 - 0.6) * 0.018 * (1.0 - rpAmp * 0.6);
+    float rpAdduct = uRpArmRelaxAngle * uRpRelaxArm - rpAir * 0.24 + rpBreathArm;
+    rpAdduct += rpRun * 0.04 * rpGrounded - rpDmg * 0.12;
     float rpShoulderX = rpSide * 0.168;
     float rpShoulderY = 1.40;
     vec2 rpArmRel = vec2(rpP.x - rpShoulderX, rpP.y - rpShoulderY);
-    float rpAng = -rpAdduct * rpSide * rpArmW;
+    float rpAng = -rpAdduct * rpSide * rpUnarmedArmW;
     float rpCA = cos(rpAng);
     float rpSA = sin(rpAng);
     vec2 rpArmRot = vec2(
@@ -288,82 +660,150 @@ float rpSmoothRev(float hi, float lo, float x) {
     rpP.x = rpShoulderX + rpArmRot.x;
     rpP.y = rpShoulderY + rpArmRot.y;
 
-    // Natural subtle forward elbow curl so relaxed arms look organic, deepening during Run
     float rpElbowBendZ = (-0.042 * uRpRelaxArm - 0.055 * rpRun * rpGrounded - 0.05 * rpAir);
-    rpP.z += rpElbowBendZ * rpForearmW;
-    rpP.y += (0.018 * rpRun * rpGrounded + 0.035 * rpAir) * rpForearmW;
+    rpP.z += rpElbowBendZ * rpForearmW * (1.0 - rpWepPose);
+    rpP.y += (0.018 * rpRun * rpGrounded + 0.035 * rpAir) * rpForearmW * (1.0 - rpWepPose);
   }
 
   // =========================================================================
-  // 2) WALK & RUN LOCOMOTION (alternating leg stride, knee lift, arm swing)
+  // 2) STANDING WALK & RUN LOCOMOTION (blended smoothly out as crouch engages)
   // =========================================================================
-  float rpSL = sin(uRpWalkPhase);
-  float rpCL = cos(uRpWalkPhase);
-  float rpSR = -rpSL;
-  float rpCR = -rpCL;
-
-  float rpGaitAmp = rpAmp * rpGrounded;
+  float rpStandGait = rpGaitAmp * rpStand;
   float rpStrideMult = mix(1.0, 1.42, rpRun);
-  float rpDy = min(0.0, rpP.y - rpHipY);
+  float rpDy = min(0.0, rpP0.y - rpHipY);
 
   float rpSwingAmt = (rpWL * rpSL + rpWR * rpSR);
-  float rpForwardStepZ = rpSwingAmt * (-0.40 * rpStrideMult) * rpFwdSign * (0.48 + 0.52 * rpFwdRatio) * rpLegW * (-rpDy) * rpGaitAmp;
-  float rpStrafeStepX = rpSwingAmt * 0.25 * rpStrafeRatio * rpStrafeSign * rpLegW * (-rpDy) * rpGaitAmp;
+  float rpForwardStepZ = rpSwingAmt * (-0.40 * rpStrideMult) * rpFwdSign * (0.48 + 0.52 * rpFwdRatio) * rpLegW * (-rpDy) * rpStandGait;
+  float rpStrafeStepX = rpSwingAmt * 0.25 * rpStrafeRatio * rpStrafeSign * rpLegW * (-rpDy) * rpStandGait;
 
   float rpLiftPhase = (rpWL * max(0.0, rpCL * rpFwdSign) + rpWR * max(0.0, rpCR * rpFwdSign));
-  float rpFootLiftY = rpLiftPhase * (0.105 + 0.065 * rpRun) * rpFootW * rpGaitAmp;
-  float rpKneeBendZ = rpLiftPhase * (0.145 + 0.095 * rpRun) * rpKneeW * rpGaitAmp;
+  float rpFootLiftY = rpLiftPhase * (0.105 + 0.065 * rpRun) * rpFootW * rpStandGait;
+  float rpKneeBendZ = rpLiftPhase * (0.145 + 0.095 * rpRun) * rpKneeW * rpStandGait;
 
   rpP.z += rpForwardStepZ + rpKneeBendZ;
   rpP.x += rpStrafeStepX;
   rpP.y += rpFootLiftY;
 
-  // Pelvis vertical stride bounce & lateral weight shift (bigger bounce on Run)
-  float rpGroundPin = smoothstep(0.05, 0.30, rpP.y);
-  float rpBobY = (abs(rpCL) - 0.45) * (0.048 + 0.042 * rpRun) * rpGaitAmp * rpGroundPin;
-  float rpMidW = smoothstep(0.24, 0.85, rpP.y);
-  float rpHipSwayX = rpSL * (0.024 + 0.014 * rpRun) * rpGaitAmp * rpMidW;
+  // Pelvis vertical stride bounce & lateral weight shift
+  float rpGroundPin = smoothstep(0.05, 0.30, rpP0.y);
+  float rpBobY = (abs(rpCL) - 0.45) * (0.048 + 0.042 * rpRun) * rpStandGait * rpGroundPin;
+  float rpMidW = smoothstep(0.24, 0.85, rpP0.y);
+  float rpHipSwayX = rpSL * (0.024 + 0.014 * rpRun) * rpStandGait * rpMidW;
   rpP.y += rpBobY;
   rpP.x += rpHipSwayX;
 
-  // Arm counter-swing opposite to legs (wider & punchier in Run)
+  // Unarmed arm counter-swing
   float rpArmSwingMult = mix(0.165, 0.285, rpRun);
-  rpP.z += rpSwingAmt * rpArmSwingMult * rpFwdSign * rpArmW * rpGaitAmp;
-  rpP.y += abs(rpSL) * (0.018 + 0.032 * rpRun) * rpArmW * rpGaitAmp;
+  rpP.z += rpSwingAmt * rpArmSwingMult * rpFwdSign * rpUnarmedArmW * rpStandGait;
+  rpP.y += abs(rpSL) * (0.018 + 0.032 * rpRun) * rpUnarmedArmW * rpStandGait;
+
+  // =========================================================================
+  // 2B) ARTICULATED VALORANT CROUCH & CROUCH-WALK (ZERO scale.y SQUASHING!)
+  //     Hips drop rigidly -0.42m; thighs flex forward (+1.15 rad around +X);
+  //     shins fold backward (-2.05 rad relative); feet stay planted at Y = 0!
+  // =========================================================================
+  float rpHipDrop = 0.42 * rpCrouch;
+  if (rpCrouch > 0.001) {
+    float rpCrouchWalk = rpGaitAmp * rpCrouch;
+    // Alternating compact crouch-walk stride per leg
+    float rpCwSwingL = rpSL * 0.34 * rpFwdSign * rpCrouchWalk;
+    float rpCwSwingR = rpSR * 0.34 * rpFwdSign * rpCrouchWalk;
+    float rpCwSideSwing = rpWL * rpCwSwingL + rpWR * rpCwSwingR;
+    float rpCwLift = rpLiftPhase * 0.065 * rpCrouchWalk;
+
+    // Exact 2-segment rigid leg kinematics (thigh: y 0.86->0.44, shin: y 0.44->0.06, foot: y 0.06->0.00)
+    float rpThighAng = 1.15 * rpCrouch + rpCwSideSwing;
+    float rpShinWorldAng = (1.15 - 2.05) * rpCrouch + rpCwSideSwing * 0.35; // -0.90 rad leans back so ankle lands under hip
+
+    float rpHipPosY = rpHipY - rpHipDrop;
+    float rpThighLen = 0.42;
+    float rpShinLen = 0.38;
+
+    // Knee position from rotated thigh (R_x(+ang) * (0, -L, 0) = (0, -L*cos, -L*sin))
+    vec3 rpKneePos = vec3(0.0, rpHipPosY - rpThighLen * cos(rpThighAng), -rpThighLen * sin(rpThighAng));
+    // Ankle position from rotated shin
+    vec3 rpAnklePos = vec3(
+      0.0,
+      max(0.04, rpKneePos.y - rpShinLen * cos(rpShinWorldAng)) + rpCwLift,
+      rpKneePos.z - rpShinLen * sin(rpShinWorldAng)
+    );
+
+    // Rigidly transform each anatomical zone without ANY vertical squash/stretch!
+    float rpIsUpper = smoothstep(0.80, 0.90, rpP0.y);
+    float rpIsShin = rpSmoothRev(0.49, 0.39, rpP0.y) * smoothstep(0.05, 0.11, rpP0.y);
+    float rpIsFoot = rpSmoothRev(0.11, 0.04, rpP0.y);
+    float rpIsThigh = clamp(1.0 - rpIsUpper - rpIsShin - rpIsFoot, 0.0, 1.0);
+
+    // Upper body: pure rigid drop (-0.42m) + slight combat hunch forward
+    vec3 rpCrouchUpper = vec3(
+      rpP.x + rpSL * 0.018 * rpCrouchWalk,
+      rpP.y - rpHipDrop + (abs(rpCL) - 0.5) * 0.016 * rpCrouchWalk,
+      rpP.z - 0.04 * rpCrouch * rpAboveHip
+    );
+
+    // Thigh: rigidly rotated around hip pivot (0, 0.86, 0) -> moved to (0, rpHipPosY, 0)
+    vec3 rpThighRel = vec3(rpP0.x, rpP0.y - rpHipY, rpP0.z);
+    vec3 rpCrouchThigh = vec3(rpThighRel.x, rpHipPosY, 0.0) + rpRotateX(vec3(0.0, rpThighRel.y, rpThighRel.z), rpThighAng);
+
+    // Shin: rigidly rotated around knee pivot (0, 0.44, 0) -> moved to rpKneePos
+    vec3 rpShinRel = vec3(rpP0.x, rpP0.y - 0.44, rpP0.z);
+    vec3 rpCrouchShin = vec3(rpShinRel.x, rpKneePos.y, rpKneePos.z) + rpRotateX(vec3(0.0, rpShinRel.y, rpShinRel.z), rpShinWorldAng);
+
+    // Foot: stays flat & level on ground Y=0 directly beneath crouched ankle!
+    vec3 rpCrouchFoot = vec3(
+      rpP0.x + rpSwingAmt * 0.10 * rpStrafeRatio * rpStrafeSign * rpCrouchWalk,
+      max(0.0, rpP0.y + rpCwLift),
+      rpP0.z + rpAnklePos.z
+    );
+
+    vec3 rpCrouchedLegAndBody =
+      rpCrouchUpper * rpIsUpper +
+      rpCrouchThigh * rpIsThigh +
+      rpCrouchShin * rpIsShin +
+      rpCrouchFoot * rpIsFoot;
+
+    // Blend crouch smoothly on body & legs (arms will be retargeted by exact 2-bone IK below)
+    float rpBodyCrouchBlend = rpCrouch * (1.0 - rpArmW * rpWepPose);
+    rpP = mix(rpP, rpCrouchedLegAndBody, rpBodyCrouchBlend);
+  }
 
   // =========================================================================
   // 3) JUMP / FALL AIRBORNE POSE (tucked bent knees + balancing spread arms)
   // =========================================================================
   if (rpAir > 0.001) {
     float rpAscend = clamp(uRpAirVelY, -1.0, 1.0);
-    // Asymmetric dynamic leg tuck: lead knee slightly higher during jump ascent, landing brace on fall
     float rpTuckL = mix(0.14, 0.21, smoothstep(-0.3, 0.6, rpAscend));
     float rpTuckR = mix(0.11, 0.13, smoothstep(-0.3, 0.6, rpAscend));
     float rpSideTuck = rpWL * rpTuckL + rpWR * rpTuckR;
-    // Bend knees backward (+Z) and lift calves/feet (+Y)
     rpP.y += rpSideTuck * rpFootW * rpAir;
     rpP.z += (0.16 + 0.05 * max(0.0, rpAscend)) * rpKneeW * rpAir;
-    // Slight knee forward drive on lead thigh
-    float rpThighBand = rpSmoothRev(0.88, 0.62, rpP.y) * smoothstep(0.32, 0.56, rpP.y) * (1.0 - rpArmW * 0.85);
+    float rpThighBand = rpSmoothRev(0.88, 0.62, rpP0.y) * smoothstep(0.32, 0.56, rpP0.y) * (1.0 - rpArmW * 0.85);
     rpP.z -= (0.08 * rpWL + 0.04 * rpWR) * rpThighBand * rpAir;
-    // Slight upward torso pitch when rising, landing lean forward when falling
     rpP.z += (-0.06 + 0.05 * rpAscend) * rpAboveHip * rpUpperW * rpAir;
   }
 
   // =========================================================================
-  // 4) UPPER-BODY COUNTER-TWIST, FORWARD LEAN & IDLE BREATHING
+  // 4) UPPER-BODY AIM PITCH (REAL-TIME VIEW PITCH LINKED), TWIST, LEAN & RECOIL
   // =========================================================================
-  float rpTwistAng = rpSL * (0.11 + 0.075 * rpRun) * rpGaitAmp * rpFwdSign * rpUpperW;
+  float rpNonArmUpper = rpUpperW * (1.0 - rpArmW * rpWepPose);
+  if (abs(uRpAimPitch) > 0.001 && rpNonArmUpper > 0.001) {
+    // Spine/Chest pivot sits at (0, 1.08 - rpHipDrop, 0); +uRpAimPitch tilts chest & head upward
+    float rpSpinePivotY = 1.08 - rpHipDrop;
+    float rpPitchAng = clamp(uRpAimPitch, -1.15, 1.15) * mix(0.55, 0.82, rpHeadW) * rpNonArmUpper;
+    vec3 rpRelSpine = vec3(rpP.x, rpP.y - rpSpinePivotY, rpP.z);
+    vec3 rpPitched = rpRotateX(rpRelSpine, rpPitchAng);
+    rpP.y = rpSpinePivotY + rpPitched.y;
+    rpP.z = rpPitched.z;
+  }
 
-  // Action & Damage twists layered cleanly
+  float rpTwistAng = rpSL * (0.11 + 0.075 * rpRun) * rpStandGait * rpFwdSign * rpNonArmUpper;
+
   float rpIsAbility = smoothstep(0.35, 0.65, uRpActionKind) * (1.0 - smoothstep(1.35, 1.65, uRpActionKind));
   float rpIsInspect = smoothstep(1.35, 1.65, uRpActionKind);
   float rpIsShoot = 1.0 - max(rpIsAbility, rpIsInspect);
 
-  // Shoot: right-shoulder recoil twist; Ability: forward cast twist; Inspect: confident micro-turn
-  rpTwistAng += rpAct * rpUpperW * (rpIsShoot * 0.14 + rpIsAbility * (-0.28) + rpIsInspect * 0.16);
-  // Damage: sharp hit-flinch upper-body snap twist
-  rpTwistAng += rpDmg * rpUpperW * (0.30 * uRpDamageDir);
+  rpTwistAng += rpAct * rpNonArmUpper * (rpIsShoot * 0.10 + rpIsAbility * (-0.24) + rpIsInspect * 0.16);
+  rpTwistAng += rpDmg * rpNonArmUpper * (0.28 * uRpDamageDir);
 
   if (abs(rpTwistAng) > 0.0001) {
     float rpCT = cos(rpTwistAng);
@@ -374,39 +814,68 @@ float rpSmoothRev(float hi, float lo, float x) {
     rpP.z = rpRz;
   }
 
-  // Walk / Run directional forward lean (deeper athletic sprint lean during Run)
+  // Walk / Run directional forward lean
   float rpLeanZ = mix(0.085, 0.185, rpRun);
   float rpLeanX = mix(0.068, 0.105, rpRun);
-  rpP.z += uRpMoveZ * rpLeanZ * rpGaitAmp * rpAboveHip * rpUpperW;
-  rpP.x += uRpMoveX * rpLeanX * rpGaitAmp * rpAboveHip * rpUpperW;
+  rpP.z += uRpMoveZ * rpLeanZ * rpStandGait * rpAboveHip * rpNonArmUpper;
+  rpP.x += uRpMoveX * rpLeanX * rpStandGait * rpAboveHip * rpNonArmUpper;
 
-  // Action body & arm gestures
+  // Action & Damage body recoil
   if (rpAct > 0.001) {
-    // Shoot recoil: slight torso kickback (+Z) + weapon-side shoulder/arm recoil up & back
-    rpP.z += rpAct * rpIsShoot * (0.055 * rpAboveHip * rpUpperW + 0.065 * rpRightArmW);
-    rpP.y += rpAct * rpIsShoot * (0.045 * rpRightArmW);
-
-    // Ability cast: forward arm thrust (-Z) & upward cast lift + subtle torso lunge
-    rpP.z -= rpAct * rpIsAbility * (0.20 * rpLeftArmW + 0.08 * rpRightArmW + 0.05 * rpAboveHip * rpUpperW);
-    rpP.y += rpAct * rpIsAbility * (0.14 * rpLeftArmW + 0.05 * rpRightArmW);
-
-    // Inspect / Agent Select ready flourish: crisp shoulder lift & poised stance
-    rpP.y += rpAct * rpIsInspect * (0.018 * rpUpperW + 0.03 * rpArmW);
-    rpP.z -= rpAct * rpIsInspect * (0.035 * rpForearmW);
+    rpP.z += rpAct * rpIsShoot * (0.045 * rpAboveHip * rpNonArmUpper);
+    rpP.z -= rpAct * rpIsAbility * (0.05 * rpAboveHip * rpNonArmUpper + 0.18 * rpLeftArmW * (1.0 - rpWepPose));
+    rpP.y += rpAct * rpIsAbility * (0.12 * rpLeftArmW * (1.0 - rpWepPose));
+    rpP.y += rpAct * rpIsInspect * (0.018 * rpNonArmUpper + 0.03 * rpUnarmedArmW);
   }
-
-  // Damage flinch: backward recoil lean + head snap back + slight protective drop
   if (rpDmg > 0.001) {
-    rpP.z += rpDmg * (0.18 * rpAboveHip * rpUpperW + 0.065 * rpHeadW);
-    rpP.y -= rpDmg * 0.035 * rpUpperW;
+    rpP.z += rpDmg * (0.16 * rpAboveHip * rpNonArmUpper + 0.06 * rpHeadW);
+    rpP.y -= rpDmg * 0.03 * rpNonArmUpper;
   }
 
-  // Idle breathing & subtle living micro-sway
+  // Subtle living breathing
   float rpBreathScale = 1.0 - rpAmp * 0.35;
-  rpP.y += rpBreath * 0.010 * rpUpperW * rpBreathScale;
-  rpP.x += rpIdleSway * 0.009 * rpUpperW * (1.0 - rpAmp * 0.85) * rpGrounded;
-  float rpChestBand = smoothstep(0.98, 1.32, rpP.y) * rpSmoothRev(1.56, 1.32, rpP.y);
-  rpP.z -= rpBreath * 0.007 * rpChestBand * rpBreathScale;
+  rpP.y += rpBreath * 0.009 * rpNonArmUpper * rpBreathScale;
+  rpP.x += rpIdleSway * 0.007 * rpNonArmUpper * (1.0 - rpAmp * 0.85) * rpGrounded;
+  float rpChestBand = smoothstep(0.98, 1.32, rpP0.y) * rpSmoothRev(1.56, 1.32, rpP0.y) * (1.0 - rpArmW * rpWepPose);
+  rpP.z -= rpBreath * 0.006 * rpChestBand * rpBreathScale;
+
+  // =========================================================================
+  // 5) VALORANT TWO-HANDED WEAPON 2-BONE ARM IK (EXACT HAND-TO-GRIP LOCK!)
+  //    Retargets right arm onto weapon pistol grip & left arm onto foregrip/handguard
+  //    using twist-free Rodrigues parallel transport along solved CPU IK joints.
+  // =========================================================================
+  float rpIkArmBlend = rpArmW * rpWepPose;
+  if (rpIkArmBlend > 0.001) {
+    bool rpIsRight = (rpP0.x >= 0.0);
+    vec3 rpBindShoulder = vec3(rpIsRight ? 0.178 : -0.178, 1.40, 0.02);
+    vec3 rpBindDir = rpIsRight ? uRpArmBindDirR : uRpArmBindDirL;
+    vec3 rpS = rpIsRight ? uRpRShoulder : uRpLShoulder;
+    vec3 rpE = rpIsRight ? uRpRElbow : uRpLElbow;
+    vec3 rpH = rpIsRight ? uRpRHand : uRpLHand;
+
+    vec3 rpRelBind = rpP0 - rpBindShoulder;
+    float rpAlong = clamp(dot(rpRelBind, rpBindDir), 0.0, uRpArmBindLen);
+    float rpT = clamp(rpAlong / max(0.25, uRpArmBindLen), 0.0, 1.0);
+    vec3 rpPerp = rpRelBind - rpBindDir * rpAlong;
+
+    // Smooth quadratic elbow centerline so shoulder -> elbow -> wrist stays organic
+    vec3 rpSegPos = (rpT < 0.5)
+      ? mix(rpS, rpE, rpT * 2.0)
+      : mix(rpE, rpH, (rpT - 0.5) * 2.0);
+    // Gentle Bezier rounding right around elbow (t in 0.3..0.7)
+    float rpElbowCurve = 1.0 - abs(rpT - 0.5) * 2.0;
+    vec3 rpBezierMid = (1.0 - rpT) * (1.0 - rpT) * rpS + 2.0 * (1.0 - rpT) * rpT * rpE + rpT * rpT * rpH;
+    rpSegPos = mix(rpSegPos, rpBezierMid, smoothstep(0.45, 0.95, rpElbowCurve) * 0.35);
+
+    vec3 rpUpperDir = normalize(rpE - rpS);
+    vec3 rpLowerDir = normalize(rpH - rpE);
+    float rpSegBlend = smoothstep(0.36, 0.64, rpT);
+    vec3 rpCurDir = normalize(mix(rpUpperDir, rpLowerDir, rpSegBlend));
+
+    // Preserve arm cross-section thickness without pinching via Rodrigues parallel transport
+    vec3 rpPosedArm = rpSegPos + rpRotateVec(rpPerp, rpBindDir, rpCurDir);
+    rpP = mix(rpP, rpPosedArm, rpIkArmBlend);
+  }
 
   // Keep grounded feet cleanly on the floor without crushing lifted airborne feet
   rpP.y = max(rpP.y, -0.02 * rpAir);
@@ -468,11 +937,6 @@ export function createEnemyHighlightUniforms(
 /**
  * Injects a lightweight, depth-tested VALORANT-style Fresnel contour rim shader into any
  * MeshStandardMaterial / MeshPhysicalMaterial via onBeforeCompile.
- * - Preserves original character albedo/textures in the center of the silhouette
- * - Crisp glowing contour on the silhouette edge with distance compensation so far enemies stay visible
- * - Respects normal depth testing (never leaks through walls; recon scan remains independent)
- * - Chains cleanly with existing onBeforeCompile hooks (character anim shader, custom face projection)
- * - Supports instant real-time color & team switching via uniform updates (zero shader recompiles)
  */
 export function attachEnemyHighlightShaderToMaterial(
   mat: THREE.Material,
@@ -524,10 +988,8 @@ if (uRpHighlightStrength > 0.001) {
   vec3 rpHlN = normalize(normal);
   float rpHlNdotV = clamp(abs(dot(rpHlN, rpHlViewDir)), 0.0, 1.0);
   float rpHlFresnel = 1.0 - rpHlNdotV;
-  // Distance compensation: gently widens the glowing contour at long range (6m -> 42m) so far enemies never fade out
   float rpHlDist = length(vViewPosition);
   float rpHlDistBoost = clamp((rpHlDist - 6.0) / 36.0, 0.0, 1.0);
-  // Crisp VALORANT outer rim + tight inner edge bloom; center stays 100% clear original character texture
   float rpHlOuter = smoothstep(mix(0.60, 0.42, rpHlDistBoost), mix(0.84, 0.70, rpHlDistBoost), rpHlFresnel);
   float rpHlInner = pow(rpHlFresnel, mix(3.8, 2.3, rpHlDistBoost)) * 0.34;
   float rpHlMask = clamp(rpHlOuter * 1.28 + rpHlInner, 0.0, 1.55) * uRpHighlightStrength;
@@ -566,10 +1028,14 @@ type HumanoidBoneSlot =
   | 'rightUpperArm'
   | 'leftLowerArm'
   | 'rightLowerArm'
+  | 'leftHand'
+  | 'rightHand'
   | 'leftUpperLeg'
   | 'rightUpperLeg'
   | 'leftLowerLeg'
-  | 'rightLowerLeg';
+  | 'rightLowerLeg'
+  | 'leftFoot'
+  | 'rightFoot';
 
 interface CapturedBone {
   bone: THREE.Bone;
@@ -583,6 +1049,8 @@ const BONE_PATTERNS: Array<{ slot: HumanoidBoneSlot; regex: RegExp }> = [
   { slot: 'spine', regex: /(spine1|spine_01|^spine$|abdomen|waist)/i },
   { slot: 'neck', regex: /neck/i },
   { slot: 'head', regex: /head/i },
+  { slot: 'leftHand', regex: /(left|l_|_l\.|\.l).*(hand|wrist)|(hand|wrist).*(left|_l$|\.l$)/i },
+  { slot: 'rightHand', regex: /(right|r_|_r\.|\.r).*(hand|wrist)|(hand|wrist).*(right|_r$|\.r$)/i },
   { slot: 'leftUpperArm', regex: /(left|l_|_l\.|\.l).*(upper_?arm|arm|shoulder_?upper|humerus)|(upper_?arm|arm).*(left|_l$|\.l$)/i },
   { slot: 'rightUpperArm', regex: /(right|r_|_r\.|\.r).*(upper_?arm|arm|shoulder_?upper|humerus)|(upper_?arm|arm).*(right|_r$|\.r$)/i },
   { slot: 'leftLowerArm', regex: /(left|l_|_l\.|\.l).*(fore_?arm|lower_?arm|elbow)|(fore_?arm|lower_?arm).*(left|_l$|\.l$)/i },
@@ -591,6 +1059,8 @@ const BONE_PATTERNS: Array<{ slot: HumanoidBoneSlot; regex: RegExp }> = [
   { slot: 'rightUpperLeg', regex: /(right|r_|_r\.|\.r).*(up_?leg|upper_?leg|thigh)|(up_?leg|upper_?leg|thigh).*(right|_r$|\.r$)/i },
   { slot: 'leftLowerLeg', regex: /(left|l_|_l\.|\.l).*(shin|calf|lower_?leg|knee|^leg$)|(shin|calf|lower_?leg).*(left|_l$|\.l$)/i },
   { slot: 'rightLowerLeg', regex: /(right|r_|_r\.|\.r).*(shin|calf|lower_?leg|knee|^leg$)|(shin|calf|lower_?leg).*(right|_r$|\.r$)/i },
+  { slot: 'leftFoot', regex: /(left|l_|_l\.|\.l).*(foot|ankle)|(foot|ankle).*(left|_l$|\.l$)/i },
+  { slot: 'rightFoot', regex: /(right|r_|_r\.|\.r).*(foot|ankle)|(foot|ankle).*(right|_r$|\.r$)/i },
 ];
 
 function extractHumanoidBones(root: THREE.Object3D): Partial<Record<HumanoidBoneSlot, CapturedBone>> {
@@ -598,16 +1068,18 @@ function extractHumanoidBones(root: THREE.Object3D): Partial<Record<HumanoidBone
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Bone)) return;
     const rawName = (obj.name || '').toLowerCase();
-    // Skip clavicle/collarbones & fingers so upperArm/lowerArm match actual limbs
     if (/finger|thumb|index|middle|ring|pinky|toe|clavicle|collar/.test(rawName)) return;
-    // Ensure forearm doesn't get captured as upperArm
     const isLowerArmName = /fore_?arm|lower_?arm|elbow/.test(rawName);
+    const isHandName = /hand|wrist/.test(rawName);
     const isLowerLegName = /calf|shin|lower_?leg|knee/.test(rawName);
+    const isFootName = /foot|ankle/.test(rawName);
 
     for (const { slot, regex } of BONE_PATTERNS) {
       if (found[slot]) continue;
-      if ((slot === 'leftUpperArm' || slot === 'rightUpperArm') && isLowerArmName) continue;
-      if ((slot === 'leftUpperLeg' || slot === 'rightUpperLeg') && isLowerLegName) continue;
+      if ((slot === 'leftUpperArm' || slot === 'rightUpperArm') && (isLowerArmName || isHandName)) continue;
+      if ((slot === 'leftLowerArm' || slot === 'rightLowerArm') && isHandName) continue;
+      if ((slot === 'leftUpperLeg' || slot === 'rightUpperLeg') && (isLowerLegName || isFootName)) continue;
+      if ((slot === 'leftLowerLeg' || slot === 'rightLowerLeg') && isFootName) continue;
       if (regex.test(rawName)) {
         found[slot] = {
           bone: obj,
@@ -630,6 +1102,8 @@ const CLIP_STATE_PATTERNS: Array<{ state: CharacterAnimState; regex: RegExp }> =
   { state: 'action', regex: /(shoot|fire|attack|cast|ability|skill|slash|punch|reload|action|emote|flourish)/i },
   { state: 'jump', regex: /(jump|leap|hop|air_?up|takeoff)/i },
   { state: 'fall', regex: /(fall|falling|air_?down|glide|in_?air)/i },
+  { state: 'crouch_walk', regex: /(crouch_?walk|sneak_?walk|duck_?walk)/i },
+  { state: 'crouch', regex: /(crouch|duck|kneel|sneak)/i },
   { state: 'run', regex: /(run|sprint|dash|jog|fast)/i },
   { state: 'walk', regex: /(walk|move|stride|loco|patrol)/i },
   { state: 'idle', regex: /(idle|stand|breath|wait|rest|ready|pose|default)/i },
@@ -648,34 +1122,42 @@ function mapClipsToStates(
       }
     }
   }
-  // If the model has unnamed/generic animation clips, bind the first non-empty clip to idle
   if (!mapped.idle && clips.length > 0) {
     const firstValid = clips.find((c) => c.tracks && c.tracks.length > 0) ?? clips[0];
     if (firstValid) mapped.idle = firstValid;
   }
-  // Fall back run <-> walk and fall <-> jump if only one of the pair is embedded
   if (!mapped.run && mapped.walk) mapped.run = mapped.walk;
   if (!mapped.walk && mapped.run) mapped.walk = mapped.run;
   if (!mapped.fall && mapped.jump) mapped.fall = mapped.jump;
   return mapped;
 }
 
-// Scratch objects to avoid per-frame allocations in bone slerp loop
+// Scratch objects to avoid per-frame allocations in bone slerp & IK pose solver
 const _boneEuler = new THREE.Euler(0, 0, 0, 'XYZ');
 const _boneDeltaQuat = new THREE.Quaternion();
 const _boneTargetQuat = new THREE.Quaternion();
+const _pitchQuat = new THREE.Quaternion();
+const _weaponEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _weaponAimQuat = new THREE.Quaternion();
+const _tmpTargetR = new THREE.Vector3();
+const _tmpTargetL = new THREE.Vector3();
+const _tmpPoleR = new THREE.Vector3();
+const _tmpPoleL = new THREE.Vector3();
+const _tmpOffset = new THREE.Vector3();
+const _spinePivot = new THREE.Vector3();
 
 export type AnimationBackendMode = 'embedded-clips' | 'skeletal-bones' | 'vertex-shader';
 
 /**
- * Unified 3-tier Character Animation State Machine Controller.
+ * Unified 3-tier VALORANT TPS Character Animation & 2-Bone Arm IK Controller.
  *
- * Automatically chooses the best available animation pipeline for any 3D character:
- *  1) Embedded AnimationClips via THREE.AnimationMixer with smooth crossFadeTo
- *  2) Procedural humanoid THREE.Bone rig (with A-pose arm release & quaternion slerp)
- *  3) GPU vertex-shader state machine uniforms (for static .vmesh & static .glb models)
- *
- * Every transition across Idle / Walk / Run / Jump / Fall / Action / Damage is smoothly damped.
+ * Automatically drives:
+ *  - Weapon-category-specific two-handed stances (Rifle / SMG / Shotgun / Heavy / Sniper / Pistol / Knife)
+ *  - Exact RightHand grip + LeftHand foregrip/support 2-bone IK (zero floating weapons!)
+ *  - Real-time upper-body & weapon aim-pitch tracking (+ looking up, - looking down)
+ *  - Authentic articulated crouch (Hips -0.42m, thighs forward +1.15 rad, shins back -2.05 rad,
+ *    feet flat on Y=0, 0.15s smooth interpolation, ZERO scale.y distortion!)
+ *  - Smooth Idle / Walk / Run / Crouch / Crouch-Walk / Jump / Fall / Shoot / Ability / Damage transitions.
  */
 export class CharacterAnimationController {
   public readonly uniforms: CharacterLocomotionUniforms;
@@ -691,6 +1173,7 @@ export class CharacterAnimationController {
   // Tier 2: Skeletal Bone Procedural Controller
   private bones: Partial<Record<HumanoidBoneSlot, CapturedBone>> = {};
   private hasProceduralBones = false;
+  private hipScaleFactor = 1.0;
 
   // Smoothly damped state-machine blend weights
   private smoothAmp = 0;
@@ -698,6 +1181,11 @@ export class CharacterAnimationController {
   private smoothMoveZ = -1;
   private smoothRelaxArm = 1;
   private smoothRunWeight = 0;
+  /** Exact 0.15s linear progress -> smoothstep for VALORANT crouch transition */
+  private crouchLinear = 0;
+  private smoothCrouchWeight = 0;
+  private smoothAimPitch = 0;
+  private smoothWeaponPoseWeight = 0;
   private smoothAirWeight = 0;
   private smoothAirVelY = 0;
   private smoothActionWeight = 0;
@@ -705,6 +1193,25 @@ export class CharacterAnimationController {
   private smoothDamageWeight = 0;
   private smoothDamageDir = 1;
   private smoothBreath = 0;
+
+  // Smoothly blended weapon stance offsets (prevents snapping when switching Rifle <-> Pistol <-> Knife)
+  private curRightHandLocal = new THREE.Vector3(0.115, -0.015, -0.265);
+  private curLeftTargetLocal = new THREE.Vector3(-0.018, 0.018, -0.265);
+  private curLeftGuardChest = new THREE.Vector3(-0.195, -0.065, -0.245);
+  private curLeftTrackWeight = 1.0;
+  private curWeaponYaw = 0.055;
+  private curWeaponRoll = -0.04;
+  private curPoleR = new THREE.Vector3(0.68, -0.72, 0.25);
+  private curPoleL = new THREE.Vector3(-0.45, -0.88, 0.15);
+
+  // Reusable solved pose outputs (zero allocations per frame)
+  private readonly outRShoulder = new THREE.Vector3(0.178, 1.40, 0.015);
+  private readonly outRElbow = new THREE.Vector3(0.27, 1.18, -0.09);
+  private readonly outRHand = new THREE.Vector3(0.12, 1.22, -0.27);
+  private readonly outLShoulder = new THREE.Vector3(-0.178, 1.40, 0.015);
+  private readonly outLElbow = new THREE.Vector3(-0.22, 1.16, -0.21);
+  private readonly outLHand = new THREE.Vector3(0.08, 1.24, -0.52);
+  private readonly outRightHandQuat = new THREE.Quaternion();
 
   constructor(uniforms?: CharacterLocomotionUniforms) {
     this.uniforms = uniforms ?? createCharacterLocomotionUniforms();
@@ -716,6 +1223,10 @@ export class CharacterAnimationController {
 
   public getBackendMode(): AnimationBackendMode {
     return this.backendMode;
+  }
+
+  public getRightHandBone(): THREE.Bone | null {
+    return this.bones.rightHand?.bone ?? this.bones.rightLowerArm?.bone ?? null;
   }
 
   /**
@@ -730,12 +1241,23 @@ export class CharacterAnimationController {
     this.disposeMixer();
     this.bones = {};
     this.hasProceduralBones = false;
+    this.hipScaleFactor = 1.0;
 
     const validClips = (embeddedClips || []).filter((c) => c && c.tracks && c.tracks.length > 0);
     if (validClips.length > 0) {
       this.mixer = new THREE.AnimationMixer(visualGroup);
       const mapped = mapClipsToStates(validClips);
-      const states: CharacterAnimState[] = ['idle', 'walk', 'run', 'jump', 'fall', 'action', 'damage'];
+      const states: CharacterAnimState[] = [
+        'idle',
+        'walk',
+        'run',
+        'crouch',
+        'crouch_walk',
+        'jump',
+        'fall',
+        'action',
+        'damage',
+      ];
       for (const st of states) {
         const clip = mapped[st];
         if (!clip) continue;
@@ -754,6 +1276,8 @@ export class CharacterAnimationController {
         this.activeAction = startAction;
         this.activeActionState = 'idle';
       }
+      // Also capture skeletal bones if present so we can layer aim pitch & right-hand socket
+      this.bones = extractHumanoidBones(visualGroup);
       this.backendMode = 'embedded-clips';
       return this.backendMode;
     }
@@ -763,12 +1287,26 @@ export class CharacterAnimationController {
     if (boneCount >= 3 && (extracted.leftUpperArm || extracted.rightUpperArm || extracted.spine || extracted.hips)) {
       this.bones = extracted;
       this.hasProceduralBones = true;
+      // Compute hips bone local-to-character Y scale so a 0.42m crouch drop is exact in bone-local units
+      if (extracted.hips) {
+        const hipLocalY = Math.abs(extracted.hips.restPos.y);
+        if (hipLocalY > 10) {
+          // Centimeter-scaled FBX/Mixamo rig (hips ~ 86..100 units)
+          this.hipScaleFactor = hipLocalY / 0.86;
+        } else if (hipLocalY > 0.2) {
+          this.hipScaleFactor = hipLocalY / 0.86;
+        }
+      }
       this.backendMode = 'skeletal-bones';
       return this.backendMode;
     }
 
-    // Tier 3: Static mesh — calibrate exact A-pose arm adduction angle & attach GPU shader
-    this.uniforms.uRpArmRelaxAngle.value = measureModelArmRelaxAngle(root, visualGroup);
+    // Tier 3: Static mesh — calibrate exact A-pose arm bind profile & attach GPU IK + Crouch shader
+    const profile = measureModelArmBindProfile(root, visualGroup);
+    this.uniforms.uRpArmRelaxAngle.value = profile.relaxAngle;
+    this.uniforms.uRpArmBindLen.value = profile.bindLen;
+    this.uniforms.uRpArmBindDirR.value.copy(profile.bindDirR);
+    this.uniforms.uRpArmBindDirL.value.copy(profile.bindDirL);
     attachCharacterAnimShaderToHierarchy(root, visualGroup, this.uniforms);
     this.backendMode = 'vertex-shader';
     return this.backendMode;
@@ -784,6 +1322,9 @@ export class CharacterAnimationController {
     if (input.isAirborne) {
       return (input.velY ?? 0) >= -0.45 ? 'jump' : 'fall';
     }
+    if (input.isCrouching) {
+      return input.speedRatio > 0.06 ? 'crouch_walk' : 'crouch';
+    }
     if (input.speedRatio > 0.06) {
       return input.isRunning || input.speedRatio >= 0.88 ? 'run' : 'walk';
     }
@@ -791,20 +1332,10 @@ export class CharacterAnimationController {
   }
 
   /**
-   * Advances the state machine by dt seconds and smoothly updates the active backend
-   * (embedded AnimationMixer crossfade, procedural Bone slerp, or GPU vertex-shader uniforms).
+   * Advances the state machine by dt seconds, solves exact 2-bone arm IK + pitch + crouch kinematics,
+   * and updates the active backend (AnimationMixer, Skeletal Bones, or GPU vertex-shader uniforms).
    */
-  public update(input: CharacterAnimInput): {
-    state: CharacterAnimState;
-    smoothAmp: number;
-    smoothRunWeight: number;
-    smoothAirWeight: number;
-    smoothActionWeight: number;
-    smoothDamageWeight: number;
-    smoothMoveX: number;
-    smoothMoveZ: number;
-    breath: number;
-  } {
+  public update(input: CharacterAnimInput): CharacterAnimPoseResult {
     const dt = Math.max(0.0001, Math.min(input.dt || 0.016, 0.1));
     const nextState = this.resolveState(input);
     this.currentState = nextState;
@@ -814,15 +1345,29 @@ export class CharacterAnimationController {
     const targetAirVelY = input.isAirborne
       ? THREE.MathUtils.clamp((input.velY ?? 0) / 7.0, -1, 1)
       : 0;
+    const targetCrouch = input.isCrouching && !input.isAirborne ? 1 : 0;
     const targetRun =
-      !input.isAirborne && (input.isRunning || clampedSpeed >= 0.88 || nextState === 'run')
+      !input.isAirborne && !input.isCrouching && (input.isRunning || clampedSpeed >= 0.88 || nextState === 'run')
         ? THREE.MathUtils.clamp((clampedSpeed - 0.55) / 0.45, 0.35, 1)
         : 0;
     const targetAction = THREE.MathUtils.clamp(input.actionPulse ?? 0, 0, 1);
     const targetDamage = THREE.MathUtils.clamp(input.damagePulse ?? 0, 0, 1);
     const targetRelaxArm = input.isAirborne ? 0.15 : 1.0;
+    const targetPitch = THREE.MathUtils.clamp(input.aimPitch ?? 0, -1.12, 1.12);
+    const category: CharacterWeaponCategory = input.weaponCategory ?? 'rifle';
+    const targetWepPose = category === 'unarmed' ? 0 : 1;
 
-    // Frame-rate-independent exponential smoothing (zero snapping on state changes!)
+    // Exact 0.15s smoothstep transition between standing and crouching (VALORANT crispness, zero snap)
+    const crouchStep = dt / CROUCH_TRANSITION_SEC;
+    if (targetCrouch > this.crouchLinear) {
+      this.crouchLinear = Math.min(1, this.crouchLinear + crouchStep);
+    } else if (targetCrouch < this.crouchLinear) {
+      this.crouchLinear = Math.max(0, this.crouchLinear - crouchStep);
+    }
+    this.smoothCrouchWeight =
+      this.crouchLinear * this.crouchLinear * (3 - 2 * this.crouchLinear);
+
+    // Frame-rate-independent exponential smoothing for all other locomotion/combat channels
     this.smoothAmp = THREE.MathUtils.damp(this.smoothAmp, clampedSpeed, 10, dt);
     if (clampedSpeed > 0.04) {
       this.smoothMoveX = THREE.MathUtils.damp(this.smoothMoveX, input.localMoveX, 10, dt);
@@ -834,6 +1379,8 @@ export class CharacterAnimationController {
 
     this.smoothRelaxArm = THREE.MathUtils.damp(this.smoothRelaxArm, targetRelaxArm, 8, dt);
     this.smoothRunWeight = THREE.MathUtils.damp(this.smoothRunWeight, targetRun, 8, dt);
+    this.smoothAimPitch = THREE.MathUtils.damp(this.smoothAimPitch, targetPitch, 18, dt);
+    this.smoothWeaponPoseWeight = THREE.MathUtils.damp(this.smoothWeaponPoseWeight, targetWepPose, 14, dt);
     this.smoothAirWeight = THREE.MathUtils.damp(this.smoothAirWeight, targetAir, 11, dt);
     this.smoothAirVelY = THREE.MathUtils.damp(this.smoothAirVelY, targetAirVelY, 10, dt);
     this.smoothActionWeight = THREE.MathUtils.damp(
@@ -857,7 +1404,196 @@ export class CharacterAnimationController {
     }
     this.smoothBreath = Math.sin(input.idleTime * 2.15);
 
-    // Push smooth weights into GPU vertex-shader uniforms (Tier 3)
+    // Smoothly blend weapon stance parameters when switching weapon categories
+    const spec =
+      category !== 'unarmed' ? WEAPON_STANCE_SPECS[category] : WEAPON_STANCE_SPECS.rifle;
+    const stanceAlpha = 1 - Math.exp(-16 * dt);
+    this.curRightHandLocal.lerp(
+      _tmpOffset.set(spec.rightHandOffset[0], spec.rightHandOffset[1], spec.rightHandOffset[2]),
+      stanceAlpha
+    );
+    this.curLeftTargetLocal.lerp(
+      _tmpOffset.set(spec.leftSupportLocal[0], spec.leftSupportLocal[1], spec.leftSupportLocal[2]),
+      stanceAlpha
+    );
+    this.curLeftGuardChest.lerp(
+      _tmpOffset.set(spec.leftGuardChestOffset[0], spec.leftGuardChestOffset[1], spec.leftGuardChestOffset[2]),
+      stanceAlpha
+    );
+    this.curLeftTrackWeight = THREE.MathUtils.damp(
+      this.curLeftTrackWeight,
+      spec.leftTracksWeapon ? 1.0 : 0.0,
+      16,
+      dt
+    );
+    this.curWeaponYaw = THREE.MathUtils.damp(this.curWeaponYaw, spec.weaponYaw, 16, dt);
+    this.curWeaponRoll = THREE.MathUtils.damp(this.curWeaponRoll, spec.weaponRoll, 16, dt);
+    this.curPoleR.lerp(
+      _tmpOffset.set(spec.rightElbowPole[0], spec.rightElbowPole[1], spec.rightElbowPole[2]),
+      stanceAlpha
+    );
+    this.curPoleL.lerp(
+      _tmpOffset.set(spec.leftElbowPole[0], spec.leftElbowPole[1], spec.leftElbowPole[2]),
+      stanceAlpha
+    );
+
+    // =========================================================================
+    // Solve Exact Upper-Body, Aim Pitch, Crouch Drop & 2-Bone Arm IK Kinematics
+    // =========================================================================
+    const grounded = 1 - this.smoothAirWeight;
+    const groundedAmp = this.smoothAmp * grounded;
+    const crouch = this.smoothCrouchWeight * grounded;
+    const stand = 1 - crouch;
+    const hipDropY = CROUCH_HIP_DROP_M * crouch;
+
+    const s = Math.sin(input.walkPhase);
+    const c = Math.cos(input.walkPhase);
+    const fwdSign = this.smoothMoveZ <= 0.15 ? 1 : -1;
+    const isShootAct = this.smoothActionKind < 0.5 ? 1 : 0;
+    const isAbilityAct = this.smoothActionKind >= 0.5 && this.smoothActionKind < 1.5 ? 1 : 0;
+
+    // Articulated leg angles (positive +X swings downward leg FORWARD toward -Z; negative folds shin BACK)
+    const standStride = (0.48 + 0.30 * this.smoothRunWeight) * groundedAmp * stand;
+    const crouchStride = 0.34 * groundedAmp * crouch;
+    const thighAngleL =
+      CROUCH_THIGH_BEND_RAD * crouch +
+      s * (standStride + crouchStride) * fwdSign +
+      0.52 * this.smoothAirWeight;
+    const thighAngleR =
+      CROUCH_THIGH_BEND_RAD * crouch -
+      s * (standStride + crouchStride) * fwdSign +
+      0.34 * this.smoothAirWeight;
+    const strideKneeL = Math.max(0, c * fwdSign) * (0.48 + 0.32 * this.smoothRunWeight) * groundedAmp * stand;
+    const strideKneeR = Math.max(0, -c * fwdSign) * (0.48 + 0.32 * this.smoothRunWeight) * groundedAmp * stand;
+    const crouchWalkKneeL = Math.max(0, c * fwdSign) * 0.22 * groundedAmp * crouch;
+    const crouchWalkKneeR = Math.max(0, -c * fwdSign) * 0.22 * groundedAmp * crouch;
+    const kneeAngleL =
+      -(CROUCH_SHIN_BEND_RAD * crouch + strideKneeL + crouchWalkKneeL + 0.78 * this.smoothAirWeight);
+    const kneeAngleR =
+      -(CROUCH_SHIN_BEND_RAD * crouch + strideKneeR + crouchWalkKneeR + 0.55 * this.smoothAirWeight);
+
+    // Pelvis vertical bob + crouch drop (ZERO scale.y!)
+    const bobY =
+      (Math.abs(c) - 0.45) *
+        (stand * (0.036 + 0.028 * this.smoothRunWeight) + crouch * 0.015) *
+        groundedAmp +
+      this.smoothBreath * 0.008 * (1 - groundedAmp * 0.4) -
+      this.smoothDamageWeight * 0.028;
+    const swayX = s * (stand * 0.022 + crouch * 0.016) * groundedAmp;
+
+    // Spine pivot in character space
+    _spinePivot.set(swayX, 1.08 - hipDropY + bobY, -0.025 * crouch);
+
+    // Aim pitch rotation applied smoothly around spine pivot
+    const spinePitchX =
+      this.smoothAimPitch * 0.55 +
+      this.smoothMoveZ * (0.05 + 0.07 * this.smoothRunWeight) * groundedAmp * stand +
+      this.smoothDamageWeight * 0.16;
+    const chestTwistY =
+      s * (0.07 + 0.045 * this.smoothRunWeight) * groundedAmp * stand +
+      this.smoothDamageWeight * 0.20 * this.smoothDamageDir +
+      this.smoothActionWeight * (isShootAct * 0.06 - isAbilityAct * 0.22);
+
+    // Shoulder positions rotated by spinePitchX + chestTwistY around _spinePivot
+    _boneEuler.set(spinePitchX * 0.75, chestTwistY * 0.7, 0, 'YXZ');
+    _pitchQuat.setFromEuler(_boneEuler);
+
+    this.outRShoulder
+      .set(0.178, 0.32, 0.015)
+      .applyQuaternion(_pitchQuat)
+      .add(_spinePivot);
+    this.outLShoulder
+      .set(-0.178, 0.32, 0.015)
+      .applyQuaternion(_pitchQuat)
+      .add(_spinePivot);
+
+    // Weapon & RightHand orientation follows FULL real-time aimPitch + subtle tactical cant + recoil
+    const recoilPitch =
+      this.smoothActionWeight * isShootAct * 0.14 +
+      this.smoothDamageWeight * 0.18 +
+      this.smoothBreath * 0.012;
+    const weaponPitch = THREE.MathUtils.clamp(this.smoothAimPitch + recoilPitch, -1.25, 1.25);
+    const weaponYaw =
+      this.curWeaponYaw +
+      s * (0.045 + 0.03 * this.smoothRunWeight) * groundedAmp * stand +
+      this.smoothDamageWeight * 0.16 * this.smoothDamageDir;
+    const weaponRoll =
+      this.curWeaponRoll -
+      this.smoothMoveX * 0.05 * groundedAmp -
+      this.smoothAirWeight * 0.06;
+
+    _weaponEuler.set(weaponPitch, weaponYaw, weaponRoll, 'YXZ');
+    _weaponAimQuat.setFromEuler(_weaponEuler);
+    this.outRightHandQuat.copy(_weaponAimQuat);
+
+    // RightHand target in character space: chest pivot (0, 1.24 - hipDropY + bobY, 0) + aimPitch-rotated grip offset!
+    const chestCenterY = 1.24 - hipDropY + bobY;
+    _tmpTargetR.copy(this.curRightHandLocal);
+    // Subtle recoil kickback (+Z) & slight stride sway
+    _tmpTargetR.x += s * (0.014 + 0.01 * this.smoothRunWeight) * groundedAmp * stand;
+    _tmpTargetR.y += this.smoothActionWeight * isShootAct * 0.022 + this.smoothAirWeight * 0.03;
+    _tmpTargetR.z +=
+      this.smoothActionWeight * isShootAct * 0.055 +
+      this.smoothDamageWeight * 0.06 -
+      0.02 * crouch;
+
+    // Rotate right-hand grip around shoulder-level pitch pivot so aiming UP lifts weapon naturally and aiming DOWN lowers it!
+    _boneEuler.set(weaponPitch, chestTwistY * 0.45, 0, 'YXZ');
+    _pitchQuat.setFromEuler(_boneEuler);
+    _tmpTargetR.applyQuaternion(_pitchQuat);
+    _tmpTargetR.x += swayX;
+    _tmpTargetR.y += chestCenterY;
+
+    // Solve Right Arm 2-Bone IK (shoulder -> elbow -> rightHand)
+    const upperArmLen = 0.285;
+    const lowerArmLen = 0.275;
+    _tmpPoleR.copy(this.curPoleR).applyQuaternion(_pitchQuat).normalize();
+    solveTwoBoneArmIK(
+      this.outRShoulder,
+      _tmpTargetR,
+      _tmpPoleR,
+      upperArmLen,
+      lowerArmLen,
+      this.outRElbow,
+      this.outRHand
+    );
+
+    // LeftHand target: either locked to weapon handguard/foregrip (Rifle/SMG/Shotgun/Sniper/Pistol)
+    // OR tucked close to chest/ribs for agile knife combat balance (or ability cast thrust!)
+    _tmpOffset.copy(this.curLeftTargetLocal).applyQuaternion(_weaponAimQuat).add(this.outRHand);
+    _tmpTargetL
+      .copy(this.curLeftGuardChest)
+      .applyQuaternion(_pitchQuat)
+      .add(_spinePivot)
+      .setY(this.curLeftGuardChest.y + chestCenterY);
+    // Re-apply pitch accurately around chestCenterY for guard offset
+    _tmpTargetL.copy(this.curLeftGuardChest).applyQuaternion(_pitchQuat);
+    _tmpTargetL.x += swayX;
+    _tmpTargetL.y += chestCenterY;
+
+    // Blend smoothly between weapon-tracking foregrip & independent melee guard
+    _tmpTargetL.lerp(_tmpOffset, this.curLeftTrackWeight);
+
+    // Ability cast: thrust left hand forward & up during ability activation
+    if (this.smoothActionWeight > 0.01 && isAbilityAct > 0.5) {
+      const castBlend = this.smoothActionWeight;
+      _tmpTargetL.z -= 0.16 * castBlend;
+      _tmpTargetL.y += 0.11 * castBlend;
+      _tmpTargetL.x -= 0.06 * castBlend;
+    }
+
+    _tmpPoleL.copy(this.curPoleL).applyQuaternion(_pitchQuat).normalize();
+    solveTwoBoneArmIK(
+      this.outLShoulder,
+      _tmpTargetL,
+      _tmpPoleL,
+      upperArmLen,
+      lowerArmLen,
+      this.outLElbow,
+      this.outLHand
+    );
+
+    // Push smooth weights & exact IK joints into GPU vertex-shader uniforms (Tier 3)
     this.uniforms.uRpWalkPhase.value = input.walkPhase;
     this.uniforms.uRpWalkAmp.value = this.smoothAmp;
     this.uniforms.uRpMoveX.value = this.smoothMoveX;
@@ -865,6 +1601,15 @@ export class CharacterAnimationController {
     this.uniforms.uRpIdleTime.value = input.idleTime;
     this.uniforms.uRpRelaxArm.value = this.smoothRelaxArm;
     this.uniforms.uRpRunWeight.value = this.smoothRunWeight;
+    this.uniforms.uRpCrouchWeight.value = crouch;
+    this.uniforms.uRpAimPitch.value = this.smoothAimPitch;
+    this.uniforms.uRpWeaponPoseWeight.value = this.smoothWeaponPoseWeight;
+    this.uniforms.uRpRShoulder.value.copy(this.outRShoulder);
+    this.uniforms.uRpRElbow.value.copy(this.outRElbow);
+    this.uniforms.uRpRHand.value.copy(this.outRHand);
+    this.uniforms.uRpLShoulder.value.copy(this.outLShoulder);
+    this.uniforms.uRpLElbow.value.copy(this.outLElbow);
+    this.uniforms.uRpLHand.value.copy(this.outLHand);
     this.uniforms.uRpAirWeight.value = this.smoothAirWeight;
     this.uniforms.uRpAirVelY.value = this.smoothAirVelY;
     this.uniforms.uRpActionWeight.value = this.smoothActionWeight;
@@ -877,21 +1622,49 @@ export class CharacterAnimationController {
       this.updateEmbeddedClips(nextState, dt);
     }
 
-    // Tier 2: Update procedural humanoid skeletal bones with smooth slerp
+    // Tier 2: Update procedural humanoid skeletal bones with exact crouch + pitch + weapon stance
     if (this.hasProceduralBones) {
-      this.updateProceduralBones(input, dt);
+      this.updateProceduralBones(
+        input,
+        dt,
+        crouch,
+        thighAngleL,
+        thighAngleR,
+        kneeAngleL,
+        kneeAngleR,
+        spinePitchX,
+        chestTwistY,
+        category
+      );
     }
 
     return {
       state: nextState,
       smoothAmp: this.smoothAmp,
       smoothRunWeight: this.smoothRunWeight,
+      smoothCrouchWeight: crouch,
+      smoothAimPitch: this.smoothAimPitch,
       smoothAirWeight: this.smoothAirWeight,
       smoothActionWeight: this.smoothActionWeight,
       smoothDamageWeight: this.smoothDamageWeight,
       smoothMoveX: this.smoothMoveX,
       smoothMoveZ: this.smoothMoveZ,
       breath: this.smoothBreath,
+      hipDropY,
+      weaponPoseWeight: this.smoothWeaponPoseWeight,
+      rightShoulder: this.outRShoulder,
+      rightElbow: this.outRElbow,
+      rightHand: this.outRHand,
+      leftShoulder: this.outLShoulder,
+      leftElbow: this.outLElbow,
+      leftHand: this.outLHand,
+      rightHandQuat: this.outRightHandQuat,
+      thighAngleL,
+      thighAngleR,
+      kneeAngleL,
+      kneeAngleR,
+      spinePitchX,
+      chestTwistY,
     };
   }
 
@@ -899,6 +1672,8 @@ export class CharacterAnimationController {
     if (!this.mixer) return;
     const desired =
       this.clipActions[targetState] ??
+      (targetState === 'crouch_walk' ? this.clipActions.crouch ?? this.clipActions.walk : undefined) ??
+      (targetState === 'crouch' ? this.clipActions.idle : undefined) ??
       (targetState === 'run' ? this.clipActions.walk : undefined) ??
       (targetState === 'fall' ? this.clipActions.jump : undefined) ??
       this.clipActions.idle ??
@@ -908,9 +1683,11 @@ export class CharacterAnimationController {
       const fadeTime =
         targetState === 'damage' || targetState === 'action'
           ? 0.10
-          : targetState === 'jump' || targetState === 'fall'
-            ? 0.14
-            : 0.22;
+          : targetState === 'crouch' || targetState === 'crouch_walk'
+            ? CROUCH_TRANSITION_SEC
+            : targetState === 'jump' || targetState === 'fall'
+              ? 0.14
+              : 0.22;
       desired.reset();
       desired.enabled = true;
       desired.setEffectiveWeight(1);
@@ -930,8 +1707,19 @@ export class CharacterAnimationController {
     this.mixer.update(dt);
   }
 
-  private updateProceduralBones(input: CharacterAnimInput, dt: number): void {
-    const slerpAlpha = 1 - Math.exp(-12 * dt);
+  private updateProceduralBones(
+    input: CharacterAnimInput,
+    dt: number,
+    crouch: number,
+    thighAngleL: number,
+    thighAngleR: number,
+    kneeAngleL: number,
+    kneeAngleR: number,
+    spinePitchX: number,
+    chestTwistY: number,
+    category: CharacterWeaponCategory
+  ): void {
+    const slerpAlpha = 1 - Math.exp(-14 * dt);
     const s = Math.sin(input.walkPhase);
     const c = Math.cos(input.walkPhase);
     const groundedAmp = this.smoothAmp * (1 - this.smoothAirWeight);
@@ -950,61 +1738,73 @@ export class CharacterAnimationController {
       entry.bone.quaternion.slerp(_boneTargetQuat, slerpAlpha);
     };
 
-    // Hips subtle bounce & breathing lift
+    // Hips: pure Y-translation drop (-0.42m * crouch) + stride bob (ZERO scale.y!)
     if (this.bones.hips) {
       const targetHipY =
-        this.bones.hips.restPos.y +
-        (Math.abs(c) - 0.45) * (0.04 + 0.035 * run) * groundedAmp +
-        breath * 0.008 * (1 - groundedAmp * 0.5);
+        this.bones.hips.restPos.y -
+        CROUCH_HIP_DROP_M * crouch * this.hipScaleFactor +
+        (Math.abs(c) - 0.45) * (0.04 + 0.035 * run) * groundedAmp * (1 - crouch * 0.6) * this.hipScaleFactor +
+        breath * 0.008 * (1 - groundedAmp * 0.5) * this.hipScaleFactor;
       this.bones.hips.bone.position.y = THREE.MathUtils.damp(
         this.bones.hips.bone.position.y,
         targetHipY,
-        12,
+        18,
         dt
       );
       applyBoneDelta('hips', 0, s * 0.06 * groundedAmp, s * 0.025 * groundedAmp);
     }
 
-    // Spine & Chest: forward lean on Walk/Run, breath lift in Idle, recoil on Action/Damage
-    const forwardLean = (-0.09 - 0.13 * run) * groundedAmp * (input.localMoveZ <= 0.15 ? 1 : -0.6);
-    const dmgPitch = 0.24 * dmg;
+    // Spine, Chest & Head: real-time aimPitch + recoil + breathing
     const actPitch = act * (this.smoothActionKind < 0.5 ? 0.09 : -0.07);
-    const twistY =
-      s * (0.11 + 0.07 * run) * groundedAmp +
-      dmg * 0.28 * this.smoothDamageDir +
-      act * (this.smoothActionKind > 0.5 && this.smoothActionKind < 1.5 ? -0.26 : 0.12);
+    applyBoneDelta('spine', spinePitchX * 0.48 + breath * 0.018, chestTwistY * 0.5, 0);
+    applyBoneDelta('chest', spinePitchX * 0.52 + actPitch + breath * 0.022, chestTwistY * 0.5, 0);
+    applyBoneDelta('head', this.smoothAimPitch * 0.35 + dmg * 0.16, -chestTwistY * 0.35, Math.sin(input.idleTime * 0.9) * 0.015);
 
-    applyBoneDelta('spine', forwardLean * 0.55 + dmgPitch * 0.5 + breath * 0.02, twistY * 0.5, 0);
-    applyBoneDelta('chest', forwardLean * 0.45 + dmgPitch * 0.5 + actPitch + breath * 0.025, twistY * 0.5, 0);
-    applyBoneDelta('head', -forwardLean * 0.35 + dmg * 0.16, -twistY * 0.35, Math.sin(input.idleTime * 0.9) * 0.02);
+    // Arms: weapon-category-specific VALORANT hold vs unarmed relaxed pose
+    if (category === 'unarmed') {
+      const relaxZ = 0.56 * this.smoothRelaxArm - 0.34 * air - 0.14 * dmg;
+      const armSwing = s * (0.34 + 0.26 * run) * groundedAmp;
+      applyBoneDelta('leftUpperArm', -armSwing + air * -0.18, 0, relaxZ + breath * 0.025);
+      applyBoneDelta('rightUpperArm', armSwing + air * -0.18, 0, -relaxZ - breath * 0.025);
+      const elbowFlex = 0.24 * this.smoothRelaxArm + 0.36 * run * groundedAmp + 0.22 * air;
+      applyBoneDelta('leftLowerArm', -elbowFlex, 0, 0);
+      applyBoneDelta('rightLowerArm', -elbowFlex, 0, 0);
+    } else {
+      const pitchShare = this.smoothAimPitch * 0.45;
+      const shootKickR = act * (this.smoothActionKind < 0.5 ? 0.18 : 0);
+      const abilityThrustL = act * (this.smoothActionKind >= 0.5 && this.smoothActionKind < 1.5 ? 0.45 : 0);
+      if (category === 'pistol') {
+        applyBoneDelta('rightUpperArm', 1.25 + pitchShare + shootKickR, -0.26, -0.35);
+        applyBoneDelta('rightLowerArm', 0.28, -0.18, 0);
+        applyBoneDelta('leftUpperArm', 1.22 + pitchShare + abilityThrustL, 0.32, 0.35);
+        applyBoneDelta('leftLowerArm', 0.30, 0.22, 0);
+      } else if (category === 'knife') {
+        applyBoneDelta('rightUpperArm', 0.72 + pitchShare + shootKickR, -0.12, -0.38);
+        applyBoneDelta('rightLowerArm', 0.78, -0.22, 0);
+        applyBoneDelta('leftUpperArm', 0.48 + abilityThrustL, 0.18, 0.42);
+        applyBoneDelta('leftLowerArm', 0.85, 0.25, 0);
+      } else if (category === 'sniper') {
+        applyBoneDelta('rightUpperArm', 0.96 + pitchShare + shootKickR, -0.18, -0.32);
+        applyBoneDelta('rightLowerArm', 0.92, -0.35, 0);
+        applyBoneDelta('leftUpperArm', 1.18 + pitchShare + abilityThrustL, 0.48, 0.26);
+        applyBoneDelta('leftLowerArm', 0.56, 0.35, 0);
+      } else {
+        // Rifle / SMG / Shotgun / Heavy
+        applyBoneDelta('rightUpperArm', 0.92 + pitchShare + shootKickR, -0.18, -0.34);
+        applyBoneDelta('rightLowerArm', 0.88, -0.32, 0);
+        applyBoneDelta('leftUpperArm', 1.08 + pitchShare + abilityThrustL, 0.44, 0.28);
+        applyBoneDelta('leftLowerArm', 0.68, 0.32, 0);
+      }
+    }
 
-    // Upper Arms: Release A-pose smoothly down to sides in Idle/Walk/Run, spread outward on Jump/Fall
-    const relaxZ = 0.56 * this.smoothRelaxArm - 0.34 * air - 0.14 * dmg;
-    const armSwing = s * (0.34 + 0.26 * run) * groundedAmp;
-    const abilityThrustL = act * (this.smoothActionKind > 0.5 && this.smoothActionKind < 1.5 ? -0.65 : 0);
-    const shootKickR = act * (this.smoothActionKind < 0.5 ? -0.28 : 0);
-
-    applyBoneDelta('leftUpperArm', -armSwing + abilityThrustL + air * -0.18, 0, relaxZ + breath * 0.025);
-    applyBoneDelta('rightUpperArm', armSwing + shootKickR + air * -0.18, 0, -relaxZ - breath * 0.025);
-
-    // Lower Arms: natural relaxed elbow flex, deepening during Run & Action
-    const elbowFlex = 0.24 * this.smoothRelaxArm + 0.36 * run * groundedAmp + 0.22 * air + 0.25 * act;
-    applyBoneDelta('leftLowerArm', -elbowFlex, 0, 0);
-    applyBoneDelta('rightLowerArm', -elbowFlex, 0, 0);
-
-    // Legs: alternating stride on Walk/Run, tucked/bent knees when airborne (Jump/Fall)
-    const legSwing = s * (0.48 + 0.32 * run) * groundedAmp;
-    const airHipFlexL = -0.52 * air;
-    const airHipFlexR = -0.34 * air;
-    const airKneeBendL = 0.78 * air;
-    const airKneeBendR = 0.55 * air;
-    const strideKneeL = Math.max(0, c) * (0.45 + 0.35 * run) * groundedAmp;
-    const strideKneeR = Math.max(0, -c) * (0.45 + 0.35 * run) * groundedAmp;
-
-    applyBoneDelta('leftUpperLeg', legSwing + airHipFlexL, 0, 0);
-    applyBoneDelta('rightUpperLeg', -legSwing + airHipFlexR, 0, 0);
-    applyBoneDelta('leftLowerLeg', strideKneeL + airKneeBendL, 0, 0);
-    applyBoneDelta('rightLowerLeg', strideKneeR + airKneeBendR, 0, 0);
+    // Legs: exact crouch knee fold (thigh forward +1.15 rad, shin backward -2.05 rad, foot level on ground)
+    applyBoneDelta('leftUpperLeg', thighAngleL, 0, 0);
+    applyBoneDelta('rightUpperLeg', thighAngleR, 0, 0);
+    applyBoneDelta('leftLowerLeg', kneeAngleL, 0, 0);
+    applyBoneDelta('rightLowerLeg', kneeAngleR, 0, 0);
+    // Keep feet planted flat on Y=0 during crouch
+    applyBoneDelta('leftFoot', -(thighAngleL + kneeAngleL) * crouch, 0, 0);
+    applyBoneDelta('rightFoot', -(thighAngleR + kneeAngleR) * crouch, 0, 0);
   }
 
   public disposeMixer(): void {

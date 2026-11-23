@@ -17,7 +17,13 @@ import {
   isSupabaseDbTablesAvailable,
   markSupabaseDbTablesUnavailable,
 } from './supabaseConfig';
-import type { GameMode, MapId, MapPreference } from './types';
+import type {
+  CustomModePreset,
+  CustomRoomVisibility,
+  GameMode,
+  MapId,
+  MapPreference,
+} from './types';
 
 export interface SupabaseMatchResult {
   roomCode: string;
@@ -1303,76 +1309,206 @@ export class SupabaseSocialService {
 
 export interface OnlineCustomRoomListing {
   roomCode: string;
+  hostUserId?: string;
   hostDisplayTag: string;
   hostPeerId: string;
   mode: GameMode;
+  modePreset?: CustomModePreset;
   mapId: MapId;
+  mapPref?: MapPreference;
   fillBots: boolean;
+  visibility: CustomRoomVisibility;
+  status: 'lobby' | 'closed' | 'in_match' | 'ended';
+  playerCount?: number;
+  maxPlayers?: number;
   updatedAt: number;
 }
 
-let customRoomsPresenceChannel: RealtimeChannel | null = null;
-const liveCustomRoomsMap = new Map<string, OnlineCustomRoomListing>();
+type CustomRoomsListener = (rooms: OnlineCustomRoomListing[]) => void;
 
-function ensureCustomRoomsDirectoryChannel(): RealtimeChannel | null {
+let customRoomsPresenceChannel: RealtimeChannel | null = null;
+let customRoomsChannelReady = false;
+let customRoomsChannelReadyPromise: Promise<RealtimeChannel | null> | null = null;
+let myTrackedCustomRoom: OnlineCustomRoomListing | null = null;
+const liveCustomRoomsMap = new Map<string, OnlineCustomRoomListing>();
+const customRoomsListeners = new Set<CustomRoomsListener>();
+let customRoomsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+function notifyCustomRoomsListeners(): void {
+  if (customRoomsListeners.size === 0) return;
+  if (customRoomsRefreshTimer) clearTimeout(customRoomsRefreshTimer);
+  customRoomsRefreshTimer = setTimeout(() => {
+    customRoomsRefreshTimer = null;
+    void fetchOnlineCustomRooms().then((rooms) => {
+      customRoomsListeners.forEach((cb) => {
+        try {
+          cb(rooms);
+        } catch {
+          // ignore listener errors
+        }
+      });
+    });
+  }, 120);
+}
+
+function normalizeRoomCode(code: string): string {
+  return code
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 16);
+}
+
+function ensureCustomRoomsDirectoryChannel(): Promise<RealtimeChannel | null> {
   const sb = getSupabaseClient();
-  if (!sb) return null;
-  if (customRoomsPresenceChannel) return customRoomsPresenceChannel;
-  const ch = sb.channel('val-custom-rooms-live');
-  ch.on('presence', { event: 'sync' }, () => {
-    const state = ch.presenceState<OnlineCustomRoomListing>();
-    liveCustomRoomsMap.clear();
-    Object.values(state).forEach((entries) => {
-      const latest = entries[entries.length - 1];
-      if (latest && latest.roomCode) {
-        liveCustomRoomsMap.set(latest.roomCode, latest);
+  if (!sb) return Promise.resolve(null);
+  if (customRoomsPresenceChannel && customRoomsChannelReady) {
+    return Promise.resolve(customRoomsPresenceChannel);
+  }
+  if (customRoomsChannelReadyPromise) {
+    return customRoomsChannelReadyPromise;
+  }
+
+  customRoomsChannelReadyPromise = new Promise<RealtimeChannel | null>((resolve) => {
+    const ch = sb.channel('val-custom-rooms-live');
+    let settled = false;
+    const finish = (result: RealtimeChannel | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    const timeout = setTimeout(() => {
+      finish(customRoomsPresenceChannel);
+    }, 3500);
+
+    ch.on('presence', { event: 'sync' }, () => {
+      const state = ch.presenceState<OnlineCustomRoomListing>();
+      liveCustomRoomsMap.clear();
+      Object.values(state).forEach((entries) => {
+        const latest = entries[entries.length - 1];
+        if (latest && latest.roomCode) {
+          liveCustomRoomsMap.set(normalizeRoomCode(latest.roomCode), {
+            ...latest,
+            roomCode: normalizeRoomCode(latest.roomCode),
+            visibility: latest.visibility || (latest.status === 'closed' ? 'closed' : 'open'),
+            status: latest.status || 'lobby',
+          });
+        }
+      });
+      notifyCustomRoomsListeners();
+    });
+
+    ch.on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'custom_rooms' },
+      () => {
+        notifyCustomRoomsListeners();
+      }
+    );
+
+    ch.subscribe(async (status) => {
+      if (status === 'SUBSCRIBED') {
+        clearTimeout(timeout);
+        customRoomsPresenceChannel = ch;
+        customRoomsChannelReady = true;
+        if (myTrackedCustomRoom) {
+          try {
+            await ch.track(myTrackedCustomRoom);
+          } catch {
+            // ignore transient presence track failure
+          }
+        }
+        finish(ch);
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        clearTimeout(timeout);
+        if (customRoomsPresenceChannel === ch) {
+          customRoomsPresenceChannel = null;
+          customRoomsChannelReady = false;
+        }
+        customRoomsChannelReadyPromise = null;
+        finish(null);
       }
     });
+
+    customRoomsPresenceChannel = ch;
   });
-  ch.subscribe();
-  customRoomsPresenceChannel = ch;
-  return ch;
+
+  return customRoomsChannelReadyPromise;
 }
 
 /**
- * Registers a Custom Room via Supabase Realtime directory + optional `custom_rooms` DB table.
+ * Registers a Custom Room via Supabase `custom_rooms` DB table + Realtime Presence directory.
+ * Uses existing `status` column (`'lobby'` = Open public room, `'closed'` = Code/Invite only)
+ * with zero DB schema modifications.
  */
 export async function registerOnlineCustomRoom(params: {
   roomCode: string;
   hostUserId: string;
   hostDisplayTag: string;
   mode: GameMode;
+  modePreset?: CustomModePreset;
   mapPref: MapPreference;
   mapId: MapId;
   fillBots: boolean;
-}): Promise<{ roomCode: string; hostPeerId: string }> {
-  const hostPeerId = makeDeterministicRoomPeerId(params.roomCode);
+  visibility?: CustomRoomVisibility;
+  playerCount?: number;
+  maxPlayers?: number;
+}): Promise<{
+  ok: boolean;
+  roomCode: string;
+  hostPeerId: string;
+  warning?: string;
+  error?: string;
+}> {
+  const cleanCode = normalizeRoomCode(params.roomCode);
+  if (!cleanCode) {
+    return {
+      ok: false,
+      roomCode: '',
+      hostPeerId: '',
+      error: '有効なルームコードを指定してください。',
+    };
+  }
+  const visibility: CustomRoomVisibility = params.visibility || 'open';
+  const dbStatus: 'lobby' | 'closed' = visibility === 'open' ? 'lobby' : 'closed';
+  const hostPeerId = makeDeterministicRoomPeerId(cleanCode);
   const listing: OnlineCustomRoomListing = {
-    roomCode: params.roomCode,
+    roomCode: cleanCode,
+    hostUserId: params.hostUserId,
     hostDisplayTag: params.hostDisplayTag,
     hostPeerId,
     mode: params.mode,
+    modePreset: params.modePreset,
     mapId: params.mapId,
+    mapPref: params.mapPref,
     fillBots: params.fillBots,
+    visibility,
+    status: dbStatus,
+    playerCount: params.playerCount ?? 1,
+    maxPlayers: params.maxPlayers ?? 10,
     updatedAt: Date.now(),
   };
-  liveCustomRoomsMap.set(params.roomCode, listing);
 
-  const ch = ensureCustomRoomsDirectoryChannel();
-  if (ch) {
-    try {
-      await ch.track(listing);
-    } catch {
-      // ignore
-    }
-  }
+  myTrackedCustomRoom = listing;
+  liveCustomRoomsMap.set(cleanCode, listing);
 
   const sb = getSupabaseClient();
-  if (sb && isSupabaseDbTablesAvailable()) {
+  if (!sb) {
+    return {
+      ok: false,
+      roomCode: cleanCode,
+      hostPeerId,
+      error: 'Supabase接続が未設定のためオンラインカスタムルームを作成できません。',
+    };
+  }
+
+  let dbErrorMsg: string | undefined;
+  if (isSupabaseDbTablesAvailable()) {
     try {
-      await sb.from('custom_rooms').upsert(
+      const { error } = await sb.from('custom_rooms').upsert(
         {
-          room_code: params.roomCode,
+          room_code: cleanCode,
           host_user_id: params.hostUserId,
           host_display_tag: params.hostDisplayTag,
           host_peer_id: hostPeerId,
@@ -1380,101 +1516,343 @@ export async function registerOnlineCustomRoom(params: {
           map_pref: params.mapPref,
           map_id: params.mapId,
           fill_bots: params.fillBots,
-          status: 'lobby',
+          status: dbStatus,
           updated_at: new Date().toISOString(),
         },
         { onConflict: 'room_code' }
       );
-    } catch {
-      // ignore -> PeerJS deterministic ID still works
+      if (error) {
+        dbErrorMsg = `ルーム登録エラー: ${error.message}`;
+      }
+    } catch (err) {
+      dbErrorMsg = `ルーム登録通信エラー: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
-  return { roomCode: params.roomCode, hostPeerId };
+
+  const ch = await ensureCustomRoomsDirectoryChannel();
+  let presenceTracked = false;
+  if (ch) {
+    try {
+      await ch.track(listing);
+      presenceTracked = true;
+    } catch {
+      // fallback to DB row
+    }
+  }
+
+  notifyCustomRoomsListeners();
+
+  if (dbErrorMsg && !presenceTracked) {
+    return {
+      ok: false,
+      roomCode: cleanCode,
+      hostPeerId,
+      error: dbErrorMsg,
+    };
+  }
+
+  return {
+    ok: true,
+    roomCode: cleanCode,
+    hostPeerId,
+    warning: dbErrorMsg,
+  };
 }
 
-export async function lookupOnlineCustomRoom(roomCode: string): Promise<{
+/**
+ * Updates an active Custom Room's metadata (map, mode, visibility, match status, player count).
+ */
+export async function updateOnlineCustomRoom(params: {
   roomCode: string;
-  hostPeerId: string;
+  hostUserId?: string;
+  hostDisplayTag?: string;
   mode?: GameMode;
+  modePreset?: CustomModePreset;
   mapPref?: MapPreference;
   mapId?: MapId;
   fillBots?: boolean;
-}> {
-  const cleanCode = roomCode.trim().toUpperCase();
-  const fallbackPeerId = makeDeterministicRoomPeerId(cleanCode);
+  visibility?: CustomRoomVisibility;
+  status?: 'lobby' | 'closed' | 'in_match';
+  playerCount?: number;
+  maxPlayers?: number;
+}): Promise<void> {
+  const cleanCode = normalizeRoomCode(params.roomCode);
+  if (!cleanCode) return;
 
-  const live = liveCustomRoomsMap.get(cleanCode);
-  if (live) {
-    return {
-      roomCode: cleanCode,
-      hostPeerId: live.hostPeerId,
-      mode: live.mode,
-      mapId: live.mapId,
-      mapPref: live.mapId,
-      fillBots: live.fillBots,
-    };
+  const prev = liveCustomRoomsMap.get(cleanCode) || myTrackedCustomRoom;
+  const visibility: CustomRoomVisibility =
+    params.visibility ?? prev?.visibility ?? 'open';
+  const status: 'lobby' | 'closed' | 'in_match' =
+    params.status ?? (visibility === 'open' ? 'lobby' : 'closed');
+
+  const updated: OnlineCustomRoomListing = {
+    roomCode: cleanCode,
+    hostUserId: params.hostUserId ?? prev?.hostUserId,
+    hostDisplayTag: params.hostDisplayTag ?? prev?.hostDisplayTag ?? 'HOST',
+    hostPeerId: prev?.hostPeerId ?? makeDeterministicRoomPeerId(cleanCode),
+    mode: params.mode ?? prev?.mode ?? 'tactical',
+    modePreset: params.modePreset ?? prev?.modePreset,
+    mapId: params.mapId ?? prev?.mapId ?? 'ascent',
+    mapPref: params.mapPref ?? prev?.mapPref ?? 'ascent',
+    fillBots: params.fillBots ?? prev?.fillBots ?? true,
+    visibility,
+    status,
+    playerCount: params.playerCount ?? prev?.playerCount ?? 1,
+    maxPlayers: params.maxPlayers ?? prev?.maxPlayers ?? 10,
+    updatedAt: Date.now(),
+  };
+
+  myTrackedCustomRoom = updated;
+  liveCustomRoomsMap.set(cleanCode, updated);
+
+  const ch = await ensureCustomRoomsDirectoryChannel();
+  if (ch) {
+    try {
+      await ch.track(updated);
+    } catch {
+      // ignore
+    }
   }
 
   const sb = getSupabaseClient();
   if (sb && isSupabaseDbTablesAvailable()) {
     try {
-      const { data } = await sb
-        .from('custom_rooms')
-        .select('*')
-        .eq('room_code', cleanCode)
-        .maybeSingle();
-      if (data && data.host_peer_id) {
-        return {
-          roomCode: cleanCode,
-          hostPeerId: String(data.host_peer_id),
-          mode: (data.mode as GameMode) || undefined,
-          mapPref: (data.map_pref as MapPreference) || undefined,
-          mapId: (data.map_id as MapId) || undefined,
-          fillBots: typeof data.fill_bots === 'boolean' ? data.fill_bots : undefined,
-        };
+      const patch: Record<string, unknown> = {
+        status,
+        updated_at: new Date().toISOString(),
+      };
+      if (params.mode !== undefined) patch.mode = params.mode;
+      if (params.mapPref !== undefined) patch.map_pref = params.mapPref;
+      if (params.mapId !== undefined) patch.map_id = params.mapId;
+      if (params.fillBots !== undefined) patch.fill_bots = params.fillBots;
+      if (params.hostUserId !== undefined) patch.host_user_id = params.hostUserId;
+      if (params.hostDisplayTag !== undefined) patch.host_display_tag = params.hostDisplayTag;
+      await sb.from('custom_rooms').update(patch).eq('room_code', cleanCode);
+    } catch {
+      // ignore
+    }
+  }
+  notifyCustomRoomsListeners();
+}
+
+/**
+ * Unregisters/closes a Custom Room when the host leaves so stale ghost rooms never linger.
+ */
+export async function unregisterOnlineCustomRoom(roomCode: string): Promise<void> {
+  const cleanCode = normalizeRoomCode(roomCode);
+  if (!cleanCode) return;
+
+  if (myTrackedCustomRoom?.roomCode === cleanCode) {
+    myTrackedCustomRoom = null;
+  }
+  liveCustomRoomsMap.delete(cleanCode);
+
+  if (customRoomsPresenceChannel && customRoomsChannelReady) {
+    try {
+      await customRoomsPresenceChannel.untrack();
+    } catch {
+      // ignore
+    }
+  }
+
+  const sb = getSupabaseClient();
+  if (sb && isSupabaseDbTablesAvailable()) {
+    try {
+      const { error } = await sb.from('custom_rooms').delete().eq('room_code', cleanCode);
+      if (error) {
+        await sb
+          .from('custom_rooms')
+          .update({ status: 'ended', updated_at: new Date().toISOString() })
+          .eq('room_code', cleanCode);
       }
     } catch {
       // ignore
     }
   }
-  return { roomCode: cleanCode, hostPeerId: fallbackPeerId };
+  notifyCustomRoomsListeners();
+}
+
+export async function lookupOnlineCustomRoom(roomCode: string): Promise<{
+  found: boolean;
+  roomCode: string;
+  hostPeerId: string;
+  hostDisplayTag?: string;
+  visibility?: CustomRoomVisibility;
+  status?: 'lobby' | 'closed' | 'in_match' | 'ended';
+  mode?: GameMode;
+  mapPref?: MapPreference;
+  mapId?: MapId;
+  fillBots?: boolean;
+  error?: string;
+}> {
+  const cleanCode = normalizeRoomCode(roomCode);
+  if (!cleanCode) {
+    return {
+      found: false,
+      roomCode: '',
+      hostPeerId: '',
+      error: 'ルームコードを入力してください（例: VAL-4829）。',
+    };
+  }
+  const fallbackPeerId = makeDeterministicRoomPeerId(cleanCode);
+
+  const live = liveCustomRoomsMap.get(cleanCode);
+  if (live && live.status !== 'ended') {
+    return {
+      found: true,
+      roomCode: cleanCode,
+      hostPeerId: live.hostPeerId,
+      hostDisplayTag: live.hostDisplayTag,
+      visibility: live.visibility,
+      status: live.status,
+      mode: live.mode,
+      mapId: live.mapId,
+      mapPref: live.mapPref || live.mapId,
+      fillBots: live.fillBots,
+    };
+  }
+
+  const sb = getSupabaseClient();
+  if (!sb) {
+    return {
+      found: false,
+      roomCode: cleanCode,
+      hostPeerId: fallbackPeerId,
+      error: 'Supabase接続が利用できないためルームを検索できません。',
+    };
+  }
+
+  if (isSupabaseDbTablesAvailable()) {
+    try {
+      const { data, error } = await sb
+        .from('custom_rooms')
+        .select('*')
+        .eq('room_code', cleanCode)
+        .maybeSingle();
+      if (error) {
+        return {
+          found: false,
+          roomCode: cleanCode,
+          hostPeerId: fallbackPeerId,
+          error: `ルーム検索エラー: ${error.message}`,
+        };
+      }
+      if (data && data.status !== 'ended') {
+        const updatedMs = data.updated_at ? new Date(String(data.updated_at)).getTime() : Date.now();
+        const isFresh = Date.now() - updatedMs < 45 * 60_000;
+        if (isFresh) {
+          const st = String(data.status || 'lobby') as 'lobby' | 'closed' | 'in_match' | 'ended';
+          return {
+            found: true,
+            roomCode: cleanCode,
+            hostPeerId: String(data.host_peer_id || fallbackPeerId),
+            hostDisplayTag: String(data.host_display_tag || 'HOST'),
+            visibility: st === 'closed' ? 'closed' : 'open',
+            status: st,
+            mode: (data.mode as GameMode) || 'tactical',
+            mapPref: (data.map_pref as MapPreference) || 'ascent',
+            mapId: (data.map_id as MapId) || 'ascent',
+            fillBots: typeof data.fill_bots === 'boolean' ? data.fill_bots : true,
+          };
+        }
+      }
+    } catch (err) {
+      return {
+        found: false,
+        roomCode: cleanCode,
+        hostPeerId: fallbackPeerId,
+        error: `ルーム検索通信エラー: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  return {
+    found: false,
+    roomCode: cleanCode,
+    hostPeerId: fallbackPeerId,
+    error: `ルーム「${cleanCode}」は見つかりませんでした。コードを確認するか、ホストがロビーを開いているか確認してください。`,
+  };
 }
 
 export async function fetchOnlineCustomRooms(): Promise<OnlineCustomRoomListing[]> {
-  ensureCustomRoomsDirectoryChannel();
-  const merged = new Map<string, OnlineCustomRoomListing>(liveCustomRoomsMap);
+  void ensureCustomRoomsDirectoryChannel();
+  const merged = new Map<string, OnlineCustomRoomListing>();
+  const now = Date.now();
+
+  liveCustomRoomsMap.forEach((room, code) => {
+    if (
+      room.visibility === 'open' &&
+      room.status === 'lobby' &&
+      now - room.updatedAt < 25 * 60_000
+    ) {
+      merged.set(code, room);
+    }
+  });
 
   const sb = getSupabaseClient();
   if (sb && isSupabaseDbTablesAvailable()) {
     try {
-      const cutoff = new Date(Date.now() - 30 * 60_000).toISOString();
+      const cutoff = new Date(now - 25 * 60_000).toISOString();
       const { data, error } = await sb
         .from('custom_rooms')
         .select('*')
+        .eq('status', 'lobby')
         .gte('updated_at', cutoff)
         .order('updated_at', { ascending: false })
-        .limit(20);
+        .limit(30);
       if (!error && data) {
         for (const row of data) {
-          const code = String(row.room_code);
-          if (!merged.has(code)) {
+          const code = normalizeRoomCode(String(row.room_code));
+          if (!code) continue;
+          const liveRoom = merged.get(code);
+          if (!liveRoom) {
             merged.set(code, {
               roomCode: code,
+              hostUserId: row.host_user_id ? String(row.host_user_id) : undefined,
               hostDisplayTag: String(row.host_display_tag || 'HOST'),
-              hostPeerId: String(row.host_peer_id),
+              hostPeerId: String(row.host_peer_id || makeDeterministicRoomPeerId(code)),
               mode: (row.mode as GameMode) || 'tactical',
               mapId: (row.map_id as MapId) || 'ascent',
+              mapPref: (row.map_pref as MapPreference) || 'ascent',
               fillBots: Boolean(row.fill_bots),
+              visibility: 'open',
+              status: 'lobby',
               updatedAt: new Date(String(row.updated_at)).getTime(),
             });
           }
         }
       }
     } catch {
-      // ignore
+      // ignore -> still return live presence rooms
     }
   }
   return Array.from(merged.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/**
+ * Subscribes to live public (Open) custom rooms via Supabase Realtime Presence + Postgres Changes.
+ */
+export function subscribeOnlineCustomRooms(
+  onRooms: (rooms: OnlineCustomRoomListing[]) => void,
+  onError?: (message: string) => void
+): () => void {
+  customRoomsListeners.add(onRooms);
+  void ensureCustomRoomsDirectoryChannel().then(() => {
+    void fetchOnlineCustomRooms()
+      .then((rooms) => onRooms(rooms))
+      .catch((err) => {
+        onError?.(err instanceof Error ? err.message : '公開カスタム一覧の取得に失敗しました');
+      });
+  });
+
+  const pollInterval = setInterval(() => {
+    void fetchOnlineCustomRooms().then((rooms) => onRooms(rooms));
+  }, 10_000);
+
+  return () => {
+    customRoomsListeners.delete(onRooms);
+    clearInterval(pollInterval);
+  };
 }
 
 interface RealtimeQueueEntry {
