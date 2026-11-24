@@ -1882,7 +1882,8 @@ export class PeerMatchTransport {
     victim: NetPlayerState,
     weaponId: WeaponId,
     zone: 'head' | 'body' | 'limb',
-    dist: number
+    dist: number,
+    customDamage?: number
   ): void {
     const r = this.hostState;
     if (!r || !victim.alive) return;
@@ -1890,7 +1891,10 @@ export class PeerMatchTransport {
     const isDm = r.mode === 'deathmatch';
     if (!isDm && attacker.team === victim.team && !r.customConfig.friendlyFire) return;
 
-    const dmg = computeWeaponDamage(weaponId, zone, dist);
+    const dmg =
+      typeof customDamage === 'number' && customDamage > 0
+        ? Math.max(1, Math.round(customDamage))
+        : computeWeaponDamage(weaponId, zone, dist);
     const shieldAbsorb = Math.min(victim.shield, Math.round(dmg * 0.66));
     victim.shield = Math.max(0, victim.shield - shieldAbsorb);
     const hpDmg = Math.max(1, dmg - shieldAbsorb);
@@ -2438,7 +2442,8 @@ export class PeerMatchTransport {
               victim,
               msg.weaponId,
               msg.hitZone || 'body',
-              msg.distance || 15
+              msg.distance || 15,
+              msg.customDamage
             );
           }
         }

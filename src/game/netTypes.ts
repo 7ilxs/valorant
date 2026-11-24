@@ -186,6 +186,7 @@ export type ClientToServerMessage =
       hitTargetId?: string;
       hitZone?: 'head' | 'body' | 'limb';
       distance?: number;
+      customDamage?: number;
     }
   | {
       type: 'player:reload';

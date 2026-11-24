@@ -4761,16 +4761,38 @@ export class TacticalGameEngine {
       this.spawnReconWave(pos, casterTeam, spec.color, spec.applyRecon || 5.0);
       audioEngine.playAbility('recon');
     } else if (mech === 'heal') {
-      if (isLocal && !spec.alliesOnlyHeal) {
+      let healedAlly = false;
+      if (abilityId === 'sage_e') {
+        let bestAlly: ActorEntity | null = null;
+        let bestD = 18;
+        this.actors.forEach((a) => {
+          if (a.alive && a.team === casterTeam && a.hp < a.maxHp) {
+            const d = a.pos.distanceTo(pos);
+            if (d < bestD) {
+              bestD = d;
+              bestAlly = a;
+            }
+          }
+        });
+        if (bestAlly) {
+          (bestAlly as ActorEntity).hp = Math.min(
+            (bestAlly as ActorEntity).maxHp,
+            (bestAlly as ActorEntity).hp + 100
+          );
+          healedAlly = true;
+        }
+      } else {
+        this.actors.forEach((a) => {
+          if (a.alive && a.team === casterTeam && a.pos.distanceTo(pos) < (spec.radius || 18)) {
+            a.hp = Math.min(a.maxHp, a.hp + (spec.damage || 65));
+          }
+        });
+      }
+      if (isLocal && !spec.alliesOnlyHeal && !healedAlly) {
         this.healMaxCap = 100;
-        this.healRemaining = spec.damage || 65;
+        this.healRemaining = abilityId === 'sage_e' ? 50 : spec.damage || 65;
         this.healFlash = 0.85;
       }
-      this.actors.forEach((a) => {
-        if (a.alive && a.team === casterTeam && a.pos.distanceTo(pos) < 18) {
-          a.hp = Math.min(a.maxHp, a.hp + (spec.damage || 65));
-        }
-      });
       audioEngine.playAbility('heal');
     } else if (mech === 'overheal') {
       if (isLocal) {
@@ -4794,7 +4816,7 @@ export class TacticalGameEngine {
       audioEngine.playAbility('heal');
     } else if (mech === 'resurrect') {
       const fallenAlly = this.actors.find((a) => !a.alive && a.team === casterTeam);
-      if (fallenAlly && !this.isMultiplayer) {
+      if (fallenAlly) {
         fallenAlly.alive = true;
         fallenAlly.hp = 100;
         fallenAlly.shield = spec.shieldAmount || 0;
@@ -4834,11 +4856,16 @@ export class TacticalGameEngine {
       this.spawnImpact(pos.clone().setY(0.5), spec.color);
       audioEngine.playAbility('heal');
     } else if (mech === 'evolution_ult') {
-      // Veto X Evolution: battle stim + HP regen + complete immunity to enemy ability damage & debuffs
+      // Veto X Evolution: battle stim + 15 HP/s regen + complete immunity to enemy ability damage & debuffs (15s)
       if (isLocal) {
-        const dur = spec.duration || 12.0;
+        const dur = spec.duration || 15.0;
         this.overclockTimer = Math.max(this.overclockTimer, dur);
-        this.playerAbilityImmuneTimer = Math.max(this.playerAbilityImmuneTimer, spec.abilityImmuneDuration || dur);
+        this.playerAbilityImmuneTimer = Math.max(
+          this.playerAbilityImmuneTimer,
+          spec.abilityImmuneDuration || dur
+        );
+        this.healMaxCap = 100;
+        this.healRemaining = Math.max(this.healRemaining, Math.round(dur * 15));
         this.playerStunTimer = 0;
         this.playerSuppressTimer = 0;
         this.playerHinderTimer = 0;
@@ -4870,9 +4897,9 @@ export class TacticalGameEngine {
           this.shield = Math.min(50, this.shield + spec.shieldAmount);
           this.maxShield = Math.max(this.maxShield, this.shield);
         }
-        // Iso X (Kill Contract): transport caster and nearest enemy into isolated 1v1 duel arena for 12s
-        if (spec.isoDuelContract && !this.isMultiplayer) {
-          this.startIsoKillContractDuel(spec.duration || 12.0);
+        // Iso X (Kill Contract): transport caster and nearest enemy into isolated 1v1 duel arena for 15s
+        if (spec.isoDuelContract) {
+          this.startIsoKillContractDuel(spec.duration || 15.0);
         }
       }
       audioEngine.playAbility('heal');
@@ -5197,7 +5224,6 @@ export class TacticalGameEngine {
     this.spawnTracer(start, end, spec.color);
     this.spawnImpact(end, spec.color);
 
-    if (this.isMultiplayer) return;
     const beamDir = dir.clone().normalize();
     this.actors.forEach((b) => {
       if (!b.alive || b.team === ownerTeam) return;
@@ -5241,20 +5267,24 @@ export class TacticalGameEngine {
       const end = start.clone().addScaledVector(d, maxDist);
       this.spawnTracer(start, end, spec.color);
 
-      if (!this.isMultiplayer) {
-        for (const b of this.actors) {
-          if (!b.alive || b.team === ownerTeam) continue;
-          const bCenter = b.pos.clone().setY(b.pos.y + 1.25);
-          const toBot = bCenter.clone().sub(start);
-          const proj = toBot.dot(d);
-          if (proj > 0 && proj <= maxDist) {
-            const closest = start.clone().addScaledVector(d, proj);
-            if (closest.distanceTo(bCenter) <= 0.72) {
-              const hs = Math.abs(closest.y - (b.pos.y + 1.55)) < 0.35;
-              const dmg = hs ? Math.round((spec.damage || 60) * 1.8) : (spec.damage || 60);
-              this.applyDamageToActor(b, dmg, hs, ownerName, ownerTeam, 'ability');
-              break;
-            }
+      for (const b of this.actors) {
+        if (!b.alive || b.team === ownerTeam) continue;
+        const bCenter = b.pos.clone().setY(b.pos.y + 1.25);
+        const toBot = bCenter.clone().sub(start);
+        const proj = toBot.dot(d);
+        if (proj > 0 && proj <= maxDist) {
+          const closest = start.clone().addScaledVector(d, proj);
+          if (closest.distanceTo(bCenter) <= 0.72) {
+            const hs = Math.abs(closest.y - (b.pos.y + 1.55)) < 0.35;
+            const dmg = hs
+              ? spec.mechanic === 'golden_gun'
+                ? 159
+                : spec.mechanic === 'kunai_barrage' || spec.mechanic === 'golden_sniper'
+                ? 150
+                : Math.round((spec.damage || 60) * 1.8)
+              : spec.damage || 60;
+            this.applyDamageToActor(b, dmg, hs, ownerName, ownerTeam, 'ability');
+            break;
           }
         }
       }
@@ -5319,7 +5349,6 @@ export class TacticalGameEngine {
     casterTeam: Team,
     spec: AbilitySpec
   ) {
-    if (this.isMultiplayer) return;
     this.actors.forEach((b) => {
       if (!b.alive || b.team === casterTeam) return;
       const d = Math.hypot(b.pos.x - center.x, b.pos.z - center.z);
@@ -6626,6 +6655,10 @@ export class TacticalGameEngine {
             xSt.cooldownRemaining = 0;
           }
         }
+        // Neon Overdrive: kill resets 20s duration
+        if (this.playerAgent === 'neon' && this.sprintTimer > 0) {
+          this.sprintTimer = Math.max(this.sprintTimer, 20.0);
+        }
         // Sync X charge when ultPoints reaches max
         if (this.ultPoints >= this.ultMaxPoints) {
           const xSt = this.abilities.find((a) => a.key === 'X');
@@ -6658,6 +6691,19 @@ export class TacticalGameEngine {
         this.hitmarker = headshot ? 'head' : 'body';
         this.hitmarkerTimer = 0.18;
         audioEngine.playHitmarker(headshot);
+      }
+
+      if (this.isMultiplayer && weaponId === 'ability') {
+        this.netClient?.send({
+          type: 'player:shoot',
+          weaponId: this.getCurrentWeaponId(),
+          origin: { x: this.playerPos.x, y: this.playerPos.y + 1.45, z: this.playerPos.z },
+          endPoint: { x: bot.pos.x, y: bot.pos.y + 1.2, z: bot.pos.z },
+          hitTargetId: bot.id,
+          hitZone: headshot ? 'head' : 'body',
+          distance: this.playerPos.distanceTo(bot.pos),
+          customDamage: finalDmg,
+        });
       }
     }
 
@@ -10713,21 +10759,21 @@ export class TacticalGameEngine {
         this.disposeObj(p.mesh);
         this.projectiles.splice(i, 1);
       } else if (p.kind === 'wave_blind') {
-        if (!this.isMultiplayer) {
-          this.actors.forEach((b) => {
-            if (b.alive && b.team !== p.ownerTeam && b.pos.distanceTo(p.pos) < (p.spec.radius || 4.5)) {
-              if (p.spec.applyBlind) b.blindTimer = Math.max(b.blindTimer, p.spec.applyBlind);
-              if (p.spec.applyRecon) b.reconTimer = Math.max(b.reconTimer, p.spec.applyRecon);
-              if (p.spec.applyStun) b.stunTimer = Math.max(b.stunTimer ?? 0, p.spec.applyStun);
-              if (p.spec.applyVulnerable) b.vulnerableTimer = Math.max(b.vulnerableTimer ?? 0, p.spec.applyVulnerable);
-              if (p.spec.applyDecay && b.hp > 1) b.hp = Math.max(1, b.hp - Math.round(p.spec.applyDecay * dt * 2));
-              if (p.spec.applyKnockback) {
-                const pushDir = p.vel.clone().setY(0).normalize();
-                this.moveAndSlide(b.pos, pushDir.x * p.spec.applyKnockback * dt, pushDir.z * p.spec.applyKnockback * dt, PLAYER_RADIUS);
-              }
+        this.actors.forEach((b) => {
+          if (b.alive && b.team !== p.ownerTeam && b.pos.distanceTo(p.pos) < (p.spec.radius || 4.5)) {
+            if (p.spec.applyBlind) b.blindTimer = Math.max(b.blindTimer, p.spec.applyBlind);
+            if (p.spec.applyNearsight) b.nearsightTimer = Math.max(b.nearsightTimer ?? 0, p.spec.applyNearsight);
+            if (p.spec.applyDeafen) b.deafenTimer = Math.max(b.deafenTimer ?? 0, p.spec.applyDeafen);
+            if (p.spec.applyRecon) b.reconTimer = Math.max(b.reconTimer, p.spec.applyRecon);
+            if (p.spec.applyStun) b.stunTimer = Math.max(b.stunTimer ?? 0, p.spec.applyStun);
+            if (p.spec.applyVulnerable) b.vulnerableTimer = Math.max(b.vulnerableTimer ?? 0, p.spec.applyVulnerable);
+            if (p.spec.applyDecay && b.hp > 1) b.hp = Math.max(1, b.hp - Math.round(p.spec.applyDecay * dt * 2));
+            if (p.spec.applyKnockback) {
+              const pushDir = p.vel.clone().setY(0).normalize();
+              this.moveAndSlide(b.pos, pushDir.x * p.spec.applyKnockback * dt, pushDir.z * p.spec.applyKnockback * dt, PLAYER_RADIUS);
             }
-          });
-        }
+          }
+        });
         if (p.life <= 0 || hitWall) {
           this.disposeObj(p.mesh);
           this.projectiles.splice(i, 1);
@@ -10787,14 +10833,12 @@ export class TacticalGameEngine {
       dp.tickAccum += dt;
       if (dp.tickAccum >= 0.4) {
         dp.tickAccum = 0;
-        if (!this.isMultiplayer) {
-          this.actors.forEach((b) => {
-            if (b.alive && b.team !== dp.ownerTeam && Math.hypot(b.pos.x - dp.pos.x, b.pos.z - dp.pos.z) <= dp.radius) {
-              if (dp.applyVulnerable) b.vulnerableTimer = Math.max(b.vulnerableTimer ?? 0, dp.applyVulnerable);
-              this.applyDamageToActor(b, Math.round(dp.dps * 0.4), false, dp.ownerName, dp.ownerTeam, 'ability');
-            }
-          });
-        }
+        this.actors.forEach((b) => {
+          if (b.alive && b.team !== dp.ownerTeam && Math.hypot(b.pos.x - dp.pos.x, b.pos.z - dp.pos.z) <= dp.radius) {
+            if (dp.applyVulnerable) b.vulnerableTimer = Math.max(b.vulnerableTimer ?? 0, dp.applyVulnerable);
+            this.applyDamageToActor(b, Math.round(dp.dps * 0.4), false, dp.ownerName, dp.ownerTeam, 'ability');
+          }
+        });
         if (this.playerAlive && Math.hypot(this.playerPos.x - dp.pos.x, this.playerPos.z - dp.pos.z) <= dp.radius) {
           if (dp.healsOwner && dp.ownerIsLocal) {
             // Phoenix Passive (Heating Up): standing in own fire heals HP!
@@ -10832,7 +10876,7 @@ export class TacticalGameEngine {
             this.hp = Math.min(100, this.hp + 6);
             this.healFlash = Math.max(this.healFlash, 0.25);
           }
-          if (cw.dps > 0 && !this.isMultiplayer) {
+          if (cw.dps > 0) {
             this.actors.forEach((b) => {
               if (b.alive && b.team !== cw.ownerTeam && b.pos.distanceTo(cw.pos) < 3.2) {
                 this.applyDamageToActor(b, Math.round(cw.dps * 0.5), false, cw.ownerName, cw.ownerTeam, 'ability');
@@ -10885,7 +10929,7 @@ export class TacticalGameEngine {
                 a.hp = Math.min(a.maxHp, a.hp + 20);
               }
             });
-          } else if (!this.isMultiplayer) {
+          } else {
             this.actors.forEach((b) => {
               if (b.alive && b.team !== t.ownerTeam && b.pos.distanceTo(t.pos) <= t.range) {
                 b.stunTimer = Math.max(b.stunTimer ?? 0, t.applyStun || 2.6);
@@ -10893,7 +10937,7 @@ export class TacticalGameEngine {
             });
           }
         }
-      } else if (t.fireTimer <= 0 && !this.isMultiplayer) {
+      } else if (t.fireTimer <= 0) {
         let bestTarget: ActorEntity | null = null;
         let bestD = t.range;
         for (const b of this.actors) {
@@ -10925,38 +10969,36 @@ export class TacticalGameEngine {
     for (let i = this.seekers.length - 1; i >= 0; i--) {
       const sk = this.seekers[i];
       sk.life -= dt;
-      if (!this.isMultiplayer) {
-        let target: ActorEntity | null = null;
-        let bestD = 26;
-        for (const b of this.actors) {
-          if (!b.alive || b.team === sk.ownerTeam) continue;
-          const d = b.pos.distanceTo(sk.pos);
-          if (d < bestD) {
-            bestD = d;
-            target = b;
-          }
+      let target: ActorEntity | null = null;
+      let bestD = 26;
+      for (const b of this.actors) {
+        if (!b.alive || b.team === sk.ownerTeam) continue;
+        const d = b.pos.distanceTo(sk.pos);
+        if (d < bestD) {
+          bestD = d;
+          target = b;
         }
-        if (target) {
-          const chase = target.pos.clone().sub(sk.pos).setY(0).normalize();
-          sk.vel.copy(chase).multiplyScalar(10.5);
+      }
+      if (target) {
+        const chase = target.pos.clone().sub(sk.pos).setY(0).normalize();
+        sk.vel.copy(chase).multiplyScalar(10.5);
+      }
+      if (target && bestD < 2.1) {
+        if (sk.damage > 0) {
+          this.detonateShock(sk.pos, sk.ownerTeam, sk.ownerName, sk.damage, sk.radius, 0xf97316);
+        } else {
+          this.spawnImpact(sk.pos.clone().setY(0.8), 0x38bdf8);
         }
-        if (target && bestD < 2.1) {
-          if (sk.damage > 0) {
-            this.detonateShock(sk.pos, sk.ownerTeam, sk.ownerName, sk.damage, sk.radius, 0xf97316);
-          } else {
-            this.spawnImpact(sk.pos.clone().setY(0.8), 0x38bdf8);
-          }
-          if (sk.blind) target.blindTimer = Math.max(target.blindTimer, sk.blind);
-          if (sk.recon) target.reconTimer = Math.max(target.reconTimer, sk.recon);
-          if (sk.stun) target.stunTimer = Math.max(target.stunTimer ?? 0, sk.stun);
-          if (sk.suppress) target.suppressTimer = Math.max(target.suppressTimer ?? 0, sk.suppress);
-          if (sk.recoverableKey && sk.ownerIsLocal) {
-            this.spawnGekkoRecoveryOrb(sk.pos, sk.recoverableKey);
-          }
-          this.disposeObj(sk.mesh);
-          this.seekers.splice(i, 1);
-          continue;
+        if (sk.blind) target.blindTimer = Math.max(target.blindTimer, sk.blind);
+        if (sk.recon) target.reconTimer = Math.max(target.reconTimer, sk.recon);
+        if (sk.stun) target.stunTimer = Math.max(target.stunTimer ?? 0, sk.stun);
+        if (sk.suppress) target.suppressTimer = Math.max(target.suppressTimer ?? 0, sk.suppress);
+        if (sk.recoverableKey && sk.ownerIsLocal) {
+          this.spawnGekkoRecoveryOrb(sk.pos, sk.recoverableKey);
         }
+        this.disposeObj(sk.mesh);
+        this.seekers.splice(i, 1);
+        continue;
       }
       sk.pos.addScaledVector(sk.vel, dt);
       if (sk.pos.x <= MAP_BOUNDS.minX + 1 || sk.pos.x >= MAP_BOUNDS.maxX - 1) sk.vel.x *= -1;
@@ -11259,7 +11301,6 @@ export class TacticalGameEngine {
     spec?: AbilitySpec
   ) {
     this.spawnImpact(pos, colorHex);
-    if (this.isMultiplayer) return;
     if (spec) {
       this.applyStatusEffectsInRadius(pos, radius, ownerTeam, spec);
     }
