@@ -499,6 +499,13 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
                   onClick={() => {
                     onInviteFriend(f.userId);
                     setInvitedIds((prev) => ({ ...prev, [f.userId]: true }));
+                    window.setTimeout(() => {
+                      setInvitedIds((prev) => {
+                        const next = { ...prev };
+                        delete next[f.userId];
+                        return next;
+                      });
+                    }, 3500);
                   }}
                   className="cursor-pointer border border-white/15 bg-[#13202d] px-2.5 py-1 text-[11px] font-bold text-white hover:border-[#65e8cb] hover:text-[#65e8cb]"
                 >

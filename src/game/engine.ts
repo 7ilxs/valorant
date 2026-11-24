@@ -130,6 +130,12 @@ import {
   StudioEnvironmentHandle,
   updateScopedTextureAnisotropy,
 } from './webglUtils';
+import {
+  computeFlashBlindDuration,
+  STATUS_CONSTANTS,
+} from './systems/statusEffects';
+import { MATCH_RULE_CONSTANTS } from './systems/matchRules';
+import { globalMapMarkerRegistry } from './systems/mapMarkers';
 
 interface ActiveTracer {
   mesh: THREE.Mesh;
@@ -331,6 +337,15 @@ interface ActorEntity {
   suppressTimer?: number;
   hinderTimer?: number;
   disarmPrimaryTimer?: number;
+  nearsightTimer?: number;
+  deafenTimer?: number;
+  detainTimer?: number;
+  detainAnchorPos?: THREE.Vector3;
+  decayTimer?: number;
+  decayAmount?: number;
+  dashTimer?: number;
+  dashVelX?: number;
+  dashVelZ?: number;
   // Individualized tactical personality & anti-clumping navigation
   botRole: 'entry' | 'lurker' | 'anchor' | 'midControl' | 'support';
   combatStyle: 'strafe' | 'crouch' | 'jiggle' | 'push';
@@ -735,6 +750,29 @@ export class TacticalGameEngine {
   private playerHinderTimer = 0;
   private playerVulnerableTimer = 0;
   private playerDisarmPrimaryTimer = 0;
+  private playerNearsightTimer = 0;
+  private playerDeafenTimer = 0;
+  private playerDetainTimer = 0;
+  private playerDetainAnchorPos = new THREE.Vector3();
+  private playerDecayTimer = 0;
+  private playerDecayAmount = 0;
+  private viperFuel = 100;
+  private isoDuelTimer = 0;
+  private isoDuelSavedPlayerPos: THREE.Vector3 | null = null;
+  private isoDuelTargetBotId: string | null = null;
+  private isoDuelSavedBotPos: THREE.Vector3 | null = null;
+  private isoDuelArenaMesh: THREE.Group | null = null;
+  private deployables: Array<{
+    id: string;
+    abilityId: string;
+    ownerTeam: Team;
+    ownerName: string;
+    pos: THREE.Vector3;
+    hp: number;
+    maxHp: number;
+    life: number;
+    mesh: THREE.Object3D;
+  }> = [];
   private phoenixReturnAnchor: {
     pos: THREE.Vector3;
     yaw: number;
@@ -985,6 +1023,7 @@ export class TacticalGameEngine {
     this.pingBeaconGeo = new THREE.CylinderGeometry(0.055, 0.055, 4.4, 8);
     this.pingRingGeo = new THREE.RingGeometry(0.32, 0.5, 18);
     this.perfController.setUserQuality(this.settings.graphicsQuality || 'auto');
+    globalMapMarkerRegistry.attachScene(this.scene, this.currentMapId);
   }
 
   public setRenderPaused(paused: boolean) {
@@ -1268,6 +1307,14 @@ export class TacticalGameEngine {
       arena.buyBarriersGroup.visible = this.mode === 'tactical' && this.phase === 'buy';
     }
     this.scene.add(arena.group);
+    globalMapMarkerRegistry.syncWithRealArena(this.currentMapId, arena.meta);
+    globalMapMarkerRegistry.attachScene(this.scene, this.currentMapId);
+
+    if (this.spikeState === 'planted' || this.spikeState === 'dropped') {
+      const groundY = this.resolveSpikeGroundY(this.spikePos.x, this.spikePos.y, this.spikePos.z);
+      this.spikePos.y = groundY;
+      this.spikeMesh.position.copy(this.spikePos);
+    }
 
     // Ensure shadows refresh cleanly over the newly mounted GLB architecture
     if (this.renderer && this.sunLight) {
@@ -2479,6 +2526,7 @@ export class TacticalGameEngine {
     this.maxRoundsToWin = snap.maxRoundsToWin;
     this.customMatchConfig = snap.customConfig ? { ...snap.customConfig } : null;
     this.deathmatchTarget = snap.customConfig?.deathmatchTarget ?? 20;
+    const prevSpikeState = this.spikeState;
     this.attackersScore = snap.attackersScore;
     this.defendersScore = snap.defendersScore;
     this.phaseTimer = snap.phaseTimer;
@@ -2487,8 +2535,17 @@ export class TacticalGameEngine {
     this.spikeFuseRemaining = snap.spikeFuseRemaining;
     this.spikeHalfDefused = Boolean(snap.spikeHalfDefused);
     this.spikeCarrierId = snap.spikeCarrierId;
-    this.spikePos.set(snap.spikePos.x, snap.spikePos.y, snap.spikePos.z);
-    this.killFeed = snap.killFeed;
+    if (this.spikeState === 'planted' || this.spikeState === 'dropped') {
+      const groundY = this.resolveSpikeGroundY(snap.spikePos.x, snap.spikePos.y, snap.spikePos.z);
+      this.spikePos.set(snap.spikePos.x, groundY, snap.spikePos.z);
+    } else {
+      this.spikePos.set(snap.spikePos.x, snap.spikePos.y, snap.spikePos.z);
+    }
+    if (this.spikeState === 'detonated' && prevSpikeState !== 'detonated') {
+      audioEngine.playSpikeExplode();
+    }
+    const nowSnapMs = Date.now();
+    this.killFeed = (snap.killFeed || []).filter((k) => nowSnapMs - k.timestamp < 4500);
     this.remotePlayersMeta = snap.players;
 
     if (snap.phase === 'agentSelect') {
@@ -3574,6 +3631,22 @@ export class TacticalGameEngine {
     this.playerHinderTimer = 0;
     this.playerVulnerableTimer = 0;
     this.playerDisarmPrimaryTimer = 0;
+    this.playerNearsightTimer = 0;
+    this.playerDeafenTimer = 0;
+    this.playerDetainTimer = 0;
+    this.playerDecayTimer = 0;
+    this.playerDecayAmount = 0;
+    this.viperFuel = 100;
+    this.isoDuelTimer = 0;
+    this.isoDuelSavedPlayerPos = null;
+    this.isoDuelTargetBotId = null;
+    this.isoDuelSavedBotPos = null;
+    if (this.isoDuelArenaMesh) {
+      this.disposeObj(this.isoDuelArenaMesh);
+      this.isoDuelArenaMesh = null;
+    }
+    this.deployables.forEach((d) => this.disposeObj(d.mesh));
+    this.deployables = [];
     this.cloveReviveTimer = 0;
     this.kayoCommandTimer = 0;
     this.kayoPulseAccum = 0;
@@ -3691,7 +3764,9 @@ export class TacticalGameEngine {
       this.setBarriersVisible(false);
     } else {
       this.phase = 'buy';
-      this.phaseTimer = this.customMatchConfig ? this.customMatchConfig.buyTimeSec : 18;
+      this.phaseTimer = this.customMatchConfig
+        ? this.customMatchConfig.buyTimeSec
+        : MATCH_RULE_CONSTANTS.BUY_PHASE_DURATION_SEC;
       this.setBarriersVisible(true);
     }
 
@@ -3811,6 +3886,17 @@ export class TacticalGameEngine {
       bot.hp = 100;
       bot.blindTimer = 0;
       bot.reconTimer = 0;
+      bot.stunTimer = 0;
+      bot.suppressTimer = 0;
+      bot.vulnerableTimer = 0;
+      bot.nearsightTimer = 0;
+      bot.deafenTimer = 0;
+      bot.detainTimer = 0;
+      bot.decayTimer = 0;
+      bot.decayAmount = 0;
+      bot.dashTimer = 0;
+      bot.dashVelX = 0;
+      bot.dashVelZ = 0;
       bot.spottedByPlayer = false;
       bot.model.reconShell.visible = false;
       bot.model.root.visible = true;
@@ -4133,7 +4219,19 @@ export class TacticalGameEngine {
     }
     if (this.matchesAction(code, 'ultimate')) this.triggerAbility('X');
     if (this.matchesAction(code, 'jump') && this.playerGrounded && this.playerAlive) {
-      this.playerVel.y = JUMP_VELOCITY;
+      let inSlow = false;
+      for (const f of this.slowFields) {
+        if (Math.hypot(this.playerPos.x - f.pos.x, this.playerPos.z - f.pos.z) <= f.radius) {
+          inSlow = true;
+          break;
+        }
+      }
+      // Task 1: Slow field reduces jump apex height by -70% (0.30x height -> sqrt(0.30) velocity)
+      const jumpMult =
+        inSlow && this.playerAbilityImmuneTimer <= 0
+          ? Math.sqrt(STATUS_CONSTANTS.SLOW_JUMP_HEIGHT_MULT)
+          : 1.0;
+      this.playerVel.y = JUMP_VELOCITY * jumpMult;
       this.playerGrounded = false;
     }
   }
@@ -4351,7 +4449,10 @@ export class TacticalGameEngine {
 
   private triggerAbility(key: AbilityKey) {
     if (this.myRole !== 'player') return;
-    if (this.playerSuppressTimer > 0 && this.playerAbilityImmuneTimer <= 0) {
+    if (
+      (this.playerSuppressTimer > 0 || this.playerDetainTimer > 0) &&
+      this.playerAbilityImmuneTimer <= 0
+    ) {
       audioEngine.playUiClick(false);
       return;
     }
@@ -4359,6 +4460,15 @@ export class TacticalGameEngine {
     const agentCfg = AGENTS[this.playerAgent];
     const def = agentCfg.abilities.find((a) => a.key === key);
     if (!def) return;
+
+    // Viper Passive (Fuel Gauge): Q Poison Cloud and E Toxic Screen consume shared toxin fuel
+    if (this.playerAgent === 'viper' && (key === 'Q' || key === 'E')) {
+      if (this.viperFuel < 15) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      this.viperFuel = Math.max(0, this.viperFuel - 20);
+    }
 
     // Clove E (Ruse) and X (Not Dead Yet) can be used even after death
     if (!this.playerAlive && !def.usableWhenDead) return;
@@ -4760,6 +4870,10 @@ export class TacticalGameEngine {
           this.shield = Math.min(50, this.shield + spec.shieldAmount);
           this.maxShield = Math.max(this.maxShield, this.shield);
         }
+        // Iso X (Kill Contract): transport caster and nearest enemy into isolated 1v1 duel arena for 12s
+        if (spec.isoDuelContract && !this.isMultiplayer) {
+          this.startIsoKillContractDuel(spec.duration || 12.0);
+        }
       }
       audioEngine.playAbility('heal');
     } else if (mech === 'solid_wall') {
@@ -4949,6 +5063,125 @@ export class TacticalGameEngine {
       this.customAbilities?.spawnAbsoluteTpose(pos, casterTeam);
       audioEngine.playAbility('wall');
     }
+
+    // Spawn destructible deployable entity when ability has destructibleHp (Task 2 & Task 3 Priority 2)
+    if (spec.destructibleHp && spec.destructibleHp > 0) {
+      const fwdX = -Math.sin(yaw);
+      const fwdZ = -Math.cos(yaw);
+      const depDist =
+        mech === 'turret' || mech === 'interceptor' || mech === 'pulse_device' ? 2.2 : 3.4;
+      const dx = THREE.MathUtils.clamp(
+        pos.x + fwdX * depDist,
+        MAP_BOUNDS.minX + 1.5,
+        MAP_BOUNDS.maxX - 1.5
+      );
+      const dz = THREE.MathUtils.clamp(
+        pos.z + fwdZ * depDist,
+        MAP_BOUNDS.minZ + 1.5,
+        MAP_BOUNDS.maxZ - 1.5
+      );
+      const depY = abilityId === 'reyna_c' || abilityId === 'fade_e' ? 1.85 : 0.45;
+      const depMesh = new THREE.Mesh(
+        abilityId === 'reyna_c' || abilityId === 'fade_e'
+          ? new THREE.OctahedronGeometry(0.42, 1)
+          : new THREE.CylinderGeometry(0.32, 0.38, 0.55, 12),
+        new THREE.MeshStandardMaterial({
+          color: spec.color,
+          emissive: spec.secondaryColor || spec.color,
+          emissiveIntensity: 0.65,
+          roughness: 0.3,
+        })
+      );
+      depMesh.position.set(dx, depY, dz);
+      const depId = `dep_${abilityId}_${Date.now()}_${Math.floor(Math.random() * 999)}`;
+      depMesh.userData.deployableId = depId;
+      this.scene.add(depMesh);
+      this.deployables.push({
+        id: depId,
+        abilityId,
+        ownerTeam: casterTeam,
+        ownerName: casterName,
+        pos: depMesh.position.clone(),
+        hp: spec.destructibleHp,
+        maxHp: spec.destructibleHp,
+        life: spec.duration || 15.0,
+        mesh: depMesh,
+      });
+    }
+  }
+
+  private startIsoKillContractDuel(durationSec: number) {
+    let bestEnemy: ActorEntity | null = null;
+    let bestDist = Infinity;
+    for (const b of this.actors) {
+      if (!b.alive || b.team === this.playerTeam) continue;
+      const d = b.pos.distanceTo(this.playerPos);
+      if (d < bestDist) {
+        bestDist = d;
+        bestEnemy = b;
+      }
+    }
+    if (!bestEnemy) return;
+
+    this.endIsoKillContractDuel();
+
+    this.isoDuelTimer = durationSec;
+    this.isoDuelSavedPlayerPos = this.playerPos.clone();
+    this.isoDuelTargetBotId = bestEnemy.id;
+    this.isoDuelSavedBotPos = bestEnemy.pos.clone();
+
+    const arenaY = 38.0;
+    const arenaGroup = new THREE.Group();
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 0.6, 22),
+      new THREE.MeshStandardMaterial({
+        color: 0x1e1b4b,
+        emissive: 0x4c1d95,
+        emissiveIntensity: 0.45,
+        roughness: 0.25,
+      })
+    );
+    floor.position.set(0, arenaY - 0.3, 0);
+    arenaGroup.add(floor);
+    this.scene.add(arenaGroup);
+    this.isoDuelArenaMesh = arenaGroup;
+
+    // Suppress abilities of both duelists during the 1v1 contract
+    this.playerSuppressTimer = Math.max(this.playerSuppressTimer, durationSec);
+    bestEnemy.suppressTimer = Math.max(bestEnemy.suppressTimer ?? 0, durationSec);
+
+    this.playerPos.set(0, arenaY, 8.0);
+    this.playerVel.set(0, 0, 0);
+    this.playerYaw = 0;
+
+    bestEnemy.pos.set(0, arenaY, -8.0);
+    bestEnemy.yaw = Math.PI;
+    bestEnemy.velX = 0;
+    bestEnemy.velZ = 0;
+    bestEnemy.model.root.position.copy(bestEnemy.pos);
+  }
+
+  private endIsoKillContractDuel() {
+    if (this.isoDuelTimer <= 0 && !this.isoDuelArenaMesh) return;
+    this.isoDuelTimer = 0;
+    if (this.isoDuelSavedPlayerPos && this.playerAlive) {
+      this.playerPos.copy(this.isoDuelSavedPlayerPos);
+      this.playerVel.set(0, 0, 0);
+    }
+    if (this.isoDuelTargetBotId && this.isoDuelSavedBotPos) {
+      const targetBot = this.actors.find((b) => b.id === this.isoDuelTargetBotId);
+      if (targetBot && targetBot.alive) {
+        targetBot.pos.copy(this.isoDuelSavedBotPos);
+        targetBot.model.root.position.copy(targetBot.pos);
+      }
+    }
+    this.isoDuelSavedPlayerPos = null;
+    this.isoDuelTargetBotId = null;
+    this.isoDuelSavedBotPos = null;
+    if (this.isoDuelArenaMesh) {
+      this.disposeObj(this.isoDuelArenaMesh);
+      this.isoDuelArenaMesh = null;
+    }
   }
 
   private fireWallPiercingBeam(
@@ -5093,13 +5326,25 @@ export class TacticalGameEngine {
       if (d > radius) return;
       if (spec.applyStun) b.stunTimer = Math.max(b.stunTimer ?? 0, spec.applyStun);
       if (spec.applyVulnerable) b.vulnerableTimer = Math.max(b.vulnerableTimer ?? 0, spec.applyVulnerable);
-      if (spec.applySuppress) b.suppressTimer = Math.max(b.suppressTimer ?? 0, spec.applySuppress);
+      if (spec.applySuppress) {
+        b.suppressTimer = Math.max(b.suppressTimer ?? 0, spec.applySuppress);
+        b.dashTimer = 0;
+      }
       if (spec.applyHinder) b.hinderTimer = Math.max(b.hinderTimer ?? 0, spec.applyHinder);
       if (spec.applyDisarm) b.disarmPrimaryTimer = Math.max(b.disarmPrimaryTimer ?? 0, spec.applyDisarm);
+      if (spec.applyNearsight) b.nearsightTimer = Math.max(b.nearsightTimer ?? 0, spec.applyNearsight);
+      if (spec.applyDeafen) b.deafenTimer = Math.max(b.deafenTimer ?? 0, spec.applyDeafen);
+      if (spec.applyDetain) {
+        b.detainTimer = Math.max(b.detainTimer ?? 0, spec.applyDetain);
+        b.detainAnchorPos = b.pos.clone();
+      }
       if (spec.applyRecon) b.reconTimer = Math.max(b.reconTimer, spec.applyRecon);
       if (spec.applyBlind) b.blindTimer = Math.max(b.blindTimer, spec.applyBlind);
       if (spec.applyDecay && b.hp > 1) {
-        b.hp = Math.max(1, b.hp - spec.applyDecay);
+        const drop = Math.min(b.hp - 1, spec.applyDecay);
+        b.hp -= drop;
+        b.decayAmount = (b.decayAmount ?? 0) + drop;
+        b.decayTimer = Math.max(b.decayTimer ?? 0, spec.duration || 4.5);
       }
       if (spec.applyPull && d > 0.6) {
         const pullDirX = (center.x - b.pos.x) / d;
@@ -5116,6 +5361,37 @@ export class TacticalGameEngine {
         this.levitateTimers.set(b.id, spec.applyLevitate);
       }
     });
+
+    // Also apply status effects to player if caught inside enemy ability radius
+    if (this.playerAlive && this.playerTeam !== casterTeam && this.playerAbilityImmuneTimer <= 0) {
+      const pd = Math.hypot(this.playerPos.x - center.x, this.playerPos.z - center.z);
+      if (pd <= radius) {
+        if (spec.applyStun) this.playerStunTimer = Math.max(this.playerStunTimer, spec.applyStun);
+        if (spec.applyVulnerable) this.playerVulnerableTimer = Math.max(this.playerVulnerableTimer, spec.applyVulnerable);
+        if (spec.applySuppress) {
+          this.playerSuppressTimer = Math.max(this.playerSuppressTimer, spec.applySuppress);
+          // Forcibly cancel active self-buff / sprint / dash abilities on Suppress
+          this.sprintTimer = 0;
+          this.overclockTimer = 0;
+          this.dashTimer = 0;
+        }
+        if (spec.applyHinder) this.playerHinderTimer = Math.max(this.playerHinderTimer, spec.applyHinder);
+        if (spec.applyDisarm) this.playerDisarmPrimaryTimer = Math.max(this.playerDisarmPrimaryTimer, spec.applyDisarm);
+        if (spec.applyNearsight) this.playerNearsightTimer = Math.max(this.playerNearsightTimer, spec.applyNearsight);
+        if (spec.applyDeafen) this.playerDeafenTimer = Math.max(this.playerDeafenTimer, spec.applyDeafen);
+        if (spec.applyDetain) {
+          this.playerDetainTimer = Math.max(this.playerDetainTimer, spec.applyDetain);
+          this.playerDetainAnchorPos.copy(this.playerPos);
+        }
+        if (spec.applyBlind) this.blindFlash = Math.max(this.blindFlash, 0.9);
+        if (spec.applyDecay && this.hp > 1) {
+          const drop = Math.min(this.hp - 1, spec.applyDecay);
+          this.hp -= drop;
+          this.playerDecayAmount += drop;
+          this.playerDecayTimer = Math.max(this.playerDecayTimer, spec.duration || 4.5);
+        }
+      }
+    }
   }
 
   private spawnReconWave(originPos: THREE.Vector3, casterTeam: Team, colorHex = 0xf59e0b, duration = 4.5) {
@@ -5432,6 +5708,7 @@ export class TacticalGameEngine {
   private tryPlayerFire(isBurst: boolean, isAltSpecial = false) {
     if (!this.playerAlive || this.myRole !== 'player' || this.equipTimer > 0 || this.fireCooldown > 0)
       return;
+    if (this.playerDetainTimer > 0 && this.playerAbilityImmuneTimer <= 0) return;
     if (this.actionLabel) return;
     if (this.phase === 'lobby' || this.phase === 'agentSelect') return;
 
@@ -5445,10 +5722,13 @@ export class TacticalGameEngine {
     const wId = this.getCurrentWeaponId();
     const cfg = WEAPONS[wId];
     const baseRateMult = this.overclockTimer > 0 ? 0.72 : 1.0;
+    // Task 1: Concuss / Stun cuts fire rate by -50% (2.0x fire interval)
     const debuffFirePenalty =
       this.playerAbilityImmuneTimer > 0
         ? 1.0
-        : this.playerStunTimer > 0 || this.playerHinderTimer > 0
+        : this.playerStunTimer > 0
+        ? STATUS_CONSTANTS.CONCUSS_FIRE_INTERVAL_MULT
+        : this.playerHinderTimer > 0
         ? 1.55
         : 1.0;
     const rateMult = Math.min(baseRateMult, this.customModsCache.fireRateMult) * debuffFirePenalty;
@@ -5861,6 +6141,9 @@ export class TacticalGameEngine {
     this.actors.forEach((b) => {
       if (b.alive && (b.team !== this.playerTeam || allowFriendlyFire)) targets.push(b.model.root);
     });
+    this.deployables.forEach((d) => {
+      if (d.hp > 0 && d.ownerTeam !== this.playerTeam) targets.push(d.mesh);
+    });
 
     const hits = _raycaster.intersectObjects(targets, true);
     const driveWorldHit = this.driveArena
@@ -5942,6 +6225,12 @@ export class TacticalGameEngine {
             const colIdx = this.map.staticColliders.indexOf(sageCol);
             if (colIdx >= 0) this.map.staticColliders.splice(colIdx, 1);
           }
+        }
+        const hitDepId = hit.object.userData?.deployableId as string | undefined;
+        if (hitDepId) {
+          this.damageDeployable(hitDepId, cfg.damageBody);
+          this.hitmarker = 'body';
+          this.hitmarkerTimer = 0.14;
         }
       }
     }
@@ -6393,7 +6682,8 @@ export class TacticalGameEngine {
       if (this.spikeCarrierId === bot.id && this.spikeState === 'carried') {
         this.spikeState = 'dropped';
         this.spikeCarrierId = null;
-        this.spikePos.copy(bot.pos);
+        const dropY = this.resolveSpikeGroundY(bot.pos.x, bot.pos.y, bot.pos.z);
+        this.spikePos.set(bot.pos.x, dropY, bot.pos.z);
         this.spikeMesh.position.copy(this.spikePos);
         this.spikeMesh.visible = true;
       }
@@ -6520,7 +6810,8 @@ export class TacticalGameEngine {
       if (this.spikeCarrierId === 'player' && this.spikeState === 'carried') {
         this.spikeState = 'dropped';
         this.spikeCarrierId = null;
-        this.spikePos.copy(this.playerPos);
+        const dropY = this.resolveSpikeGroundY(this.playerPos.x, this.playerPos.y, this.playerPos.z);
+        this.spikePos.set(this.playerPos.x, dropY, this.playerPos.z);
         this.spikeMesh.position.copy(this.spikePos);
         this.spikeMesh.visible = true;
       }
@@ -6601,8 +6892,9 @@ export class TacticalGameEngine {
 
   private endSoloRound(winner: Team, reason: string) {
     if (this.phase === 'agentSelect' || this.phase === 'lobby' || this.phase === 'roundEnd' || this.phase === 'matchEnd') return;
+    this.endIsoKillContractDuel();
     this.phase = 'roundEnd';
-    this.phaseTimer = 4.2;
+    this.phaseTimer = MATCH_RULE_CONSTANTS.ROUND_END_DURATION_SEC;
 
     if (winner === 'attackers') {
       this.attackersScore += 1;
@@ -6781,7 +7073,7 @@ export class TacticalGameEngine {
   private canPlayerDefuse(): boolean {
     if (
       this.mode !== 'tactical' ||
-      this.phase !== 'planted' ||
+      (this.phase !== 'planted' && this.phase !== 'combat') ||
       !this.playerAlive ||
       this.myRole !== 'player' ||
       this.playerTeam !== 'defenders' ||
@@ -6789,7 +7081,62 @@ export class TacticalGameEngine {
     ) {
       return false;
     }
-    return Math.hypot(this.playerPos.x - this.spikePos.x, this.playerPos.z - this.spikePos.z) <= 2.8;
+    const horizDist = Math.hypot(this.playerPos.x - this.spikePos.x, this.playerPos.z - this.spikePos.z);
+    const vertDist = Math.abs(this.playerPos.y - this.spikePos.y);
+    return horizDist <= 3.2 && vertDist <= 3.2;
+  }
+
+  private resolveSpikeGroundY(x: number, refY: number, z: number): number {
+    if (this.driveArena) {
+      let searchY = Number.isFinite(refY) ? refY : this.driveArena.meta.bounds.floorY;
+      let nearestSiteY: number | null = null;
+      let nearestSiteDist = Infinity;
+      for (const s of this.driveArena.meta.sites) {
+        const d = Math.hypot(s.x - x, s.z - z);
+        if (d < nearestSiteDist) {
+          nearestSiteDist = d;
+          nearestSiteY = s.y;
+        }
+      }
+      if (
+        nearestSiteY !== null &&
+        nearestSiteDist <= 14.0 &&
+        Math.abs(searchY) < 0.05 &&
+        Math.abs(nearestSiteY) > 0.35
+      ) {
+        searchY = nearestSiteY;
+      }
+      // Sample strictly at or below foot level (+0.22m step tolerance) so overhead roofs/crates are never picked
+      const gy = this.driveArena.physics.getGroundHeight(x, z, searchY, 0.22);
+      if (gy !== null) return gy;
+      if (nearestSiteY !== null && nearestSiteDist <= 14.0) {
+        const siteGy = this.driveArena.physics.getGroundHeight(x, z, nearestSiteY, 0.35);
+        if (siteGy !== null) return siteGy;
+        return nearestSiteY;
+      }
+      return searchY;
+    }
+    const sy = this.getSupportHeight(x, z, refY + 0.15, 0.05);
+    return sy > -4.0 ? sy : 0;
+  }
+
+  private damageDeployable(deployableId: string, damage: number) {
+    const idx = this.deployables.findIndex((d) => d.id === deployableId);
+    if (idx < 0) return;
+    const dep = this.deployables[idx];
+    dep.hp -= damage;
+    this.spawnImpact(dep.pos.clone(), 0x38bdf8);
+    if (dep.hp <= 0) {
+      this.disposeObj(dep.mesh);
+      this.deployables.splice(idx, 1);
+      // If a Killjoy turret / Cypher device / pulse device was destroyed, also remove matching active turret
+      for (let tIdx = this.turrets.length - 1; tIdx >= 0; tIdx--) {
+        if (this.turrets[tIdx].pos.distanceTo(dep.pos) < 2.2) {
+          this.disposeObj(this.turrets[tIdx].mesh);
+          this.turrets.splice(tIdx, 1);
+        }
+      }
+    }
   }
 
   private ensureLoopRunning() {
@@ -6985,6 +7332,34 @@ export class TacticalGameEngine {
         if (this.spikeFuseRemaining <= 0) {
           this.spikeState = 'detonated';
           audioEngine.playSpikeExplode();
+          // Spike detonation kills all players & bots within explosion blast radius (24m)
+          const blastRadius = MATCH_RULE_CONSTANTS.SPIKE_EXPLOSION_KILL_RADIUS_METERS;
+          if (
+            this.playerAlive &&
+            Math.hypot(this.playerPos.x - this.spikePos.x, this.playerPos.z - this.spikePos.z) <=
+              blastRadius
+          ) {
+            this.playerAlive = false;
+            this.hp = 0;
+            this.shield = 0;
+            this.playerDeaths += 1;
+            this.damageFlash = 1.0;
+            this.pushKillFeed('SPIKE', 'attackers', 'YOU', this.playerTeam, 'spike', false);
+          }
+          for (const b of this.actors) {
+            if (
+              b.alive &&
+              Math.hypot(b.pos.x - this.spikePos.x, b.pos.z - this.spikePos.z) <= blastRadius
+            ) {
+              b.alive = false;
+              b.hp = 0;
+              b.shield = 0;
+              b.deaths += 1;
+              b.deathAnimTimer = 0.001;
+              b.deathFallDir = Math.random() < 0.5 ? 1 : -1;
+              this.pushKillFeed('SPIKE', 'attackers', b.name, b.team, 'spike', false);
+            }
+          }
           this.endSoloRound('attackers', 'スパイク起爆');
         }
       } else if (this.phase === 'roundEnd') {
@@ -6996,8 +7371,16 @@ export class TacticalGameEngine {
       }
     }
 
+    // Auto-expire KillFeed entries older than 4.5 seconds
+    if (this.killFeed.length > 0) {
+      const nowMs = Date.now();
+      this.killFeed = this.killFeed.filter(
+        (entry) => nowMs - entry.timestamp < 4500
+      );
+    }
+
     // Spike audio beep + animation (authentic 45s escalating cadence across 45s -> 20s -> 10s -> 5s)
-    if (this.phase === 'planted' && this.spikeState === 'planted') {
+    if ((this.phase === 'planted' || this.phase === 'combat') && this.spikeState === 'planted') {
       this.spikeBeepTimer -= dt;
       if (this.spikeBeepTimer <= 0) {
         const urgent = this.spikeFuseRemaining < 10;
@@ -7048,6 +7431,37 @@ export class TacticalGameEngine {
     if (this.playerHinderTimer > 0) this.playerHinderTimer = Math.max(0, this.playerHinderTimer - dt);
     if (this.playerVulnerableTimer > 0) this.playerVulnerableTimer = Math.max(0, this.playerVulnerableTimer - dt);
     if (this.playerDisarmPrimaryTimer > 0) this.playerDisarmPrimaryTimer = Math.max(0, this.playerDisarmPrimaryTimer - dt);
+    if (this.playerNearsightTimer > 0) this.playerNearsightTimer = Math.max(0, this.playerNearsightTimer - dt);
+    if (this.playerDeafenTimer > 0) this.playerDeafenTimer = Math.max(0, this.playerDeafenTimer - dt);
+    if (this.playerDetainTimer > 0) this.playerDetainTimer = Math.max(0, this.playerDetainTimer - dt);
+    if (this.playerDecayTimer > 0) {
+      this.playerDecayTimer = Math.max(0, this.playerDecayTimer - dt);
+    } else if (this.playerDecayAmount > 0 && this.playerAlive) {
+      const rec = Math.min(this.playerDecayAmount, STATUS_CONSTANTS.DECAY_RECOVERY_PER_SEC * dt);
+      this.playerDecayAmount = Math.max(0, this.playerDecayAmount - rec);
+      this.hp = Math.min(this.maxHp, this.hp + rec);
+    }
+    if (this.playerAgent === 'viper') {
+      this.viperFuel = Math.min(100, this.viperFuel + 10 * dt);
+    }
+    if (this.isoDuelTimer > 0) {
+      this.isoDuelTimer = Math.max(0, this.isoDuelTimer - dt);
+      const duelBot = this.isoDuelTargetBotId
+        ? this.actors.find((b) => b.id === this.isoDuelTargetBotId)
+        : null;
+      if (this.isoDuelTimer <= 0 || !this.playerAlive || !duelBot || !duelBot.alive) {
+        this.endIsoKillContractDuel();
+      }
+    }
+    for (let dIdx = this.deployables.length - 1; dIdx >= 0; dIdx--) {
+      const dep = this.deployables[dIdx];
+      dep.life -= dt;
+      dep.mesh.rotation.y += dt * 1.8;
+      if (dep.life <= 0 || dep.hp <= 0) {
+        this.disposeObj(dep.mesh);
+        this.deployables.splice(dIdx, 1);
+      }
+    }
     if (this.miksHarmonizeTimer > 0) this.miksHarmonizeTimer = Math.max(0, this.miksHarmonizeTimer - dt);
     if (this.hushTelekinesisCd > 0) this.hushTelekinesisCd = Math.max(0, this.hushTelekinesisCd - dt);
 
@@ -7467,9 +7881,11 @@ export class TacticalGameEngine {
     this.eyeHeight = THREE.MathUtils.damp(this.eyeHeight, targetEye, 20, dt);
 
     let slowMult = 1.0;
+    let inSlowField = false;
     for (const f of this.slowFields) {
       if (Math.hypot(this.playerPos.x - f.pos.x, this.playerPos.z - f.pos.z) <= f.radius) {
-        slowMult = Math.min(slowMult, f.slowFactor);
+        inSlowField = true;
+        slowMult = Math.min(slowMult, STATUS_CONSTANTS.SLOW_MOVE_SPEED_MULT);
       }
     }
 
@@ -7494,11 +7910,14 @@ export class TacticalGameEngine {
       const stanceMult = isCrouching ? 0.5 : isWalking ? 0.55 : 1.0;
       const scopeMult = this.isScoped ? 0.6 : this.isAds ? 0.76 : 1.0;
       const stimMult = this.sprintTimer > 0 ? 1.48 : this.overclockTimer > 0 ? 1.2 : 1.0;
+      // Task 1: Concuss / Stun and Slow reduce movement speed by -50% (0.50x)
       const statusSlow =
         this.playerAbilityImmuneTimer > 0
           ? 1.0
+          : this.playerDetainTimer > 0
+          ? 0.2
           : this.playerStunTimer > 0
-          ? 0.52
+          ? STATUS_CONSTANTS.CONCUSS_MOVE_SPEED_MULT
           : this.playerHinderTimer > 0
           ? 0.62
           : 1.0;
@@ -7564,8 +7983,8 @@ export class TacticalGameEngine {
       }
 
       const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
-      // Walking (Shift) & Crouching (Ctrl) produce ZERO footsteps like VALORANT
-      if (this.playerGrounded && horizSpeed > weaponRunSpeed * 0.62 && !isWalking && !isCrouching) {
+      // Walking (Shift) & Crouching (Ctrl) produce ZERO footsteps like VALORANT; Slow fields make footsteps louder
+      if (this.playerGrounded && (horizSpeed > weaponRunSpeed * 0.62 || (inSlowField && horizSpeed > 1.2)) && !isWalking && !isCrouching) {
         this.footstepTimer -= dt;
         if (this.footstepTimer <= 0) {
           audioEngine.playFootstep(this.getMapFootstepSurface(), 0, 0, false);
@@ -7574,9 +7993,10 @@ export class TacticalGameEngine {
             'player',
             this.playerTeam,
             { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
-            performance.now() * 0.001
+            performance.now() * 0.001,
+            inSlowField ? 24.0 * STATUS_CONSTANTS.SLOW_FOOTSTEP_RADIUS_MULT : undefined
           );
-          this.footstepTimer = 0.34;
+          this.footstepTimer = inSlowField ? 0.28 : 0.34;
         }
       }
     }
@@ -7749,19 +8169,37 @@ export class TacticalGameEngine {
         : 0.018 * Math.min(1, moveSpdForBob / 5.4);
     const headBobY = Math.sin(this.weaponBobPhase * 2) * headBobAmp;
 
+    // Detain / Tether constraint: clamp player within 2.5m of detain anchor
+    if (this.playerDetainTimer > 0 && this.playerAbilityImmuneTimer <= 0) {
+      const dx = this.playerPos.x - this.playerDetainAnchorPos.x;
+      const dz = this.playerPos.z - this.playerDetainAnchorPos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 2.5) {
+        this.playerPos.x = this.playerDetainAnchorPos.x + (dx / d) * 2.5;
+        this.playerPos.z = this.playerDetainAnchorPos.z + (dz / d) * 2.5;
+      }
+    }
+
     this.camera.position.set(
       this.playerPos.x,
       this.playerPos.y + this.eyeHeight + headBobY,
       this.playerPos.z
     );
+    // Task 1: Concuss / Stun applies camera shake sway
+    const nowS = performance.now() * 0.001;
+    const concussShakeActive = this.playerStunTimer > 0 && this.playerAbilityImmuneTimer <= 0;
+    const concussPitchShake = concussShakeActive ? Math.sin(nowS * 9.5) * 0.032 : 0;
+    const concussYawShake = concussShakeActive ? Math.cos(nowS * 7.8) * 0.038 : 0;
+    const concussRollShake = concussShakeActive ? Math.sin(nowS * 6.4) * 0.045 : 0;
+
     _euler.set(
       THREE.MathUtils.clamp(
-        this.playerPitch + this.recoilPitchKick,
+        this.playerPitch + this.recoilPitchKick + concussPitchShake,
         -Math.PI * 0.48,
         Math.PI * 0.48
       ),
-      this.playerYaw + this.recoilYawKick,
-      0,
+      this.playerYaw + this.recoilYawKick + concussYawShake,
+      concussRollShake,
       'YXZ'
     );
     this.camera.quaternion.setFromEuler(_euler);
@@ -8241,7 +8679,10 @@ export class TacticalGameEngine {
   private updateSpikeInteraction(dt: number) {
     if (this.mode !== 'tactical') return;
     const holdingInteract =
-      this.isActionHeld('equipSpike') || this.isActionHeld('signatureAbility');
+      this.isActionHeld('equipSpike') ||
+      this.isActionHeld('signatureAbility') ||
+      Boolean(this.keys['KeyF']) ||
+      Boolean(this.keys['Digit4']);
 
     if (holdingInteract && this.canPlayerPlant()) {
       this.actionLabel = 'スパイク設置中 (4.0s)';
@@ -8262,10 +8703,18 @@ export class TacticalGameEngine {
           (s) => Math.hypot(this.playerPos.x - s.x, this.playerPos.z - s.z) <= s.radius
         );
         if (this.isMultiplayer) {
+          const groundY = this.resolveSpikeGroundY(
+            this.playerPos.x,
+            this.playerPos.y,
+            this.playerPos.z
+          );
+          this.spikePos.set(this.playerPos.x, groundY, this.playerPos.z);
+          this.spikeMesh.position.copy(this.spikePos);
+          this.spikeMesh.visible = true;
           this.netClient?.send({
             type: 'spike:action',
             action: 'plant_complete',
-            pos: { x: this.playerPos.x, y: 0, z: this.playerPos.z },
+            pos: { x: this.playerPos.x, y: groundY, z: this.playerPos.z },
             site: site ? site.id : 'A',
           });
           this.actionProgress = 0;
@@ -8331,18 +8780,25 @@ export class TacticalGameEngine {
     this.spikeSite = site ? site.id : 'A';
     this.spikeState = 'planted';
     this.spikeCarrierId = null;
-    this.spikePos.set(pos.x, 0, pos.z);
+    const groundY = this.resolveSpikeGroundY(pos.x, pos.y, pos.z);
+    this.spikePos.set(pos.x, groundY, pos.z);
     this.spikeMesh.position.copy(this.spikePos);
     this.spikeMesh.visible = true;
     this.phase = 'planted';
-    this.spikeFuseRemaining = 45;
+    this.spikeFuseRemaining = MATCH_RULE_CONSTANTS.POST_PLANT_DURATION_SEC;
     this.spikeBeepTimer = 0.1;
     this.actionProgress = 0;
     this.actionLabel = null;
 
+    // Task 1: All Attackers receive +300 credits on Spike plant
     if (this.playerTeam === 'attackers') {
       this.credits = Math.min(ECONOMY.maxCredits, this.credits + ECONOMY.plantReward);
     }
+    this.actors.forEach((b) => {
+      if (b.team === 'attackers') {
+        b.credits = Math.min(ECONOMY.maxCredits, b.credits + ECONOMY.plantReward);
+      }
+    });
 
     this.roundBanner = {
       title: 'SPIKE PLANTED',
@@ -8417,7 +8873,22 @@ export class TacticalGameEngine {
       assignGroup(this.actors);
     } else {
       assignGroup(this.actors.filter((b) => b.team === 'attackers'));
-      assignGroup(this.actors.filter((b) => b.team === 'defenders'));
+      const defBots = this.actors.filter((b) => b.team === 'defenders');
+      assignGroup(defBots);
+      // Task 3 Priority 4: Defenders spread 2 on Site A (idx 0), 1 on Mid (midControl), 2 on Site B (idx 1)
+      const siteBIdx = Math.min(1, siteCount - 1);
+      const defLayout: Array<{ role: ActorEntity['botRole']; siteIdx: number }> = [
+        { role: 'anchor', siteIdx: 0 },
+        { role: 'support', siteIdx: 0 },
+        { role: 'midControl', siteIdx: 0 },
+        { role: 'anchor', siteIdx: siteBIdx },
+        { role: 'support', siteIdx: siteBIdx },
+      ];
+      defBots.forEach((bot, idx) => {
+        const spec = defLayout[idx % defLayout.length];
+        bot.botRole = spec.role;
+        bot.assignedSiteIdx = spec.siteIdx;
+      });
     }
   }
 
@@ -8496,10 +8967,12 @@ export class TacticalGameEngine {
     bot: ActorEntity
   ): Array<{ id: string; pos: Vec3Like; isSpikeCarrier: boolean }> {
     const visible: Array<{ id: string; pos: Vec3Like; isSpikeCarrier: boolean }> = [];
+    // Task 1: Nearsight restricts vision radius to 5m
+    const maxSight = (bot.nearsightTimer ?? 0) > 0 ? STATUS_CONSTANTS.NEARSIGHT_MAX_SIGHT_METERS : 32;
     if (this.playerAlive && bot.team !== this.playerTeam) {
       const dist = bot.pos.distanceTo(this.playerPos);
       if (
-        dist < 32 &&
+        dist < maxSight &&
         this.isTargetInBotPerception(bot, this.playerPos, dist) &&
         this.hasLineOfSight(bot.pos, this.playerPos)
       ) {
@@ -8514,7 +8987,7 @@ export class TacticalGameEngine {
       if (!other.alive || other.team === bot.team) continue;
       const dist = bot.pos.distanceTo(other.pos);
       if (
-        dist < 30 &&
+        dist < Math.min(30, maxSight) &&
         this.isTargetInBotPerception(bot, other.pos, dist) &&
         this.hasLineOfSight(bot.pos, other.pos)
       ) {
@@ -8559,6 +9032,7 @@ export class TacticalGameEngine {
           team: a.team,
           agentId: a.agentId,
           alive: a.alive,
+          hp: a.hp,
           pos: { x: a.pos.x, y: a.pos.y, z: a.pos.z },
           botRole: a.botRole,
           assignedSiteIdx: a.assignedSiteIdx,
@@ -8574,6 +9048,7 @@ export class TacticalGameEngine {
           team: this.playerTeam,
           agentId: this.playerAgent,
           alive: this.playerAlive,
+          hp: this.hp,
           pos: { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
           botRole: 'entry',
           assignedSiteIdx: 0,
@@ -8661,6 +9136,24 @@ export class TacticalGameEngine {
       if ((bot.suppressTimer ?? 0) > 0) bot.suppressTimer = Math.max(0, (bot.suppressTimer ?? 0) - dt);
       if ((bot.hinderTimer ?? 0) > 0) bot.hinderTimer = Math.max(0, (bot.hinderTimer ?? 0) - dt);
       if ((bot.disarmPrimaryTimer ?? 0) > 0) bot.disarmPrimaryTimer = Math.max(0, (bot.disarmPrimaryTimer ?? 0) - dt);
+      if ((bot.nearsightTimer ?? 0) > 0) bot.nearsightTimer = Math.max(0, (bot.nearsightTimer ?? 0) - dt);
+      if ((bot.deafenTimer ?? 0) > 0) bot.deafenTimer = Math.max(0, (bot.deafenTimer ?? 0) - dt);
+      if ((bot.detainTimer ?? 0) > 0) bot.detainTimer = Math.max(0, (bot.detainTimer ?? 0) - dt);
+      if ((bot.decayTimer ?? 0) > 0) {
+        bot.decayTimer = Math.max(0, (bot.decayTimer ?? 0) - dt);
+      } else if ((bot.decayAmount ?? 0) > 0 && bot.alive) {
+        const rec = Math.min(bot.decayAmount ?? 0, STATUS_CONSTANTS.DECAY_RECOVERY_PER_SEC * dt);
+        bot.decayAmount = Math.max(0, (bot.decayAmount ?? 0) - rec);
+        bot.hp = Math.min(bot.maxHp, bot.hp + rec);
+      }
+      if ((bot.dashTimer ?? 0) > 0) {
+        bot.dashTimer = Math.max(0, (bot.dashTimer ?? 0) - dt);
+        const prevDX = bot.pos.x;
+        const prevDY = bot.pos.y;
+        const prevDZ = bot.pos.z;
+        this.moveAndSlide(bot.pos, (bot.dashVelX ?? 0) * dt, (bot.dashVelZ ?? 0) * dt, PLAYER_RADIUS);
+        this.groundBotToWorld(bot, prevDX, prevDY, prevDZ);
+      }
 
       if (!this.isSpectating()) {
         bot.model.reconShell.visible = bot.reconTimer > 0;
@@ -8690,11 +9183,15 @@ export class TacticalGameEngine {
       const prevZ = bot.pos.z;
 
       const visibleEnemies = this.collectVisibleEnemiesForBot(bot);
-      const heardEnemySounds = this.botSoundSystem.queryAudibleForBot(
-        { x: bot.pos.x, y: bot.pos.y, z: bot.pos.z },
-        bot.team,
-        nowSec
-      );
+      // Task 1: Deafen blocks audio perception
+      const heardEnemySounds =
+        (bot.deafenTimer ?? 0) > 0
+          ? []
+          : this.botSoundSystem.queryAudibleForBot(
+              { x: bot.pos.x, y: bot.pos.y, z: bot.pos.z },
+              bot.team,
+              nowSec
+            );
       if (heardEnemySounds.length > 0) {
         bot.alertTimer = Math.max(bot.alertTimer, 1.8);
       }
@@ -8705,6 +9202,7 @@ export class TacticalGameEngine {
         team: bot.team,
         agentId: bot.agentId,
         alive: bot.alive,
+        hp: bot.hp,
         pos: { x: bot.pos.x, y: bot.pos.y, z: bot.pos.z },
         botRole: bot.botRole,
         assignedSiteIdx: bot.assignedSiteIdx,
@@ -8715,11 +9213,42 @@ export class TacticalGameEngine {
         plantingProgress: bot.plantingProgress,
       };
 
+      const activeHazards = [
+        ...this.dotPools.map((p) => ({
+          pos: { x: p.pos.x, y: p.pos.y, z: p.pos.z },
+          radius: p.radius,
+          ownerTeam: p.ownerTeam,
+          dps: p.dps,
+        })),
+        ...this.slowFields.map((s) => ({
+          pos: { x: s.pos.x, y: s.pos.y, z: s.pos.z },
+          radius: s.radius,
+          ownerTeam: s.ownerTeam || bot.team,
+          dps: 12,
+        })),
+      ];
+      const incomingFlashes = this.projectiles
+        .filter((p) => p.kind === 'flash' || p.kind === 'wave_blind')
+        .map((p) => ({
+          pos: { x: p.pos.x, y: p.pos.y, z: p.pos.z },
+          ownerTeam: p.ownerTeam,
+          detonateAtSec: nowSec + p.life,
+        }));
+      const enemyDeployables = this.deployables
+        .filter((d) => d.hp > 0 && d.ownerTeam !== bot.team)
+        .map((d) => ({
+          id: d.id,
+          pos: { x: d.pos.x, y: d.pos.y, z: d.pos.z },
+          ownerTeam: d.ownerTeam,
+          hp: d.hp,
+        }));
+
       const worldCtx: BotWorldContext = {
         mode: this.mode,
         phase: this.phase === 'lobby' ? 'buy' : this.phase,
         nowSec,
         roundNumber: this.roundNumber,
+        mapId: this.currentMapId,
         sites: this.map.sites,
         mapMid,
         spikeState: this.spikeState,
@@ -8732,6 +9261,9 @@ export class TacticalGameEngine {
         visibleEnemies,
         aliveEnemyCount: bot.team === 'attackers' ? aliveDefendersCount : aliveAttackersCount,
         heardEnemySounds,
+        activeHazards,
+        incomingFlashes,
+        enemyDeployables,
       };
 
       const decision = BotTacticalDecisionEngine.decide(
@@ -8745,6 +9277,34 @@ export class TacticalGameEngine {
       bot.tacticalGoalPos = decision.goalPos;
       bot.tacticalLookPos = decision.lookAtPos;
       bot.isWalking = decision.shouldWalk;
+
+      // Task 3 Priority 2: 180-degree flash turn-away takes instant look override
+      if (decision.evadingFlashPos && decision.lookAtPos) {
+        const turnAwayYaw = Math.atan2(
+          -(decision.lookAtPos.x - bot.pos.x),
+          -(decision.lookAtPos.z - bot.pos.z)
+        );
+        bot.yaw = this.lerpAngle(bot.yaw, turnAwayYaw, dt * 16.0);
+      }
+
+      // Task 3 Priority 4: Duelist synchronized entry dash into site after Smoke -> Flash
+      if (
+        decision.wantEntryDash &&
+        decision.goalPos &&
+        (bot.dashTimer ?? 0) <= 0 &&
+        (bot.suppressTimer ?? 0) <= 0 &&
+        (bot.detainTimer ?? 0) <= 0
+      ) {
+        const ddx = decision.goalPos.x - bot.pos.x;
+        const ddz = decision.goalPos.z - bot.pos.z;
+        const dLen = Math.hypot(ddx, ddz);
+        if (dLen > 0.5) {
+          bot.dashTimer = 0.28;
+          bot.dashVelX = (ddx / dLen) * 16.5;
+          bot.dashVelZ = (ddz / dLen) * 16.5;
+          audioEngine.playAbility('dash');
+        }
+      }
 
       // Deploy real tactical utility (Smoke / Flash / Recon / Delay) when ordered by the tactical tree
       if (decision.wantUtility && bot.blindTimer <= 0) {
@@ -8767,7 +9327,31 @@ export class TacticalGameEngine {
       bot.spottedByPlayer = this.canPlayerSeeActor(bot);
       const diff = this.customMatchConfig?.botDifficulty ?? 'normal';
 
-      if (target && bot.blindTimer <= 0 && (bot.stunTimer ?? 0) <= 0.6) {
+      // Task 3 Priority 2: If no enemy player/bot is visible, shoot and destroy detected enemy deployables (eyes/recon darts/cameras/turrets)
+      if (!target && decision.targetDeployableId && bot.blindTimer <= 0) {
+        const dep = this.deployables.find((d) => d.id === decision.targetDeployableId);
+        if (dep && dep.hp > 0) {
+          const dx = dep.pos.x - bot.pos.x;
+          const dz = dep.pos.z - bot.pos.z;
+          bot.yaw = this.lerpAngle(bot.yaw, Math.atan2(-dx, -dz), dt * 8.0);
+          bot.fireCooldown -= dt;
+          if (bot.fireCooldown <= 0) {
+            bot.fireCooldown = 0.22;
+            const origin = new THREE.Vector3(bot.pos.x, bot.pos.y + 1.42, bot.pos.z);
+            this.spawnTracer(origin, dep.pos, 0xff9466);
+            this.damageDeployable(dep.id, WEAPONS[bot.weaponId].damageBody);
+          }
+        }
+      }
+
+      if (
+        target &&
+        !decision.evadingFlashPos &&
+        decision.state !== BotTacticalState.SURVIVAL_EVADE_HAZARD &&
+        bot.blindTimer <= 0 &&
+        (bot.detainTimer ?? 0) <= 0 &&
+        (bot.stunTimer ?? 0) <= 0.6
+      ) {
         // Engage with strict VALORANT Stop-and-Shoot (Counter-Strafing)
         bot.tacticalState = BotTacticalState.COMBAT_STOP_AND_SHOOT;
         bot.holdTimer = 0;
@@ -8987,10 +9571,13 @@ export class TacticalGameEngine {
       dist: number;
     } | null = null;
 
+    // Task 1: Nearsight restricts vision radius to 5m
+    const maxSight = (bot.nearsightTimer ?? 0) > 0 ? STATUS_CONSTANTS.NEARSIGHT_MAX_SIGHT_METERS : 32;
+
     if (this.playerAlive && bot.team !== this.playerTeam) {
       const dist = bot.pos.distanceTo(this.playerPos);
       if (
-        dist < 32 &&
+        dist < maxSight &&
         this.isTargetInBotPerception(bot, this.playerPos, dist) &&
         this.hasLineOfSight(bot.pos, this.playerPos)
       ) {
@@ -9008,7 +9595,7 @@ export class TacticalGameEngine {
       if (!other.alive || other.team === bot.team) continue;
       const dist = bot.pos.distanceTo(other.pos);
       if (
-        dist < 30 &&
+        dist < Math.min(30, maxSight) &&
         (!best || dist < best.dist) &&
         this.isTargetInBotPerception(bot, other.pos, dist) &&
         this.hasLineOfSight(bot.pos, other.pos)
@@ -9099,10 +9686,13 @@ export class TacticalGameEngine {
     const cfg = WEAPONS[bot.weaponId];
     const diff = this.customMatchConfig?.botDifficulty ?? 'normal';
     // Human-paced burst cadence so regular players have time to duel & counter-aim
-    const cadenceMult = diff === 'hard' ? 1.12 : diff === 'easy' ? 1.85 : 1.48;
+    // Task 1: Concuss / Stun slows fire rate by -50% (2.0x fire interval)
+    const concussPenalty = (bot.stunTimer ?? 0) > 0 ? STATUS_CONSTANTS.CONCUSS_FIRE_INTERVAL_MULT : 1.0;
+    const cadenceMult = (diff === 'hard' ? 1.12 : diff === 'easy' ? 1.85 : 1.48) * concussPenalty;
     bot.fireCooldown = (60 / cfg.rpm) * cadenceMult;
 
-    const defaultBurst = diff === 'hard' ? 3 : 2;
+    // Task 3 Priority 1: Fire 3-4 shot bursts then pause and micro-strafe to reset recoil
+    const defaultBurst = diff === 'hard' ? 4 : 3;
     bot.burstShotsLeft = bot.burstShotsLeft > 0 ? bot.burstShotsLeft - 1 : defaultBurst - 1;
     if (bot.burstShotsLeft <= 0) {
       const pauseBase = diff === 'hard' ? 0.50 : diff === 'easy' ? 1.05 : 0.80;
@@ -10685,26 +11275,40 @@ export class TacticalGameEngine {
     });
   }
 
-  private detonateFlash(pos: THREE.Vector3, colorHex = 0xfef08a, blindTime = 2.6, reconTime?: number) {
+  private detonateFlash(pos: THREE.Vector3, colorHex = 0xfef08a, blindTime: number = STATUS_CONSTANTS.BLIND_FACING_DURATION_SEC, reconTime?: number) {
     this.spawnImpact(pos, colorHex);
     this.actors.forEach((b) => {
       if (b.alive && b.pos.distanceTo(pos) < 26 && this.hasLineOfSight(b.pos, pos)) {
-        b.blindTimer = blindTime;
+        const lookDir = { x: -Math.sin(b.yaw), y: 0, z: -Math.cos(b.yaw) };
+        const flashRes = computeFlashBlindDuration(
+          { x: b.pos.x, y: b.pos.y + 1.5, z: b.pos.z },
+          lookDir,
+          { x: pos.x, y: pos.y, z: pos.z },
+          blindTime,
+          STATUS_CONSTANTS.BLIND_LOOK_AWAY_DURATION_SEC
+        );
+        b.blindTimer = Math.max(b.blindTimer, flashRes.durationSec);
         if (reconTime) b.reconTimer = Math.max(b.reconTimer, reconTime);
       }
     });
     if (this.playerAlive) {
       const dist = this.camera.position.distanceTo(pos);
       if (dist < 32 && this.hasLineOfSight(this.playerPos, pos)) {
-        const toFlash = pos.clone().sub(this.camera.position).normalize();
         const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-        const dot = camDir.dot(toFlash);
-        if (dot > 0.32) {
-          const facingStrength = THREE.MathUtils.clamp((dot - 0.32) / 0.55, 0.25, 1.0);
-          const distStrength = THREE.MathUtils.clamp(1.15 - dist / 34, 0.4, 1.0);
-          const strength = facingStrength * distStrength;
-          this.blindFlash = Math.min(1.0, Math.max(this.blindFlash, 0.55 + strength * 0.52));
-          audioEngine.playFlashTinnitus(strength);
+        const flashRes = computeFlashBlindDuration(
+          { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
+          { x: camDir.x, y: camDir.y, z: camDir.z },
+          { x: pos.x, y: pos.y, z: pos.z },
+          blindTime,
+          STATUS_CONSTANTS.BLIND_LOOK_AWAY_DURATION_SEC
+        );
+        if (flashRes.isFacing) {
+          this.blindFlash = 1.0;
+          audioEngine.playFlashTinnitus(1.0);
+        } else if (flashRes.durationSec > 0) {
+          // Looking away (>90 deg): brief 0.5s flash graze
+          this.blindFlash = Math.max(this.blindFlash, 0.42);
+          audioEngine.playFlashTinnitus(0.35);
         }
       }
     }
@@ -10926,15 +11530,27 @@ export class TacticalGameEngine {
       driveMapLoadingStatus: this.driveMapLoadingStatus,
       driveMapLoadingProgress: this.driveMapLoadingProgress,
       driveMapError: this.driveMapError,
+      realMinimap: this.driveArena?.radarMap ?? null,
       practiceStats: this.mode === 'practice' ? this.practiceController.getStats() : undefined,
       practiceConfig: this.mode === 'practice' ? this.practiceController.getConfig() : undefined,
       customConfig: this.customMatchConfig,
       effectiveGraphicsQuality: this.perfController.getEffectiveQuality(),
       minimapJammed: this.customModsCache.minimapJammed,
-      disarmedToMelee: this.customModsCache.disarmedToMelee,
-      spreadDebuffActive: this.customModsCache.spreadMult > 1.05,
-      vulnerableActive: this.customModsCache.incomingDamageMult > 1.05,
-      supportBuffActive: this.customModsCache.debuffImmune,
+      disarmedToMelee: this.customModsCache.disarmedToMelee || this.playerDisarmPrimaryTimer > 0,
+      spreadDebuffActive: this.customModsCache.spreadMult > 1.05 || this.playerStunTimer > 0,
+      vulnerableActive: this.playerVulnerableTimer > 0 || this.customModsCache.incomingDamageMult > 1.05,
+      supportBuffActive: this.customModsCache.debuffImmune || this.playerAbilityImmuneTimer > 0,
+      nearsightActive: this.playerNearsightTimer > 0,
+      concussActive: this.playerStunTimer > 0,
+      slowActive: this.slowFields.some(
+        (f) => Math.hypot(this.playerPos.x - f.pos.x, this.playerPos.z - f.pos.z) <= f.radius
+      ),
+      suppressActive: this.playerSuppressTimer > 0,
+      deafenActive: this.playerDeafenTimer > 0,
+      detainActive: this.playerDetainTimer > 0,
+      decayAmount: Math.round(this.playerDecayAmount),
+      viperFuel: Math.round(this.viperFuel),
+      isoDuelActive: this.isoDuelTimer > 0,
       ultPoints: this.ultPoints,
       ultMaxPoints: this.ultMaxPoints,
       fps: this.perfController.getMovingAverageFps() || Math.round(this.currentFps),

@@ -600,6 +600,33 @@ export class PeerMatchTransport {
     return this.arenaAdapter.mapId === this.hostState.mapId ? this.arenaAdapter : null;
   }
 
+  private resolveHostSpikeGroundY(x: number, refY: number, z: number): number {
+    const adapter = this.getActiveAdapter();
+    if (adapter) {
+      let bestSiteY: number | null = null;
+      let bestDist = Infinity;
+      for (const s of adapter.sites) {
+        const d = Math.hypot(s.x - x, s.z - z);
+        if (d < bestDist) {
+          bestDist = d;
+          bestSiteY = s.y;
+        }
+      }
+      if (bestSiteY !== null && bestDist <= 14) {
+        // If refY is 0 while the 3D site floor is elevated/depressed (e.g. Site B at -3.01), use site floor Y
+        if (Math.abs(refY) < 0.05 && Math.abs(bestSiteY) > 0.35) {
+          return bestSiteY;
+        }
+        if (Math.abs(refY - bestSiteY) <= 1.2) {
+          return refY;
+        }
+        return bestSiteY;
+      }
+      return Number.isFinite(refY) ? refY : adapter.bounds.floorY;
+    }
+    return Number.isFinite(refY) ? refY : 0;
+  }
+
   private pickSpawnForPlayer(
     team: Team,
     index: number,
@@ -1292,7 +1319,7 @@ export class PeerMatchTransport {
       spikeCarrierId: r.spikeCarrierId,
       roundBanner: r.roundBanner ? { ...r.roundBanner } : null,
       players: Array.from(r.players.values()).map((p) => ({ ...p })),
-      killFeed: r.killFeed.slice(-6),
+      killFeed: r.killFeed.filter((k) => nowMs() - k.timestamp < 4500).slice(-6),
       customConfig: { ...r.customConfig },
     };
   }
@@ -1824,7 +1851,7 @@ export class PeerMatchTransport {
 
   private checkTacticalRoundEnd(): void {
     const r = this.hostState;
-    if (!r || r.mode !== 'tactical' || r.phase !== 'combat') return;
+    if (!r || r.mode !== 'tactical' || (r.phase !== 'combat' && r.phase !== 'planted')) return;
     let atkAlive = 0;
     let defAlive = 0;
     let atkTotal = 0;
@@ -1896,7 +1923,11 @@ export class PeerMatchTransport {
       if (r.spikeCarrierId === victim.id && r.spikeState === 'carried') {
         r.spikeState = 'dropped';
         r.spikeCarrierId = null;
-        r.spikePos = { x: victim.x, y: 0.1, z: victim.z };
+        r.spikePos = {
+          x: victim.x,
+          y: this.resolveHostSpikeGroundY(victim.x, victim.y, victim.z),
+          z: victim.z,
+        };
       }
 
       const kf: KillFeedEntry = {
@@ -2259,7 +2290,7 @@ export class PeerMatchTransport {
         }
         switch (msg.action) {
           case 'endRound': {
-            if (r.phase === 'buy' || r.phase === 'combat') {
+            if (r.phase === 'buy' || r.phase === 'combat' || r.phase === 'planted') {
               const winTeam = msg.winnerTeam || sender.team;
               this.finishRound(winTeam, 'チート: ラウンド強制終了');
             }
@@ -2471,7 +2502,7 @@ export class PeerMatchTransport {
       }
 
       case 'spike:action': {
-        if (r.mode !== 'tactical' || r.phase !== 'combat') return;
+        if (r.mode !== 'tactical' || (r.phase !== 'combat' && r.phase !== 'planted')) return;
         if (
           msg.action === 'plant_complete' &&
           sender.team === 'attackers' &&
@@ -2479,10 +2510,21 @@ export class PeerMatchTransport {
         ) {
           r.spikeState = 'planted';
           r.spikeCarrierId = null;
-          r.spikePos = { ...msg.pos };
+          const plantY = this.resolveHostSpikeGroundY(
+            msg.pos.x,
+            msg.pos.y || sender.y,
+            msg.pos.z
+          );
+          r.spikePos = { x: msg.pos.x, y: plantY, z: msg.pos.z };
           r.spikeSite = msg.site || 'A';
+          r.phase = 'planted';
           r.spikeFuseRemaining = 45;
           r.spikeHalfDefused = false;
+          r.players.forEach((p) => {
+            if (p.role === 'player' && p.team === 'attackers') {
+              p.credits = Math.min(9000, p.credits + 300);
+            }
+          });
           r.roundBanner = {
             title: 'SPIKE PLANTED',
             subtitle: `SITE ${r.spikeSite} にスパイク設置完了`,
@@ -2590,6 +2632,10 @@ export class PeerMatchTransport {
       return;
     }
 
+    if (r.killFeed.length > 0) {
+      r.killFeed = r.killFeed.filter((k) => now - k.timestamp < 4500);
+    }
+
     if (r.phase === 'buy') {
       r.phaseTimer -= dt;
       if (r.phaseTimer <= 0) {
@@ -2599,12 +2645,42 @@ export class PeerMatchTransport {
         this.broadcastSnapshot();
         return;
       }
-    } else if (r.phase === 'combat') {
+    } else if (r.phase === 'combat' || r.phase === 'planted') {
       if (r.mode === 'tactical') {
         if (r.spikeState === 'planted') {
           r.spikeFuseRemaining -= dt;
           if (r.spikeFuseRemaining <= 0) {
             r.spikeState = 'detonated';
+            const blastRadius = 24;
+            r.players.forEach((p) => {
+              if (p.role !== 'player' || !p.alive) return;
+              const dist = Math.hypot(p.x - r.spikePos.x, p.z - r.spikePos.z);
+              if (dist <= blastRadius) {
+                p.alive = false;
+                p.hp = 0;
+                p.shield = 0;
+                p.deaths += 1;
+                const kf: KillFeedEntry = {
+                  id: now * 100 + Math.floor(Math.random() * 100),
+                  killerName: 'SPIKE',
+                  killerTeam: 'attackers',
+                  victimName: p.name,
+                  victimTeam: p.team,
+                  weaponId: 'spike',
+                  headshot: false,
+                  timestamp: now,
+                };
+                r.killFeed = [...r.killFeed.slice(-7), kf];
+                if (!p.isBot) {
+                  this.sendToClient(p.id, {
+                    type: 'combat:damaged',
+                    attackerName: 'SPIKE',
+                    dmg: 999,
+                    headshot: false,
+                  });
+                }
+              }
+            });
             this.finishRound('attackers', 'スパイク起爆');
             return;
           }
@@ -3010,11 +3086,20 @@ export class PeerMatchTransport {
           const nearSite = sites.find((s) => Math.hypot(bot.x - s.x, bot.z - s.z) <= s.radius);
           r.spikeState = 'planted';
           r.spikeCarrierId = null;
-          r.spikePos = { x: bot.x, y: bot.y, z: bot.z };
+          r.spikePos = {
+            x: bot.x,
+            y: this.resolveHostSpikeGroundY(bot.x, bot.y, bot.z),
+            z: bot.z,
+          };
           r.spikeSite = nearSite ? nearSite.id : 'A';
           r.phase = 'planted';
           r.spikeFuseRemaining = 45;
           r.spikeHalfDefused = false;
+          r.players.forEach((p) => {
+            if (p.role === 'player' && p.team === 'attackers') {
+              p.credits = Math.min(9000, p.credits + 300);
+            }
+          });
           r.roundBanner = {
             title: 'SPIKE PLANTED',
             subtitle: `${r.spikeSite}サイトにスパイクが設置された`,
@@ -3030,9 +3115,9 @@ export class PeerMatchTransport {
         decision.wantDefuse &&
         r.mode === 'tactical' &&
         bot.team === 'defenders' &&
-        r.phase === 'planted' &&
+        (r.phase === 'planted' || r.phase === 'combat') &&
         r.spikeState === 'planted' &&
-        Math.hypot(bot.x - r.spikePos.x, bot.z - r.spikePos.z) < 2.35
+        Math.hypot(bot.x - r.spikePos.x, bot.z - r.spikePos.z) < 2.8
       ) {
         bot.crouching = true;
         if (r.spikeHalfDefused && brain.defusingProgress < 0.5) {

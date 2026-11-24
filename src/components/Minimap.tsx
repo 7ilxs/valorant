@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { MAP_BOUNDS, MAPS_DATA } from '../game/mapsData';
+import { globalMapMarkerRegistry } from '../game/systems/mapMarkers';
 import { HudSnapshot, PingType, TacticalPing } from '../game/types';
 
 interface MinimapProps {
@@ -20,50 +21,24 @@ const PING_STYLE: Record<PingType, { color: string; short: string }> = {
   regroup: { color: '#a855f7', short: '◎' },
 };
 
-const MAP_W = MAP_BOUNDS.maxX - MAP_BOUNDS.minX; // 76
-const MAP_H = MAP_BOUNDS.maxZ - MAP_BOUNDS.minZ; // 64
-const SVG_W = 247; // Exact 3.25 px/m uniform scale (76 * 3.25 = 247)
-const SVG_H = 208; // Exact 3.25 px/m uniform scale (64 * 3.25 = 208)
-
-function toSvgX(x: number) {
-  return ((x - MAP_BOUNDS.minX) / MAP_W) * SVG_W;
-}
-function toSvgY(z: number) {
-  return ((z - MAP_BOUNDS.minZ) / MAP_H) * SVG_H;
-}
-function toSvgW(w: number) {
-  return (w / MAP_W) * SVG_W;
-}
-function toSvgH(d: number) {
-  return (d / MAP_H) * SVG_H;
-}
-
-function ringToSvgPath(pts: Array<{ x: number; z: number }>) {
-  return (
-    pts
-      .map(
-        (pt, idx) =>
-          `${idx === 0 ? 'M' : 'L'} ${toSvgX(pt.x).toFixed(1)} ${toSvgY(pt.z).toFixed(1)}`
-      )
-      .join(' ') + ' Z'
-  );
-}
+const SVG_W = 247;
+const SVG_H = 208;
 
 const SITE_PALETTE: Record<'A' | 'B' | 'C', { fill: string; stroke: string; text: string }> = {
   A: {
-    fill: 'rgba(255, 70, 85, 0.14)',
-    stroke: 'rgba(255, 70, 85, 0.68)',
-    text: 'rgba(255, 110, 122, 0.95)',
+    fill: 'rgba(255, 70, 85, 0.16)',
+    stroke: 'rgba(255, 70, 85, 0.78)',
+    text: 'rgba(255, 118, 128, 0.98)',
   },
   B: {
-    fill: 'rgba(45, 212, 191, 0.14)',
-    stroke: 'rgba(45, 212, 191, 0.68)',
-    text: 'rgba(101, 232, 203, 0.95)',
+    fill: 'rgba(45, 212, 191, 0.16)',
+    stroke: 'rgba(45, 212, 191, 0.78)',
+    text: 'rgba(101, 232, 203, 0.98)',
   },
   C: {
-    fill: 'rgba(250, 204, 21, 0.14)',
-    stroke: 'rgba(250, 204, 21, 0.68)',
-    text: 'rgba(253, 224, 71, 0.95)',
+    fill: 'rgba(250, 204, 21, 0.16)',
+    stroke: 'rgba(250, 204, 21, 0.78)',
+    text: 'rgba(253, 224, 71, 0.98)',
   },
 };
 
@@ -76,10 +51,29 @@ const MinimapInner: React.FC<MinimapProps> = ({
   onMapClick,
 }) => {
   const mapDef = MAPS_DATA[hud.mapId] || MAPS_DATA.ascent;
+  const realMap = hud.realMinimap ?? null;
+  const activeBounds = realMap?.bounds ?? MAP_BOUNDS;
+  const mapW = Math.max(10, activeBounds.maxX - activeBounds.minX);
+  const mapH = Math.max(10, activeBounds.maxZ - activeBounds.minZ);
+
+  const toSvgX = (x: number) => ((x - activeBounds.minX) / mapW) * SVG_W;
+  const toSvgY = (z: number) => ((z - activeBounds.minZ) / mapH) * SVG_H;
+  const toSvgW = (w: number) => (w / mapW) * SVG_W;
+  const toSvgH = (d: number) => (d / mapH) * SVG_H;
+
+  const ringToSvgPath = (pts: Array<{ x: number; z: number }>) =>
+    pts
+      .map(
+        (pt, idx) =>
+          `${idx === 0 ? 'M' : 'L'} ${toSvgX(pt.x).toFixed(1)} ${toSvgY(pt.z).toFixed(1)}`
+      )
+      .join(' ') + ' Z';
+
   const px = toSvgX(hud.playerPos.x);
   const py = toSvgY(hud.playerPos.z);
   const yawDeg = (-hud.playerPos.yaw * 180) / Math.PI;
   const activePings = pings ?? hud.pings ?? [];
+  const tacticalMarkers = globalMapMarkerRegistry.getMarkers(hud.mapId);
   const renderW = Math.round(SVG_W * scale);
   const renderH = Math.round(SVG_H * scale);
 
@@ -89,12 +83,61 @@ const MinimapInner: React.FC<MinimapProps> = ({
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const nz = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    const worldX = MAP_BOUNDS.minX + nx * MAP_W;
-    const worldZ = MAP_BOUNDS.minZ + nz * MAP_H;
+    const worldX = activeBounds.minX + nx * mapW;
+    const worldZ = activeBounds.minZ + nz * mapH;
     onMapClick(worldX, worldZ);
   };
 
   const { floorSvgPath, staticMapLayers } = useMemo(() => {
+    // When the real 3D GLB/ValTrainer arena is loaded, render its baked top-down architectural radar & true 3D sites!
+    if (realMap) {
+      const realLayers = (
+        <>
+          <rect x="0" y="0" width={SVG_W} height={SVG_H} fill="url(#valMapGrid)" />
+          <image
+            href={realMap.dataUrl}
+            x="0"
+            y="0"
+            width={SVG_W}
+            height={SVG_H}
+            preserveAspectRatio="none"
+            style={{ imageRendering: 'auto' }}
+          />
+          {realMap.sites.map((site) => {
+            const pal = SITE_PALETTE[site.id] || SITE_PALETTE.A;
+            const sw = toSvgW(site.radius * 2);
+            const sh = toSvgH(site.radius * 2);
+            return (
+              <g key={site.id}>
+                <rect
+                  x={toSvgX(site.x) - sw / 2}
+                  y={toSvgY(site.z) - sh / 2}
+                  width={sw}
+                  height={sh}
+                  fill={pal.fill}
+                  stroke={pal.stroke}
+                  strokeWidth="1.1"
+                  strokeDasharray="3.5 2"
+                />
+                <text
+                  x={toSvgX(site.x)}
+                  y={toSvgY(site.z) + 4.5}
+                  textAnchor="middle"
+                  fill={pal.text}
+                  fontSize="13.5"
+                  fontWeight="800"
+                  fontFamily="Teko, Chakra Petch, sans-serif"
+                >
+                  {site.id}
+                </text>
+              </g>
+            );
+          })}
+        </>
+      );
+      return { floorSvgPath: null, staticMapLayers: realLayers };
+    }
+
     const floorHolePaths = (mapDef.floorHoles || []).map((hole) => ringToSvgPath(hole));
     const floorPath = mapDef.floorPolygon
       ? [ringToSvgPath(mapDef.floorPolygon), ...floorHolePaths].join(' ')
@@ -328,7 +371,7 @@ const MinimapInner: React.FC<MinimapProps> = ({
     );
 
     return { floorSvgPath: floorPath, staticMapLayers: layers };
-  }, [mapDef]);
+  }, [mapDef, realMap, activeBounds.minX, activeBounds.minZ, mapW, mapH]);
 
   // Frameless circular radar for in-game HUD (matches authentic VALORANT screenshots)
   if (!interactive) {
@@ -629,6 +672,25 @@ const MinimapInner: React.FC<MinimapProps> = ({
               />
             </g>
           )}
+
+          {/* Task 4: Tactical Map Markers (Cover / Smoke / Route / Plant) */}
+          {tacticalMarkers.map((m) => {
+            const mx = toSvgX(m.pos.x);
+            const my = toSvgY(m.pos.z);
+            const color =
+              m.type === 'cover'
+                ? '#38bdf8'
+                : m.type === 'smoke'
+                ? '#a855f7'
+                : m.type === 'route'
+                ? '#22c55e'
+                : '#ff4655';
+            return (
+              <g key={m.id} transform={`translate(${mx}, ${my})`} opacity="0.72">
+                <circle r={2.3} fill={color} stroke="#090d14" strokeWidth="0.6" />
+              </g>
+            );
+          })}
 
           {hud.minimapEntities
             .filter((e) => e.visible && !e.isPlayer)

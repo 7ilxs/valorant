@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { MAPS_DATA } from '../game/mapsData';
 import type { RoomInvite, SocialStateSnapshot, SocialStatus } from '../game/netTypes';
 
@@ -66,6 +66,19 @@ export const SocialPanel: React.FC<SocialPanelProps> = ({
   const outgoingIds = new Set(outgoing.map((r) => r.toUserId));
   const partyMemberIds = new Set(partyMembers.map((m) => m.userId));
 
+  // Auto-dismiss incoming party/room invite popups after a few seconds
+  useEffect(() => {
+    if (invites.length === 0) return;
+    const timers = invites.map((inv) =>
+      window.setTimeout(() => {
+        onDismissInvite(inv.id);
+      }, 5500)
+    );
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+  }, [invites, onDismissInvite]);
+
   const handleAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!query.trim()) return;
@@ -83,8 +96,21 @@ export const SocialPanel: React.FC<SocialPanelProps> = ({
   return (
     <>
       {/* Global Real-Time Incoming Party / Room Invite Toasts (visible even when drawer is closed) */}
-      {invites.length > 0 && (
+      {(invites.length > 0 || (!open && notice)) && (
         <div className="fixed right-4 top-16 z-[70] flex w-80 flex-col gap-2">
+          {!open && notice && (
+            <div
+              className={`border px-3.5 py-2.5 text-xs font-semibold shadow-2xl ${
+                notice.tone === 'error'
+                  ? 'border-[#FF4655]/60 bg-[#1a0d12]/95 text-[#ff8993]'
+                  : notice.tone === 'success'
+                  ? 'border-[#18E6B8]/60 bg-[#0b1818]/95 text-[#18E6B8]'
+                  : 'border-white/25 bg-[#0b131c]/95 text-[#ece8e1]'
+              }`}
+            >
+              {notice.message}
+            </div>
+          )}
           {invites.map((inv) => {
             const mapName = MAPS_DATA[inv.mapId]?.codename || inv.mapId.toUpperCase();
             const isPartyInvite = inv.kind === 'party';

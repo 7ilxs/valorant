@@ -17,6 +17,7 @@ import {
   WeaponId,
 } from '../game/types';
 import { Minimap } from './Minimap';
+import { MapMarkerEditor } from './MapMarkerEditor';
 import { PracticeHud } from './PracticeHud';
 import {
   getValorantKillTierTheme,
@@ -229,6 +230,26 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             background:
               'radial-gradient(circle at 50% 50%, #ffffff 0%, #fffbe6 65%, #fef08a 100%)',
             opacity: Math.min(0.98, hud.blindFlash),
+          }}
+        />
+      )}
+      {/* Task 1: 視界悪化 (Nearsight) — darkens everything beyond a 5m radius around the player */}
+      {showPlayerHud && hud.nearsightActive && (
+        <div
+          className="fixed inset-0 transition-opacity duration-150"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 50%, transparent 14%, rgba(6, 8, 16, 0.88) 28%, rgba(2, 3, 8, 0.98) 48%)',
+          }}
+        />
+      )}
+      {showPlayerHud && hud.concussActive && (
+        <div
+          className="fixed inset-0 pointer-events-none"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 50%, transparent 45%, rgba(250, 204, 21, 0.22) 100%)',
+            backdropFilter: 'blur(1.5px)',
           }}
         />
       )}
@@ -460,7 +481,9 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
 
       {/* Top-Right: Reference-Matched Diagonal-Split Translucent Teal/Red Kill Feed Banners */}
       <div className="fixed right-4 top-3 flex flex-col items-end gap-1">
-        {hud.killFeed.map((entry) => {
+        {hud.killFeed
+          .filter((entry) => Date.now() - entry.timestamp < 4500)
+          .map((entry) => {
           const killerIsAlly =
             hud.myRole === 'spectator'
               ? entry.killerTeam === 'attackers'
@@ -661,11 +684,101 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               className="border border-amber-400 px-3 py-1 text-xs font-bold text-amber-300"
               style={{ backgroundColor: 'rgba(30, 20, 10, 0.9)' }}
             >
-              LIVE BROADCAST — 位置検知・被ダメージ増加
+              弱体化 (VULNERABLE) — 受けるダメージ2倍
             </div>
           )}
 
-          {hud.spreadDebuffActive && (
+          {hud.nearsightActive && (
+            <div
+              className="border border-indigo-400 px-3 py-1 text-xs font-bold text-indigo-200"
+              style={{ backgroundColor: 'rgba(15, 12, 32, 0.92)' }}
+            >
+              視界悪化 (NEARSIGHT) — 周囲5m以外の視界遮断
+            </div>
+          )}
+
+          {hud.concussActive && (
+            <div
+              className="border border-yellow-400 px-3 py-1 text-xs font-bold text-yellow-200"
+              style={{ backgroundColor: 'rgba(32, 26, 10, 0.92)' }}
+            >
+              痺れ (CONCUSS) — 移動・連射速度50%低下 / 視界揺れ
+            </div>
+          )}
+
+          {hud.slowActive && (
+            <div
+              className="border border-teal-400 px-3 py-1 text-xs font-bold text-teal-200"
+              style={{ backgroundColor: 'rgba(10, 28, 30, 0.92)' }}
+            >
+              移動速度低下 (SLOW) — 移動-50% / ジャンプ高-70%
+            </div>
+          )}
+
+          {hud.suppressActive && (
+            <div
+              className="border border-fuchsia-400 px-3 py-1 text-xs font-bold text-fuchsia-200"
+              style={{ backgroundColor: 'rgba(30, 10, 34, 0.92)' }}
+            >
+              スキル封印 (SUPPRESSED) — 全スキル使用不可
+            </div>
+          )}
+
+          {hud.detainActive && (
+            <div
+              className="border border-red-500 px-3 py-1 text-xs font-bold text-red-200"
+              style={{ backgroundColor: 'rgba(40, 10, 14, 0.94)' }}
+            >
+              拘束 (DETAINED) — 移動・射撃・スキル封印
+            </div>
+          )}
+
+          {hud.deafenActive && (
+            <div
+              className="border border-slate-400 px-3 py-1 text-xs font-bold text-slate-200"
+              style={{ backgroundColor: 'rgba(15, 20, 28, 0.92)' }}
+            >
+              聴覚奪取 (DEAFENED) — 周囲の環境音遮断
+            </div>
+          )}
+
+          {(hud.decayAmount ?? 0) > 0 && (
+            <div
+              className="border border-purple-400 px-3 py-1 text-xs font-bold text-purple-200"
+              style={{ backgroundColor: 'rgba(24, 12, 34, 0.92)' }}
+            >
+              衰弱 (DECAY) — 一時体力減少 -{hud.decayAmount} HP (時間経過で回復)
+            </div>
+          )}
+
+          {hud.isoDuelActive && (
+            <div
+              className="border border-violet-400 px-4 py-1 text-xs font-bold text-violet-200"
+              style={{ backgroundColor: 'rgba(28, 14, 48, 0.94)' }}
+            >
+              KILL CONTRACT — 1対1 異空間決闘中
+            </div>
+          )}
+
+          {hud.playerAgent === 'viper' && (
+            <div
+              className="w-44 border border-emerald-400/50 px-3 py-1 text-center"
+              style={{ backgroundColor: 'rgba(8, 26, 18, 0.88)' }}
+            >
+              <div className="flex items-center justify-between text-[10px] font-bold text-emerald-300">
+                <span>TOXIN FUEL</span>
+                <span>{hud.viperFuel ?? 100}%</span>
+              </div>
+              <div className="mt-1 h-1.5 w-full bg-black/50">
+                <div
+                  className="h-full bg-emerald-400 transition-all"
+                  style={{ width: `${hud.viperFuel ?? 100}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {hud.spreadDebuffActive && !hud.concussActive && (
             <div
               className="border border-purple-400 px-3 py-1 text-xs font-bold text-purple-200"
               style={{ backgroundColor: 'rgba(24, 14, 34, 0.9)' }}
@@ -1654,7 +1767,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               </button>
             </div>
 
-            <div className="flex justify-center">
+            <div className="flex flex-wrap items-start justify-center gap-4">
               <Minimap
                 hud={hud}
                 pings={hud.pings}
@@ -1662,6 +1775,11 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 interactive
                 scale={2.1}
                 onMapClick={(wx, wz) => onPlacePing?.(mapPingType, { x: wx, z: wz })}
+              />
+              <MapMarkerEditor
+                mapId={hud.mapId}
+                playerPos={{ x: hud.playerPos.x, y: 0, z: hud.playerPos.z }}
+                playerTeam={hud.playerTeam}
               />
             </div>
           </div>

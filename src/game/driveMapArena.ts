@@ -1363,6 +1363,366 @@ export class DriveMapPhysics {
 
     return cleaned;
   }
+
+  /**
+   * Bakes a top-down VALORANT architectural radar image and exact world bounds directly from
+   * the loaded 3D map's walkable floor triangles, cover boxes, and structural walls.
+   */
+  public bakeTopDownRadarMap(meta: DriveMapMeta): {
+    dataUrl: string;
+    bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+    sites: Array<{ id: 'A' | 'B' | 'C'; x: number; z: number; radius: number }>;
+  } | null {
+    if (typeof document === 'undefined' || this.triCount === 0) return null;
+
+    const seeds: Array<{ x: number; y: number; z: number }> = [
+      ...meta.attackerSpawns,
+      ...meta.defenderSpawns,
+      ...meta.deathmatchSpawns,
+      ...meta.sites.map((s) => ({ x: s.x, y: s.y, z: s.z })),
+      ...meta.waypoints.map((w) => ({ x: w.x, y: w.y, z: w.z })),
+    ];
+
+    let minSeedY = Infinity;
+    let maxSeedY = -Infinity;
+    let sMinX = Infinity;
+    let sMaxX = -Infinity;
+    let sMinZ = Infinity;
+    let sMaxZ = -Infinity;
+
+    for (const s of seeds) {
+      if (s.y < minSeedY) minSeedY = s.y;
+      if (s.y > maxSeedY) maxSeedY = s.y;
+      if (s.x < sMinX) sMinX = s.x;
+      if (s.x > sMaxX) sMaxX = s.x;
+      if (s.z < sMinZ) sMinZ = s.z;
+      if (s.z > sMaxZ) sMaxZ = s.z;
+    }
+
+    if (!Number.isFinite(minSeedY)) {
+      minSeedY = meta.bounds.floorY - 2;
+      maxSeedY = meta.bounds.floorY + 4;
+      sMinX = meta.bounds.minX;
+      sMaxX = meta.bounds.maxX;
+      sMinZ = meta.bounds.minZ;
+      sMaxZ = meta.bounds.maxZ;
+    }
+
+    const pad = 12.0;
+    let minX = Math.min(meta.bounds.minX, sMinX - pad);
+    let maxX = Math.max(meta.bounds.maxX, sMaxX + pad);
+    let minZ = Math.min(meta.bounds.minZ, sMinZ - pad);
+    let maxZ = Math.max(meta.bounds.maxZ, sMaxZ + pad);
+
+    // Match 247:208 (or square padded) aspect ratio so world shapes never distort
+    const targetAspect = 247 / 208;
+    const spanX = Math.max(10, maxX - minX);
+    const spanZ = Math.max(10, maxZ - minZ);
+    if (spanX / spanZ > targetAspect) {
+      const neededZ = spanX / targetAspect;
+      const extraZ = (neededZ - spanZ) * 0.5;
+      minZ -= extraZ;
+      maxZ += extraZ;
+    } else {
+      const neededX = spanZ * targetAspect;
+      const extraX = (neededX - spanX) * 0.5;
+      minX -= extraX;
+      maxX += extraX;
+    }
+
+    const W = 247;
+    const H = 208;
+    const total = W * H;
+    const worldW = maxX - minX;
+    const worldH = maxZ - minZ;
+
+    const seedRefY = new Float32Array(total);
+    const seedDist = new Float32Array(total);
+    for (let gz = 0; gz < H; gz++) {
+      const wz = minZ + ((gz + 0.5) / H) * worldH;
+      for (let gx = 0; gx < W; gx++) {
+        const wx = minX + ((gx + 0.5) / W) * worldW;
+        let bestD = Infinity;
+        let bestY = meta.bounds.floorY;
+        for (let i = 0; i < seeds.length; i++) {
+          const s = seeds[i];
+          const d = Math.hypot(wx - s.x, wz - s.z);
+          if (d < bestD) {
+            bestD = d;
+            bestY = s.y;
+          }
+        }
+        const idx = gz * W + gx;
+        seedRefY[idx] = bestY;
+        seedDist[idx] = bestD;
+      }
+    }
+
+    const floorY = new Float32Array(total);
+    floorY.fill(NaN);
+    const hasFloor = new Uint8Array(total);
+    const wallMask = new Uint8Array(total); // 0 = none, 1 = low cover, 2 = structural wall
+
+    const toGx = (x: number) => Math.floor(((x - minX) / worldW) * W);
+    const toGz = (z: number) => Math.floor(((z - minZ) / worldH) * H);
+
+    // Pass 1: Rasterize upward-facing walkable floor triangles
+    for (let t = 0; t < this.triCount; t++) {
+      const o = t * TRI_STRIDE;
+      const ny = this.tris[o + 10];
+      if (ny < 0.52) continue;
+      const tMinY = this.tris[o + 12];
+      const tMaxY = this.tris[o + 13];
+      if (tMinY > maxSeedY + 3.5 || tMaxY < minSeedY - 3.5) continue;
+
+      const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+      const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+      const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
+      const avgY = (ay + by + cy) / 3;
+
+      const gx0 = Math.max(0, Math.min(W - 1, Math.min(toGx(ax), toGx(bx), toGx(cx))));
+      const gx1 = Math.max(0, Math.min(W - 1, Math.max(toGx(ax), toGx(bx), toGx(cx))));
+      const gz0 = Math.max(0, Math.min(H - 1, Math.min(toGz(az), toGz(bz), toGz(cz))));
+      const gz1 = Math.max(0, Math.min(H - 1, Math.max(toGz(az), toGz(bz), toGz(cz))));
+
+      const v0x = cx - ax, v0z = cz - az;
+      const v1x = bx - ax, v1z = bz - az;
+      const dot00 = v0x * v0x + v0z * v0z;
+      const dot01 = v0x * v1x + v0z * v1z;
+      const dot11 = v1x * v1x + v1z * v1z;
+      const denom = dot00 * dot11 - dot01 * dot01;
+      const isSmall = gx1 - gx0 <= 1 && gz1 - gz0 <= 1;
+
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const wz = minZ + ((gz + 0.5) / H) * worldH;
+        for (let gx = gx0; gx <= gx1; gx++) {
+          if (!isSmall && Math.abs(denom) > 1e-8) {
+            const wx = minX + ((gx + 0.5) / W) * worldW;
+            const v2x = wx - ax, v2z = wz - az;
+            const dot02 = v0x * v2x + v0z * v2z;
+            const dot12 = v1x * v2x + v1z * v2z;
+            const inv = 1 / denom;
+            const u = (dot11 * dot02 - dot01 * dot12) * inv;
+            const v = (dot00 * dot12 - dot01 * dot02) * inv;
+            if (u < -0.15 || v < -0.15 || u + v > 1.15) continue;
+          }
+          const idx = gz * W + gx;
+          const ref = seedRefY[idx];
+          if (Math.abs(avgY - ref) > 3.5) continue;
+          if (!hasFloor[idx] || Math.abs(avgY - ref) < Math.abs(floorY[idx] - ref)) {
+            floorY[idx] = avgY;
+            hasFloor[idx] = 1;
+          }
+        }
+      }
+    }
+
+    // 1-pixel gap fill for metal grates / triangle seams
+    const filledFloor = new Uint8Array(hasFloor);
+    for (let gz = 1; gz < H - 1; gz++) {
+      for (let gx = 1; gx < W - 1; gx++) {
+        const idx = gz * W + gx;
+        if (hasFloor[idx]) continue;
+        let count = 0;
+        let sumY = 0;
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nIdx = (gz + dz) * W + (gx + dx);
+            if (hasFloor[nIdx]) {
+              count++;
+              sumY += floorY[nIdx];
+            }
+          }
+        }
+        if (count >= 5) {
+          filledFloor[idx] = 1;
+          floorY[idx] = sumY / count;
+        }
+      }
+    }
+    hasFloor.set(filledFloor);
+
+    // Pass 2: Rasterize vertical wall & cover triangles relative to local floor height
+    for (let t = 0; t < this.triCount; t++) {
+      const o = t * TRI_STRIDE;
+      const absNy = Math.abs(this.tris[o + 10]);
+      if (absNy >= 0.48) continue;
+      const tMinY = this.tris[o + 12];
+      const tMaxY = this.tris[o + 13];
+      if (tMaxY - tMinY < 0.35) continue;
+
+      const ax = this.tris[o], az = this.tris[o + 2];
+      const bx = this.tris[o + 3], bz = this.tris[o + 5];
+      const cx = this.tris[o + 6], cz = this.tris[o + 8];
+
+      // Sample along the 3 edges of the vertical wall triangle in XZ
+      const edges: Array<[number, number, number, number]> = [
+        [ax, az, bx, bz],
+        [bx, bz, cx, cz],
+        [cx, cz, ax, az],
+      ];
+      for (let e = 0; e < 3; e++) {
+        const [x0, z0, x1, z1] = edges[e];
+        const steps = Math.max(1, Math.min(48, Math.ceil(Math.hypot(x1 - x0, z1 - z0) * 2.2)));
+        for (let s = 0; s <= steps; s++) {
+          const frac = s / steps;
+          const gx = toGx(x0 + (x1 - x0) * frac);
+          const gz = toGz(z0 + (z1 - z0) * frac);
+          if (gx < 0 || gx >= W || gz < 0 || gz >= H) continue;
+          const idx = gz * W + gx;
+          const localF = hasFloor[idx] ? floorY[idx] : seedRefY[idx];
+          if (tMinY > localF + 1.55 || tMaxY < localF + 0.45) continue;
+          const relTop = tMaxY - localF;
+          if (relTop >= 1.65) {
+            wallMask[idx] = 2;
+          } else if (relTop >= 0.55 && wallMask[idx] < 2) {
+            wallMask[idx] = 1;
+          }
+        }
+      }
+    }
+
+    // Pass 3: Flood-fill playable interior floor from all spawn/site/waypoint seeds
+    const playable = new Uint8Array(total);
+    const queue = new Int32Array(total);
+    let qHead = 0;
+    let qTail = 0;
+
+    for (const s of seeds) {
+      const cgx = toGx(s.x);
+      const cgz = toGz(s.z);
+      for (let dz = -2; dz <= 2; dz++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const gx = cgx + dx;
+          const gz = cgz + dz;
+          if (gx < 0 || gx >= W || gz < 0 || gz >= H) continue;
+          const idx = gz * W + gx;
+          if (hasFloor[idx] && !playable[idx]) {
+            playable[idx] = 1;
+            queue[qTail++] = idx;
+          }
+        }
+      }
+    }
+
+    while (qHead < qTail) {
+      const cur = queue[qHead++];
+      const cx = cur % W;
+      const cz = (cur - cx) / W;
+      const curY = floorY[cur];
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dz === 0) continue;
+          const nx = cx + dx;
+          const nz = cz + dz;
+          if (nx < 0 || nx >= W || nz < 0 || nz >= H) continue;
+          const nIdx = nz * W + nx;
+          if (playable[nIdx] || !hasFloor[nIdx]) continue;
+          if (wallMask[nIdx] === 2) continue;
+          if (seedDist[nIdx] > 24.0) continue;
+          if (Math.abs(floorY[nIdx] - curY) > 1.55) continue;
+          playable[nIdx] = 1;
+          queue[qTail++] = nIdx;
+        }
+      }
+    }
+
+    if (qTail < 300) {
+      for (let i = 0; i < total; i++) {
+        if (hasFloor[i] && seedDist[i] <= 20.0) playable[i] = 1;
+      }
+    }
+
+    // Pass 4: Write crisp VALORANT architectural radar pixels
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const img = ctx.createImageData(W, H);
+    const data = img.data;
+    const elevSpan = Math.max(1.0, maxSeedY - minSeedY);
+
+    for (let gz = 0; gz < H; gz++) {
+      for (let gx = 0; gx < W; gx++) {
+        const idx = gz * W + gx;
+        const pOff = idx * 4;
+
+        if (playable[idx]) {
+          if (wallMask[idx] === 1) {
+            // Waist-high cover crate on site / corridor
+            data[pOff] = 74;
+            data[pOff + 1] = 95;
+            data[pOff + 2] = 118;
+            data[pOff + 3] = 248;
+          } else {
+            const normElev = Math.max(0, Math.min(1, (floorY[idx] - minSeedY) / elevSpan));
+            const boost = Math.round(normElev * 18);
+            data[pOff] = 26 + boost;
+            data[pOff + 1] = 40 + boost;
+            data[pOff + 2] = 54 + boost;
+            data[pOff + 3] = 238;
+          }
+        } else {
+          // Check if this pixel is a structural wall or perimeter boundary of playable floor
+          let touchesPlayable = false;
+          for (let dz = -1; dz <= 1 && !touchesPlayable; dz++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = gx + dx;
+              const nz = gz + dz;
+              if (nx >= 0 && nx < W && nz >= 0 && nz < H && playable[nz * W + nx]) {
+                touchesPlayable = true;
+                break;
+              }
+            }
+          }
+          if (touchesPlayable) {
+            data[pOff] = 208;
+            data[pOff + 1] = 220;
+            data[pOff + 2] = 234;
+            data[pOff + 3] = 255;
+          }
+        }
+      }
+    }
+
+    // Also highlight interior structural walls (wallMask === 2) inside playable rooms
+    for (let gz = 1; gz < H - 1; gz++) {
+      for (let gx = 1; gx < W - 1; gx++) {
+        const idx = gz * W + gx;
+        if (wallMask[idx] !== 2) continue;
+        let nearPlayable = false;
+        for (let dz = -2; dz <= 2 && !nearPlayable; dz++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            if (playable[(gz + dz) * W + (gx + dx)]) {
+              nearPlayable = true;
+              break;
+            }
+          }
+        }
+        if (nearPlayable) {
+          const pOff = idx * 4;
+          data[pOff] = 214;
+          data[pOff + 1] = 226;
+          data[pOff + 2] = 238;
+          data[pOff + 3] = 255;
+        }
+      }
+    }
+
+    ctx.putImageData(img, 0, 0);
+
+    return {
+      dataUrl: canvas.toDataURL('image/png'),
+      bounds: { minX, maxX, minZ, maxZ },
+      sites: meta.sites.map((s) => ({
+        id: s.id,
+        x: s.x,
+        z: s.z,
+        radius: s.radius,
+      })),
+    };
+  }
 }
 
 // Allocation-free scratch return for closestPointOnTriangle
@@ -1437,6 +1797,11 @@ export interface DriveMapArena {
   group: THREE.Group;
   physics: DriveMapPhysics;
   buyBarriersGroup?: THREE.Group;
+  radarMap?: {
+    dataUrl: string;
+    bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+    sites: Array<{ id: 'A' | 'B' | 'C'; x: number; z: number; radius: number }>;
+  } | null;
   dispose: () => void;
 }
 
@@ -3041,6 +3406,7 @@ export async function loadDriveMapArena(
         group: instancedGroup,
         physics,
         buyBarriersGroup,
+        radarMap: physics.bakeTopDownRadarMap(groundedMeta),
         dispose,
       },
     };
@@ -3189,6 +3555,7 @@ export async function buildCustomGlbCombatArena(
     group: instancedGroup,
     physics,
     buyBarriersGroup,
+    radarMap: physics.bakeTopDownRadarMap(meta),
     dispose: () => {
       disposeObject3D(instancedGroup, { disposeShared: true });
     },
@@ -3526,6 +3893,7 @@ export async function loadValTrainerCombatArena(
       group: arenaGroup,
       physics,
       buyBarriersGroup,
+      radarMap: physics.bakeTopDownRadarMap(meta),
       dispose: () => {
         built.dispose();
         safetyFloorGeo?.dispose();

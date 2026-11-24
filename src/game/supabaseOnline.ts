@@ -348,6 +348,7 @@ export class SupabaseSocialService {
   private profileMap = new Map<string, ProfileRow>();
   private localCache: LocalFriendCache;
   private pendingInvites: RoomInvite[] = [];
+  private inviteExpiryTimers = new Map<string, number>();
   private callbacks: SupabaseSocialCallbacks;
   private disposed = false;
 
@@ -572,11 +573,7 @@ export class SupabaseSocialService {
           mapId: (payload.mapId as MapId) || 'ascent',
           createdAt: Number(payload.createdAt || Date.now()),
         };
-        if (!this.pendingInvites.some((p) => p.id === inv.id)) {
-          this.pendingInvites = [inv, ...this.pendingInvites].slice(0, 6);
-          this.callbacks.onInviteReceived?.(inv);
-          this.emitState();
-        }
+        this.registerInviteWithAutoExpiry(inv, 6000, true);
       })
       .subscribe();
 
@@ -643,11 +640,7 @@ export class SupabaseSocialService {
             mapId: (row.map_id as MapId) || 'ascent',
             createdAt: new Date(row.created_at).getTime(),
           };
-          if (!this.pendingInvites.some((p) => p.id === inv.id)) {
-            this.pendingInvites = [inv, ...this.pendingInvites].slice(0, 6);
-            this.callbacks.onInviteReceived?.(inv);
-            this.emitState();
-          }
+          this.registerInviteWithAutoExpiry(inv, 6000, true);
         }
       )
       .subscribe();
@@ -789,10 +782,14 @@ export class SupabaseSocialService {
         createdAt: new Date(row.created_at).getTime(),
       }));
 
+      const nowTs = Date.now();
       for (const inv of dbInvites) {
-        if (!this.pendingInvites.some((p) => p.id === inv.id)) {
-          this.pendingInvites.push(inv);
+        if (nowTs - inv.createdAt > 10000) {
+          // Automatically expire stale DB invites older than 10 seconds so they don't stick on screen
+          void this.dismissInvite(inv.id);
+          continue;
         }
+        this.registerInviteWithAutoExpiry(inv, 6000, false);
       }
 
       this.emitState();
@@ -1153,7 +1150,38 @@ export class SupabaseSocialService {
     );
   }
 
+  private registerInviteWithAutoExpiry(
+    inv: RoomInvite,
+    ttlMs = 6000,
+    notifyCallback = true
+  ): void {
+    if (this.disposed) return;
+    if (!this.pendingInvites.some((p) => p.id === inv.id)) {
+      this.pendingInvites = [inv, ...this.pendingInvites].slice(0, 6);
+      if (notifyCallback) {
+        this.callbacks.onInviteReceived?.(inv);
+      }
+      this.emitState();
+    }
+    if (typeof window !== 'undefined' && !this.inviteExpiryTimers.has(inv.id)) {
+      const timerId = window.setTimeout(() => {
+        this.inviteExpiryTimers.delete(inv.id);
+        void this.dismissInvite(inv.id);
+      }, ttlMs);
+      this.inviteExpiryTimers.set(inv.id, timerId);
+    }
+  }
+
+  private clearInviteExpiryTimer(inviteId: string): void {
+    const t = this.inviteExpiryTimers.get(inviteId);
+    if (t !== undefined && typeof window !== 'undefined') {
+      window.clearTimeout(t);
+    }
+    this.inviteExpiryTimers.delete(inviteId);
+  }
+
   public async acceptPartyInvite(invite: RoomInvite): Promise<void> {
+    this.clearInviteExpiryTimer(invite.id);
     if (this.sb && isSupabaseDbTablesAvailable() && !invite.id.startsWith('inv_')) {
       try {
         await this.sb
@@ -1173,6 +1201,7 @@ export class SupabaseSocialService {
   }
 
   public async dismissInvite(inviteId: string): Promise<void> {
+    this.clearInviteExpiryTimer(inviteId);
     if (this.sb && isSupabaseDbTablesAvailable() && !inviteId.startsWith('inv_')) {
       try {
         await this.sb
@@ -1294,6 +1323,10 @@ export class SupabaseSocialService {
 
   public dispose(): void {
     this.disposed = true;
+    if (typeof window !== 'undefined') {
+      this.inviteExpiryTimers.forEach((t) => window.clearTimeout(t));
+    }
+    this.inviteExpiryTimers.clear();
     if (this.sb) {
       if (this.presenceChannel) void this.sb.removeChannel(this.presenceChannel);
       if (this.busChannel) void this.sb.removeChannel(this.busChannel);

@@ -376,12 +376,14 @@ export interface RoundHistoryEntry {
   reason: 'elim' | 'spike' | 'defuse' | 'time';
 }
 
+export type ShieldTier = 'light' | 'heavy';
+
 export interface RefundableBuyState {
   primaryWeapon: WeaponId | null;
   primaryCost?: number;
   secondaryWeapon: WeaponId | null;
   secondaryCost?: number;
-  shieldTier: 'light' | 'heavy' | null;
+  shieldTier: ShieldTier | null;
   shieldCost?: number;
   abilityCharges?: Partial<Record<AbilityKey, { count: number; totalCost: number }>>;
 }
@@ -530,6 +532,11 @@ export interface HudSnapshot {
   driveMapLoadingStatus?: string | null;
   driveMapLoadingProgress?: number | null;
   driveMapError?: { url: string; status: number | null; detail: string } | null;
+  realMinimap?: {
+    dataUrl: string;
+    bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+    sites: Array<{ id: 'A' | 'B' | 'C'; x: number; z: number; radius: number }>;
+  } | null;
   practiceStats?: PracticeStats;
   practiceConfig?: PracticeConfig;
   customConfig?: CustomMatchConfig | null;
@@ -538,6 +545,15 @@ export interface HudSnapshot {
   disarmedToMelee?: boolean;
   spreadDebuffActive?: boolean;
   vulnerableActive?: boolean;
+  nearsightActive?: boolean;
+  concussActive?: boolean;
+  slowActive?: boolean;
+  suppressActive?: boolean;
+  deafenActive?: boolean;
+  detainActive?: boolean;
+  decayAmount?: number;
+  viperFuel?: number;
+  isoDuelActive?: boolean;
   supportBuffActive?: boolean;
   ultPoints?: number;
   ultMaxPoints?: number;

@@ -1260,26 +1260,26 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
       {
         "key": "C",
         "id": "harbor_c",
-        "name": "Cascade",
-        "nameJa": "カスケード",
-        "description": "前進する水の壁を放ち視界・弾道を遮る（再発動で停止可）。",
-        "effect": "wall",
-        "cooldown": 2,
-        "maxCharges": 2,
-        "creditCost": 150,
-        "iconUrl": "https://media.valorant-api.com/agents/95b78ed7-4637-86d9-7e41-71ba8c293152/abilities/grenade/displayicon.png"
-      },
-      {
-        "key": "Q",
-        "id": "harbor_q",
         "name": "Cove",
         "nameJa": "コーヴ",
-        "description": "球状の水スモークを展開（一定量の銃弾を防ぐシールド機能付き）。",
+        "description": "球状の水スモークを展開（合計500ダメージ分の銃弾を防ぐ防弾シールド機能付き）。",
         "effect": "smoke",
         "cooldown": 2,
         "maxCharges": 1,
         "creditCost": 350,
         "iconUrl": "https://media.valorant-api.com/agents/95b78ed7-4637-86d9-7e41-71ba8c293152/abilities/ability2/displayicon.png"
+      },
+      {
+        "key": "Q",
+        "id": "harbor_q",
+        "name": "Storm Surge",
+        "nameJa": "ストームサージ",
+        "description": "水の渦を投げ、着弾から少し後に爆発させて範囲内の敵に視界悪化と移動速度低下を付与する。",
+        "effect": "slow",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/95b78ed7-4637-86d9-7e41-71ba8c293152/abilities/grenade/displayicon.png"
       },
       {
         "key": "E",
@@ -1458,9 +1458,21 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
       {
         "key": "C",
         "id": "iso_c",
+        "name": "Double Tap",
+        "nameJa": "ダブルタップ",
+        "description": "1秒の集中後、銃弾や爆発のダメージを1回だけ完全無効化するバリアを身に纏う（キル時オーブ射撃で再獲得）。",
+        "effect": "overclock",
+        "cooldown": 2,
+        "maxCharges": 1,
+        "creditCost": 150,
+        "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/ability2/displayicon.png"
+      },
+      {
+        "key": "Q",
+        "id": "iso_q",
         "name": "Contingency",
         "nameJa": "コンティンジェンシー",
-        "description": "破壊不可のエネルギー壁を前方へ押し出し弾丸を防ぐ。",
+        "description": "前方に人の歩く速度で5秒間直進し、銃弾を完全に防ぐ防弾エネルギー壁を射出する。",
         "effect": "wall",
         "cooldown": 2,
         "maxCharges": 1,
@@ -1468,30 +1480,19 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/grenade/displayicon.png"
       },
       {
-        "key": "Q",
-        "id": "iso_q",
+        "key": "E",
+        "id": "iso_e",
         "name": "Undercut",
         "nameJa": "アンダーカット",
-        "description": "壁貫通の分子ボルトを放ち、当たった敵に「衰弱（被ダメージ2倍）」を付与する。",
+        "description": "壁を貫通して直進する分子ボルトを投げ、触れた敵に4秒間の弱体化（被ダメージ2倍）を付与する。",
         "effect": "slow",
         "cooldown": 2,
         "maxCharges": 2,
-        "creditCost": 200,
-        "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/ability1/displayicon.png"
-      },
-      {
-        "key": "E",
-        "id": "iso_e",
-        "name": "Double Tap",
-        "nameJa": "ダブルタップ",
-        "description": "敵を倒すと出現するオーブを撃つと、1回だけあらゆるダメージを無効化するシールドを展開（2キル再チャージ）。",
-        "effect": "overclock",
-        "cooldown": 2,
-        "maxCharges": 1,
         "isSignature": true,
         "rechargeType": "kills",
         "killsToRecharge": 2,
-        "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/ability2/displayicon.png"
+        "creditCost": 200,
+        "iconUrl": "https://media.valorant-api.com/agents/0e38b510-41a8-5780-5e8f-568b2a4f2d6c/abilities/ability1/displayicon.png"
       },
       {
         "key": "X",

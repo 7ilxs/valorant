@@ -316,9 +316,11 @@ export class BallisticEffectsManager {
   public spawnShellCasing(origin: THREE.Vector3, rightDir: THREE.Vector3, upDir: THREE.Vector3): void {
     if (this.maxShells <= 0) return;
     if (this.activeShells.length >= this.maxShells) {
-      const oldest = this.activeShells.shift()!;
-      oldest.mesh.visible = false;
-      this.shellPool.push(oldest);
+      const oldest = this.activeShells.shift();
+      if (oldest) {
+        oldest.mesh.visible = false;
+        this.shellPool.push(oldest);
+      }
     }
 
     let item = this.shellPool.pop();
@@ -364,9 +366,11 @@ export class BallisticEffectsManager {
     const distSq = pos.distanceToSquared(cameraPos);
     if (distSq > this.maxFxDistanceSq) return;
 
-    if (placeDecal && material !== 'flesh' && normal) {
+    if (placeDecal && material !== 'flesh' && normal && this.maxDecals > 0) {
       this.spawnDecal(pos, normal, material);
     }
+
+    if (this.maxParticles <= 0 || this.particlesPerImpact <= 0) return;
 
     const count = material === 'metal' ? this.particlesPerImpact + 3 : this.particlesPerImpact;
     const sparkMat = this.sparkMats[material];
@@ -423,6 +427,7 @@ export class BallisticEffectsManager {
     forwardDir: THREE.Vector3,
     cameraPos: THREE.Vector3
   ): void {
+    if (this.maxParticles <= 0) return;
     for (let i = 0; i < 2; i++) {
       const d = this.acquireParticle(true, this.dustMat);
       d.mesh.position.set(
@@ -449,6 +454,7 @@ export class BallisticEffectsManager {
     normal: THREE.Vector3 | null,
     cameraPos: THREE.Vector3
   ): void {
+    if (this.maxParticles <= 0) return;
     const distSq = pos.distanceToSquared(cameraPos);
     if (distSq > this.maxFxDistanceSq) return;
     const nx = normal ? normal.x : 0;
@@ -483,10 +489,12 @@ export class BallisticEffectsManager {
   }
 
   private acquireParticle(isDust: boolean, mat: THREE.MeshBasicMaterial): ImpactSpark {
-    if (this.activeParticles.length >= this.maxParticles) {
-      const oldest = this.activeParticles.shift()!;
-      oldest.mesh.visible = false;
-      this.particlePool.push(oldest);
+    if (this.maxParticles > 0 && this.activeParticles.length >= this.maxParticles) {
+      const oldest = this.activeParticles.shift();
+      if (oldest) {
+        oldest.mesh.visible = false;
+        this.particlePool.push(oldest);
+      }
     }
     let p = this.particlePool.pop();
     if (!p) {
@@ -504,10 +512,13 @@ export class BallisticEffectsManager {
   }
 
   private spawnDecal(pos: THREE.Vector3, normal: THREE.Vector3, material: 'concrete' | 'wood' | 'metal'): void {
+    if (this.maxDecals <= 0) return;
     if (this.activeDecals.length >= this.maxDecals) {
-      const oldest = this.activeDecals.shift()!;
-      oldest.mesh.visible = false;
-      this.decalPool.push(oldest.mesh);
+      const oldest = this.activeDecals.shift();
+      if (oldest) {
+        oldest.mesh.visible = false;
+        this.decalPool.push(oldest.mesh);
+      }
     }
 
     const mat =

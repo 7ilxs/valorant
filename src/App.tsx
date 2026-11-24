@@ -259,13 +259,17 @@ export default function App() {
           }, 4200);
         },
         onInviteReceived: (inv) => {
+          const message =
+            inv.kind === 'party'
+              ? `${inv.fromDisplayTag} からパーティー招待が届きました`
+              : `${inv.fromDisplayTag} からルーム ${inv.roomId} への招待が届きました`;
           setSocialNotice({
-            message:
-              inv.kind === 'party'
-                ? `${inv.fromDisplayTag} からパーティー招待が届きました`
-                : `${inv.fromDisplayTag} からルーム ${inv.roomId} への招待が届きました`,
+            message,
             tone: 'info',
           });
+          window.setTimeout(() => {
+            setSocialNotice((cur) => (cur?.message === message ? null : cur));
+          }, 4200);
         },
         onPartyMatchLaunch: (payload) => {
           matchmakerRef.current?.cancel();
