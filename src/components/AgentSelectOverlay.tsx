@@ -1,26 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
-  assetManager,
   AssetPriority,
   getCachedCustomGlbAgentSync,
   isCustomGlbAgent,
 } from '../game/assetManager';
 import { AGENT_IDS, AGENTS } from '../game/constants';
 import { MAPS_DATA } from '../game/mapsData';
-import { buildAgentModel, prewarmAgentAssets } from '../game/models';
+import { buildAgentModel } from '../game/models';
 import { ChatMessage } from '../game/netTypes';
 import { AgentId, HudSnapshot } from '../game/types';
 import { getCachedAgentVmeshSync } from '../game/vmeshLoader';
 import {
   clearScopedTextureCache,
   createSafeWebGLRenderer,
-  createStudioEnvironment,
   disposeObject3D,
   markSceneResourcesNeedsUpdate,
   markScopedTextureCacheNeedsUpdate,
   releaseWebGLRenderer,
-  StudioEnvironmentHandle,
 } from '../game/webglUtils';
 
 let agentSelectScopeCounter = 0;
@@ -144,37 +141,6 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
   const stageMountRef = useRef<HTMLDivElement | null>(null);
   const stageAgentGroupRef = useRef<THREE.Group | null>(null);
   const activeAgentBundleRef = useRef<ReturnType<typeof buildAgentModel> | null>(null);
-  const hoverWarmupRef = useRef<{ timer: number; controller: AbortController | null; agentId: AgentId | null }>({
-    timer: 0,
-    controller: null,
-    agentId: null,
-  });
-
-  const scheduleHoverWarmup = (agentId: AgentId) => {
-    const state = hoverWarmupRef.current;
-    if (state.agentId === agentId) return;
-    if (state.timer) {
-      window.clearTimeout(state.timer);
-      state.timer = 0;
-    }
-    state.controller?.abort();
-    state.controller = null;
-    state.agentId = agentId;
-    state.timer = window.setTimeout(() => {
-      state.timer = 0;
-      const ctrl = new AbortController();
-      state.controller = ctrl;
-      void prewarmAgentAssets(agentId, AssetPriority.HIGH, ctrl.signal);
-    }, 65);
-  };
-
-  useEffect(() => {
-    return () => {
-      const state = hoverWarmupRef.current;
-      if (state.timer) window.clearTimeout(state.timer);
-      state.controller?.abort();
-    };
-  }, []);
   const dragYawRef = useRef<{ yaw: number; dragging: boolean; lastX: number }>({
     yaw: -0.18,
     dragging: false,
@@ -290,37 +256,33 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
       return;
     }
 
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(1);
     renderer.setSize(width, height);
     renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.92;
+    renderer.toneMappingExposure = 0.95;
 
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    let studioEnv: StudioEnvironmentHandle = createStudioEnvironment(renderer, 0.04);
-    scene.environment = studioEnv.envMap;
-    scene.environmentIntensity = 0.45;
-
-    const hemiLight = new THREE.HemisphereLight(0xeef6ff, 0x2c3645, 0.56);
+    const hemiLight = new THREE.HemisphereLight(0xeef6ff, 0x2c3645, 0.72);
     scene.add(hemiLight);
 
-    const sunLight = new THREE.DirectionalLight(0xfff9ee, 1.25);
+    const sunLight = new THREE.DirectionalLight(0xfff9ee, 1.35);
     sunLight.position.set(2.8, 4.8, 3.8);
     scene.add(sunLight);
 
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.36);
+    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.45);
     fillLight.position.set(-2.6, 1.8, 2.4);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.65);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.68);
     rimLight.position.set(-3.2, 2.8, -2.5);
     scene.add(rimLight);
 
     // Subtle ground contact shadow disc on the tarmac under the agent's boots
-    const shadowGeo = new THREE.CircleGeometry(0.58, 32);
+    const shadowGeo = new THREE.CircleGeometry(0.58, 24);
     shadowGeo.rotateX(-Math.PI / 2);
     const shadowMat = new THREE.MeshBasicMaterial({
       color: 0x090d14,
@@ -340,7 +302,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     let lastMs = 0;
     let contextLost = false;
     let disposed = false;
-    const interval = isSoftwareGl ? 33 : 16;
+    const interval = 33;
 
     const stopLoop = () => {
       if (rafId) {
@@ -420,9 +382,6 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     const onContextRestored = () => {
       if (disposed) return;
       contextLost = false;
-      studioEnv.dispose();
-      studioEnv = createStudioEnvironment(renderer, 0.04);
-      scene.environment = studioEnv.envMap;
       markScopedTextureCacheNeedsUpdate(scopeId);
       markSceneResourcesNeedsUpdate(scene);
       startLoop();
@@ -484,40 +443,10 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
       disposeObject3D(contactShadow);
       activeAgentBundleRef.current = null;
       stageAgentGroupRef.current = null;
-      studioEnv.dispose();
       clearScopedTextureCache(scopeId);
       releaseWebGLRenderer(renderer);
     };
   }, []);
-
-  // Gently pre-warm visible page agents 1-at-a-time at LOW priority (never clogging connections with 15MB oishi.glb)
-  useEffect(() => {
-    assetManager.resetPrefetchPause();
-    const controller = new AbortController();
-    let cancelled = false;
-
-    const runWarmup = async () => {
-      // Wait briefly so the initial selected agent finishes first at CRITICAL priority
-      await new Promise((r) => window.setTimeout(r, 220));
-      for (const ag of pagedAgents) {
-        if (cancelled || controller.signal.aborted) break;
-        if (ag.id === previewAgentId) continue;
-        // Yield while the user is actively loading a newly clicked or hovered agent
-        while (!cancelled && !controller.signal.aborted && assetManager.hasForegroundTraffic()) {
-          await new Promise((r) => window.setTimeout(r, 120));
-        }
-        if (cancelled || controller.signal.aborted) break;
-        await prewarmAgentAssets(ag.id, AssetPriority.LOW, controller.signal);
-        await new Promise((r) => window.setTimeout(r, 45));
-      }
-    };
-
-    void runWarmup();
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [pagedAgents, previewAgentId]);
 
   // Swap the 3D Agent standing on the tarmac immediately whenever previewAgentId changes (aborting stale downloads immediately)
   useEffect(() => {
@@ -549,7 +478,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
       hideBadge: true,
       isShowcase: true,
       textureScope: scopeIdRef.current,
-      anisotropy: isSoftwareGlRef.current ? 2 : 8,
+      anisotropy: 2,
       priority: AssetPriority.CRITICAL,
       signal: controller.signal,
       onModelReady: () => {
@@ -893,37 +822,29 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                     ? `${ag.nameJa} (${takenInfo.name} が${takenInfo.locked ? 'ロック済' : '選択中'})`
                     : `${ag.nameJa} (${ag.roleJa})`
                 }
-                onMouseEnter={() => {
-                  if (!disabled) {
-                    scheduleHoverWarmup(ag.id);
-                  }
-                }}
-                onFocus={() => {
-                  if (!disabled) {
-                    scheduleHoverWarmup(ag.id);
-                  }
-                }}
                 onClick={() => {
                   if (taken) return;
                   setHasInteractedWithAgent(true);
                   setPreviewAgentId(ag.id);
                   onSelectAgent(ag.id, false);
                 }}
-                className={`group relative aspect-square overflow-hidden border transition-all ${
+                className={`group relative aspect-square overflow-hidden border transition-colors ${
                   taken
                     ? 'cursor-not-allowed border-white/15 bg-[#090d14]/65 opacity-35 grayscale'
                     : isSelected
-                    ? 'cursor-pointer border-[#a5f3fc] bg-[#2c5270]/35 ring-2 ring-[#a5f3fc]/80 backdrop-blur-[2px]'
+                    ? 'cursor-pointer border-[#a5f3fc] bg-[#2c5270]/45 ring-2 ring-[#a5f3fc]/80'
                     : hud.playerAgentLocked || hud.myRole !== 'player'
                     ? 'cursor-not-allowed border-white/25 bg-transparent opacity-80'
-                    : 'cursor-pointer border-white/35 bg-white/[0.06] backdrop-blur-[2px] hover:border-white hover:bg-white/[0.16]'
+                    : 'cursor-pointer border-white/35 bg-[#0f1923]/65 hover:border-white hover:bg-[#1e2f42]/80'
                 }`}
               >
                 <img
                   src={ag.iconUrl}
                   alt={ag.nameJa}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
-                  className="h-full w-full object-contain object-bottom drop-shadow-[0_2px_6px_rgba(0,0,0,0.55)] transition-transform duration-150 group-hover:scale-105"
+                  className="h-full w-full object-contain object-bottom"
                 />
                 {taken && (
                   <span className="absolute inset-x-0 bottom-0 bg-[#090d14]/90 py-0.5 text-center text-[9px] font-bold text-[#ff4655]">
@@ -1286,4 +1207,34 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
   );
 };
 
-export const AgentSelectOverlay = React.memo(AgentSelectOverlayInner);
+export const AgentSelectOverlay = React.memo(AgentSelectOverlayInner, (prev, next) => {
+  if (prev.chatMessages !== next.chatMessages) return false;
+  const a = prev.hud;
+  const b = next.hud;
+  if (
+    a.mapId !== b.mapId ||
+    a.mode !== b.mode ||
+    a.myRole !== b.myRole ||
+    a.playerTeam !== b.playerTeam ||
+    a.playerAgent !== b.playerAgent ||
+    a.playerAgentLocked !== b.playerAgentLocked ||
+    a.isMultiplayer !== b.isMultiplayer ||
+    Math.ceil(a.phaseTimer) !== Math.ceil(b.phaseTimer) ||
+    a.scoreboard.length !== b.scoreboard.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.scoreboard.length; i++) {
+    const sa = a.scoreboard[i];
+    const sb = b.scoreboard[i];
+    if (
+      sa.id !== sb.id ||
+      sa.agentId !== sb.agentId ||
+      sa.agentLocked !== sb.agentLocked ||
+      sa.team !== sb.team
+    ) {
+      return false;
+    }
+  }
+  return true;
+});

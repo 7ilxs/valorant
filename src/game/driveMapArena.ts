@@ -102,12 +102,12 @@ const _tmpSceneSize = new THREE.Vector3();
  * `Kingdom_M0_Concrete_Light_MI`, and ground terrain `Grass_M0_Dirtblend_A`.
  */
 const NON_COLLIDABLE_NAME_RE =
-  /(^|[_\-\s./])(sky|skydome|skybox|dome|cloud|clouds|fog|mist|background|backdrop|horizon|water|ocean|sea|river|lake|puddle|glass|windowglass|fx|vfx|particle|particles|trigger|triggers|zone|volume|lamp|lamps|lampglow|sconce|spotlight|lantern|fluorescent|glow|flare|decal|decals|foliage|leaf|leaves|vine|vines|ivy|bush|cloth|curtain|curtains|tarp|awning|awnings|banner|banners|flag|flags|laundry|towel|rug|rugs|wire|wires|cable|cables|rope|chain|papers|graffiti|sign|signs|smoke|steam|audio|sound|collision_ignore|nocollide|noncollidable)([_\-\s./0-9]|$)/i;
+  /(^|[_\-\s./])(sky|skydome|skybox|dome|cloud|clouds|fog|mist|background|backdrop|horizon|water|ocean|sea|river|lake|glass|windowglass|fx|vfx|particle|particles|trigger|triggers|zone|volume|lamp|lamps|lampglow|sconce|spotlight|lantern|fluorescent|glow|flare|decal|decals|foliage|leaf|leaves|vine|vines|ivy|bush|cloth|curtain|curtains|awning|awnings|banner|banners|flag|flags|laundry|towel|wire|wires|cable|cables|rope|chain|papers|graffiti|sign|signs|smoke|steam|audio|sound|collision_ignore|nocollide|noncollidable)([_\-\s./0-9]|$)/i;
 
 const NON_COLLIDABLE_SUBSTR_RE =
-  /(clothwrap|dualitybcloth|hanginga|curtain|awning|tarp|glasswarped|glassstylized|glassshard|lightfixtureglass|spicesigns|lanternsigns|signframe|laundrykit|papers_0_m0|graffiti_)/i;
+  /(clothwrap|dualitybcloth|hanginga|curtain|awning|switchroom_0_tarp|switchroom_m1_0_tarp|rug_0_m0_hanging|rug_0_m0_draped|glasswarped|glassstylized|glassshard|lightfixtureglass|spicesigns|lanternsigns|signframe|laundrykit|papers_0_m0|graffiti_)/i;
 
-const NON_COLLIDABLE_PREFIX_RE = /^(light|lights|grass_m0_cards|grass_4_dry|grass_m0_a_mi)/i;
+const NON_COLLIDABLE_PREFIX_RE = /^(light|lights|grass_m0_cards|grass_4_dry)/i;
 
 /**
  * Only the two authentic VALORANT switchable interior mechanical doors on Ascent
@@ -392,9 +392,9 @@ export class DriveMapPhysics {
   }
 
   /**
-   * Returns true if (x, y, z) lies inside the official VALORANT playable map silhouette
-   * (excluding exterior decorative streets, canals, beaches, closed building courtyards, and rooftops).
-   * When `checkFloorElevation` is true, also rejects building rooftop elevations.
+   * Returns true if (x, y, z) lies inside the official VALORANT playable map elevation & outer bounds
+   * (relying on the actual 3D architectural walls and closed exterior doors/gates/shutters rather than
+   * artificial rectangular invisible walls that clip off playable corridors).
    */
   public isWithinOfficialMapFootprint(
     x: number,
@@ -412,54 +412,22 @@ export class DriveMapPhysics {
     }
 
     if (this.mapId === 'ascent') {
-      if (y < -3.6) return false;
-      if (checkFloorElevation && y > 4.15) return false;
-      // Outer Venice bridges/streets north of Defender Spawn, south of Attacker Spawn, and east of A Main
-      if (z < -51.5 || z > 52.2 || x > 54.5) return false;
-      // West of B Site: only B Boathouse upper back walkway is playable; deep Venice canal seabed is out-of-bounds
-      if (x < -51.8) {
-        if (!(x >= -59.5 && z >= -32.8 && z <= -17.0 && y >= -1.35)) {
-          return false;
-        }
+      if (y < -3.8) return false;
+      if (checkFloorElevation && y > 4.45) return false;
+      // West of B Site: deep Venice canal water/seabed below the B Boathouse walkway is out-of-bounds
+      if (x < -53.2 && y < -1.55) {
+        return false;
       }
-      // Central closed building block / courtyard between Mid Courtyard, Mid Link, Mid Bottom, and Attacker Spawn
-      if (x > -20.6 && x < 3.8 && z > 17.6 && z < 39.3) return false;
-      // South-West exterior buildings outside B Lobby / Attacker Spawn
-      if (x < -27.5 && z > 25.8) return false;
-      if (x < -41.5 && z > 13.5) return false;
-      // South-East exterior buildings outside A Wine / A Lobby / Attacker Spawn
-      if (x > 28.5 && z > 37.5) return false;
-      if (x > 39.5 && z > 18.0) return false;
-      // North-West exterior buildings outside Defender Spawn / B Market / B Site
-      if (x < -17.5 && z < -44.8) return false;
-      if (x < -38.5 && z < -35.2) return false;
-      // North-East exterior buildings outside Defender Spawn / A Site
-      if (x > 12.5 && z < -44.5) return false;
-      if (x > 36.5 && z < -32.0) return false;
     } else if (this.mapId === 'bind') {
-      if (y < -1.2) return false;
-      if (checkFloorElevation && y > 4.55) return false;
-      // Outer coastal beach, background streets, and exterior teleporter machinery rooms
-      if (x < -48.5 || x > 55.2 || z < -53.2 || z > 49.5) return false;
-      // West-North exterior coast outside Attacker Spawn / B Fountain
-      if (x < -39.5 && z < -16.5) return false;
-      // West-South exterior coast outside Attacker Spawn / A Cave
-      if (x < -43.5 && z > 24.0) return false;
-      if (x < -33.5 && z > 37.5) return false;
-      // South-East exterior buildings behind A Showers / A Site
-      if (x > 38.0 && z > 43.0) return false;
-      if (x > 48.0 && z > 20.0) return false;
-      // North-East exterior behind Defender Spawn / B Site
-      if (x > 46.5 && z < -20.0) return false;
-      if (x > 36.5 && z < -49.5) return false;
+      if (y < -1.6) return false;
+      if (checkFloorElevation && y > 4.75) return false;
     }
 
     return true;
   }
 
   /**
-   * Checks whether (x, y, z) lies inside both the official map footprint and (once initialized)
-   * the flood-filled playable interior corridor mask.
+   * Checks whether (x, y, z) lies inside the official map footprint.
    */
   public isPointInPlayableArea(
     x: number,
@@ -467,153 +435,15 @@ export class DriveMapPhysics {
     z: number,
     checkFloorElevation = false
   ): boolean {
-    if (!this.isWithinOfficialMapFootprint(x, y, z, checkFloorElevation)) {
-      return false;
-    }
-    if (!this.playableGrid) {
-      return true;
-    }
-    const gx = Math.floor((x - this.playableMinX) / this.playableCellSize);
-    const gz = Math.floor((z - this.playableMinZ) / this.playableCellSize);
-    if (gx < 0 || gx >= this.playableGridW || gz < 0 || gz >= this.playableGridH) {
-      return false;
-    }
-    return this.playableGrid[gz * this.playableGridW + gx] === 1;
+    return this.isWithinOfficialMapFootprint(x, y, z, checkFloorElevation);
   }
 
   /**
-   * Builds a 2D flood-filled playable area mask across the map from verified spawns, bomb sites,
-   * and waypoints so players and bots cannot walk, jump, or teleport over perimeter walls into
-   * inaccessible building interiors or exterior background terrain.
+   * Playable area containment is handled directly by actual 3D architectural walls and closed exterior
+   * gates/shutters (`SOLID_CLOSED_BOUNDARY_DOOR_RE`) so no coarse 2D grid creates invisible walls inside playable rooms.
    */
-  public initPlayableAreaMask(seeds: Array<{ x: number; y: number; z: number }>): void {
+  public initPlayableAreaMask(_seeds: Array<{ x: number; y: number; z: number }>): void {
     this.playableGrid = null;
-    if (!seeds || seeds.length === 0) return;
-
-    const cs = 1.2;
-    this.playableCellSize = cs;
-    this.playableMinX = this.bounds.minX - cs * 2;
-    this.playableMinZ = this.bounds.minZ - cs * 2;
-    const spanX = Math.max(12, this.bounds.maxX + cs * 2 - this.playableMinX);
-    const spanZ = Math.max(12, this.bounds.maxZ + cs * 2 - this.playableMinZ);
-    const W = Math.min(240, Math.max(16, Math.ceil(spanX / cs)));
-    const H = Math.min(240, Math.max(16, Math.ceil(spanZ / cs)));
-    this.playableGridW = W;
-    this.playableGridH = H;
-
-    const total = W * H;
-    const visited = new Uint8Array(total);
-    const cellY = new Float32Array(total);
-    const queue: number[] = [];
-
-    const toGx = (x: number) => Math.floor((x - this.playableMinX) / cs);
-    const toGz = (z: number) => Math.floor((z - this.playableMinZ) / cs);
-    const toWx = (gx: number) => this.playableMinX + (gx + 0.5) * cs;
-    const toWz = (gz: number) => this.playableMinZ + (gz + 0.5) * cs;
-
-    for (let i = 0; i < seeds.length; i++) {
-      const s = seeds[i];
-      if (!this.isWithinOfficialMapFootprint(s.x, s.y, s.z, true)) continue;
-      const cgx = toGx(s.x);
-      const cgz = toGz(s.z);
-      for (let dz = -1; dz <= 1; dz++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const gx = cgx + dx;
-          const gz = cgz + dz;
-          if (gx < 0 || gx >= W || gz < 0 || gz >= H) continue;
-          const idx = gz * W + gx;
-          if (visited[idx]) continue;
-          const wx = toWx(gx);
-          const wz = toWz(gz);
-          const gy = this.getGroundHeight(wx, wz, s.y + 0.4, 0.85) ?? s.y;
-          if (!this.isWithinOfficialMapFootprint(wx, gy, wz, true)) continue;
-          visited[idx] = 1;
-          cellY[idx] = gy;
-          queue.push(idx);
-        }
-      }
-    }
-
-    const dirs: Array<[number, number]> = [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-      [1, 1],
-      [1, -1],
-      [-1, 1],
-      [-1, -1],
-    ];
-    const probe = new THREE.Vector3();
-    let head = 0;
-
-    while (head < queue.length) {
-      const curIdx = queue[head++];
-      const cgx = curIdx % W;
-      const cgz = (curIdx - cgx) / W;
-      const curX = toWx(cgx);
-      const curZ = toWz(cgz);
-      const curY = cellY[curIdx];
-
-      for (let d = 0; d < dirs.length; d++) {
-        const nx = cgx + dirs[d][0];
-        const nz = cgz + dirs[d][1];
-        if (nx < 0 || nx >= W || nz < 0 || nz >= H) continue;
-        const nIdx = nz * W + nx;
-        if (visited[nIdx]) continue;
-
-        const targetX = toWx(nx);
-        const targetZ = toWz(nz);
-        const stepDx = targetX - curX;
-        const stepDz = targetZ - curZ;
-        const reqDist = Math.hypot(stepDx, stepDz);
-
-        probe.set(curX, curY, curZ);
-        this.resolveCapsuleSlide(probe, stepDx, stepDz, 0.34, 1.75, 0.56);
-        if (Math.hypot(probe.x - curX, probe.z - curZ) < reqDist * 0.55) continue;
-
-        const gy = this.getGroundHeight(targetX, targetZ, curY, 0.68);
-        if (gy === null || curY - gy > 2.6 || gy - curY > 0.68) continue;
-        if (!this.isWithinOfficialMapFootprint(targetX, gy, targetZ, true)) continue;
-
-        visited[nIdx] = 1;
-        cellY[nIdx] = gy;
-        queue.push(nIdx);
-      }
-    }
-
-    // Only activate the grid mask if flood-fill captured a connected arena (> 35 cells)
-    if (queue.length < 35) {
-      this.playableGrid = null;
-      return;
-    }
-
-    // Dilate by 1 cell (1.2m) inside the official footprint so players can walk flush against interior
-    // walls and climb onto site cover boxes while staying sealed inside the playable perimeter.
-    const dilated = new Uint8Array(visited);
-    for (let gz = 0; gz < H; gz++) {
-      for (let gx = 0; gx < W; gx++) {
-        const idx = gz * W + gx;
-        if (!visited[idx]) continue;
-        const baseElev = cellY[idx];
-        for (let dz = -1; dz <= 1; dz++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = gx + dx;
-            const nz = gz + dz;
-            if (nx < 0 || nx >= W || nz < 0 || nz >= H) continue;
-            const nIdx = nz * W + nx;
-            if (dilated[nIdx]) continue;
-            const wx = toWx(nx);
-            const wz = toWz(nz);
-            if (this.isWithinOfficialMapFootprint(wx, baseElev, wz, true)) {
-              dilated[nIdx] = 1;
-            }
-          }
-        }
-      }
-    }
-
-    this.playableGrid = dilated;
   }
 
   /**
@@ -656,61 +486,64 @@ export class DriveMapPhysics {
       return { clamped: true, normalX: -dx / len, normalZ: -dz / len };
     }
 
-    // If prev was also outside (e.g. knockback or teleport border), pull to nearest playable cell center
-    if (this.playableGrid) {
-      const cs = this.playableCellSize;
-      const cgx = Math.floor((origX - this.playableMinX) / cs);
-      const cgz = Math.floor((origZ - this.playableMinZ) / cs);
-      let bestDistSq = Infinity;
-      let bestWx = prevX;
-      let bestWz = prevZ;
-      for (let r = 1; r <= 12; r++) {
-        let foundInRing = false;
-        for (let dz = -r; dz <= r; dz++) {
-          for (let dx = -r; dx <= r; dx++) {
-            if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
-            const gx = cgx + dx;
-            const gz = cgz + dz;
-            if (gx < 0 || gx >= this.playableGridW || gz < 0 || gz >= this.playableGridH) continue;
-            if (this.playableGrid[gz * this.playableGridW + gx] !== 1) continue;
-            const wx = this.playableMinX + (gx + 0.5) * cs;
-            const wz = this.playableMinZ + (gz + 0.5) * cs;
-            if (!this.isWithinOfficialMapFootprint(wx, pos.y, wz, false)) continue;
-            const dSq = (wx - origX) * (wx - origX) + (wz - origZ) * (wz - origZ);
-            if (dSq < bestDistSq) {
-              bestDistSq = dSq;
-              bestWx = wx;
-              bestWz = wz;
-              foundInRing = true;
-            }
-          }
-        }
-        if (foundInRing) break;
-      }
-      const dx = bestWx - origX;
-      const dz = bestWz - origZ;
-      const len = Math.hypot(dx, dz) || 1;
-      pos.x = bestWx;
-      pos.z = bestWz;
-      return { clamped: true, normalX: dx / len, normalZ: dz / len };
-    }
-
     return { clamped: true, normalX: 0, normalZ: 0 };
   }
 
   /**
-   * Samples exact walkable floor/ramp surface height beneath (x, z) within [footY - 8, footY + stepUp].
-   * Default stepUp = 0.56m for buttery-smooth steep stair/curb climbing without vaulting waist-high cover.
+   * Samples exact walkable floor/ramp/grass surface height beneath (x, z) within [footY - 8, footY + stepUp].
+   * Includes a secondary fallback perimeter ring so seams between grass/stone/stairs never drop through.
    */
   public getGroundHeight(x: number, z: number, footY: number, stepUp = 0.58): number | null {
     const maxYAllowed = footY + stepUp;
     const minYAllowed = footY - 8.0;
     let bestY = -Infinity;
 
-    // Sample center + 8 perimeter footprint points (cardinal 0.24m + diagonal 0.17m) and ALWAYS take
-    // the highest walkable floor/grate/stair tread within stepUp so ascending stairs lifts feet smoothly
-    // and walking across metal grate slats or mesh floor seams never drops through.
-    const sampleOffsets = [
+    const sampleRing = (offsets: ReadonlyArray< readonly [number, number] >) => {
+      for (let s = 0; s < offsets.length; s++) {
+        const sx = x + offsets[s][0];
+        const sz = z + offsets[s][1];
+        const gx = Math.floor(sx / CELL_SIZE);
+        const gz = Math.floor(sz / CELL_SIZE);
+        const arr = this.floorCells.get(cellKey(gx, gz));
+        if (!arr) continue;
+
+        for (let i = 0; i < arr.length; i++) {
+          const o = arr[i] * TRI_STRIDE;
+          if (this.tris[o + 12] > maxYAllowed || this.tris[o + 13] < minYAllowed) continue;
+
+          const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+          const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+          const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
+
+          // 2D barycentric test in XZ plane
+          const v0x = cx - ax, v0z = cz - az;
+          const v1x = bx - ax, v1z = bz - az;
+          const v2x = sx - ax, v2z = sz - az;
+
+          const dot00 = v0x * v0x + v0z * v0z;
+          const dot01 = v0x * v1x + v0z * v1z;
+          const dot02 = v0x * v2x + v0z * v2z;
+          const dot11 = v1x * v1x + v1z * v1z;
+          const dot12 = v1x * v2x + v1z * v2z;
+          const denom = dot00 * dot11 - dot01 * dot01;
+          if (Math.abs(denom) < 1e-8) continue;
+
+          const invD = 1 / denom;
+          const u = (dot11 * dot02 - dot01 * dot12) * invD;
+          if (u < -0.025 || u > 1.025) continue;
+          const v = (dot00 * dot12 - dot01 * dot02) * invD;
+          if (v < -0.025 || u + v > 1.025) continue;
+
+          const hy = ay + u * (cy - ay) + v * (by - ay);
+          if (hy <= maxYAllowed && hy >= minYAllowed && hy > bestY) {
+            if (!this.isWithinOfficialMapFootprint(sx, hy, sz, true)) continue;
+            bestY = hy;
+          }
+        }
+      }
+    };
+
+    const primaryOffsets: ReadonlyArray<readonly [number, number]> = [
       [0, 0],
       [0.24, 0],
       [-0.24, 0],
@@ -721,48 +554,24 @@ export class DriveMapPhysics {
       [0.17, -0.17],
       [-0.17, -0.17],
     ];
+    sampleRing(primaryOffsets);
 
-    for (let s = 0; s < sampleOffsets.length; s++) {
-      const sx = x + sampleOffsets[s][0];
-      const sz = z + sampleOffsets[s][1];
-      const gx = Math.floor(sx / CELL_SIZE);
-      const gz = Math.floor(sz / CELL_SIZE);
-      const arr = this.floorCells.get(cellKey(gx, gz));
-      if (!arr) continue;
-
-      for (let i = 0; i < arr.length; i++) {
-        const o = arr[i] * TRI_STRIDE;
-        if (this.tris[o + 12] > maxYAllowed || this.tris[o + 13] < minYAllowed) continue;
-
-        const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
-        const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
-        const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
-
-        // 2D barycentric test in XZ plane
-        const v0x = cx - ax, v0z = cz - az;
-        const v1x = bx - ax, v1z = bz - az;
-        const v2x = sx - ax, v2z = sz - az;
-
-        const dot00 = v0x * v0x + v0z * v0z;
-        const dot01 = v0x * v1x + v0z * v1z;
-        const dot02 = v0x * v2x + v0z * v2z;
-        const dot11 = v1x * v1x + v1z * v1z;
-        const dot12 = v1x * v2x + v1z * v2z;
-        const denom = dot00 * dot11 - dot01 * dot01;
-        if (Math.abs(denom) < 1e-8) continue;
-
-        const invD = 1 / denom;
-        const u = (dot11 * dot02 - dot01 * dot12) * invD;
-        if (u < -0.015 || u > 1.015) continue;
-        const v = (dot00 * dot12 - dot01 * dot02) * invD;
-        if (v < -0.015 || u + v > 1.015) continue;
-
-        const hy = ay + u * (cy - ay) + v * (by - ay);
-        if (hy <= maxYAllowed && hy >= minYAllowed && hy > bestY) {
-          if (!this.isWithinOfficialMapFootprint(sx, hy, sz, true)) continue;
-          bestY = hy;
-        }
-      }
+    if (bestY === -Infinity) {
+      const fallbackOffsets: ReadonlyArray<readonly [number, number]> = [
+        [0.48, 0],
+        [-0.48, 0],
+        [0, 0.48],
+        [0, -0.48],
+        [0.34, 0.34],
+        [-0.34, 0.34],
+        [0.34, -0.34],
+        [-0.34, -0.34],
+        [0.75, 0],
+        [-0.75, 0],
+        [0, 0.75],
+        [0, -0.75],
+      ];
+      sampleRing(fallbackOffsets);
     }
 
     return bestY > -Infinity ? bestY : null;
@@ -813,7 +622,7 @@ export class DriveMapPhysics {
       if (stepLen > 1e-5) {
         const dirX = stepDx / stepLen;
         const dirZ = stepDz / stepLen;
-        const probeRange = stepLen + radius * 0.96;
+        const probeRange = stepLen + radius * 0.92;
         sweepDir.set(dirX, 0, dirZ);
 
         let nearestHitDist = Infinity;
@@ -843,17 +652,16 @@ export class DriveMapPhysics {
             hitNx = -dirX;
             hitNz = -dirZ;
           }
-          const allowed = Math.max(0, nearestHitDist - radius * 0.96);
+          const allowed = Math.max(0, nearestHitDist - radius * 0.92);
           const excess = Math.max(0, stepLen - allowed);
-          stepDx = dirX * allowed;
-          stepDz = dirZ * allowed;
           const slideX = dirX * excess;
           const slideZ = dirZ * excess;
           const into = slideX * hitNx + slideZ * hitNz;
-          if (into < 0) {
-            remX += slideX - into * hitNx;
-            remZ += slideZ - into * hitNz;
-          }
+          const slideVecX = into < 0 ? slideX - into * hitNx : slideX;
+          const slideVecZ = into < 0 ? slideZ - into * hitNz : slideZ;
+          // Apply wall-projected slide immediately in this substep so substeps===1 never drops movement!
+          stepDx = dirX * allowed + slideVecX;
+          stepDz = dirZ * allowed + slideVecZ;
           const remInto = remX * hitNx + remZ * hitNz;
           if (remInto < 0) {
             remX -= remInto * hitNx;
@@ -3023,15 +2831,16 @@ function buildInstancedSceneGroup(
           forceCollidable = true;
         }
 
-        // Guarantee solid floor collision on horizontal metal-grate, catwalk, and floor-glass decks
-        // (even if the material name contains "Glass", "Walkway", or "Grate") while never turning
-        // decorative rugs, puddles, decals, cloth, foliage, or water into floors.
+        // Guarantee solid floor/cover collision on horizontal metal-grate, catwalk, floor-glass decks,
+        // walkable grass/dirt/mud terrain (Ascent Mid Courtyard, A Garden, B Lobby), flat floor rugs,
+        // puddles, and tarp-covered radianite crates.
         if (
           !skipInstance &&
-          isFlatHorizontalSlab &&
           inVerticalBand &&
-          /(walkway|grate|catwalk|scaffold|grid|glass_m0d|glassstylized_m3|ftdoor_0_m0_c)/i.test(fullLabel) &&
-          !/(rug|decal|puddle|foliage|leaf|cloth|curtain|tarp|awning|water|wire|paper|graffiti)/i.test(fullLabel)
+          (/(walkway|grate|catwalk|scaffold|grid|glass_m0d|glassstylized_m3|ftdoor_0_m0_c|grass_m0_a|grass_m0_dirtblend|mud_m0|mud_m3|dirt_m1|blendable_m3|trashground|floorgrass|tilesgrass|herringbonegrass|rug_0_m0_floor|rug_0_m0_arearug|puddle_1_m0|puddle_2_m0|tarpcrate)/i.test(fullLabel) ||
+            (isFlatHorizontalSlab &&
+              !/(decal|foliage|leaf|cloth|curtain|awning|water|wire|paper|graffiti)/i.test(fullLabel))) &&
+          !/(grass_m0_cards|grass_4_dry|rug_0_m0_hanging|tarp_0_m0_draped|tarp_0_m1_hanging|hangingtarp|tarphanging)/i.test(fullLabel)
         ) {
           forceCollidable = true;
         }

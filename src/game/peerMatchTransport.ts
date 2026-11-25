@@ -3435,16 +3435,29 @@ export class PeerMatchTransport {
           this.hostSoundSystem.emit('footstep', bot.id, bot.team, { x: bot.x, y: bot.y, z: bot.z }, nowSec);
         }
         const moveYaw = Math.atan2(-dirX, -dirZ);
+        const lookPos =
+          decision.lookAtPos &&
+          Math.hypot(decision.lookAtPos.x - bot.x, decision.lookAtPos.z - bot.z) < 14 &&
+          hasLos(
+            bot.x,
+            bot.y + 1.4,
+            bot.z,
+            decision.lookAtPos.x,
+            decision.lookAtPos.y + 1.2,
+            decision.lookAtPos.z
+          )
+            ? decision.lookAtPos
+            : null;
         bot.yaw = BotAimHeadliner.computePreAimYaw(
           { x: bot.x, y: bot.y, z: bot.z },
           moveYaw,
-          decision.lookAtPos,
+          lookPos,
           (rx, rz, maxD) => probeRay(rx, rz, maxD)
         );
         bot.pitch = BotAimHeadliner.computeHeadlinePitch(
           { x: bot.x, y: bot.y, z: bot.z },
           bot.crouching,
-          decision.lookAtPos ?? { x: bot.x - Math.sin(bot.yaw) * 10, y: bot.y, z: bot.z - Math.cos(bot.yaw) * 10 }
+          lookPos ?? { x: bot.x - Math.sin(bot.yaw) * 10, y: bot.y, z: bot.z - Math.cos(bot.yaw) * 10 }
         );
       }
     }

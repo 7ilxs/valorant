@@ -7,10 +7,10 @@
   "uniqueTriangles": 436141,
   "embeddedTextures": 180,
   "bounds": {
-    "minX": -48.5,
-    "maxX": 55.2,
-    "minZ": -53.2,
-    "maxZ": 49.5,
+    "minX": -60.0,
+    "maxX": 64.0,
+    "minZ": -62.0,
+    "maxZ": 60.0,
     "floorY": 0.0
   },
   "attackerSpawns": [

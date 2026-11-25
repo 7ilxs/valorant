@@ -613,8 +613,13 @@ export class BotAimHeadliner {
     if (lookOverridePos) {
       const lx = lookOverridePos.x - botPos.x;
       const lz = lookOverridePos.z - botPos.z;
-      if (Math.hypot(lx, lz) > 0.35) {
-        return Math.atan2(-lx, -lz);
+      const lookDist = Math.hypot(lx, lz);
+      if (lookDist > 0.35) {
+        const clearToLook = probeClearDist(lx / lookDist, lz / lookDist, Math.min(lookDist, 12.0));
+        // Only aim at lookOverridePos if there is an open line of sight / corridor (never track through walls!)
+        if (clearToLook >= Math.min(lookDist - 0.55, 5.2)) {
+          return Math.atan2(-lx, -lz);
+        }
       }
     }
 
@@ -684,8 +689,7 @@ export interface TeamTacticalBlackboard {
 export function createInitialTeamBlackboard(siteCount: number, nowSec: number): TeamTacticalBlackboard {
   return {
     attackTargetSiteIdx: Math.floor(Math.random() * Math.max(1, siteCount)),
-    // Task 3 Priority 4: Attackers spread and probe for the first 20 seconds before executing onto a site
-    defaultPhaseDurationSec: 20.0,
+    defaultPhaseDurationSec: 8.0,
     roundCombatStartSec: nowSec,
     attackExecuteStarted: false,
     attackReconUsed: false,
@@ -931,28 +935,28 @@ export function findNextWaypointOnPath<T extends BotNavWaypoint>(
     }
   }
 
-  // Fallback if graph is disconnected between startWp and goalWp: pick the clear waypoint that gets closest to goalPos
+  // Fallback if graph is disconnected between startWp and goalWp: pick the best waypoint that advances away from botPos toward goalPos
   if (path.length === 0) {
-    let bestFallback = startWp;
+    let bestFallback: T | null = null;
     let bestFbScore = Infinity;
     for (const w of waypoints) {
       if (isBlocked && isBlocked(w.id) && w.id !== goalWp.id) continue;
       const dSelf = Math.hypot(w.x - botPos.x, w.z - botPos.z);
-      if (dSelf < 1.8 || dSelf > 24) continue;
+      if (dSelf < 2.1 || dSelf > 26) continue;
       const wy = w.y ?? botPos.y;
-      if (!hasClearance(botPos.x, botPos.y, botPos.z, w.x, wy, w.z)) continue;
+      const clear = hasClearance(botPos.x, botPos.y, botPos.z, w.x, wy, w.z);
       const dGoal = Math.hypot(w.x - goalPos.x, w.z - goalPos.z);
-      const score = dGoal + dSelf * 0.35;
+      const score = dGoal + dSelf * 0.35 + (clear ? 0 : 12.0);
       if (score < bestFbScore) {
         bestFbScore = score;
         bestFallback = w;
       }
     }
-    return { waypoint: bestFallback, reachedFinalWaypoint: false };
+    return { waypoint: bestFallback ?? goalWp, reachedFinalWaypoint: false };
   }
 
-  // If bot hasn't reached startWp yet (distance >= 1.95m) and next node isn't directly visible & closer, go to startWp;
-  // otherwise advance to path[1] (with string-pulling to path[2] if unobstructed).
+  // If bot hasn't reached startWp yet (distance >= 1.55m) and next node isn't directly clear, go to startWp first;
+  // otherwise advance to path[1].
   const distToStart = Math.hypot(botPos.x - startWp.x, botPos.z - startWp.z);
   if (path.length === 1) {
     return { waypoint: path[0], reachedFinalWaypoint: distToStart < 2.2 };
@@ -960,10 +964,11 @@ export function findNextWaypointOnPath<T extends BotNavWaypoint>(
 
   const nextWp = path[1];
   const nextY = nextWp.y ?? botPos.y;
+  const clearToNext = hasClearance(botPos.x, botPos.y, botPos.z, nextWp.x, nextY, nextWp.z);
   const canSkipStart =
-    distToStart < 2.05 ||
-    (Math.hypot(botPos.x - nextWp.x, botPos.z - nextWp.z) < 16 &&
-      hasClearance(botPos.x, botPos.y, botPos.z, nextWp.x, nextY, nextWp.z));
+    distToStart < 1.45 ||
+    (distToStart < 2.35 && clearToNext) ||
+    (Math.hypot(botPos.x - nextWp.x, botPos.z - nextWp.z) < 15 && clearToNext);
 
   if (!canSkipStart) {
     return { waypoint: startWp, reachedFinalWaypoint: false };
@@ -1820,16 +1825,16 @@ export class BotTacticalDecisionEngine {
     const distAnchor = distXZ(bot.pos, holdAnchorCenter);
     const atAnchor = distAnchor < 2.6;
 
-    const chokeLook =
-      ctx.heardEnemySounds[0]?.pos ??
-      this.offsetPointFrom(mySiteCenter, ctx.mapMid, 8.5, 0);
+    const chokeLook = atAnchor
+      ? ctx.heardEnemySounds[0]?.pos ?? this.offsetPointFrom(mySiteCenter, ctx.mapMid, 8.5, 0)
+      : null;
 
     return {
       state: BotTacticalState.DEF_ANCHOR_HOLD,
       goalPos: atAnchor ? null : holdAnchorCenter,
       lookAtPos: chokeLook,
       holdPosition: atAnchor,
-      shouldWalk: distAnchor < 10.0,
+      shouldWalk: distAnchor < 7.0,
       wantUtility: null,
       utilityTargetPos: null,
       wantPlant: false,

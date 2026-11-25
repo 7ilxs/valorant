@@ -542,7 +542,7 @@ export class TacticalGameEngine {
   // Spectator state
   private spectateTargetId: string | null = null;
   private spectateCameraMode: SpectatorCameraMode = 'pov';
-  private spectateXray = true;
+  private spectateXray = false;
   private freeCamPos = new THREE.Vector3(0, 12, 22);
   private freeCamYaw = 0;
   private freeCamPitch = -0.35;
@@ -1431,8 +1431,25 @@ export class TacticalGameEngine {
           PLAYER_HEIGHT,
           DRIVE_3D_STEP_HEIGHT - 0.02
         );
-        const groundY = physics.getGroundHeight(scratchPos.x, scratchPos.z, y, DRIVE_3D_STEP_HEIGHT);
-        if (groundY === null || y - groundY > 1.65 || groundY - y > DRIVE_3D_STEP_HEIGHT + 0.08) {
+        const refY = Math.max(y, scratchPos.y);
+        let groundY = physics.getGroundHeight(
+          scratchPos.x,
+          scratchPos.z,
+          refY,
+          DRIVE_3D_STEP_HEIGHT + 0.35
+        );
+        if (groundY === null) {
+          groundY = physics.getGroundHeight(
+            scratchPos.x,
+            scratchPos.z,
+            refY + 0.75,
+            DRIVE_3D_STEP_HEIGHT + 1.1
+          );
+        }
+        if (groundY === null) {
+          return { x: scratchPos.x, y: scratchPos.y, z: scratchPos.z, hitWall: slide.hitWall, grounded: true };
+        }
+        if (refY - groundY > 2.4 || groundY - y > DRIVE_3D_STEP_HEIGHT + 0.38) {
           return { x, y, z, hitWall: true, grounded: false };
         }
         return { x: scratchPos.x, y: groundY, z: scratchPos.z, hitWall: slide.hitWall, grounded: true };
@@ -2469,26 +2486,20 @@ export class TacticalGameEngine {
   }
 
   public setSpectateCameraMode(mode: SpectatorCameraMode) {
-    this.spectateCameraMode = mode;
-    if (mode === 'free' && this.spectateTargetId) {
-      const target = this.actors.find((a) => a.id === this.spectateTargetId);
-      if (target) {
-        this.freeCamPos.set(target.pos.x, target.pos.y + 4.5, target.pos.z + 4.5);
-        this.freeCamYaw = target.yaw;
-        this.freeCamPitch = -0.3;
-      }
-    }
+    this.spectateCameraMode = mode === 'third' ? 'third' : 'pov';
     this.emitHud();
   }
 
   public toggleSpectateXray() {
-    this.spectateXray = !this.spectateXray;
+    this.spectateXray = false;
     this.emitHud();
   }
 
   public selectSpectateTarget(id: string) {
-    this.spectateTargetId = id;
-    if (this.spectateCameraMode === 'free' || this.spectateCameraMode.startsWith('site') || this.spectateCameraMode === 'mid') {
+    const target = this.actors.find((a) => a.id === id && a.alive && a.team === this.playerTeam);
+    if (!target) return;
+    this.spectateTargetId = target.id;
+    if (this.spectateCameraMode !== 'pov' && this.spectateCameraMode !== 'third') {
       this.spectateCameraMode = 'pov';
     }
     this.emitHud();
@@ -2508,9 +2519,6 @@ export class TacticalGameEngine {
   }
 
   private getSpectatableActors(): ActorEntity[] {
-    if (this.myRole === 'spectator') {
-      return this.actors.filter((a) => a.alive);
-    }
     return this.actors.filter((a) => a.alive && a.team === this.playerTeam);
   }
 
@@ -7658,11 +7666,10 @@ export class TacticalGameEngine {
     }
   }
 
-  private updateSpectatorCamera(dt: number) {
-    // Show/hide X-ray outlines for actors during spectating
+  private updateSpectatorCamera(_dt: number) {
+    // Never reveal enemy positions or X-ray outlines during spectating
     this.actors.forEach((a) => {
-      a.model.reconShell.visible =
-        a.alive && (this.spectateXray || a.reconTimer > 0);
+      a.model.reconShell.visible = false;
       if (a.model.root.visible) {
         a.model.root.visible = a.alive;
       }
@@ -7674,49 +7681,11 @@ export class TacticalGameEngine {
       if (vm) vm.group.visible = false;
     });
 
-    if (this.spectateCameraMode === 'siteA') {
-      const sA = this.map.sites.find((s) => s.id === 'A') || this.map.sites[0];
-      this.camera.position.set(sA.x - 8.5, 9.2, sA.z + 7.5);
-      this.camera.lookAt(sA.x, 1.0, sA.z);
-      return;
-    }
-    if (this.spectateCameraMode === 'mid') {
-      this.camera.position.set(0, 10.5, 11.5);
-      this.camera.lookAt(0, 1.0, -3.5);
-      return;
-    }
-    if (this.spectateCameraMode === 'siteB') {
-      const sB = this.map.sites.find((s) => s.id === 'B') || this.map.sites[1];
-      this.camera.position.set(sB.x + 8.5, 9.2, sB.z + 7.5);
-      this.camera.lookAt(sB.x, 1.0, sB.z);
-      return;
-    }
-    if (this.spectateCameraMode === 'siteC') {
-      const sC = this.map.sites.find((s) => s.id === 'C') || this.map.sites[this.map.sites.length - 1];
-      this.camera.position.set(sC.x + 8.5, 9.2, sC.z + 7.5);
-      this.camera.lookAt(sC.x, 1.0, sC.z);
-      return;
+    if (this.spectateCameraMode !== 'pov' && this.spectateCameraMode !== 'third') {
+      this.spectateCameraMode = 'pov';
     }
 
-    if (this.spectateCameraMode === 'free') {
-      const moveX = (this.isActionHeld('moveRight') ? 1 : 0) - (this.isActionHeld('moveLeft') ? 1 : 0);
-      const moveZ = (this.isActionHeld('moveBackward') ? 1 : 0) - (this.isActionHeld('moveForward') ? 1 : 0);
-      const moveY = (this.isActionHeld('jump') ? 1 : 0) - (this.isActionHeld('walk') ? 1 : 0);
-      _euler.set(this.freeCamPitch, this.freeCamYaw, 0, 'YXZ');
-      _forward.set(0, 0, -1).applyEuler(_euler);
-      _right.set(1, 0, 0).applyEuler(_euler);
-      const spd = 12 * dt;
-      this.freeCamPos.addScaledVector(_forward, -moveZ * spd);
-      this.freeCamPos.addScaledVector(_right, moveX * spd);
-      this.freeCamPos.y = THREE.MathUtils.clamp(this.freeCamPos.y + moveY * spd, 1.0, 26);
-      this.freeCamPos.x = THREE.MathUtils.clamp(this.freeCamPos.x, -42, 42);
-      this.freeCamPos.z = THREE.MathUtils.clamp(this.freeCamPos.z, -35, 35);
-      this.camera.position.copy(this.freeCamPos);
-      this.camera.quaternion.setFromEuler(_euler);
-      return;
-    }
-
-    // Target-based POV or 3rd-Person Chase
+    // Target-based POV or 3rd-Person Chase (Allies only)
     const candidates = this.getSpectatableActors();
     let target = candidates.find((a) => a.id === this.spectateTargetId);
     if (!target && candidates.length > 0) {
@@ -8486,8 +8455,15 @@ export class TacticalGameEngine {
       const footY = maxStepY - DRIVE_3D_STEP_HEIGHT;
       const triY = this.driveArena.physics.getGroundHeight(x, z, footY, DRIVE_3D_STEP_HEIGHT);
       if (triY !== null) return triY;
-      // If standing on a tiny seam between triangles, hold near current elevation or floor reference
-      return Math.max(this.driveArena.meta.bounds.floorY - 4.0, footY - 0.5);
+      const wideTriY = this.driveArena.physics.getGroundHeight(
+        x,
+        z,
+        footY + 0.85,
+        DRIVE_3D_STEP_HEIGHT + 1.25
+      );
+      if (wideTriY !== null) return wideTriY;
+      // If standing on a tiny seam between triangles, hold current foot elevation so player never falls through the world
+      return Math.max(this.driveArena.meta.bounds.floorY - 2.0, footY);
     }
 
     let inChasm = false;
@@ -8957,27 +8933,27 @@ export class TacticalGameEngine {
 
         if (role === 'entry') {
           bot.speedMult = 1.04 + Math.random() * 0.08;
-          bot.startDelayTimer = this.mode === 'deathmatch' ? Math.random() * 0.2 : Math.random() * 0.25;
+          bot.startDelayTimer = Math.random() * 0.12;
           bot.combatStyle = Math.random() < 0.55 ? 'push' : 'strafe';
         } else if (role === 'midControl') {
           bot.speedMult = 0.96 + Math.random() * 0.08;
-          bot.startDelayTimer = this.mode === 'deathmatch' ? Math.random() * 0.35 : 0.25 + Math.random() * 0.45;
+          bot.startDelayTimer = Math.random() * 0.18;
           bot.combatStyle = Math.random() < 0.6 ? 'jiggle' : 'strafe';
           bot.laneBias = (Math.random() - 0.5) * 0.4;
         } else if (role === 'anchor') {
           bot.speedMult = 0.90 + Math.random() * 0.08;
-          bot.startDelayTimer = this.mode === 'deathmatch' ? Math.random() * 0.4 : 0.08 + Math.random() * 0.35;
+          bot.startDelayTimer = Math.random() * 0.15;
           bot.combatStyle = Math.random() < 0.62 ? 'crouch' : 'strafe';
         } else if (role === 'lurker') {
-          bot.speedMult = 0.80 + Math.random() * 0.09;
-          bot.startDelayTimer = this.mode === 'deathmatch' ? Math.random() * 0.5 : 1.15 + Math.random() * 1.45;
+          bot.speedMult = 0.88 + Math.random() * 0.09;
+          bot.startDelayTimer = Math.random() * 0.25;
           bot.combatStyle = Math.random() < 0.52 ? 'crouch' : 'jiggle';
           // Lurker deliberately takes the opposite site from the entry fragger
           bot.assignedSiteIdx = (baseSiteOffset + 1) % siteCount;
         } else {
           // support
-          bot.speedMult = 0.91 + Math.random() * 0.08;
-          bot.startDelayTimer = this.mode === 'deathmatch' ? Math.random() * 0.45 : 0.55 + Math.random() * 0.85;
+          bot.speedMult = 0.92 + Math.random() * 0.08;
+          bot.startDelayTimer = Math.random() * 0.2;
           bot.combatStyle = Math.random() < 0.5 ? 'strafe' : 'crouch';
         }
       });
@@ -9013,13 +8989,25 @@ export class TacticalGameEngine {
    */
   private groundBotToWorld(bot: ActorEntity, prevX: number, prevY: number, prevZ: number): boolean {
     if (this.driveArena) {
-      const groundY = this.driveArena.physics.getGroundHeight(
+      const refY = Math.max(prevY, bot.pos.y);
+      let groundY = this.driveArena.physics.getGroundHeight(
         bot.pos.x,
         bot.pos.z,
-        prevY,
-        DRIVE_3D_STEP_HEIGHT
+        refY,
+        DRIVE_3D_STEP_HEIGHT + 0.35
       );
-      if (groundY === null || prevY - groundY > 1.65 || groundY - prevY > DRIVE_3D_STEP_HEIGHT + 0.08) {
+      if (groundY === null) {
+        groundY = this.driveArena.physics.getGroundHeight(
+          bot.pos.x,
+          bot.pos.z,
+          refY + 0.75,
+          DRIVE_3D_STEP_HEIGHT + 1.1
+        );
+      }
+      if (groundY === null) {
+        return true;
+      }
+      if (refY - groundY > 2.4 || groundY - prevY > DRIVE_3D_STEP_HEIGHT + 0.38) {
         bot.pos.set(prevX, prevY, prevZ);
         return false;
       }
@@ -9027,11 +9015,11 @@ export class TacticalGameEngine {
       return true;
     }
     const supportY = this.getSupportHeight(bot.pos.x, bot.pos.z, prevY + PLAYER_STEP_HEIGHT, PLAYER_RADIUS);
-    if (supportY < -4.0 || prevY - supportY > 1.55) {
+    if (supportY < -4.0 || prevY - supportY > 1.85) {
       bot.pos.set(prevX, prevY, prevZ);
       return false;
     }
-    if (Math.abs(supportY - prevY) <= 1.25) {
+    if (Math.abs(supportY - prevY) <= 1.45) {
       bot.pos.y = supportY;
     }
     return true;
@@ -10625,18 +10613,24 @@ export class TacticalGameEngine {
       bot.steerAvoidTimer = 0.55;
     }
 
-    // Pre-Aiming Corners & Headshot Line: NEVER stare at walls or floor while moving!
+    // Pre-Aiming Corners & Headshot Line: NEVER stare at walls or track targets through walls while moving!
     const moveYaw = Math.atan2(-moveDirX, -moveDirZ);
+    const hasLosToLookTarget =
+      Boolean(decision.lookAtPos) &&
+      Math.hypot(decision.lookAtPos!.x - bot.pos.x, decision.lookAtPos!.z - bot.pos.z) < 14 &&
+      this.hasLineOfSight(
+        new THREE.Vector3(bot.pos.x, bot.pos.y + 1.4, bot.pos.z),
+        new THREE.Vector3(decision.lookAtPos!.x, decision.lookAtPos!.y + 1.2, decision.lookAtPos!.z)
+      );
+    const validLookPos = hasLosToLookTarget ? decision.lookAtPos : null;
     const preAimYaw = BotAimHeadliner.computePreAimYaw(
       { x: bot.pos.x, y: bot.pos.y, z: bot.pos.z },
       moveYaw,
-      decision.lookAtPos && Math.hypot(decision.lookAtPos.x - bot.pos.x, decision.lookAtPos.z - bot.pos.z) < 16
-        ? decision.lookAtPos
-        : null,
+      validLookPos,
       (rx, rz, maxD) => this.probeNavRayDistance(bot.pos.x, bot.pos.y, bot.pos.z, rx, rz, maxD)
     );
     bot.yaw = this.lerpAngle(bot.yaw, preAimYaw, dt * (5.8 + bot.speedMult * 1.6));
-    const headLookRef = decision.lookAtPos ?? {
+    const headLookRef = validLookPos ?? {
       x: bot.pos.x - Math.sin(preAimYaw) * 10,
       y: bot.pos.y,
       z: bot.pos.z - Math.cos(preAimYaw) * 10,
@@ -11599,10 +11593,8 @@ export class TacticalGameEngine {
           team: b.team,
           isPlayer: false,
           visible:
-            this.myRole === 'spectator' ||
             b.team === this.playerTeam ||
-            b.spottedByPlayer ||
-            b.reconTimer > 0,
+            (!spectating && (b.spottedByPlayer || b.reconTimer > 0)),
         })),
     ];
 
