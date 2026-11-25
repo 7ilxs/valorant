@@ -68,7 +68,11 @@ export function disposeThreeGroup(group: THREE.Group) {
   disposeObject3D(group);
 }
 
-function pointInPolygonXZ(x: number, z: number, poly: Array<{ x: number; z: number }>): boolean {
+export function pointInPolygonXZ(
+  x: number,
+  z: number,
+  poly: Array<{ x: number; z: number }>
+): boolean {
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const xi = poly[i].x;
@@ -79,6 +83,35 @@ function pointInPolygonXZ(x: number, z: number, poly: Array<{ x: number; z: numb
     if (intersect) inside = !inside;
   }
   return inside;
+}
+
+export function isPointInPlayableProceduralMap(
+  x: number,
+  z: number,
+  def?: {
+    floorPolygon?: Array<{ x: number; z: number }>;
+    floorHoles?: Array<Array<{ x: number; z: number }>>;
+    chasms?: Array<{ x: number; z: number; w: number; d: number }>;
+  } | null
+): boolean {
+  if (!def) return true;
+  if (def.floorPolygon && def.floorPolygon.length >= 3) {
+    if (!pointInPolygonXZ(x, z, def.floorPolygon)) return false;
+  }
+  if (def.floorHoles && def.floorHoles.length > 0) {
+    const chasms = def.chasms ?? [];
+    for (let i = 0; i < def.floorHoles.length; i++) {
+      const hole = def.floorHoles[i];
+      if (hole.length >= 3 && pointInPolygonXZ(x, z, hole)) {
+        // Allow open chasm dropoffs where players can fall to their death
+        const inChasm = chasms.some(
+          (cz) => Math.abs(x - cz.x) <= cz.w * 0.5 + 0.5 && Math.abs(z - cz.z) <= cz.d * 0.5 + 0.5
+        );
+        if (!inChasm) return false;
+      }
+    }
+  }
+  return true;
 }
 
 function signedAreaShape(pts: Array<{ x: number; z: number }>): number {
@@ -432,7 +465,15 @@ export function buildTacticalMap(
       rotY,
     });
 
-    staticColliders.push(makeColliderBounds(id, x, z, w, d, yBase, yBase + h + 0.22, rotY));
+    const isBoundaryWall =
+      id.startsWith('perim_') ||
+      id.startsWith('hole_') ||
+      id === 'wall_west' ||
+      id === 'wall_east' ||
+      id === 'wall_north' ||
+      id === 'wall_south';
+    const colliderTopY = isBoundaryWall ? Math.max(40, yBase + h + 0.22) : yBase + h + 0.22;
+    staticColliders.push(makeColliderBounds(id, x, z, w, d, yBase, colliderTopY, rotY));
   };
 
   const addPlatform = (

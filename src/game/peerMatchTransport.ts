@@ -12,6 +12,7 @@ import {
   BotUtilityInventory,
   BotWorldContext,
   createInitialTeamBlackboard,
+  findNextWaypointOnPath,
   TeamTacticalBlackboard,
   Vec3Like,
 } from './botTacticalAI';
@@ -2804,56 +2805,84 @@ export class PeerMatchTransport {
     }
     const mapMid: Vec3Like = { x: midX, y: 0, z: midZ };
 
-    const pickNextWaypoint = (bot: NetPlayerState, brain: HostBotBrain, tacGoal: Vec3Like | null) => {
-      if (waypoints.length === 0) return;
-      const current = brain.waypointId ? waypoints.find((w) => w.id === brain.waypointId) : null;
-      let candidates = current
-        ? current.neighbors
-            .map((id) => waypoints.find((w) => w.id === id))
-            .filter(
-              (w): w is { id: string; x: number; y: number; z: number; neighbors: string[] } =>
-                Boolean(w && w.id !== brain.lastWaypointId)
-            )
-        : [];
-      const clearCands = candidates.filter((w) =>
-        hasLos(bot.x, bot.y + 1.0, bot.z, w.x, w.y + 1.0, w.z)
-      );
-      if (clearCands.length > 0) {
-        candidates = clearCands;
-      } else {
-        const nearbyClear = waypoints.filter((w) => {
-          if (w.id === brain.waypointId || w.id === brain.lastWaypointId) return false;
-          const d = Math.hypot(w.x - bot.x, w.z - bot.z);
-          return d >= 2.0 && d <= 28 && hasLos(bot.x, bot.y + 1.0, bot.z, w.x, w.y + 1.0, w.z);
-        });
-        candidates =
-          nearbyClear.length > 0
-            ? nearbyClear
-            : waypoints.filter((w) => w.id !== brain.waypointId);
+    const hasNavClearance = (
+      ax: number,
+      ay: number,
+      az: number,
+      bx: number,
+      by: number,
+      bz: number
+    ): boolean => {
+      const dx = bx - ax;
+      const dz = bz - az;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.75) return true;
+      if (adapter) {
+        const checkDist = Math.min(dist - 0.3, 22);
+        const clearCenter = adapter.probeClearDistance(ax, ay, az, dx / dist, dz / dist, checkDist);
+        if (clearCenter < checkDist - 0.25) return false;
+        const perpX = (-dz / dist) * 0.28;
+        const perpZ = (dx / dist) * 0.28;
+        const clearLeft = adapter.probeClearDistance(
+          ax + perpX,
+          ay,
+          az + perpZ,
+          dx / dist,
+          dz / dist,
+          checkDist
+        );
+        const clearRight = adapter.probeClearDistance(
+          ax - perpX,
+          ay,
+          az - perpZ,
+          dx / dist,
+          dz / dist,
+          checkDist
+        );
+        return clearLeft >= checkDist - 0.35 && clearRight >= checkDist - 0.35;
       }
-      if (candidates.length === 0) candidates = waypoints;
+      return (
+        hasFallbackObstacleLos(r.mapId, ax, ay + 0.65, az, bx, by + 0.65, bz) &&
+        hasFallbackObstacleLos(r.mapId, ax, ay + 1.35, az, bx, by + 1.35, bz)
+      );
+    };
 
-      const targetObj =
+    const pickNextWaypoint = (
+      bot: NetPlayerState,
+      brain: HostBotBrain,
+      tacGoal: Vec3Like | null
+    ): boolean => {
+      if (waypoints.length === 0) return true;
+      const siteTarget = sites.length > 0 ? sites[brain.assignedSiteIdx % sites.length] : null;
+      const targetObj: Vec3Like =
         tacGoal ??
         (r.phase === 'planted'
-          ? { x: r.spikePos.x, z: r.spikePos.z }
-          : sites.length > 0
-          ? sites[brain.assignedSiteIdx % sites.length]
-          : { x: 0, z: 0 });
+          ? { x: r.spikePos.x, y: r.spikePos.y, z: r.spikePos.z }
+          : siteTarget
+          ? {
+              x: siteTarget.x,
+              y: 'y' in siteTarget && typeof siteTarget.y === 'number' ? siteTarget.y : bot.y,
+              z: siteTarget.z,
+            }
+          : { x: 0, y: 0, z: 0 });
 
-      const scored = candidates
-        .map((w) => ({
-          w,
-          score: Math.hypot(w.x - targetObj.x, w.z - targetObj.z) * 0.85 + Math.random() * 2.5,
-        }))
-        .sort((a, b) => a.score - b.score);
-
-      const chosen = scored[Math.floor(Math.random() * Math.min(2, scored.length))].w;
-      brain.lastWaypointId = brain.waypointId;
-      brain.waypointId = chosen.id;
-      brain.waypointX = chosen.x;
-      brain.waypointY = chosen.y;
-      brain.waypointZ = chosen.z;
+      const routeRes = findNextWaypointOnPath(
+        { x: bot.x, y: bot.y, z: bot.z },
+        targetObj,
+        waypoints,
+        (ax, ay, az, bx, by, bz) => hasNavClearance(ax, ay, az, bx, by, bz)
+      );
+      if (routeRes.waypoint) {
+        if (routeRes.waypoint.id !== brain.waypointId) {
+          brain.lastWaypointId = brain.waypointId;
+        }
+        brain.waypointId = routeRes.waypoint.id;
+        brain.waypointX = routeRes.waypoint.x;
+        brain.waypointY = routeRes.waypoint.y;
+        brain.waypointZ = routeRes.waypoint.z;
+        return routeRes.reachedFinalWaypoint;
+      }
+      return true;
     };
 
     const buildTeamView = (team: Team): BotEntityView[] =>
@@ -2866,6 +2895,8 @@ export class PeerMatchTransport {
             team: p.team,
             agentId: p.agentId,
             alive: p.alive,
+            isBot: p.isBot,
+            hp: p.hp,
             pos: { x: p.x, y: p.y, z: p.z },
             botRole: br?.botRole || 'entry',
             assignedSiteIdx: br?.assignedSiteIdx || 0,
@@ -2922,7 +2953,9 @@ export class PeerMatchTransport {
         phase: r.phase === 'lobby' ? 'buy' : r.phase,
         nowSec,
         roundNumber: r.roundNumber,
+        mapId: r.mapId,
         sites,
+        waypoints,
         mapMid,
         spikeState: r.spikeState,
         spikeCarrierId: r.spikeCarrierId,
@@ -3116,19 +3149,37 @@ export class PeerMatchTransport {
       }
 
       // Authentic 7.0s Defuse + 3.5s Half-Defuse Checkpoint + Half-Fake in Multiplayer
+      const distToPlantedSpike =
+        r.spikeState === 'planted' ? Math.hypot(bot.x - r.spikePos.x, bot.z - r.spikePos.z) : 999;
       if (
         decision.wantDefuse &&
         r.mode === 'tactical' &&
         bot.team === 'defenders' &&
         (r.phase === 'planted' || r.phase === 'combat') &&
         r.spikeState === 'planted' &&
-        Math.hypot(bot.x - r.spikePos.x, bot.z - r.spikePos.z) < 2.8
+        distToPlantedSpike <= 3.2
       ) {
         bot.crouching = true;
+        const sdx = r.spikePos.x - bot.x;
+        const sdz = r.spikePos.z - bot.z;
+        if (distToPlantedSpike > 0.1) {
+          bot.yaw = Math.atan2(-sdx, -sdz);
+          bot.pitch = -0.35;
+        }
+        if (distToPlantedSpike > 0.85) {
+          moveBotSafe(
+            bot,
+            (sdx / distToPlantedSpike) * BOT_SHIFT_WALK_SPEED * dt,
+            (sdz / distToPlantedSpike) * BOT_SHIFT_WALK_SPEED * dt
+          );
+        }
+        brain.velX = 0;
+        brain.velZ = 0;
         if (r.spikeHalfDefused && brain.defusingProgress < 0.5) {
           brain.defusingProgress = 0.5;
         }
         brain.defusingProgress += dt / 7.0;
+        selfView.defusingProgress = brain.defusingProgress;
         if (nowSec - brain.lastDefuseSoundSec >= 0.75) {
           brain.lastDefuseSoundSec = nowSec;
           this.hostSoundSystem.emit('defuse', bot.id, bot.team, r.spikePos, nowSec);
@@ -3138,6 +3189,7 @@ export class PeerMatchTransport {
         }
         if (brain.defusingProgress >= 1) {
           brain.defusingProgress = 0;
+          selfView.defusingProgress = 0;
           bot.crouching = false;
           r.spikeState = 'defused';
           this.finishRound('defenders', 'スパイク解除成功');
@@ -3145,7 +3197,11 @@ export class PeerMatchTransport {
         continue;
       } else if (decision.wantFakeDefuseRelease) {
         brain.defusingProgress = r.spikeHalfDefused ? 0.5 : 0;
+        selfView.defusingProgress = brain.defusingProgress;
         bot.crouching = false;
+      } else if (!decision.wantDefuse && brain.defusingProgress > 0) {
+        brain.defusingProgress = r.spikeHalfDefused ? 0.5 : 0;
+        selfView.defusingProgress = brain.defusingProgress;
       }
 
       // Hold tactical off-angle / post-plant cover / retake staging
@@ -3168,13 +3224,24 @@ export class PeerMatchTransport {
 
       bot.crouching = false;
 
-      if (!brain.waypointId) {
-        pickNextWaypoint(bot, brain, decision.goalPos);
-      }
+      const reachedFinalWp = pickNextWaypoint(bot, brain, decision.goalPos);
+      const goalDist = decision.goalPos
+        ? Math.hypot(decision.goalPos.x - bot.x, decision.goalPos.z - bot.z)
+        : Infinity;
 
       const useDirectGoal =
-        decision.goalPos &&
-        hasLos(bot.x, bot.y + 1.0, bot.z, decision.goalPos.x, bot.y + 1.0, decision.goalPos.z);
+        Boolean(decision.goalPos) &&
+        (reachedFinalWp ||
+          (goalDist <= 9.5 &&
+            hasNavClearance(
+              bot.x,
+              bot.y,
+              bot.z,
+              decision.goalPos!.x,
+              decision.goalPos!.y ?? bot.y,
+              decision.goalPos!.z
+            )));
+
       const navX = useDirectGoal ? decision.goalPos!.x : brain.waypointX;
       const navZ = useDirectGoal ? decision.goalPos!.z : brain.waypointZ;
 
@@ -3182,7 +3249,22 @@ export class PeerMatchTransport {
       const dz = navZ - bot.z;
       const distWp = Math.hypot(dx, dz);
 
-      if (distWp < 1.9) {
+      if (useDirectGoal) {
+        if (distWp < 0.72) {
+          brain.velX = 0;
+          brain.velZ = 0;
+          brain.stuckTimer = 0;
+          if (decision.lookAtPos) {
+            bot.yaw = Math.atan2(-(decision.lookAtPos.x - bot.x), -(decision.lookAtPos.z - bot.z));
+            bot.pitch = BotAimHeadliner.computeHeadlinePitch(
+              { x: bot.x, y: bot.y, z: bot.z },
+              bot.crouching,
+              decision.lookAtPos
+            );
+          }
+          continue;
+        }
+      } else if (distWp < 1.75) {
         pickNextWaypoint(bot, brain, decision.goalPos);
         brain.stuckTimer = 0;
         brain.lastCheckX = bot.x;
@@ -3190,39 +3272,50 @@ export class PeerMatchTransport {
         continue;
       }
 
+      const probeRay = (rx: number, rz: number, maxD: number): number => {
+        if (adapter) {
+          return adapter.probeClearDistance(bot.x, bot.y, bot.z, rx, rz, maxD);
+        }
+        for (let step = 0.7; step <= maxD; step += 0.65) {
+          if (
+            !hasFallbackObstacleLos(
+              r.mapId,
+              bot.x,
+              bot.y + 0.85,
+              bot.z,
+              bot.x + rx * step,
+              bot.y + 0.85,
+              bot.z + rz * step
+            )
+          ) {
+            return Math.max(0.2, step - 0.65);
+          }
+        }
+        return maxD;
+      };
+
       brain.stuckTimer += dt;
-      if (brain.stuckTimer >= 0.55) {
+      if (brain.stuckTimer >= 0.45) {
         const progressed = Math.hypot(bot.x - brain.lastCheckX, bot.z - brain.lastCheckZ);
         brain.lastCheckX = bot.x;
         brain.lastCheckZ = bot.z;
         brain.stuckTimer = 0;
-        if (progressed < 0.35) {
+        if (progressed < 0.34) {
           let bestAng = Math.atan2(dx, dz) + Math.PI * 0.55;
           let bestClear = -1;
           for (let k = 0; k < 8; k++) {
-            const ang = (k / 8) * Math.PI * 2;
+            const ang = (k / 8) * Math.PI * 2 + (Math.random() - 0.5) * 0.2;
             const rx = Math.sin(ang);
             const rz = Math.cos(ang);
-            const clear = adapter
-              ? adapter.probeClearDistance(bot.x, bot.y, bot.z, rx, rz, 6.0)
-              : hasFallbackObstacleLos(
-                  r.mapId,
-                  bot.x,
-                  bot.y + 1.0,
-                  bot.z,
-                  bot.x + rx * 4,
-                  bot.y + 1.0,
-                  bot.z + rz * 4
-                )
-              ? 4.0
-              : 0.5;
+            const clear = probeRay(rx, rz, 6.2);
             if (clear > bestClear) {
               bestClear = clear;
               bestAng = ang;
             }
           }
           brain.avoidYaw = bestAng;
-          brain.avoidTimer = 0.75;
+          brain.avoidTimer = 0.7;
+          brain.lastWaypointId = brain.waypointId;
           pickNextWaypoint(bot, brain, decision.goalPos);
         }
       }
@@ -3234,32 +3327,105 @@ export class PeerMatchTransport {
         dirX = Math.sin(brain.avoidYaw);
         dirZ = Math.cos(brain.avoidYaw);
       } else {
-        const baseAng = Math.atan2(dx, dz);
-        dirX = dx / distWp;
-        dirZ = dz / distWp;
-        if (adapter) {
-          const fwdClear = adapter.probeClearDistance(bot.x, bot.y, bot.z, dirX, dirZ, 2.2);
-          if (fwdClear < 1.35) {
-            let bestScore = fwdClear;
-            for (const offset of [0.55, -0.55, 1.05, -1.05]) {
-              const ang = baseAng + offset;
-              const rx = Math.sin(ang);
-              const rz = Math.cos(ang);
-              const c = adapter.probeClearDistance(bot.x, bot.y, bot.z, rx, rz, 3.2);
-              if (c > bestScore + 0.2) {
-                bestScore = c;
-                dirX = rx;
-                dirZ = rz;
+        const desiredAngle = Math.atan2(dx, dz);
+        const fwdX = dx / Math.max(0.01, distWp);
+        const fwdZ = dz / Math.max(0.01, distWp);
+        const fwdClear = probeRay(fwdX, fwdZ, 3.4);
+        const left30Ang = desiredAngle + 0.5236;
+        const right30Ang = desiredAngle - 0.5236;
+        const left30Clear = probeRay(Math.sin(left30Ang), Math.cos(left30Ang), 3.0);
+        const right30Clear = probeRay(Math.sin(right30Ang), Math.cos(right30Ang), 3.0);
+
+        if (fwdClear < 1.95 || left30Clear < 1.05 || right30Clear < 1.05) {
+          const left60Ang = desiredAngle + 1.0472;
+          const right60Ang = desiredAngle - 1.0472;
+          const left60Clear = probeRay(Math.sin(left60Ang), Math.cos(left60Ang), 3.4);
+          const right60Clear = probeRay(Math.sin(right60Ang), Math.cos(right60Ang), 3.4);
+
+          const cands: Array<{ ang: number; clear: number; penalty: number }> = [
+            { ang: left30Ang, clear: left30Clear, penalty: 0.14 },
+            { ang: right30Ang, clear: right30Clear, penalty: 0.14 },
+            { ang: left60Ang, clear: left60Clear, penalty: 0.28 },
+            { ang: right60Ang, clear: right60Clear, penalty: 0.28 },
+          ];
+          if (fwdClear >= 1.3) {
+            cands.push({ ang: desiredAngle, clear: fwdClear, penalty: 0 });
+          }
+
+          let bestAngle = left60Clear >= right60Clear ? left60Ang : right60Ang;
+          let bestScore = -1;
+          for (const c of cands) {
+            const score = c.clear - c.penalty;
+            if (score > bestScore) {
+              bestScore = score;
+              bestAngle = c.ang;
+            }
+          }
+
+          if (bestScore < 1.3) {
+            for (const off of [1.65, -1.65, 2.25, -2.25]) {
+              const candAng = desiredAngle + off;
+              const clear = probeRay(Math.sin(candAng), Math.cos(candAng), 3.8);
+              const score = clear - Math.abs(off) * 0.22;
+              if (score > bestScore) {
+                bestScore = score;
+                bestAngle = candAng;
               }
             }
           }
+
+          dirX = Math.sin(bestAngle);
+          dirZ = Math.cos(bestAngle);
+        } else {
+          dirX = fwdX;
+          dirZ = fwdZ;
+        }
+      }
+
+      // Personal-space separation so teammates do not wedge each other into doorways
+      let sepX = 0;
+      let sepZ = 0;
+      for (const other of allPlayers) {
+        if (other.id === bot.id || !other.alive) continue;
+        const ox = bot.x - other.x;
+        const oz = bot.z - other.z;
+        const od = Math.hypot(ox, oz);
+        if (od > 0.01 && od < 1.55) {
+          const w = ((1.55 - od) / 1.55) * 0.65;
+          sepX += (ox / od) * w;
+          sepZ += (oz / od) * w;
+        }
+      }
+      if (sepX !== 0 || sepZ !== 0) {
+        dirX += sepX;
+        dirZ += sepZ;
+        const len = Math.hypot(dirX, dirZ);
+        if (len > 0.001) {
+          dirX /= len;
+          dirZ /= len;
         }
       }
 
       const speed = decision.shouldWalk ? BOT_SHIFT_WALK_SPEED : BOT_RUN_SPEED;
-      const moveRes = moveBotSafe(bot, dirX * speed * dt, dirZ * speed * dt);
-      brain.velX = (moveRes.movedDist > 0.001 ? dirX * speed : 0);
-      brain.velZ = (moveRes.movedDist > 0.001 ? dirZ * speed : 0);
+      const expectedStep = speed * dt;
+      const moveRes = moveBotSafe(bot, dirX * expectedStep, dirZ * expectedStep);
+      if (moveRes.hitWall || moveRes.movedDist < expectedStep * 0.35) {
+        let bestAng = Math.atan2(dirX, dirZ) + (Math.random() < 0.5 ? 1.15 : -1.15);
+        let bestClear = -1;
+        const baseMoveAng = Math.atan2(dx, dz);
+        for (const off of [0.85, -0.85, 1.5, -1.5, 2.2, -2.2]) {
+          const candAng = baseMoveAng + off;
+          const clear = probeRay(Math.sin(candAng), Math.cos(candAng), 4.2);
+          if (clear > bestClear) {
+            bestClear = clear;
+            bestAng = candAng;
+          }
+        }
+        brain.avoidYaw = bestAng;
+        brain.avoidTimer = 0.45;
+      }
+      brain.velX = moveRes.movedDist > 0.001 ? dirX * speed : 0;
+      brain.velZ = moveRes.movedDist > 0.001 ? dirZ * speed : 0;
       if (moveRes.movedDist > 0.005) {
         const prevStride = Math.floor(bot.walkPhase / Math.PI);
         bot.walkPhase += moveRes.movedDist * 2.25;
@@ -3273,8 +3439,7 @@ export class PeerMatchTransport {
           { x: bot.x, y: bot.y, z: bot.z },
           moveYaw,
           decision.lookAtPos,
-          (rx, rz, maxD) =>
-            adapter ? adapter.probeClearDistance(bot.x, bot.y, bot.z, rx, rz, maxD) : maxD
+          (rx, rz, maxD) => probeRay(rx, rz, maxD)
         );
         bot.pitch = BotAimHeadliner.computeHeadlinePitch(
           { x: bot.x, y: bot.y, z: bot.z },

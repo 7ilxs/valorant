@@ -709,11 +709,20 @@ export function createInitialTeamBlackboard(siteCount: number, nowSec: number): 
   };
 }
 
+export interface BotNavWaypoint {
+  id: string;
+  x: number;
+  y?: number;
+  z: number;
+  neighbors?: string[];
+}
+
 export interface BotEntityView {
   id: string;
   team: Team;
   agentId: AgentId;
   alive: boolean;
+  isBot?: boolean;
   hp?: number;
   pos: Vec3Like;
   botRole: 'entry' | 'lurker' | 'anchor' | 'midControl' | 'support';
@@ -732,6 +741,7 @@ export interface BotWorldContext {
   nowSec: number;
   roundNumber: number;
   sites: SitePoint[];
+  waypoints?: BotNavWaypoint[];
   mapMid: Vec3Like;
   spikeState: 'carried' | 'dropped' | 'planted' | 'defused' | 'detonated';
   spikeCarrierId: string | null;
@@ -744,8 +754,8 @@ export interface BotWorldContext {
   aliveEnemyCount: number;
   heardEnemySounds: SoundEvent[];
   // Task 3 Priority 2 hazard & deployable awareness
-  activeHazards?: Array<{ pos: Vec3Like; radius: number }>;
-  incomingFlashes?: Array<{ pos: Vec3Like; detonateAtSec: number }>;
+  activeHazards?: Array<{ pos: Vec3Like; radius: number; ownerTeam?: Team; dps?: number }>;
+  incomingFlashes?: Array<{ pos: Vec3Like; detonateAtSec: number; ownerTeam?: Team }>;
   enemyDeployables?: Array<{ id: string; pos: Vec3Like; hp: number }>;
 }
 
@@ -790,6 +800,179 @@ function findNearestSiteIdx(sites: SitePoint[], pos: Vec3Like): number {
 }
 
 /**
+ * Shortest-path (Dijkstra) waypoint graph router so bots navigate around walls/corners/doorways
+ * instead of walking straight into walls toward Euclidean goals, and NEVER bounce backward away
+ * from the objective once they reach the final waypoint closest to `goalPos`.
+ */
+export function findNextWaypointOnPath<T extends BotNavWaypoint>(
+  botPos: Vec3Like,
+  goalPos: Vec3Like,
+  waypoints: T[],
+  hasClearance: (fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number) => boolean,
+  isBlocked?: (wpId: string) => boolean
+): { waypoint: T | null; reachedFinalWaypoint: boolean } {
+  if (waypoints.length === 0) {
+    return { waypoint: null, reachedFinalWaypoint: true };
+  }
+
+  const byId = new Map<string, T>();
+  for (const w of waypoints) {
+    byId.set(w.id, w);
+  }
+
+  // 1) Find Goal Waypoint (closest unblocked waypoint to goalPos, preferring one with LOS to goalPos)
+  let goalWp: T = waypoints[0];
+  let bestGoalScore = Infinity;
+  for (const w of waypoints) {
+    const d = Math.hypot(w.x - goalPos.x, w.z - goalPos.z);
+    const wy = w.y ?? goalPos.y;
+    const clearToGoal = d < 12 && hasClearance(w.x, wy, w.z, goalPos.x, goalPos.y, goalPos.z);
+    const score = d - (clearToGoal ? 3.5 : 0);
+    if (score < bestGoalScore) {
+      bestGoalScore = score;
+      goalWp = w;
+    }
+  }
+
+  const distBotToGoalWp = Math.hypot(botPos.x - goalWp.x, botPos.z - goalWp.z);
+  const distBotToGoal = Math.hypot(botPos.x - goalPos.x, botPos.z - goalPos.z);
+
+  // If bot is already at the goal waypoint (or closer to goalPos than the goal waypoint is), steer directly to goalPos!
+  if (distBotToGoalWp < 2.2 || distBotToGoal <= Math.min(4.2, distBotToGoalWp + 0.6)) {
+    return { waypoint: goalWp, reachedFinalWaypoint: true };
+  }
+
+  // 2) Find Start Waypoint (closest visible/clear waypoint to botPos; fallback to nearest waypoint)
+  let startWp: T | null = null;
+  let bestStartScore = Infinity;
+  for (const w of waypoints) {
+    if (isBlocked && isBlocked(w.id) && w.id !== goalWp.id) continue;
+    const d = Math.hypot(w.x - botPos.x, w.z - botPos.z);
+    if (d > 26) continue;
+    const wy = w.y ?? botPos.y;
+    const clear = hasClearance(botPos.x, botPos.y, botPos.z, w.x, wy, w.z);
+    if (!clear) continue;
+    // Slight bonus for waypoints that are in the general direction of goalPos
+    const dToGoal = Math.hypot(w.x - goalPos.x, w.z - goalPos.z);
+    const score = d + dToGoal * 0.18;
+    if (score < bestStartScore) {
+      bestStartScore = score;
+      startWp = w;
+    }
+  }
+
+  if (!startWp) {
+    let bestD = Infinity;
+    for (const w of waypoints) {
+      if (isBlocked && isBlocked(w.id) && w.id !== goalWp.id) continue;
+      const d = Math.hypot(w.x - botPos.x, w.z - botPos.z);
+      if (d < bestD) {
+        bestD = d;
+        startWp = w;
+      }
+    }
+  }
+  if (!startWp) {
+    return { waypoint: goalWp, reachedFinalWaypoint: true };
+  }
+  if (startWp.id === goalWp.id) {
+    return { waypoint: goalWp, reachedFinalWaypoint: distBotToGoalWp < 2.2 };
+  }
+
+  // 3) Run Dijkstra shortest path from startWp to goalWp on the waypoint neighbor graph
+  const distMap = new Map<string, number>();
+  const prevMap = new Map<string, string>();
+  const visited = new Set<string>();
+
+  for (const w of waypoints) {
+    distMap.set(w.id, Infinity);
+  }
+  distMap.set(startWp.id, 0);
+
+  while (visited.size < waypoints.length) {
+    let uId: string | null = null;
+    let uDist = Infinity;
+    for (const [id, d] of distMap.entries()) {
+      if (!visited.has(id) && d < uDist) {
+        uDist = d;
+        uId = id;
+      }
+    }
+    if (!uId || uDist === Infinity) break;
+    if (uId === goalWp.id) break;
+    visited.add(uId);
+
+    const u = byId.get(uId);
+    if (!u) continue;
+    const nbs = u.neighbors && u.neighbors.length > 0 ? u.neighbors : [];
+    for (const nbId of nbs) {
+      if (visited.has(nbId)) continue;
+      if (isBlocked && isBlocked(nbId) && nbId !== goalWp.id) continue;
+      const v = byId.get(nbId);
+      if (!v) continue;
+      const edgeCost = Math.hypot(v.x - u.x, v.z - u.z);
+      const alt = uDist + edgeCost;
+      if (alt < (distMap.get(nbId) ?? Infinity)) {
+        distMap.set(nbId, alt);
+        prevMap.set(nbId, uId);
+      }
+    }
+  }
+
+  // Reconstruct path [startWp, w1, w2, ..., goalWp]
+  const path: T[] = [];
+  if (prevMap.has(goalWp.id)) {
+    let curId: string | undefined = goalWp.id;
+    while (curId) {
+      const node = byId.get(curId);
+      if (node) path.unshift(node);
+      if (curId === startWp.id) break;
+      curId = prevMap.get(curId);
+    }
+  }
+
+  // Fallback if graph is disconnected between startWp and goalWp: pick the clear waypoint that gets closest to goalPos
+  if (path.length === 0) {
+    let bestFallback = startWp;
+    let bestFbScore = Infinity;
+    for (const w of waypoints) {
+      if (isBlocked && isBlocked(w.id) && w.id !== goalWp.id) continue;
+      const dSelf = Math.hypot(w.x - botPos.x, w.z - botPos.z);
+      if (dSelf < 1.8 || dSelf > 24) continue;
+      const wy = w.y ?? botPos.y;
+      if (!hasClearance(botPos.x, botPos.y, botPos.z, w.x, wy, w.z)) continue;
+      const dGoal = Math.hypot(w.x - goalPos.x, w.z - goalPos.z);
+      const score = dGoal + dSelf * 0.35;
+      if (score < bestFbScore) {
+        bestFbScore = score;
+        bestFallback = w;
+      }
+    }
+    return { waypoint: bestFallback, reachedFinalWaypoint: false };
+  }
+
+  // If bot hasn't reached startWp yet (distance >= 1.95m) and next node isn't directly visible & closer, go to startWp;
+  // otherwise advance to path[1] (with string-pulling to path[2] if unobstructed).
+  const distToStart = Math.hypot(botPos.x - startWp.x, botPos.z - startWp.z);
+  if (path.length === 1) {
+    return { waypoint: path[0], reachedFinalWaypoint: distToStart < 2.2 };
+  }
+
+  const nextWp = path[1];
+  const nextY = nextWp.y ?? botPos.y;
+  const canSkipStart =
+    distToStart < 2.05 ||
+    (Math.hypot(botPos.x - nextWp.x, botPos.z - nextWp.z) < 16 &&
+      hasClearance(botPos.x, botPos.y, botPos.z, nextWp.x, nextY, nextWp.z));
+
+  if (!canSkipStart) {
+    return { waypoint: startWp, reachedFinalWaypoint: false };
+  }
+
+  return { waypoint: nextWp, reachedFinalWaypoint: false };
+}
+
+/**
  * Core VALORANT Tactical Decision Evaluator (State Machine / Behavior Tree).
  * Implements Priority 1 (Combat & Low-HP Cover Retreat), Priority 2 (Flash 180-deg turn-away, DoT escape, Deployable destruction),
  * Priority 3 (Economy), and Priority 4 (Team Coordination & Map Markers).
@@ -807,6 +990,39 @@ export class BotTacticalDecisionEngine {
       x: center.x + nx * desiredDist + px * lateralBias,
       y: center.y,
       z: center.z + nz * desiredDist + pz * lateralBias,
+    };
+  }
+
+  /**
+   * Snaps any tactical target point (cover, anchor, staging, lurk) to the nearest validated walkable
+   * waypoint on the 3D map so `offsetPointFrom(...)` NEVER places a bot's goal inside a solid wall!
+   */
+  private static snapToWalkableWaypoint(
+    candidate: Vec3Like,
+    waypoints: BotNavWaypoint[] | undefined,
+    fallbackPos: Vec3Like,
+    maxSnapDist = 16.0,
+    lateralBias = 0
+  ): Vec3Like {
+    if (!waypoints || waypoints.length === 0) {
+      return candidate;
+    }
+    let best: BotNavWaypoint | null = null;
+    let bestD = Infinity;
+    for (const w of waypoints) {
+      const d = Math.hypot(w.x - candidate.x, w.z - candidate.z);
+      if (d < bestD) {
+        bestD = d;
+        best = w;
+      }
+    }
+    if (!best || bestD > maxSnapDist) {
+      return fallbackPos;
+    }
+    return {
+      x: best.x + lateralBias * 0.45,
+      y: best.y ?? candidate.y,
+      z: best.z + lateralBias * 0.35,
     };
   }
 
@@ -836,7 +1052,9 @@ export class BotTacticalDecisionEngine {
       return { ...base, state: BotTacticalState.BUY_PHASE, holdPosition: true };
     }
 
-    const mapId: MapId = ctx.mapId ?? 'haven';
+    const mapId: MapId = ctx.mapId ?? 'ascent';
+    const isPostPlantDef =
+      bot.team === 'defenders' && (ctx.phase === 'planted' || ctx.spikeState === 'planted');
 
     // =========================================================================
     // PRIORITY 2 (HIGHEST SURVIVAL): Flash 180° Turn-Away & Ground DoT Hazard Escape
@@ -844,6 +1062,7 @@ export class BotTacticalDecisionEngine {
     let evadingFlashPos: Vec3Like | null = null;
     if (ctx.incomingFlashes && ctx.incomingFlashes.length > 0) {
       for (const fl of ctx.incomingFlashes) {
+        if (fl.ownerTeam && fl.ownerTeam === bot.team) continue;
         if (fl.detonateAtSec >= ctx.nowSec && distXZ(bot.pos, fl.pos) <= 22.0) {
           // Turn 180 degrees away from the incoming flash projectile!
           evadingFlashPos = {
@@ -856,12 +1075,19 @@ export class BotTacticalDecisionEngine {
       }
     }
 
-    if (ctx.activeHazards && ctx.activeHazards.length > 0) {
+    if (ctx.activeHazards && ctx.activeHazards.length > 0 && !isPostPlantDef) {
       for (const hz of ctx.activeHazards) {
+        if (hz.ownerTeam && hz.ownerTeam === bot.team) continue;
         const d = distXZ(bot.pos, hz.pos);
-        if (d <= hz.radius + 0.9) {
-          // Inside a DoT / slow / grenade hazard zone -> immediately dash/run out to the nearest safe perimeter!
-          const escapeGoal = this.offsetPointFrom(hz.pos, bot.pos.x === hz.pos.x && bot.pos.z === hz.pos.z ? ctx.mapMid : bot.pos, hz.radius + 2.6, bot.laneBias * 1.5);
+        if (d <= hz.radius + 0.75) {
+          // Inside an enemy DoT hazard zone -> immediately move out to the nearest walkable waypoint outside the hazard
+          const rawEscape = this.offsetPointFrom(
+            hz.pos,
+            bot.pos.x === hz.pos.x && bot.pos.z === hz.pos.z ? ctx.mapMid : bot.pos,
+            hz.radius + 2.6,
+            bot.laneBias * 1.2
+          );
+          const escapeGoal = this.snapToWalkableWaypoint(rawEscape, ctx.waypoints, rawEscape, 12.0);
           return {
             ...base,
             state: BotTacticalState.SURVIVAL_EVADE_HAZARD,
@@ -887,19 +1113,19 @@ export class BotTacticalDecisionEngine {
     }
 
     // =========================================================================
-    // PRIORITY 1 (LOW-HP COVER RETREAT): If HP <= 40 and enemies are visible/heard, retreat to nearest Cover Marker
+    // PRIORITY 1 (LOW-HP COVER RETREAT): If HP <= 40 and enemies are visible, retreat to nearest walkable cover
+    // (Never retreat when Defender must defuse a planted Spike!)
     // =========================================================================
     const botHp = bot.hp ?? 100;
     if (
+      !isPostPlantDef &&
       botHp <= BOT_LOW_HP_RETREAT_THRESHOLD &&
-      (ctx.visibleEnemies.length > 0 || ctx.heardEnemySounds.length > 0)
+      ctx.visibleEnemies.length > 0
     ) {
-      const threatPos = ctx.visibleEnemies[0]?.pos ?? ctx.heardEnemySounds[0]?.pos ?? ctx.mapMid;
-      const coverMarker = globalMapMarkerRegistry.findNearestCoverMarker(mapId, bot.pos, threatPos, 28);
-      const fallbackGoal = coverMarker
-        ? { ...coverMarker.position }
-        : this.offsetPointFrom(threatPos, bot.pos, 10.5, bot.laneBias * 3.0);
-      const atCover = distXZ(bot.pos, fallbackGoal) < 2.0;
+      const threatPos = ctx.visibleEnemies[0].pos;
+      const rawRetreat = this.offsetPointFrom(threatPos, bot.pos, 9.5, bot.laneBias * 2.5);
+      const fallbackGoal = this.snapToWalkableWaypoint(rawRetreat, ctx.waypoints, bot.pos, 14.0, bot.laneBias);
+      const atCover = distXZ(bot.pos, fallbackGoal) < 2.2;
       return {
         ...base,
         state: BotTacticalState.COMBAT_LOW_HP_COVER_RETREAT,
@@ -946,11 +1172,13 @@ export class BotTacticalDecisionEngine {
     bb: TeamTacticalBlackboard,
     mapId: MapId
   ): BotTacticalDecision {
+    // Always use authoritative 3D site coordinates from ctx.sites so bots never walk to stale 2D coordinates
     const targetSite = getSiteByIndex(ctx.sites, bb.attackTargetSiteIdx);
-    const plantMarker = globalMapMarkerRegistry.findPlantMarkerForSite(mapId, targetSite.id);
-    const siteCenter: Vec3Like = plantMarker
-      ? { x: plantMarker.position.x, y: plantMarker.position.y, z: plantMarker.position.z }
-      : { x: targetSite.x, y: targetSite.y ?? bot.pos.y, z: targetSite.z };
+    const siteCenter: Vec3Like = {
+      x: targetSite.x,
+      y: targetSite.y ?? bot.pos.y,
+      z: targetSite.z,
+    };
     const isCarrier = ctx.spikeCarrierId === bot.id && ctx.spikeState === 'carried';
     const elapsed = Math.max(0, ctx.nowSec - bb.roundCombatStartSec);
 
@@ -967,8 +1195,7 @@ export class BotTacticalDecisionEngine {
 
     // ---------------------------------------------------------------------
     // PHASE A: POST-PLANT (Spike is planted!)
-    // Rule: Hide in cover off-site (using Cover Marker), do NOT hunt defenders.
-    //       Wait until DEFUSE SOUND is heard, then swing & peek to deny/delay!
+    // Rule: Hold walkable perimeter waypoint around the planted spike; when DEFUSE SOUND is heard, swing & peek!
     // ---------------------------------------------------------------------
     if (ctx.phase === 'planted' || ctx.spikeState === 'planted') {
       const defuseSound = ctx.heardEnemySounds.find((s) => s.kind === 'defuse');
@@ -977,18 +1204,17 @@ export class BotTacticalDecisionEngine {
         bb.defuseAudioPos = { ...defuseSound.pos };
       }
 
-      const defuseRecentlyHeard = ctx.nowSec - bb.defuseAudioHeardAtSec <= 4.2;
+      const defuseRecentlyHeard = ctx.nowSec - bb.defuseAudioHeardAtSec <= 4.5;
       const distSpike = distXZ(bot.pos, ctx.spikePos);
 
       if (defuseRecentlyHeard) {
-        const peekPos = this.offsetPointFrom(ctx.spikePos, bot.pos, 6.2, bot.laneBias * 2.5);
         const wantDelay =
           bot.utilityCooldown <= 0 && bot.utility.delay > 0 && distSpike < 20 ? 'delay' : null;
         return {
           state: BotTacticalState.ATK_POSTPLANT_DEFUSE_PEEK,
-          goalPos: distSpike > 7.5 ? peekPos : null,
+          goalPos: distSpike > 3.8 ? { ...ctx.spikePos } : null,
           lookAtPos: { ...ctx.spikePos },
-          holdPosition: distSpike <= 7.5,
+          holdPosition: distSpike <= 3.8,
           shouldWalk: false,
           wantUtility: wantDelay,
           utilityTargetPos: wantDelay ? { ...ctx.spikePos } : null,
@@ -998,20 +1224,23 @@ export class BotTacticalDecisionEngine {
         };
       }
 
-      // Use nearest Cover Marker around the planted spike if available
-      const coverMarker = globalMapMarkerRegistry.findNearestCoverMarker(mapId, ctx.spikePos, ctx.mapMid, 22);
-      const holdRadius = bot.botRole === 'lurker' ? 13.5 : bot.botRole === 'anchor' ? 8.5 : 10.5;
-      const holdSpot = coverMarker
-        ? this.offsetPointFrom(coverMarker.position, ctx.spikePos, 1.5, bot.laneBias * 2.5)
-        : this.offsetPointFrom(ctx.spikePos, ctx.mapMid, holdRadius, bot.laneBias * 5.2);
+      const holdRadius = bot.botRole === 'lurker' ? 11.5 : bot.botRole === 'anchor' ? 7.5 : 9.2;
+      const rawHold = this.offsetPointFrom(ctx.spikePos, ctx.mapMid, holdRadius, bot.laneBias * 3.8);
+      const holdSpot = this.snapToWalkableWaypoint(
+        rawHold,
+        ctx.waypoints,
+        ctx.spikePos,
+        14.0,
+        bot.laneBias
+      );
       const distToHold = distXZ(bot.pos, holdSpot);
-      const inGoodPostPlantRing = distSpike >= 6.8 && distSpike <= 16.0;
+      const inGoodPostPlantRing = distSpike >= 4.5 && distSpike <= 15.0;
 
       return {
         state: BotTacticalState.ATK_POSTPLANT_HOLD,
-        goalPos: inGoodPostPlantRing && distToHold < 4.5 ? null : holdSpot,
+        goalPos: inGoodPostPlantRing && distToHold < 3.5 ? null : holdSpot,
         lookAtPos: { ...ctx.spikePos },
-        holdPosition: inGoodPostPlantRing && distToHold < 4.5,
+        holdPosition: inGoodPostPlantRing && distToHold < 3.5,
         shouldWalk: true,
         wantUtility: null,
         utilityTargetPos: null,
@@ -1025,7 +1254,9 @@ export class BotTacticalDecisionEngine {
     // PHASE B: DROPPED SPIKE RECOVERY
     // ---------------------------------------------------------------------
     if (ctx.spikeState === 'dropped') {
-      const closestToSpike = aliveAllies
+      const aliveBotAllies = aliveAllies.filter((a) => a.isBot !== false);
+      const pool = aliveBotAllies.length > 0 ? aliveBotAllies : aliveAllies;
+      const closestToSpike = pool
         .slice()
         .sort((a, b) => distXZ(a.pos, ctx.spikePos) - distXZ(b.pos, ctx.spikePos))[0];
       if (closestToSpike && closestToSpike.id === bot.id) {
@@ -1035,7 +1266,7 @@ export class BotTacticalDecisionEngine {
           goalPos: { ...ctx.spikePos },
           lookAtPos: { ...ctx.spikePos },
           holdPosition: false,
-          shouldWalk: dSpike < 14 && ctx.visibleEnemies.length === 0,
+          shouldWalk: dSpike < 10 && ctx.visibleEnemies.length === 0,
           wantUtility: null,
           utilityTargetPos: null,
           wantPlant: false,
@@ -1046,26 +1277,34 @@ export class BotTacticalDecisionEngine {
     }
 
     // ---------------------------------------------------------------------
-    // PHASE C: EARLY DEFAULT / INFO GATHERING (First 20s spread & probe!)
+    // PHASE C: EARLY DEFAULT / INFO GATHERING -> SITE EXECUTE
     // ---------------------------------------------------------------------
-    const routeWaypoints = globalMapMarkerRegistry.getRouteWaypointsForSite(mapId, targetSite.id, 'attackers');
-    const chokeStaging = routeWaypoints[0]
-      ? {
-          x: routeWaypoints[0].position.x + bot.laneBias * 2.2,
-          y: routeWaypoints[0].position.y,
-          z: routeWaypoints[0].position.z,
-        }
-      : this.offsetPointFrom(siteCenter, ctx.mapMid, Math.max(11.5, targetSite.radius + 6.5), bot.laneBias * 3.8);
+    const rawStaging = this.offsetPointFrom(
+      siteCenter,
+      ctx.mapMid,
+      Math.max(8.5, targetSite.radius + 4.0),
+      bot.laneBias * 2.5
+    );
+    const chokeStaging = this.snapToWalkableWaypoint(
+      rawStaging,
+      ctx.waypoints,
+      siteCenter,
+      14.0,
+      bot.laneBias
+    );
     const distToSite = distXZ(bot.pos, siteCenter);
 
     if (!bb.attackExecuteStarted) {
       const alliesNearStaging = aliveAllies.filter(
         (a) => a.botRole !== 'lurker' && distXZ(a.pos, siteCenter) <= targetSite.radius + 14.5
       ).length;
-      const neededForExec = Math.min(3, Math.max(1, aliveAllies.length - 1));
+      const neededForExec = Math.min(2, Math.max(1, aliveAllies.length - 1));
 
-      // Trigger coordinated execute once the 20s default probe period completes (or squad is fully staged after 14s)
-      if (elapsed >= bb.defaultPhaseDurationSec || (elapsed >= 14.0 && alliesNearStaging >= neededForExec)) {
+      if (
+        elapsed >= Math.min(10.0, bb.defaultPhaseDurationSec) ||
+        isCarrier ||
+        (elapsed >= 6.0 && alliesNearStaging >= neededForExec)
+      ) {
         bb.attackExecuteStarted = true;
       }
     }
@@ -1073,13 +1312,20 @@ export class BotTacticalDecisionEngine {
     if (!bb.attackExecuteStarted) {
       if (bot.botRole === 'lurker') {
         const altSite = getSiteByIndex(ctx.sites, bb.attackTargetSiteIdx + 1);
-        const lurkSpot = this.offsetPointFrom(
+        const rawLurk = this.offsetPointFrom(
           { x: altSite.x, y: bot.pos.y, z: altSite.z },
           ctx.mapMid,
-          12.5,
-          bot.laneBias * 3.2
+          10.0,
+          bot.laneBias * 2.5
         );
-        const nearLurk = distXZ(bot.pos, lurkSpot) < 3.0;
+        const lurkSpot = this.snapToWalkableWaypoint(
+          rawLurk,
+          ctx.waypoints,
+          { x: altSite.x, y: bot.pos.y, z: altSite.z },
+          14.0,
+          bot.laneBias
+        );
+        const nearLurk = distXZ(bot.pos, lurkSpot) < 2.8;
         return {
           state: BotTacticalState.ATK_DEFAULT_PROBE,
           goalPos: nearLurk ? null : lurkSpot,
@@ -1103,13 +1349,13 @@ export class BotTacticalDecisionEngine {
           : null;
       if (wantRecon) bb.attackReconUsed = true;
 
-      const atStaging = distXZ(bot.pos, chokeStaging) < 3.2;
+      const atStaging = distXZ(bot.pos, chokeStaging) < 2.8;
       return {
         state: BotTacticalState.ATK_DEFAULT_PROBE,
-        goalPos: atStaging ? null : chokeStaging,
+        goalPos: atStaging ? siteCenter : chokeStaging,
         lookAtPos: siteCenter,
-        holdPosition: atStaging,
-        shouldWalk: distToSite < 20,
+        holdPosition: false,
+        shouldWalk: distToSite < 16,
         wantUtility: wantRecon,
         utilityTargetPos: wantRecon ? siteCenter : null,
         wantPlant: false,
@@ -1119,7 +1365,7 @@ export class BotTacticalDecisionEngine {
     }
 
     // ---------------------------------------------------------------------
-    // PHASE D: PREPARE EXECUTE (1. Smoke at Smoke Marker -> 2. Flash -> 3. Duelist Entry Dash)
+    // PHASE D: PREPARE EXECUTE (1. Smoke -> 2. Flash -> 3. Duelist Entry Dash)
     // ---------------------------------------------------------------------
     const anyAllyHasSmoke = aliveAllies.some((a) => a.utility.smoke > 0);
     const anyAllyHasFlash = aliveAllies.some((a) => a.utility.flash > 0);
@@ -1128,12 +1374,13 @@ export class BotTacticalDecisionEngine {
       if (bot.utility.smoke > 0 && bot.utilityCooldown <= 0) {
         bb.attackSmokeUsed = true;
         const smokeMarker = globalMapMarkerRegistry.findSmokeTargetForSite(mapId, targetSite.id, 'attackers');
-        const smokePos = smokeMarker
-          ? { ...smokeMarker.position }
-          : this.offsetPointFrom(siteCenter, ctx.mapMid, -3.5, 1.2);
+        const smokePos =
+          smokeMarker && distXZ(smokeMarker.position, siteCenter) < 18
+            ? { ...smokeMarker.position }
+            : this.offsetPointFrom(siteCenter, ctx.mapMid, -3.5, 1.2);
         return {
           state: BotTacticalState.ATK_PREPARE_EXECUTE,
-          goalPos: chokeStaging,
+          goalPos: siteCenter,
           lookAtPos: smokePos,
           holdPosition: false,
           shouldWalk: false,
@@ -1152,7 +1399,7 @@ export class BotTacticalDecisionEngine {
         const flashPos = this.offsetPointFrom(siteCenter, bot.pos, 3.0, 0);
         return {
           state: BotTacticalState.ATK_PREPARE_EXECUTE,
-          goalPos: chokeStaging,
+          goalPos: siteCenter,
           lookAtPos: siteCenter,
           holdPosition: false,
           shouldWalk: false,
@@ -1166,9 +1413,9 @@ export class BotTacticalDecisionEngine {
     }
 
     // ---------------------------------------------------------------------
-    // PHASE E: SPIKE PLANTING (Carrier plants at Plant Marker once site is reached)
+    // PHASE E: SPIKE PLANTING (Carrier plants once inside site radius)
     // ---------------------------------------------------------------------
-    const plantRadius = plantMarker?.radius ?? Math.max(3.0, targetSite.radius - 0.8);
+    const plantRadius = Math.max(3.2, targetSite.radius - 0.4);
     const onTargetSite = distToSite <= plantRadius;
     if (isCarrier) {
       const siteSafeToPlant =
@@ -1202,10 +1449,17 @@ export class BotTacticalDecisionEngine {
       };
     }
 
-    // If carrier is actively planting on site, teammates guard perimeter!
+    // If carrier is actively planting on site, teammates guard walkable perimeter!
     const carrierAlly = aliveAllies.find((a) => a.id === ctx.spikeCarrierId);
     if (carrierAlly && carrierAlly.plantingProgress > 0.02) {
-      const guardSpot = this.offsetPointFrom(carrierAlly.pos, ctx.mapMid, 5.5, bot.laneBias * 4.0);
+      const rawGuard = this.offsetPointFrom(carrierAlly.pos, ctx.mapMid, 5.2, bot.laneBias * 3.2);
+      const guardSpot = this.snapToWalkableWaypoint(
+        rawGuard,
+        ctx.waypoints,
+        siteCenter,
+        12.0,
+        bot.laneBias
+      );
       const nearGuard = distXZ(bot.pos, guardSpot) < 2.6;
       return {
         state: BotTacticalState.ATK_PLANT_GUARD,
@@ -1247,12 +1501,10 @@ export class BotTacticalDecisionEngine {
     }
 
     if (bot.id === bb.entryLeaderId) {
-      // Lead Duelist / Entry dashes deep into site after Smoke + Flash execute!
       const isDuelist = (AGENTS[bot.agentId]?.role || '').toLowerCase().includes('duelist');
-      const deepSitePos = this.offsetPointFrom(siteCenter, bot.pos, -2.0, bot.laneBias * 2.2);
       return {
         state: BotTacticalState.ATK_ENTRY_PUSH,
-        goalPos: distToSite < 3.0 ? deepSitePos : siteCenter,
+        goalPos: siteCenter,
         lookAtPos: siteCenter,
         holdPosition: false,
         shouldWalk: false,
@@ -1265,14 +1517,9 @@ export class BotTacticalDecisionEngine {
       };
     }
 
-    // Follower bots trail 4.0m behind the entry leader to cover sightlines & trade-kill
-    const entryBot = aliveAllies.find((a) => a.id === bb.entryLeaderId);
-    const followPos = entryBot
-      ? this.offsetPointFrom(entryBot.pos, bot.pos, 4.2, bot.laneBias * 2.4)
-      : siteCenter;
     return {
       state: BotTacticalState.ATK_TRADE_FOLLOW,
-      goalPos: distXZ(bot.pos, followPos) > 2.2 ? followPos : siteCenter,
+      goalPos: siteCenter,
       lookAtPos: siteCenter,
       holdPosition: false,
       shouldWalk: bot.botRole === 'lurker' && distToSite > 14,
@@ -1292,64 +1539,30 @@ export class BotTacticalDecisionEngine {
     ctx: BotWorldContext,
     bb: TeamTacticalBlackboard,
     soundSys: BotSoundSystem,
-    mapId: MapId
+    _mapId: MapId
   ): BotTacticalDecision {
     const aliveAllies = ctx.allies.filter((a) => a.alive);
+    const aliveBots = aliveAllies.filter((a) => a.isBot !== false);
 
     // ---------------------------------------------------------------------
-    // PHASE 1: SPIKE PLANTED -> GROUPED RETAKE -> SYNCHRONIZED EXECUTE -> DEFUSE + COVER + HALF FAKE
+    // PHASE 1: SPIKE PLANTED -> IMMEDIATE RETAKE & RELIABLE SPIKE DEFUSAL
     // ---------------------------------------------------------------------
     if (ctx.phase === 'planted' || ctx.spikeState === 'planted') {
       const distSpike = distXZ(bot.pos, ctx.spikePos);
-      const urgentFuse = ctx.spikeFuseRemaining <= 15.0;
+      const urgentFuse = ctx.spikeFuseRemaining <= 16.0;
 
-      // Establish Retake Staging Point once on plant (~13m outside spike toward mid)
+      // Initialize retake blackboard state once per plant
       if (!bb.retakeStagingPos) {
-        bb.retakeStagingPos = this.offsetPointFrom(ctx.spikePos, ctx.mapMid, 12.8, 0);
+        bb.retakeStagingPos = { ...ctx.spikePos };
         bb.retakeGroupStartSec = ctx.nowSec;
-        bb.retakeExecuteReady = aliveAllies.length <= 1 || urgentFuse;
+        bb.retakeExecuteReady = true;
         bb.retakeUtilityUsed = false;
         bb.defuserBotId = null;
         bb.halfFakeCompleted = false;
         bb.defuseFakeUntilSec = -999;
       }
 
-      // Check whether surviving defenders have grouped at retake staging (never trickle 1-by-1!)
-      if (!bb.retakeExecuteReady) {
-        const groupedCount = aliveAllies.filter(
-          (a) =>
-            distXZ(a.pos, bb.retakeStagingPos!) <= 7.5 ||
-            distXZ(a.pos, ctx.spikePos) <= 13.5
-        ).length;
-        const waitElapsed = ctx.nowSec - bb.retakeGroupStartSec;
-        const requiredGroup = Math.min(2, aliveAllies.length);
-
-        if (urgentFuse || groupedCount >= requiredGroup || waitElapsed >= 5.2) {
-          bb.retakeExecuteReady = true;
-        } else {
-          const personalStage = this.offsetPointFrom(
-            bb.retakeStagingPos,
-            ctx.mapMid,
-            2.0,
-            bot.laneBias * 3.2
-          );
-          const atStage = distXZ(bot.pos, personalStage) < 2.8;
-          return {
-            state: BotTacticalState.DEF_RETAKE_GROUP,
-            goalPos: atStage ? null : personalStage,
-            lookAtPos: { ...ctx.spikePos },
-            holdPosition: atStage,
-            shouldWalk: distSpike < 19,
-            wantUtility: null,
-            utilityTargetPos: null,
-            wantPlant: false,
-            wantDefuse: false,
-            wantFakeDefuseRelease: false,
-          };
-        }
-      }
-
-      // Synchronized Retake Utility burst right as squad executes into site!
+      // Synchronized Retake Utility burst as defenders approach the planted site
       let retakeUtil: BotUtilityKind | null = null;
       if (!bb.retakeUtilityUsed && bot.utilityCooldown <= 0 && distSpike < 22) {
         if (bot.utility.flash > 0) retakeUtil = 'flash';
@@ -1358,26 +1571,47 @@ export class BotTacticalDecisionEngine {
         if (retakeUtil) bb.retakeUtilityUsed = true;
       }
 
-      // Designate ONE defuser (closest alive defender to spike) while others cover!
-      const currentDefuser = aliveAllies.find((a) => a.id === bb.defuserBotId);
-      if (!currentDefuser) {
-        const sorted = aliveAllies
+      // Check if ANY teammate (bot or human player) is currently defusing the spike right now
+      const activeDefuser = aliveAllies.find(
+        (a) => a.defusingProgress > 0.01 && distXZ(a.pos, ctx.spikePos) <= 3.5
+      );
+
+      if (activeDefuser) {
+        bb.defuserBotId = activeDefuser.id;
+      } else {
+        // Dynamically pick the closest alive BOT to the planted spike every tick!
+        // Never assign a non-defusing human player as bb.defuserBotId, otherwise bots will wait forever!
+        const candidatePool = aliveBots.length > 0 ? aliveBots : aliveAllies;
+        const sortedBots = candidatePool
           .slice()
           .sort((a, b) => distXZ(a.pos, ctx.spikePos) - distXZ(b.pos, ctx.spikePos));
-        bb.defuserBotId = sorted[0]?.id ?? bot.id;
+        bb.defuserBotId = sortedBots[0]?.id ?? bot.id;
+      }
+
+      // Any defender bot within 3.2m of the spike when no other ally is actively defusing can immediately defuse!
+      const someoneElseActivelyDefusing = aliveAllies.some(
+        (a) => a.id !== bot.id && a.defusingProgress > 0.01 && distXZ(a.pos, ctx.spikePos) <= 3.5
+      );
+      if (!someoneElseActivelyDefusing && distSpike <= 3.2) {
+        bb.defuserBotId = bot.id;
       }
 
       const isDesignatedDefuser = bb.defuserBotId === bot.id;
-      const canStickDefuse =
-        ctx.visibleEnemies.length === 0 && (ctx.aliveEnemyCount === 0 || distSpike < 3.0);
+      const canStickDefuse = ctx.visibleEnemies.length === 0;
 
-      if (isDesignatedDefuser) {
-        // Holding bait angle after a 3.5s half-defuse fake!
-        if (ctx.nowSec < bb.defuseFakeUntilSec && ctx.aliveEnemyCount > 0 && ctx.spikeFuseRemaining > 10.0) {
+      if (isDesignatedDefuser || !someoneElseActivelyDefusing) {
+        // Holding bait angle after a 3.5s half-defuse fake (only when enemy footsteps/gunshots are heard nearby and plenty of fuse remains)
+        if (
+          isDesignatedDefuser &&
+          ctx.nowSec < bb.defuseFakeUntilSec &&
+          ctx.aliveEnemyCount > 0 &&
+          ctx.heardEnemySounds.length > 0 &&
+          ctx.spikeFuseRemaining > 16.0
+        ) {
           return {
             state: BotTacticalState.DEF_DEFUSE_COVER,
             goalPos: null,
-            lookAtPos: ctx.mapMid,
+            lookAtPos: ctx.heardEnemySounds[0]?.pos ?? ctx.mapMid,
             holdPosition: true,
             shouldWalk: true,
             wantUtility: null,
@@ -1388,20 +1622,22 @@ export class BotTacticalDecisionEngine {
           };
         }
 
-        if (distSpike < 2.25 && canStickDefuse) {
+        if (distSpike <= 3.1 && canStickDefuse && !someoneElseActivelyDefusing) {
+          bb.defuserBotId = bot.id;
           const shouldFakeAtHalf =
             ctx.aliveEnemyCount > 0 &&
-            ctx.spikeFuseRemaining > 13.0 &&
+            ctx.heardEnemySounds.length > 0 &&
+            ctx.spikeFuseRemaining > 18.0 &&
             ctx.spikeHalfDefused &&
             !bb.halfFakeCompleted;
 
           if (shouldFakeAtHalf) {
             bb.halfFakeCompleted = true;
-            bb.defuseFakeUntilSec = ctx.nowSec + 2.6;
+            bb.defuseFakeUntilSec = ctx.nowSec + 2.0;
             return {
               state: BotTacticalState.DEF_DEFUSE_COVER,
               goalPos: null,
-              lookAtPos: ctx.mapMid,
+              lookAtPos: ctx.heardEnemySounds[0]?.pos ?? ctx.mapMid,
               holdPosition: true,
               shouldWalk: true,
               wantUtility: null,
@@ -1414,9 +1650,9 @@ export class BotTacticalDecisionEngine {
 
           return {
             state: BotTacticalState.DEF_DEFUSE_SPIKE,
-            goalPos: null,
-            lookAtPos: ctx.mapMid,
-            holdPosition: true,
+            goalPos: distSpike > 0.9 ? { ...ctx.spikePos } : null,
+            lookAtPos: { ...ctx.spikePos },
+            holdPosition: distSpike <= 0.9,
             shouldWalk: false,
             wantUtility:
               bot.utilityCooldown <= 0 && bot.utility.smoke > 0 && ctx.aliveEnemyCount > 0
@@ -1429,12 +1665,13 @@ export class BotTacticalDecisionEngine {
           };
         }
 
+        // Advance directly along the waypoint graph to the planted Spike!
         return {
           state: BotTacticalState.DEF_RETAKE_EXECUTE,
           goalPos: { ...ctx.spikePos },
           lookAtPos: { ...ctx.spikePos },
           holdPosition: false,
-          shouldWalk: !urgentFuse && distSpike > 6.5 && distSpike < 15.0 && ctx.visibleEnemies.length === 0,
+          shouldWalk: !urgentFuse && distSpike > 5.5 && distSpike < 12.0 && ctx.visibleEnemies.length === 0,
           wantUtility: retakeUtil,
           utilityTargetPos: retakeUtil ? { ...ctx.spikePos } : null,
           wantPlant: false,
@@ -1443,35 +1680,24 @@ export class BotTacticalDecisionEngine {
         };
       }
 
-      // Non-defuser teammates: if defuser is near/on spike, take DEF_DEFUSE_COVER angles facing attacker entry!
-      const defuser = aliveAllies.find((a) => a.id === bb.defuserBotId);
-      if (defuser && distXZ(defuser.pos, ctx.spikePos) < 4.0) {
-        const coverSpot = this.offsetPointFrom(ctx.spikePos, ctx.mapMid, 5.2, bot.laneBias * 4.5);
-        const atCover = distXZ(bot.pos, coverSpot) < 2.5;
-        return {
-          state: BotTacticalState.DEF_DEFUSE_COVER,
-          goalPos: atCover ? null : coverSpot,
-          lookAtPos: ctx.mapMid,
-          holdPosition: atCover,
-          shouldWalk: atCover,
-          wantUtility: retakeUtil,
-          utilityTargetPos: retakeUtil ? ctx.mapMid : null,
-          wantPlant: false,
-          wantDefuse: false,
-          wantFakeDefuseRelease: false,
-        };
-      }
-
-      // Synchronized retake push alongside teammates
-      const retakeFlankPos = this.offsetPointFrom(ctx.spikePos, ctx.mapMid, 4.5, bot.laneBias * 5.2);
+      // Another teammate is ALREADY actively defusing on the spike -> guard a walkable cover waypoint nearby!
+      const rawCover = this.offsetPointFrom(ctx.spikePos, ctx.mapMid, 4.5, bot.laneBias * 3.5);
+      const coverSpot = this.snapToWalkableWaypoint(
+        rawCover,
+        ctx.waypoints,
+        ctx.spikePos,
+        10.0,
+        bot.laneBias
+      );
+      const atCover = distXZ(bot.pos, coverSpot) < 2.4;
       return {
-        state: BotTacticalState.DEF_RETAKE_EXECUTE,
-        goalPos: retakeFlankPos,
-        lookAtPos: { ...ctx.spikePos },
-        holdPosition: false,
-        shouldWalk: false,
+        state: BotTacticalState.DEF_DEFUSE_COVER,
+        goalPos: atCover ? null : coverSpot,
+        lookAtPos: ctx.mapMid,
+        holdPosition: atCover,
+        shouldWalk: atCover,
         wantUtility: retakeUtil,
-        utilityTargetPos: retakeUtil ? { ...ctx.spikePos } : null,
+        utilityTargetPos: retakeUtil ? ctx.mapMid : null,
         wantPlant: false,
         wantDefuse: false,
         wantFakeDefuseRelease: false,
@@ -1506,11 +1732,10 @@ export class BotTacticalDecisionEngine {
     const detectedCount = Math.max(ctx.visibleEnemies.length, heardCountNearMySite);
 
     if (detectedCount >= 2 && distXZ(bot.pos, mySiteCenter) < 18.0) {
-      const smokeMarker = globalMapMarkerRegistry.findSmokeTargetForSite(mapId, mySite.id, 'defenders');
       const threatPos =
         ctx.visibleEnemies[0]?.pos ??
         ctx.heardEnemySounds[0]?.pos ??
-        (smokeMarker ? { ...smokeMarker.position } : this.offsetPointFrom(mySiteCenter, ctx.mapMid, 6.0, 0));
+        this.offsetPointFrom(mySiteCenter, ctx.mapMid, 6.0, 0);
 
       bb.enemyRushAlert = {
         active: true,
@@ -1520,20 +1745,20 @@ export class BotTacticalDecisionEngine {
         reportedAtSec: ctx.nowSec,
       };
 
-      // Stall the rush with Delay utility (Slow/Molly) or Defensive Smoke at the choke marker!
       let stallUtil: BotUtilityKind | null = null;
       if (bot.utilityCooldown <= 0) {
         if (bot.utility.delay > 0) stallUtil = 'delay';
         else if (bot.utility.smoke > 0) stallUtil = 'smoke';
       }
-      const stallTarget =
-        stallUtil === 'smoke' && smokeMarker ? { ...smokeMarker.position } : { ...threatPos };
 
-      // Fall back slightly into cover marker after throwing stall utility
-      const coverMarker = globalMapMarkerRegistry.findNearestCoverMarker(mapId, mySiteCenter, threatPos, 18);
-      const fallbackPos = coverMarker
-        ? { ...coverMarker.position }
-        : this.offsetPointFrom(mySiteCenter, threatPos, -3.2, bot.laneBias * 2.5);
+      const rawFallback = this.offsetPointFrom(mySiteCenter, threatPos, -2.5, bot.laneBias * 2.0);
+      const fallbackPos = this.snapToWalkableWaypoint(
+        rawFallback,
+        ctx.waypoints,
+        mySiteCenter,
+        10.0,
+        bot.laneBias
+      );
       return {
         state: BotTacticalState.DEF_DELAY_AND_CALLOUT,
         goalPos: distXZ(bot.pos, fallbackPos) > 2.2 ? fallbackPos : null,
@@ -1541,7 +1766,7 @@ export class BotTacticalDecisionEngine {
         holdPosition: distXZ(bot.pos, fallbackPos) <= 2.2,
         shouldWalk: false,
         wantUtility: stallUtil,
-        utilityTargetPos: stallUtil ? stallTarget : null,
+        utilityTargetPos: stallUtil ? { ...threatPos } : null,
         wantPlant: false,
         wantDefuse: false,
         wantFakeDefuseRelease: false,
@@ -1563,19 +1788,14 @@ export class BotTacticalDecisionEngine {
 
     if (confirmedTargetSiteIdx !== null && confirmedTargetSiteIdx !== bot.assignedSiteIdx) {
       const rotateSite = getSiteByIndex(ctx.sites, confirmedTargetSiteIdx);
-      const rotateGoal = this.offsetPointFrom(
-        { x: rotateSite.x, y: bot.pos.y, z: rotateSite.z },
-        ctx.mapMid,
-        5.5,
-        bot.laneBias * 3.8
-      );
-      const distGoal = distXZ(bot.pos, rotateGoal);
+      const rotateSitePos: Vec3Like = { x: rotateSite.x, y: rotateSite.y ?? bot.pos.y, z: rotateSite.z };
+      const distGoal = distXZ(bot.pos, rotateSitePos);
       return {
         state: BotTacticalState.DEF_ROTATE,
-        goalPos: rotateGoal,
-        lookAtPos: bb.enemyRushAlert?.pos ?? { x: rotateSite.x, y: bot.pos.y, z: rotateSite.z },
+        goalPos: rotateSitePos,
+        lookAtPos: bb.enemyRushAlert?.pos ?? rotateSitePos,
         holdPosition: false,
-        shouldWalk: distGoal < 14.0,
+        shouldWalk: distGoal < 12.0,
         wantUtility: null,
         utilityTargetPos: null,
         wantPlant: false,
@@ -1584,17 +1804,21 @@ export class BotTacticalDecisionEngine {
       };
     }
 
-    // Otherwise stay disciplined on assigned site or Mid off-angle (using Cover Marker if available)
-    const siteCover = globalMapMarkerRegistry.findNearestCoverMarker(mapId, mySiteCenter, ctx.mapMid, 16);
-    const holdAnchorCenter =
+    // Otherwise anchor on assigned site or Mid walkable waypoint (never inside a wall!)
+    const rawAnchor =
       bot.botRole === 'midControl'
-        ? { x: ctx.mapMid.x + bot.laneBias * 3.5, y: bot.pos.y, z: ctx.mapMid.z }
-        : siteCover
-        ? this.offsetPointFrom(siteCover.position, mySiteCenter, 1.2, bot.laneBias * 2.5)
-        : this.offsetPointFrom(mySiteCenter, ctx.mapMid, -2.5, bot.laneBias * 4.2);
+        ? { x: ctx.mapMid.x + bot.laneBias * 2.5, y: bot.pos.y, z: ctx.mapMid.z }
+        : this.offsetPointFrom(mySiteCenter, ctx.mapMid, 1.5, bot.laneBias * 2.6);
+    const holdAnchorCenter = this.snapToWalkableWaypoint(
+      rawAnchor,
+      ctx.waypoints,
+      mySiteCenter,
+      12.0,
+      bot.laneBias
+    );
 
     const distAnchor = distXZ(bot.pos, holdAnchorCenter);
-    const atAnchor = distAnchor < 2.8;
+    const atAnchor = distAnchor < 2.6;
 
     const chokeLook =
       ctx.heardEnemySounds[0]?.pos ??
@@ -1605,7 +1829,7 @@ export class BotTacticalDecisionEngine {
       goalPos: atAnchor ? null : holdAnchorCenter,
       lookAtPos: chokeLook,
       holdPosition: atAnchor,
-      shouldWalk: distAnchor < 11.0,
+      shouldWalk: distAnchor < 10.0,
       wantUtility: null,
       utilityTargetPos: null,
       wantPlant: false,

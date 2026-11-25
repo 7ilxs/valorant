@@ -18,6 +18,7 @@ import {
   BotUtilityKind,
   BotWorldContext,
   createInitialTeamBlackboard,
+  findNextWaypointOnPath,
   TeamTacticalBlackboard,
   Vec3Like,
 } from './botTacticalAI';
@@ -47,7 +48,13 @@ import {
   loadDriveMapArena,
   loadValTrainerCombatArena,
 } from './driveMapArena';
-import { buildTacticalMap, MAP_BOUNDS, MapBuildResult, WaypointNode } from './map';
+import {
+  buildTacticalMap,
+  isPointInPlayableProceduralMap,
+  MAP_BOUNDS,
+  MapBuildResult,
+  WaypointNode,
+} from './map';
 import { getValorantLightingSpec, preloadValorantBaseTextures } from './mapVisualUpgrade';
 import {
   DEFAULT_KEYBINDS,
@@ -4652,6 +4659,7 @@ export class TacticalGameEngine {
             if (hits.length > 0) dist = Math.max(1.4, hits[0].distance - 1.0);
           }
           anchorPos.copy(eyeOrigin).addScaledVector(normDir, dist);
+          this.constrainTeleportDestination(anchorPos, pos, PLAYER_RADIUS);
           anchorPos.y = this.getSupportHeight(anchorPos.x, anchorPos.z, anchorPos.y + 2, PLAYER_RADIUS);
           // Hush Flow midair brief hover + immediate blink
           if (abilityId === 'hush_c' && !this.playerGrounded) {
@@ -4713,10 +4721,8 @@ export class TacticalGameEngine {
           if (hits.length > 0) dist = Math.max(1.2, hits[0].distance - 1.1);
         }
         const dest = eyeOrigin.clone().addScaledVector(normDir, dist);
-        const bnd = this.driveArena ? this.driveArena.meta.bounds : MAP_BOUNDS;
-        const safeX = THREE.MathUtils.clamp(dest.x, bnd.minX + 1.2, bnd.maxX - 1.2);
-        const safeZ = THREE.MathUtils.clamp(dest.z, bnd.minZ + 1.2, bnd.maxZ - 1.2);
-        this.playerPos.set(safeX, this.getSupportHeight(safeX, safeZ, pos.y + 3, PLAYER_RADIUS), safeZ);
+        this.constrainTeleportDestination(dest, pos, PLAYER_RADIUS);
+        this.playerPos.set(dest.x, this.getSupportHeight(dest.x, dest.z, pos.y + 3, PLAYER_RADIUS), dest.z);
         this.playerVel.set(0, 0, 0);
         this.dashSpeedEffect = 0.85;
         if (spec.applyRecon) this.reconActiveTimer = spec.applyRecon;
@@ -8251,6 +8257,48 @@ export class TacticalGameEngine {
     this.camera.quaternion.setFromEuler(_euler);
   }
 
+  private constrainTeleportDestination(
+    dest: THREE.Vector3,
+    origin: THREE.Vector3,
+    radius = PLAYER_RADIUS
+  ) {
+    if (this.driveArena) {
+      const phys = this.driveArena.physics;
+      const bnd = this.driveArena.meta.bounds;
+      dest.x = THREE.MathUtils.clamp(dest.x, bnd.minX + 1.2, bnd.maxX - 1.2);
+      dest.z = THREE.MathUtils.clamp(dest.z, bnd.minZ + 1.2, bnd.maxZ - 1.2);
+      if (!phys.isPointInPlayableArea(dest.x, dest.y, dest.z, false)) {
+        for (let step = 7; step >= 0; step--) {
+          const t = step / 8;
+          const tx = origin.x + (dest.x - origin.x) * t;
+          const tz = origin.z + (dest.z - origin.z) * t;
+          if (phys.isPointInPlayableArea(tx, origin.y, tz, false)) {
+            dest.x = tx;
+            dest.z = tz;
+            break;
+          }
+        }
+      }
+      phys.constrainToPlayableArea(dest, origin.x, origin.z, radius);
+      return;
+    }
+
+    dest.x = THREE.MathUtils.clamp(dest.x, MAP_BOUNDS.minX + 1.2, MAP_BOUNDS.maxX - 1.2);
+    dest.z = THREE.MathUtils.clamp(dest.z, MAP_BOUNDS.minZ + 1.2, MAP_BOUNDS.maxZ - 1.2);
+    if (!isPointInPlayableProceduralMap(dest.x, dest.z, this.map.definition)) {
+      for (let step = 7; step >= 0; step--) {
+        const t = step / 8;
+        const tx = origin.x + (dest.x - origin.x) * t;
+        const tz = origin.z + (dest.z - origin.z) * t;
+        if (isPointInPlayableProceduralMap(tx, tz, this.map.definition)) {
+          dest.x = tx;
+          dest.z = tz;
+          break;
+        }
+      }
+    }
+  }
+
   private moveAndSlide(
     pos: THREE.Vector3,
     dx: number,
@@ -8322,6 +8370,8 @@ export class TacticalGameEngine {
       return;
     }
 
+    const prevX = pos.x;
+    const prevZ = pos.z;
     const colliders = this.getActiveColliders();
 
     pos.x = THREE.MathUtils.clamp(pos.x + dx, MAP_BOUNDS.minX + radius, MAP_BOUNDS.maxX - radius);
@@ -8410,6 +8460,24 @@ export class TacticalGameEngine {
       pos.x = THREE.MathUtils.clamp(pos.x, MAP_BOUNDS.minX + radius, MAP_BOUNDS.maxX - radius);
       pos.z = THREE.MathUtils.clamp(pos.z, MAP_BOUNDS.minZ + radius, MAP_BOUNDS.maxZ - radius);
     }
+
+    // Strict procedural map playable silhouette guard (except Abyss outer cliff dropoff edges)
+    const isAbyssDropoff =
+      this.currentMapId === 'abyss' && Math.abs(pos.x) > 36.0 && Math.abs(pos.z) < 16.5;
+    if (
+      !isAbyssDropoff &&
+      !isPointInPlayableProceduralMap(pos.x, pos.z, this.map.definition)
+    ) {
+      if (isPointInPlayableProceduralMap(pos.x, prevZ, this.map.definition)) {
+        pos.z = prevZ;
+      } else if (isPointInPlayableProceduralMap(prevX, pos.z, this.map.definition)) {
+        pos.x = prevX;
+      } else if (isPointInPlayableProceduralMap(prevX, prevZ, this.map.definition)) {
+        pos.x = prevX;
+        pos.z = prevZ;
+      }
+    }
+
     this.customAbilities?.resolveWallCollision(pos, radius);
   }
 
@@ -9078,6 +9146,7 @@ export class TacticalGameEngine {
           team: a.team,
           agentId: a.agentId,
           alive: a.alive,
+          isBot: true,
           hp: a.hp,
           pos: { x: a.pos.x, y: a.pos.y, z: a.pos.z },
           botRole: a.botRole,
@@ -9094,6 +9163,7 @@ export class TacticalGameEngine {
           team: this.playerTeam,
           agentId: this.playerAgent,
           alive: this.playerAlive,
+          isBot: false,
           hp: this.hp,
           pos: { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
           botRole: 'entry',
@@ -9296,6 +9366,7 @@ export class TacticalGameEngine {
         roundNumber: this.roundNumber,
         mapId: this.currentMapId,
         sites: this.map.sites,
+        waypoints: this.map.waypoints,
         mapMid,
         spikeState: this.spikeState,
         spikeCarrierId: this.spikeCarrierId,
@@ -10174,8 +10245,26 @@ export class TacticalGameEngine {
       this.spikeState === 'planted'
     ) {
       const dSpike = Math.hypot(bot.pos.x - this.spikePos.x, bot.pos.z - this.spikePos.z);
-      if (dSpike < 2.35) {
+      if (dSpike <= 3.2) {
         bot.crouching = true;
+        const sdx = this.spikePos.x - bot.pos.x;
+        const sdz = this.spikePos.z - bot.pos.z;
+        if (dSpike > 0.1) {
+          bot.yaw = this.lerpAngle(bot.yaw, Math.atan2(-sdx, -sdz), dt * 10);
+          bot.pitch = THREE.MathUtils.damp(bot.pitch, -0.35, 8, dt);
+        }
+        if (dSpike > 0.85) {
+          const prevDefX = bot.pos.x;
+          const prevDefY = bot.pos.y;
+          const prevDefZ = bot.pos.z;
+          this.moveAndSlide(
+            bot.pos,
+            (sdx / dSpike) * BOT_SHIFT_WALK_SPEED * dt,
+            (sdz / dSpike) * BOT_SHIFT_WALK_SPEED * dt,
+            PLAYER_RADIUS
+          );
+          this.groundBotToWorld(bot, prevDefX, prevDefY, prevDefZ);
+        }
         if (this.spikeHalfDefused && bot.defusingProgress < 0.5) {
           bot.defusingProgress = 0.5;
         }
@@ -10210,6 +10299,8 @@ export class TacticalGameEngine {
       // Released spike to hold expected attacker peek angle after 3.5s half-defuse fake
       bot.defusingProgress = this.spikeHalfDefused ? 0.5 : 0;
       bot.crouching = false;
+    } else if (!decision.wantDefuse && bot.defusingProgress > 0) {
+      bot.defusingProgress = this.spikeHalfDefused ? 0.5 : 0;
     }
 
     // Helper: orient bot crosshair strictly at enemy headshot height & open choke corner
@@ -10258,29 +10349,53 @@ export class TacticalGameEngine {
 
     bot.crouching = false;
 
-    // 4) Tactical Waypoint Selection: steer along waypoint graph toward decision.goalPos (or direct if clear!)
+    // 4) Tactical Waypoint Selection: steer along shortest-path waypoint graph toward decision.goalPos
     const tacGoal = decision.goalPos;
     let goalX: number;
     let goalZ: number;
     let usingDirectGoal = false;
 
-    if (tacGoal && this.hasNavClearance(bot.pos, tacGoal.x, tacGoal.z)) {
+    const routeRes =
+      tacGoal && this.map.waypoints.length > 0
+        ? findNextWaypointOnPath(
+            { x: bot.pos.x, y: bot.pos.y, z: bot.pos.z },
+            tacGoal,
+            this.map.waypoints,
+            (ax, ay, az, bx, _by, bz) =>
+              this.hasNavClearance(new THREE.Vector3(ax, ay, az), bx, bz),
+            (wpId) => bot.blockedWaypoints.has(wpId)
+          )
+        : { waypoint: null, reachedFinalWaypoint: false };
+
+    if (routeRes.waypoint) {
+      const matched = this.map.waypoints.find((w) => w.id === routeRes.waypoint!.id);
+      if (matched && (!bot.waypointTarget || bot.waypointTarget.id !== matched.id)) {
+        bot.lastWaypointId = bot.waypointTarget?.id ?? bot.lastWaypointId;
+        bot.waypointTarget = matched;
+        bot.wpOffsetX = 0;
+        bot.wpOffsetZ = 0;
+      }
+    } else if (!bot.waypointTarget) {
+      bot.waypointTarget = this.pickBestWaypointToward(bot, tacGoal, bot.waypointTarget);
+    }
+
+    const directGoalDist = tacGoal
+      ? Math.hypot(tacGoal.x - bot.pos.x, tacGoal.z - bot.pos.z)
+      : Infinity;
+
+    if (
+      tacGoal &&
+      (routeRes.reachedFinalWaypoint ||
+        (directGoalDist <= 9.5 && this.hasNavClearance(bot.pos, tacGoal.x, tacGoal.z)))
+    ) {
       goalX = tacGoal.x;
       goalZ = tacGoal.z;
       usingDirectGoal = true;
     } else {
-      // Pick waypoint that progresses cleanly toward tacGoal if available
-      if (
-        !bot.waypointTarget ||
-        (tacGoal &&
-          Math.hypot(bot.waypointTarget.x - tacGoal.x, bot.waypointTarget.z - tacGoal.z) >
-            Math.hypot(bot.pos.x - tacGoal.x, bot.pos.z - tacGoal.z) + 12)
-      ) {
-        bot.waypointTarget = this.pickBestWaypointToward(bot, tacGoal, bot.waypointTarget);
-        bot.navLastCheckPos.copy(bot.pos);
-        bot.navCheckTimer = 0;
-      }
-      const wp = bot.waypointTarget;
+      const wp =
+        bot.waypointTarget ||
+        this.pickBestWaypointToward(bot, tacGoal, null);
+      bot.waypointTarget = wp;
       goalX = wp.x + bot.wpOffsetX;
       goalZ = wp.z + bot.wpOffsetZ;
     }
@@ -10289,8 +10404,16 @@ export class TacticalGameEngine {
     const dz = goalZ - bot.pos.z;
     const dist = Math.hypot(dx, dz);
 
-    if (dist < 1.85) {
-      if (!usingDirectGoal && bot.waypointTarget) {
+    if (usingDirectGoal) {
+      if (dist < 0.72) {
+        bot.navStuckCount = 0;
+        bot.navCheckTimer = 0;
+        bot.navLastCheckPos.copy(bot.pos);
+        applyHeadlinePreAim(bot.yaw, decision.lookAtPos);
+        return;
+      }
+    } else if (dist < 1.75) {
+      if (bot.waypointTarget) {
         bot.lastWaypointId = bot.waypointTarget.id;
         bot.waypointTarget = this.pickBestWaypointToward(bot, tacGoal, bot.waypointTarget);
       }
@@ -10541,6 +10664,25 @@ export class TacticalGameEngine {
     }
 
     const allWps = this.map.waypoints;
+    const unblockedWps = allWps.filter((wp) => !bot.blockedWaypoints.has(wp.id));
+    const searchWps = unblockedWps.length > 0 ? unblockedWps : allWps;
+
+    const routeRes = findNextWaypointOnPath(
+      { x: bot.pos.x, y: bot.pos.y, z: bot.pos.z },
+      goal,
+      searchWps,
+      (ax, ay, az, bx, _by, bz) => this.hasNavClearance(new THREE.Vector3(ax, ay, az), bx, bz),
+      (wpId) => bot.blockedWaypoints.has(wpId)
+    );
+    if (routeRes.waypoint) {
+      const matched = allWps.find((w) => w.id === routeRes.waypoint!.id);
+      if (matched) {
+        bot.wpOffsetX = 0;
+        bot.wpOffsetZ = 0;
+        return matched;
+      }
+    }
+
     let pool: WaypointNode[] = [];
     if (currentWp) {
       pool = currentWp.neighbors

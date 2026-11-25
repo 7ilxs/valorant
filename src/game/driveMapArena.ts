@@ -110,15 +110,16 @@ const NON_COLLIDABLE_SUBSTR_RE =
 const NON_COLLIDABLE_PREFIX_RE = /^(light|lights|grass_m0_cards|grass_4_dry|grass_m0_a_mi)/i;
 
 /**
- * Known mechanical blast doors, shutters, spawn gates, teleporter door panels, interior doors,
- * curtains, and spawn-blocking construction barriers in real 3D VALORANT GLB exports that ship
- * closed in the raw scene and must be opened so players and bots can move freely everywhere.
+ * Only the two authentic VALORANT switchable interior mechanical doors on Ascent
+ * (B Market door `FTDoor_0_M0_A_MI` and A Tree door `Metal_M0_SlatedDoorIndoor_MI`)
+ * start in the raised/open position. All other exterior gates, spawn barriers, shop doors,
+ * teleporter exit shutters, and window panes remain closed and solid so players cannot enter
+ * out-of-bounds areas outside the official map silhouette.
  */
-const ALWAYS_OPEN_SHUTTER_RE = /(Metal_M0_SlatedDoorAscent_MI|Metal_M0_SlatedDoor_MI|Metal_M0_SlatedDoorIndoor_MI)/i;
-const ALWAYS_OPEN_PASSAGE_BLOCKER_RE =
-  /(FTDoor_0_M0_A_MI|FTDoor_0_M0_C_MI|Gate_2_M0_MI|CanalGate_0_M0_Wood_MI|Kingdom_3_M0_ConstructionBarrier_MI|Door_11_M0_KingdomBlastDoor_MI|DefSpawn_0_M0_DoorsLgRed_MI|Door_6_M0_WoodenRoundedC_MI|Door_0_M0_KingdomSmallA_MI|Door_2_M0_MediumWood_MI|Door_9_M0_ASide_MI|Door_0_M0_PizzaB_MI|Door_0_M0_Pizza_MI|Door_1_M0_Pizza_MI|Door_2_M0_Church_MI|Door_0_M0_Panel_MI|Door_0_M0_PanelB_MI|Door_0_M0_PanelBlue|DefArch_2_M0_Door_MI|DefArch_1_M0_Grate_MI|Door_3_M0_Knocker_MI|Door_0_M0_Knocker_MI|MidButcher_0_M0_Curtain_MI|Awning_0_M0_LargeDoorway_MI|Construction_M0_WalkwayFenceVent_MI|Teleporter_0_M0_MI|WindowFrameKit_0_Panes_MI|Glass_M0_OpaqueShinyDarkB_MI)/i;
-const CONDITIONAL_DOOR_RE =
-  /(KingdomTech_1_M0_Teleporter_MI|KingdomTech_1_M2_Teleporter_MI|DefArch_0_M0_A_MI)/i;
+const ASCENT_SWITCHABLE_DOOR_RE = /(FTDoor_0_M0_A_MI|Metal_M0_SlatedDoorIndoor_MI)/i;
+const SOLID_CLOSED_BOUNDARY_DOOR_RE =
+  /(FTDoor_0_M0_A_MI|Metal_M0_SlatedDoorAscent_MI|Metal_M0_SlatedDoor_MI|Metal_M0_SlatedDoorIndoor_MI|Gate_2_M0_MI|CanalGate_0_M0_Wood_MI|Kingdom_3_M0_ConstructionBarrier_MI|Door_11_M0_KingdomBlastDoor_MI|DefSpawn_0_M0_DoorsLgRed_MI|Door_6_M0_WoodenRoundedC_MI|Door_0_M0_KingdomSmallA_MI|Door_2_M0_MediumWood_MI|Door_9_M0_ASide_MI|Door_0_M0_PizzaB_MI|Door_0_M0_Pizza_MI|Door_1_M0_Pizza_MI|Door_2_M0_Church_MI|Door_0_M0_Panel_MI|Door_0_M0_PanelB_MI|Door_0_M0_PanelBlue|DefArch_2_M0_Door_MI|DefArch_1_M0_Grate_MI|DefArch_0_M0_A_MI|Door_3_M0_Knocker_MI|Door_0_M0_Knocker_MI|MidButcher_0_M0_Curtain_MI|Awning_0_M0_LargeDoorway_MI|Construction_M0_WalkwayFenceVent_MI|Teleporter_0_M0_MI|KingdomTech_1_M0_Teleporter_MI|KingdomTech_1_M2_Teleporter_MI|WindowFrameKit_0_Panes_MI|Glass_M0_OpaqueShinyDarkB_MI)/i;
+
 
 function isNonCollidableName(rawName: string): boolean {
   if (!rawName) return false;
@@ -211,9 +212,17 @@ export class DriveMapPhysics {
   private visitedStamp: Uint32Array;
   private stampCounter = 1;
   public readonly bounds: DriveMapMeta['bounds'];
+  public readonly mapId: string;
+  private playableGrid: Uint8Array | null = null;
+  private playableGridW = 0;
+  private playableGridH = 0;
+  private playableMinX = 0;
+  private playableMinZ = 0;
+  private playableCellSize = 1.2;
 
-  constructor(root: THREE.Object3D, bounds: DriveMapMeta['bounds']) {
+  constructor(root: THREE.Object3D, bounds: DriveMapMeta['bounds'], mapId = '') {
     this.bounds = bounds;
+    this.mapId = (mapId || '').toLowerCase();
     root.updateMatrixWorld(true);
 
     const sceneBox = new THREE.Box3().setFromObject(root);
@@ -383,6 +392,313 @@ export class DriveMapPhysics {
   }
 
   /**
+   * Returns true if (x, y, z) lies inside the official VALORANT playable map silhouette
+   * (excluding exterior decorative streets, canals, beaches, closed building courtyards, and rooftops).
+   * When `checkFloorElevation` is true, also rejects building rooftop elevations.
+   */
+  public isWithinOfficialMapFootprint(
+    x: number,
+    y: number,
+    z: number,
+    checkFloorElevation = true
+  ): boolean {
+    if (
+      x < this.bounds.minX ||
+      x > this.bounds.maxX ||
+      z < this.bounds.minZ ||
+      z > this.bounds.maxZ
+    ) {
+      return false;
+    }
+
+    if (this.mapId === 'ascent') {
+      if (y < -3.6) return false;
+      if (checkFloorElevation && y > 4.15) return false;
+      // Outer Venice bridges/streets north of Defender Spawn, south of Attacker Spawn, and east of A Main
+      if (z < -51.5 || z > 52.2 || x > 54.5) return false;
+      // West of B Site: only B Boathouse upper back walkway is playable; deep Venice canal seabed is out-of-bounds
+      if (x < -51.8) {
+        if (!(x >= -59.5 && z >= -32.8 && z <= -17.0 && y >= -1.35)) {
+          return false;
+        }
+      }
+      // Central closed building block / courtyard between Mid Courtyard, Mid Link, Mid Bottom, and Attacker Spawn
+      if (x > -20.6 && x < 3.8 && z > 17.6 && z < 39.3) return false;
+      // South-West exterior buildings outside B Lobby / Attacker Spawn
+      if (x < -27.5 && z > 25.8) return false;
+      if (x < -41.5 && z > 13.5) return false;
+      // South-East exterior buildings outside A Wine / A Lobby / Attacker Spawn
+      if (x > 28.5 && z > 37.5) return false;
+      if (x > 39.5 && z > 18.0) return false;
+      // North-West exterior buildings outside Defender Spawn / B Market / B Site
+      if (x < -17.5 && z < -44.8) return false;
+      if (x < -38.5 && z < -35.2) return false;
+      // North-East exterior buildings outside Defender Spawn / A Site
+      if (x > 12.5 && z < -44.5) return false;
+      if (x > 36.5 && z < -32.0) return false;
+    } else if (this.mapId === 'bind') {
+      if (y < -1.2) return false;
+      if (checkFloorElevation && y > 4.55) return false;
+      // Outer coastal beach, background streets, and exterior teleporter machinery rooms
+      if (x < -48.5 || x > 55.2 || z < -53.2 || z > 49.5) return false;
+      // West-North exterior coast outside Attacker Spawn / B Fountain
+      if (x < -39.5 && z < -16.5) return false;
+      // West-South exterior coast outside Attacker Spawn / A Cave
+      if (x < -43.5 && z > 24.0) return false;
+      if (x < -33.5 && z > 37.5) return false;
+      // South-East exterior buildings behind A Showers / A Site
+      if (x > 38.0 && z > 43.0) return false;
+      if (x > 48.0 && z > 20.0) return false;
+      // North-East exterior behind Defender Spawn / B Site
+      if (x > 46.5 && z < -20.0) return false;
+      if (x > 36.5 && z < -49.5) return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Checks whether (x, y, z) lies inside both the official map footprint and (once initialized)
+   * the flood-filled playable interior corridor mask.
+   */
+  public isPointInPlayableArea(
+    x: number,
+    y: number,
+    z: number,
+    checkFloorElevation = false
+  ): boolean {
+    if (!this.isWithinOfficialMapFootprint(x, y, z, checkFloorElevation)) {
+      return false;
+    }
+    if (!this.playableGrid) {
+      return true;
+    }
+    const gx = Math.floor((x - this.playableMinX) / this.playableCellSize);
+    const gz = Math.floor((z - this.playableMinZ) / this.playableCellSize);
+    if (gx < 0 || gx >= this.playableGridW || gz < 0 || gz >= this.playableGridH) {
+      return false;
+    }
+    return this.playableGrid[gz * this.playableGridW + gx] === 1;
+  }
+
+  /**
+   * Builds a 2D flood-filled playable area mask across the map from verified spawns, bomb sites,
+   * and waypoints so players and bots cannot walk, jump, or teleport over perimeter walls into
+   * inaccessible building interiors or exterior background terrain.
+   */
+  public initPlayableAreaMask(seeds: Array<{ x: number; y: number; z: number }>): void {
+    this.playableGrid = null;
+    if (!seeds || seeds.length === 0) return;
+
+    const cs = 1.2;
+    this.playableCellSize = cs;
+    this.playableMinX = this.bounds.minX - cs * 2;
+    this.playableMinZ = this.bounds.minZ - cs * 2;
+    const spanX = Math.max(12, this.bounds.maxX + cs * 2 - this.playableMinX);
+    const spanZ = Math.max(12, this.bounds.maxZ + cs * 2 - this.playableMinZ);
+    const W = Math.min(240, Math.max(16, Math.ceil(spanX / cs)));
+    const H = Math.min(240, Math.max(16, Math.ceil(spanZ / cs)));
+    this.playableGridW = W;
+    this.playableGridH = H;
+
+    const total = W * H;
+    const visited = new Uint8Array(total);
+    const cellY = new Float32Array(total);
+    const queue: number[] = [];
+
+    const toGx = (x: number) => Math.floor((x - this.playableMinX) / cs);
+    const toGz = (z: number) => Math.floor((z - this.playableMinZ) / cs);
+    const toWx = (gx: number) => this.playableMinX + (gx + 0.5) * cs;
+    const toWz = (gz: number) => this.playableMinZ + (gz + 0.5) * cs;
+
+    for (let i = 0; i < seeds.length; i++) {
+      const s = seeds[i];
+      if (!this.isWithinOfficialMapFootprint(s.x, s.y, s.z, true)) continue;
+      const cgx = toGx(s.x);
+      const cgz = toGz(s.z);
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const gx = cgx + dx;
+          const gz = cgz + dz;
+          if (gx < 0 || gx >= W || gz < 0 || gz >= H) continue;
+          const idx = gz * W + gx;
+          if (visited[idx]) continue;
+          const wx = toWx(gx);
+          const wz = toWz(gz);
+          const gy = this.getGroundHeight(wx, wz, s.y + 0.4, 0.85) ?? s.y;
+          if (!this.isWithinOfficialMapFootprint(wx, gy, wz, true)) continue;
+          visited[idx] = 1;
+          cellY[idx] = gy;
+          queue.push(idx);
+        }
+      }
+    }
+
+    const dirs: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+      [1, 1],
+      [1, -1],
+      [-1, 1],
+      [-1, -1],
+    ];
+    const probe = new THREE.Vector3();
+    let head = 0;
+
+    while (head < queue.length) {
+      const curIdx = queue[head++];
+      const cgx = curIdx % W;
+      const cgz = (curIdx - cgx) / W;
+      const curX = toWx(cgx);
+      const curZ = toWz(cgz);
+      const curY = cellY[curIdx];
+
+      for (let d = 0; d < dirs.length; d++) {
+        const nx = cgx + dirs[d][0];
+        const nz = cgz + dirs[d][1];
+        if (nx < 0 || nx >= W || nz < 0 || nz >= H) continue;
+        const nIdx = nz * W + nx;
+        if (visited[nIdx]) continue;
+
+        const targetX = toWx(nx);
+        const targetZ = toWz(nz);
+        const stepDx = targetX - curX;
+        const stepDz = targetZ - curZ;
+        const reqDist = Math.hypot(stepDx, stepDz);
+
+        probe.set(curX, curY, curZ);
+        this.resolveCapsuleSlide(probe, stepDx, stepDz, 0.34, 1.75, 0.56);
+        if (Math.hypot(probe.x - curX, probe.z - curZ) < reqDist * 0.55) continue;
+
+        const gy = this.getGroundHeight(targetX, targetZ, curY, 0.68);
+        if (gy === null || curY - gy > 2.6 || gy - curY > 0.68) continue;
+        if (!this.isWithinOfficialMapFootprint(targetX, gy, targetZ, true)) continue;
+
+        visited[nIdx] = 1;
+        cellY[nIdx] = gy;
+        queue.push(nIdx);
+      }
+    }
+
+    // Only activate the grid mask if flood-fill captured a connected arena (> 35 cells)
+    if (queue.length < 35) {
+      this.playableGrid = null;
+      return;
+    }
+
+    // Dilate by 1 cell (1.2m) inside the official footprint so players can walk flush against interior
+    // walls and climb onto site cover boxes while staying sealed inside the playable perimeter.
+    const dilated = new Uint8Array(visited);
+    for (let gz = 0; gz < H; gz++) {
+      for (let gx = 0; gx < W; gx++) {
+        const idx = gz * W + gx;
+        if (!visited[idx]) continue;
+        const baseElev = cellY[idx];
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = gx + dx;
+            const nz = gz + dz;
+            if (nx < 0 || nx >= W || nz < 0 || nz >= H) continue;
+            const nIdx = nz * W + nx;
+            if (dilated[nIdx]) continue;
+            const wx = toWx(nx);
+            const wz = toWz(nz);
+            if (this.isWithinOfficialMapFootprint(wx, baseElev, wz, true)) {
+              dilated[nIdx] = 1;
+            }
+          }
+        }
+      }
+    }
+
+    this.playableGrid = dilated;
+  }
+
+  /**
+   * Constrains a player/bot position to the official playable area, sliding smoothly along the
+   * playable boundary if a movement step attempts to cross into an out-of-bounds cell.
+   */
+  public constrainToPlayableArea(
+    pos: THREE.Vector3,
+    prevX: number,
+    prevZ: number,
+    radius = 0.35
+  ): { clamped: boolean; normalX: number; normalZ: number } {
+    pos.x = THREE.MathUtils.clamp(pos.x, this.bounds.minX + radius, this.bounds.maxX - radius);
+    pos.z = THREE.MathUtils.clamp(pos.z, this.bounds.minZ + radius, this.bounds.maxZ - radius);
+
+    if (this.isPointInPlayableArea(pos.x, pos.y, pos.z, false)) {
+      return { clamped: false, normalX: 0, normalZ: 0 };
+    }
+
+    const origX = pos.x;
+    const origZ = pos.z;
+
+    // Try axis-separated sliding along the playable boundary first
+    if (this.isPointInPlayableArea(origX, pos.y, prevZ, false)) {
+      pos.z = prevZ;
+      const nz = origZ >= prevZ ? -1 : 1;
+      return { clamped: true, normalX: 0, normalZ: nz };
+    }
+    if (this.isPointInPlayableArea(prevX, pos.y, origZ, false)) {
+      pos.x = prevX;
+      const nx = origX >= prevX ? -1 : 1;
+      return { clamped: true, normalX: nx, normalZ: 0 };
+    }
+    if (this.isPointInPlayableArea(prevX, pos.y, prevZ, false)) {
+      const dx = origX - prevX;
+      const dz = origZ - prevZ;
+      const len = Math.hypot(dx, dz) || 1;
+      pos.x = prevX;
+      pos.z = prevZ;
+      return { clamped: true, normalX: -dx / len, normalZ: -dz / len };
+    }
+
+    // If prev was also outside (e.g. knockback or teleport border), pull to nearest playable cell center
+    if (this.playableGrid) {
+      const cs = this.playableCellSize;
+      const cgx = Math.floor((origX - this.playableMinX) / cs);
+      const cgz = Math.floor((origZ - this.playableMinZ) / cs);
+      let bestDistSq = Infinity;
+      let bestWx = prevX;
+      let bestWz = prevZ;
+      for (let r = 1; r <= 12; r++) {
+        let foundInRing = false;
+        for (let dz = -r; dz <= r; dz++) {
+          for (let dx = -r; dx <= r; dx++) {
+            if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+            const gx = cgx + dx;
+            const gz = cgz + dz;
+            if (gx < 0 || gx >= this.playableGridW || gz < 0 || gz >= this.playableGridH) continue;
+            if (this.playableGrid[gz * this.playableGridW + gx] !== 1) continue;
+            const wx = this.playableMinX + (gx + 0.5) * cs;
+            const wz = this.playableMinZ + (gz + 0.5) * cs;
+            if (!this.isWithinOfficialMapFootprint(wx, pos.y, wz, false)) continue;
+            const dSq = (wx - origX) * (wx - origX) + (wz - origZ) * (wz - origZ);
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              bestWx = wx;
+              bestWz = wz;
+              foundInRing = true;
+            }
+          }
+        }
+        if (foundInRing) break;
+      }
+      const dx = bestWx - origX;
+      const dz = bestWz - origZ;
+      const len = Math.hypot(dx, dz) || 1;
+      pos.x = bestWx;
+      pos.z = bestWz;
+      return { clamped: true, normalX: dx / len, normalZ: dz / len };
+    }
+
+    return { clamped: true, normalX: 0, normalZ: 0 };
+  }
+
+  /**
    * Samples exact walkable floor/ramp surface height beneath (x, z) within [footY - 8, footY + stepUp].
    * Default stepUp = 0.56m for buttery-smooth steep stair/curb climbing without vaulting waist-high cover.
    */
@@ -443,6 +759,7 @@ export class DriveMapPhysics {
 
         const hy = ay + u * (cy - ay) + v * (by - ay);
         if (hy <= maxYAllowed && hy >= minYAllowed && hy > bestY) {
+          if (!this.isWithinOfficialMapFootprint(sx, hy, sz, true)) continue;
           bestY = hy;
         }
       }
@@ -676,6 +993,19 @@ export class DriveMapPhysics {
           pos.x = prevX + sweepDir.x * safeBack;
           pos.z = prevZ + sweepDir.z * safeBack;
           hitWall = true;
+        }
+      }
+
+      // Enforce official playable map silhouette and flood-filled playable corridor boundary
+      const boundaryRes = this.constrainToPlayableArea(pos, prevX, prevZ, radius);
+      if (boundaryRes.clamped) {
+        hitWall = true;
+        accNx += boundaryRes.normalX;
+        accNz += boundaryRes.normalZ;
+        const remInto = remX * boundaryRes.normalX + remZ * boundaryRes.normalZ;
+        if (remInto < 0) {
+          remX -= remInto * boundaryRes.normalX;
+          remZ -= remInto * boundaryRes.normalZ;
         }
       }
     }
@@ -925,6 +1255,8 @@ export class DriveMapPhysics {
 
         const hy = ay + u * (cy - ay) + v * (by - ay);
         if (hy >= minBandY && hy <= maxBandY) {
+          if (!this.isWithinOfficialMapFootprint(x, hy, z, true)) continue;
+          if (!this.isPointInPlayableArea(x, hy, z, true)) continue;
           hits.push(hy);
         }
       }
@@ -951,7 +1283,11 @@ export class DriveMapPhysics {
       if (downHit) {
         const hitY = downHit.point.y;
         if (hitY > groundY + 0.28) {
-          if (Math.abs(downHit.normal.y) >= 0.7 && hitY <= tightMaxY) {
+          if (
+            Math.abs(downHit.normal.y) >= 0.7 &&
+            hitY <= tightMaxY &&
+            this.isWithinOfficialMapFootprint(x, hitY, z, true)
+          ) {
             groundY = hitY;
           } else {
             continue;
@@ -976,7 +1312,8 @@ export class DriveMapPhysics {
       x < this.bounds.minX + 1.0 ||
       x > this.bounds.maxX - 1.0 ||
       z < this.bounds.minZ + 1.0 ||
-      z > this.bounds.maxZ - 1.0
+      z > this.bounds.maxZ - 1.0 ||
+      !this.isPointInPlayableArea(x, footY, z, true)
     ) {
       return false;
     }
@@ -1274,7 +1611,8 @@ export class DriveMapPhysics {
   }
 
   /**
-   * Checks whether a direct walkable corridor exists between two 3D points without hitting solid walls.
+   * Checks whether a direct walkable corridor (with full player capsule width clearance)
+   * exists between two 3D points without clipping solid walls, corners, or floor drops.
    */
   public hasClearWalkableEdge(
     a: { x: number; y: number; z: number },
@@ -1284,36 +1622,46 @@ export class DriveMapPhysics {
     const dz = b.z - a.z;
     const horizDist = Math.hypot(dx, dz);
     if (horizDist < 0.6) return true;
-    if (horizDist > 34) return false;
+    if (horizDist > 26) return false;
 
     const dir = new THREE.Vector3(dx, b.y - a.y, dz).normalize();
     const total3D = Math.hypot(dx, b.y - a.y, dz);
-    const checkLen = Math.max(0.2, total3D - 0.35);
+    const checkLen = Math.max(0.2, total3D - 0.32);
+
+    // Perpendicular lateral normal in XZ plane for capsule-shoulder clearance (±0.32m)
+    const nx = -dz / horizDist;
+    const nz = dx / horizDist;
 
     const orig = new THREE.Vector3();
-    for (const hOff of [0.65, 1.35]) {
-      orig.set(a.x, a.y + hOff, a.z);
-      const hit = this.raycast(orig, dir, checkLen);
-      if (hit && hit.dist < checkLen - 0.15) {
-        return false;
+    for (const lat of [0, 0.32, -0.32]) {
+      const ox = a.x + nx * lat;
+      const oz = a.z + nz * lat;
+      for (const hOff of [0.65, 1.35]) {
+        orig.set(ox, a.y + hOff, oz);
+        const hit = this.raycast(orig, dir, checkLen);
+        if (hit && hit.dist < checkLen - 0.15) {
+          return false;
+        }
       }
     }
 
-    // Verify midpoint has walkable floor (rejects edges crossing chasms or building roofs)
-    const mx = (a.x + b.x) * 0.5;
-    const mz = (a.z + b.z) * 0.5;
-    const my = (a.y + b.y) * 0.5;
-    const midFloor = this.getGroundHeight(mx, mz, my + 1.2, 2.2);
-    if (midFloor === null || Math.abs(midFloor - my) > 2.6) {
-      return false;
+    // Verify floor continuity at 25%, 50%, and 75% along the segment
+    for (const t of [0.25, 0.5, 0.75]) {
+      const sx = a.x + dx * t;
+      const sz = a.z + dz * t;
+      const sy = a.y + (b.y - a.y) * t;
+      const segFloor = this.getGroundHeight(sx, sz, sy + 1.2, 2.2);
+      if (segFloor === null || Math.abs(segFloor - sy) > 2.4) {
+        return false;
+      }
     }
 
     return true;
   }
 
   /**
-   * Grounds every waypoint to a real walkable floor and rebuilds neighbor links so bots ONLY
-   * navigate along genuine unobstructed corridors (zero edges passing through walls/buildings).
+   * Grounds every waypoint to a real walkable floor, auto-discovers intermediate walkable corridor nodes
+   * around walls/corners, and rebuilds neighbor links so bots ONLY navigate along genuine unobstructed corridors.
    */
   public sanitizeWaypointGraph(
     rawWaypoints: Array<{ id: string; x: number; y: number; z: number; neighbors: string[] }>,
@@ -1321,6 +1669,19 @@ export class DriveMapPhysics {
   ): Array<{ id: string; x: number; y: number; z: number; neighbors: string[] }> {
     const cleaned: Array<{ id: string; x: number; y: number; z: number; neighbors: string[] }> = [];
 
+    // 1) Add key spawn & site anchors first so every spawn and bomb site has an exact graph node
+    for (let i = 0; i < extraAnchors.length; i++) {
+      const a = extraAnchors[i];
+      const safe = this.findSafeSpawnPoint(a, [], {
+        clearanceRadius: 0.65,
+        minSpacing: 0,
+        maxSearchRadius: 4.5,
+      });
+      if (cleaned.some((c) => Math.hypot(c.x - safe.x, c.z - safe.z) < 2.2)) continue;
+      cleaned.push({ id: `anchor_wp_${i}`, x: safe.x, y: safe.y, z: safe.z, neighbors: [] });
+    }
+
+    // 2) Add authored waypoints snapped to safe walkable floor
     for (let i = 0; i < rawWaypoints.length; i++) {
       const w = rawWaypoints[i];
       const safe = this.findSafeSpawnPoint(
@@ -1332,15 +1693,48 @@ export class DriveMapPhysics {
       cleaned.push({ id: w.id || `wp_${i}`, x: safe.x, y: safe.y, z: safe.z, neighbors: [] });
     }
 
-    // Add key spawn/site anchors if not already covered so bots always have valid exits from spawn
-    for (let i = 0; i < extraAnchors.length; i++) {
-      const a = extraAnchors[i];
-      if (cleaned.some((c) => Math.hypot(c.x - a.x, c.z - a.z) < 3.5)) continue;
-      const safe = this.findSafeSpawnPoint(a, [], { clearanceRadius: 0.65, minSpacing: 0, maxSearchRadius: 4.5 });
-      cleaned.push({ id: `anchor_wp_${i}`, x: safe.x, y: safe.y, z: safe.z, neighbors: [] });
+    // 3) Auto-sample intermediate corridor waypoints across the active play area so bots have smooth corner turns
+    if (cleaned.length > 0) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      let sumY = 0;
+      for (const c of cleaned) {
+        if (c.x < minX) minX = c.x;
+        if (c.x > maxX) maxX = c.x;
+        if (c.z < minZ) minZ = c.z;
+        if (c.z > maxZ) maxZ = c.z;
+        sumY += c.y;
+      }
+      const avgY = sumY / cleaned.length;
+      minX = Math.max(this.bounds.minX + 1.5, minX - 6.0);
+      maxX = Math.min(this.bounds.maxX - 1.5, maxX + 6.0);
+      minZ = Math.max(this.bounds.minZ + 1.5, minZ - 6.0);
+      maxZ = Math.min(this.bounds.maxZ - 1.5, maxZ + 6.0);
+
+      const stepX = Math.max(5.5, (maxX - minX) / 11);
+      const stepZ = Math.max(5.5, (maxZ - minZ) / 11);
+      let gridSeq = 0;
+      for (let gx = minX; gx <= maxX; gx += stepX) {
+        for (let gz = minZ; gz <= maxZ; gz += stepZ) {
+          if (cleaned.length >= 68) break;
+          if (cleaned.some((c) => Math.hypot(c.x - gx, c.z - gz) < 4.2)) continue;
+          const gy = this.findSafeGroundY(gx, gz, avgY);
+          if (gy === null || Math.abs(gy - avgY) > 4.5) continue;
+          if (!this.isSpawnPositionClear(gx, gy, gz, 0.65)) continue;
+          cleaned.push({
+            id: `grid_wp_${gridSeq++}`,
+            x: Number(gx.toFixed(2)),
+            y: Number(gy.toFixed(2)),
+            z: Number(gz.toFixed(2)),
+            neighbors: [],
+          });
+        }
+      }
     }
 
-    // Link pairs with verified unobstructed 3D corridor clearance
+    // 4) Link pairs with verified capsule-width unobstructed 3D corridor clearance
     for (let i = 0; i < cleaned.length; i++) {
       const p = cleaned[i];
       const clearCands: Array<{ idx: number; dist: number }> = [];
@@ -1348,13 +1742,13 @@ export class DriveMapPhysics {
         if (i === j) continue;
         const q = cleaned[j];
         const dist = Math.hypot(p.x - q.x, p.z - q.z);
-        if (dist < 2.0 || dist > 26.0) continue;
+        if (dist < 1.8 || dist > 22.0) continue;
         if (this.hasClearWalkableEdge(p, q)) {
           clearCands.push({ idx: j, dist });
         }
       }
       clearCands.sort((a, b) => a.dist - b.dist);
-      for (const c of clearCands.slice(0, 6)) {
+      for (const c of clearCands.slice(0, 8)) {
         const nbId = cleaned[c.idx].id;
         if (!p.neighbors.includes(nbId)) p.neighbors.push(nbId);
         if (!cleaned[c.idx].neighbors.includes(p.id)) cleaned[c.idx].neighbors.push(p.id);
@@ -1496,8 +1890,9 @@ export class DriveMapPhysics {
       for (let gz = gz0; gz <= gz1; gz++) {
         const wz = minZ + ((gz + 0.5) / H) * worldH;
         for (let gx = gx0; gx <= gx1; gx++) {
+          const wx = minX + ((gx + 0.5) / W) * worldW;
+          if (!this.isPointInPlayableArea(wx, avgY, wz, true)) continue;
           if (!isSmall && Math.abs(denom) > 1e-8) {
-            const wx = minX + ((gx + 0.5) / W) * worldW;
             const v2x = wx - ax, v2z = wz - az;
             const dot02 = v0x * v2x + v0z * v2z;
             const dot12 = v1x * v2x + v1z * v2z;
@@ -1517,12 +1912,14 @@ export class DriveMapPhysics {
       }
     }
 
-    // 1-pixel gap fill for metal grates / triangle seams
+    // 1-pixel gap fill for metal grates / triangle seams (strictly inside playable area)
     const filledFloor = new Uint8Array(hasFloor);
     for (let gz = 1; gz < H - 1; gz++) {
+      const wz = minZ + ((gz + 0.5) / H) * worldH;
       for (let gx = 1; gx < W - 1; gx++) {
         const idx = gz * W + gx;
         if (hasFloor[idx]) continue;
+        const wx = minX + ((gx + 0.5) / W) * worldW;
         let count = 0;
         let sumY = 0;
         for (let dz = -1; dz <= 1; dz++) {
@@ -1535,8 +1932,11 @@ export class DriveMapPhysics {
           }
         }
         if (count >= 5) {
-          filledFloor[idx] = 1;
-          floorY[idx] = sumY / count;
+          const avgFillY = sumY / count;
+          if (this.isPointInPlayableArea(wx, avgFillY, wz, true)) {
+            filledFloor[idx] = 1;
+            floorY[idx] = avgFillY;
+          }
         }
       }
     }
@@ -2507,10 +2907,8 @@ function buildInstancedSceneGroup(
 
   const doorBox = new THREE.Box3();
   const doorSize = new THREE.Vector3();
-  const doorCenter = new THREE.Vector3();
   const openShutterOffsetMat = new THREE.Matrix4();
   const tmpInstMat = new THREE.Matrix4();
-  const tmpWorldMat = new THREE.Matrix4();
 
   const ensureMaterialTuned = (mat: THREE.Material, fallbackName: string) => {
     if (tunedMats.has(mat)) return;
@@ -2525,58 +2923,6 @@ function buildInstancedSceneGroup(
       mapId,
       pendingNormals
     );
-  };
-
-  // Pre-collect walkable floor XZ bounding rects so we can open any conditional corridor door
-  // that has walkable floor on BOTH sides of its thin axis (never opening decorative exterior facade doors)
-  const floorRects: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; y: number }> = [];
-  rawScene.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
-    let cur: THREE.Object3D | null = obj;
-    while (cur) {
-      if (cur.visible === false) return;
-      cur = cur.parent;
-    }
-    if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
-    const localBBox = obj.geometry.boundingBox;
-    if (!localBBox) return;
-
-    const instCount = obj instanceof THREE.InstancedMesh ? obj.count : 1;
-    for (let i = 0; i < instCount; i++) {
-      if (obj instanceof THREE.InstancedMesh) {
-        obj.getMatrixAt(i, tmpInstMat);
-        tmpWorldMat.multiplyMatrices(obj.matrixWorld, tmpInstMat);
-      } else {
-        tmpWorldMat.copy(obj.matrixWorld);
-      }
-      doorBox.copy(localBBox).applyMatrix4(tmpWorldMat);
-      doorBox.getSize(doorSize);
-      if (
-        doorSize.y <= 3.2 &&
-        doorSize.x >= 1.8 &&
-        doorSize.z >= 1.8 &&
-        doorBox.min.y > -5 &&
-        doorBox.max.y < 6
-      ) {
-        floorRects.push({
-          minX: doorBox.min.x,
-          maxX: doorBox.max.x,
-          minZ: doorBox.min.z,
-          maxZ: doorBox.max.z,
-          y: doorBox.max.y,
-        });
-      }
-    }
-  });
-
-  const hasFloorAt = (x: number, z: number, refY: number): boolean => {
-    for (let i = 0; i < floorRects.length; i++) {
-      const r = floorRects[i];
-      if (x >= r.minX && x <= r.maxX && z >= r.minZ && z <= r.maxZ && Math.abs(r.y - refY) <= 1.8) {
-        return true;
-      }
-    }
-    return false;
   };
 
   rawScene.traverse((obj) => {
@@ -2634,7 +2980,6 @@ function buildInstancedSceneGroup(
       if (obj.geometry.boundingBox) {
         doorBox.copy(obj.geometry.boundingBox).applyMatrix4(worldMat);
         doorBox.getSize(doorSize);
-        doorBox.getCenter(doorCenter);
         const inVerticalBand = doorBox.min.y < 5.4 && doorBox.max.y > -4.2;
         const inPlayableBand = inVerticalBand && doorSize.y >= 0.9;
 
@@ -2657,9 +3002,13 @@ function buildInstancedSceneGroup(
           doorBox.min.y < -1.4;
         if (isAscentCanalSlab) {
           skipInstance = true;
-        } else if (inPlayableBand && ALWAYS_OPEN_SHUTTER_RE.test(fullLabel)) {
-          // Visually raise Ascent/Bind mechanical slated shutters into the upper lintel (OPEN state!)
-          // and remove collision so players & bots pass freely underneath.
+        } else if (
+          mapId === 'ascent' &&
+          inPlayableBand &&
+          ASCENT_SWITCHABLE_DOOR_RE.test(fullLabel)
+        ) {
+          // Only raise the two authentic VALORANT switchable interior mechanical doors on Ascent
+          // (B Market `FTDoor_0_M0_A_MI` and A Tree `Metal_M0_SlatedDoorIndoor_MI`).
           openShutterOffsetMat.makeTranslation(0, Math.min(3.1, Math.max(2.35, doorSize.y * 0.88)), 0);
           worldMat.premultiply(openShutterOffsetMat);
           forceNonCollidable = true;
@@ -2667,35 +3016,11 @@ function buildInstancedSceneGroup(
           !isFlatHorizontalSlab &&
           inVerticalBand &&
           doorSize.y >= 0.08 &&
-          ALWAYS_OPEN_PASSAGE_BLOCKER_RE.test(fullLabel)
+          SOLID_CLOSED_BOUNDARY_DOOR_RE.test(fullLabel)
         ) {
-          // Remove vertical closed blast doors, multi-piece split doors (e.g. Door_1_M0_Pizza_MI 0.7m panels),
-          // spawn gates, curtains, window panes, vertical walkway fences, and construction barriers
-          skipInstance = true;
-        } else if (
-          !isFlatHorizontalSlab &&
-          inVerticalBand &&
-          doorSize.y >= 0.15 &&
-          CONDITIONAL_DOOR_RE.test(fullLabel)
-        ) {
-          const isThinTeleporterPanel =
-            /KingdomTech_1_M[02]_Teleporter_MI/i.test(matName) &&
-            horizMin <= 1.5 &&
-            doorSize.y <= 4.8;
-          if (isThinTeleporterPanel) {
-            skipInstance = true;
-          } else {
-            // For conditional doorway panels & arches, open if walkable floor exists on both sides of thin axis
-            const thinX = doorSize.x < doorSize.z;
-            const ox = thinX ? 1.35 : 0;
-            const oz = thinX ? 0 : 1.35;
-            if (
-              hasFloorAt(doorCenter.x + ox, doorCenter.z + oz, doorBox.min.y) &&
-              hasFloorAt(doorCenter.x - ox, doorCenter.z - oz, doorBox.min.y)
-            ) {
-              skipInstance = true;
-            }
-          }
+          // Keep all other exterior gates, spawn barriers, shop doors, teleporter exit shutters,
+          // curtains, and window panes closed and solid so out-of-bounds areas remain sealed off.
+          forceCollidable = true;
         }
 
         // Guarantee solid floor collision on horizontal metal-grate, catwalk, and floor-glass decks
@@ -3342,7 +3667,14 @@ export async function loadDriveMapArena(
     }
 
     onProgress?.(`衝突判定メッシュ（不要コリジョン除外）& ナビゲーション構築中...`, 94);
-    const physics = new DriveMapPhysics(instancedGroup, calibratedMeta.bounds);
+    const physics = new DriveMapPhysics(instancedGroup, calibratedMeta.bounds, String(mapId));
+    physics.initPlayableAreaMask([
+      ...calibratedMeta.attackerSpawns,
+      ...calibratedMeta.defenderSpawns,
+      ...calibratedMeta.deathmatchSpawns,
+      ...calibratedMeta.sites.map((s) => ({ x: s.x, y: s.y, z: s.z })),
+      ...calibratedMeta.waypoints.map((w) => ({ x: w.x, y: w.y, z: w.z })),
+    ]);
 
     // Validate & auto-relocate ALL spawn points (ground snap + 0.78m wall/ceiling/escape clearance + >=1.5m spacing)
     const safeAttackerSpawns = physics.validateSpawnList(calibratedMeta.attackerSpawns, [], 1.75);
@@ -3361,6 +3693,13 @@ export async function loadDriveMapArena(
       deathmatchSpawns: safeDeathmatchSpawns,
       waypoints: sanitizedWaypoints.length >= 4 ? sanitizedWaypoints : calibratedMeta.waypoints,
     };
+    physics.initPlayableAreaMask([
+      ...groundedMeta.attackerSpawns,
+      ...groundedMeta.defenderSpawns,
+      ...groundedMeta.deathmatchSpawns,
+      ...groundedMeta.sites.map((s) => ({ x: s.x, y: s.y, z: s.z })),
+      ...groundedMeta.waypoints.map((w) => ({ x: w.x, y: w.y, z: w.z })),
+    ]);
 
     addSiteMarkersToGroup(instancedGroup, groundedMeta, physics);
     const buyBarriersGroup = createDriveBuyBarriersGroup(groundedMeta, physics);
@@ -3521,6 +3860,14 @@ export async function buildCustomGlbCombatArena(
   const safeAtkSpawns = physics.validateSpawnList(atkSpawns, [], 1.75);
   const safeDefSpawns = physics.validateSpawnList(defSpawns, safeAtkSpawns, 1.75);
   const safeDmSpawns = physics.validateSpawnList(wpPool.slice(0, 8), [], 2.4);
+  physics.initPlayableAreaMask([
+    ...safeAtkSpawns,
+    ...safeDefSpawns,
+    ...safeDmSpawns,
+    siteAPt,
+    siteBPt,
+    ...waypoints,
+  ]);
 
   const meta: DriveMapMeta = {
     mapId: `custom_${Date.now()}`,
@@ -3617,7 +3964,7 @@ export async function loadValTrainerCombatArena(
       floorY: 0,
     };
 
-    const physics = new DriveMapPhysics(built.root, bounds);
+    const physics = new DriveMapPhysics(built.root, bounds, entry.key);
 
     const startPt = {
       x: data.startFeet[0],
@@ -3827,6 +4174,14 @@ export async function loadValTrainerCombatArena(
       }
     }
 
+    physics.initPlayableAreaMask([
+      ...attackerSpawns,
+      ...defenderSpawns,
+      ...deathmatchSpawns,
+      sitePos,
+      ...wpNodes.map((w) => ({ x: w.x, y: w.y, z: w.z })),
+    ]);
+
     const validatedAtk = physics.validateSpawnList(attackerSpawns, [], 1.6);
     const validatedDef = physics.validateSpawnList(defenderSpawns, validatedAtk, 1.6);
     const validatedDm = physics.validateSpawnList(deathmatchSpawns, [], 2.4);
@@ -3834,6 +4189,13 @@ export async function loadValTrainerCombatArena(
       safeStart,
       safeChoke,
       sitePos,
+    ]);
+    physics.initPlayableAreaMask([
+      ...validatedAtk,
+      ...validatedDef,
+      ...validatedDm,
+      sitePos,
+      ...(sanitizedVtWps.length >= 3 ? sanitizedVtWps : wpNodes).map((w) => ({ x: w.x, y: w.y, z: w.z })),
     ]);
 
     const meta: DriveMapMeta = {
