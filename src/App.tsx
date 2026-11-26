@@ -8,6 +8,7 @@ import { AgentSelectOverlay } from './components/AgentSelectOverlay';
 import { BuyMenu } from './components/BuyMenu';
 import { HudOverlay } from './components/HudOverlay';
 import { LobbyOverlay } from './components/LobbyOverlay';
+import { MatchFoundOverlay } from './components/MatchFoundOverlay';
 import { MenuOverlay } from './components/MenuOverlay';
 import { PerformanceOverlay } from './components/PerformanceOverlay';
 import { ProfileSetupModal } from './components/ProfileSetupModal';
@@ -49,7 +50,6 @@ import {
   SupabaseMatchmaker,
   generateRoomCode,
   lookupOnlineCustomRoom,
-  publishOpenMatchRoom,
   registerOnlineCustomRoom,
   unpublishOpenMatchRoom,
   unregisterOnlineCustomRoom,
@@ -96,7 +96,21 @@ export default function App() {
   } | null>(null);
   const [showScoreboard, setShowScoreboard] = useState(false);
   const [hasStarted, setHasStarted] = useState(false);
+  const [matchFoundActive, setMatchFoundActive] = useState(false);
+  const matchFoundActionRef = useRef<(() => void) | null>(null);
   const wasPointerLockedRef = useRef(false);
+
+  const triggerMatchFound = useCallback((onComplete: () => void) => {
+    matchFoundActionRef.current = onComplete;
+    setMatchFoundActive(true);
+  }, []);
+
+  const handleMatchFoundComplete = useCallback(() => {
+    const action = matchFoundActionRef.current;
+    matchFoundActionRef.current = null;
+    setMatchFoundActive(false);
+    action?.();
+  }, []);
 
   const [playCategory, setPlayCategory] = useState<'solo' | 'multiplayer'>('solo');
   const [playerName, setPlayerName] = useState(() => identityRef.current.savedName);
@@ -391,9 +405,9 @@ export default function App() {
   // Pause main match WebGL rendering while full-screen Menu/AgentSelect/Lobby overlays occlude it
   // (frees GPU & prevents multi-context VRAM pressure with ModelPreview3D)
   useEffect(() => {
-    const occluded = Boolean(menuOpen || inAgentSelect || inLobby || isMatchEnd);
+    const occluded = Boolean(menuOpen || inAgentSelect || inLobby || isMatchEnd || matchFoundActive);
     engineRef.current?.setRenderPaused(occluded);
-  }, [menuOpen, inAgentSelect, inLobby, isMatchEnd]);
+  }, [menuOpen, inAgentSelect, inLobby, isMatchEnd, matchFoundActive]);
 
   // Release pointer lock and close buy/chat/tactical menus on matchEnd or agentSelect
   useEffect(() => {
@@ -691,20 +705,22 @@ export default function App() {
   const handleLaunchSolo = (overrideMap?: MapPreference) => {
     const targetMap = overrideMap ?? selectedMap;
     if (overrideMap) setSelectedMap(overrideMap);
-    setPlayCategory('solo');
-    setRoomSnapshot(null);
-    setMyNetId(null);
-    setChatMessages([]);
-    setMenuOpen(false);
-    setBuyMenuOpen(false);
-    setChatOpen(false);
-    setSocialOpen(false);
-    setSoundManagerOpen(false);
-    setPracticeDrawerOpen(false);
-    setTacticalMapOpen(false);
-    setPingWheelOpen(false);
-    setHasStarted(true);
-    engineRef.current?.startSoloMatch(selectedMode, 'jett', selectedTeam, targetMap);
+    triggerMatchFound(() => {
+      setPlayCategory('solo');
+      setRoomSnapshot(null);
+      setMyNetId(null);
+      setChatMessages([]);
+      setMenuOpen(false);
+      setBuyMenuOpen(false);
+      setChatOpen(false);
+      setSocialOpen(false);
+      setSoundManagerOpen(false);
+      setPracticeDrawerOpen(false);
+      setTacticalMapOpen(false);
+      setPingWheelOpen(false);
+      setHasStarted(true);
+      engineRef.current?.startSoloMatch(selectedMode, 'jett', selectedTeam, targetMap);
+    });
   };
 
   const handleStartPracticeRange = (config?: Partial<PracticeConfig>, mapId: MapId = 'ascent') => {
@@ -725,22 +741,24 @@ export default function App() {
   };
 
   const handleStartCustomMatch = (config: CustomMatchConfig) => {
-    setPlayCategory('solo');
     setSelectedMode(config.mode);
     setSelectedMap(config.mapPref);
-    setRoomSnapshot(null);
-    setMyNetId(null);
-    setChatMessages([]);
-    setMenuOpen(false);
-    setBuyMenuOpen(false);
-    setChatOpen(false);
-    setSocialOpen(false);
-    setSoundManagerOpen(false);
-    setPracticeDrawerOpen(false);
-    setTacticalMapOpen(false);
-    setPingWheelOpen(false);
-    setHasStarted(true);
-    engineRef.current?.startCustomMatch(config, 'jett', selectedTeam);
+    triggerMatchFound(() => {
+      setPlayCategory('solo');
+      setRoomSnapshot(null);
+      setMyNetId(null);
+      setChatMessages([]);
+      setMenuOpen(false);
+      setBuyMenuOpen(false);
+      setChatOpen(false);
+      setSocialOpen(false);
+      setSoundManagerOpen(false);
+      setPracticeDrawerOpen(false);
+      setTacticalMapOpen(false);
+      setPingWheelOpen(false);
+      setHasStarted(true);
+      engineRef.current?.startCustomMatch(config, 'jett', selectedTeam);
+    });
   };
 
   const launchPeerMultiplayer = useCallback(
@@ -819,9 +837,13 @@ export default function App() {
 
   useEffect(() => {
     joinPeerMatchRef.current = (params) => {
-      launchPeerMultiplayer(params);
+      if (params.autoStartAgentSelect) {
+        triggerMatchFound(() => launchPeerMultiplayer(params));
+      } else {
+        launchPeerMultiplayer(params);
+      }
     };
-  }, [launchPeerMultiplayer]);
+  }, [launchPeerMultiplayer, triggerMatchFound]);
 
   const existingSocialUsers = useMemo<UserIdTagEntry[]>(() => {
     const map = new Map<string, UserIdTagEntry>();
@@ -1005,34 +1027,6 @@ export default function App() {
       botBackfillTimeoutSec: 14,
       onStatus: (st) => setMatchmakingStatus(st),
       onMatched: (res) => {
-        if (res.fallbackToLocalSolo && !hasPartyMates) {
-          setPlayCategory('solo');
-          setRoomSnapshot(null);
-          setMyNetId(null);
-          setChatMessages([]);
-          setMenuOpen(false);
-          setBuyMenuOpen(false);
-          setChatOpen(false);
-          setSocialOpen(false);
-          setSoundManagerOpen(false);
-          setHasStarted(true);
-          engineRef.current?.startSoloMatch(res.mode, 'jett', selectedTeam, res.mapId);
-          return;
-        }
-
-        if (res.isHost) {
-          // Advertise newly started matchmade room during Agent Select so online players join instead of starting Bot-only rooms
-          void publishOpenMatchRoom({
-            roomCode: res.roomCode,
-            hostUserId: identityRef.current.userId,
-            hostPeerId: res.hostPeerId,
-            mode: res.mode,
-            mapId: res.mapId,
-            partyId: party?.partyId,
-            createdAt: Date.now(),
-          });
-        }
-
         if (res.isHost && hasPartyMates) {
           socialClientRef.current?.broadcastPartyLaunch({
             roomCode: res.roomCode,
@@ -1043,14 +1037,31 @@ export default function App() {
           });
         }
 
-        launchPeerMultiplayer({
-          roomCode: res.roomCode,
-          hostPeerId: res.hostPeerId,
-          mapId: res.mapId,
-          mode: res.mode,
-          fillBots: res.fillBots,
-          preferHost: res.isHost,
-          autoStartAgentSelect: res.autoStartAgentSelect,
+        triggerMatchFound(() => {
+          if (res.fallbackToLocalSolo && !hasPartyMates) {
+            setPlayCategory('solo');
+            setRoomSnapshot(null);
+            setMyNetId(null);
+            setChatMessages([]);
+            setMenuOpen(false);
+            setBuyMenuOpen(false);
+            setChatOpen(false);
+            setSocialOpen(false);
+            setSoundManagerOpen(false);
+            setHasStarted(true);
+            engineRef.current?.startSoloMatch(res.mode, 'jett', selectedTeam, res.mapId);
+            return;
+          }
+
+          launchPeerMultiplayer({
+            roomCode: res.roomCode,
+            hostPeerId: res.hostPeerId,
+            mapId: res.mapId,
+            mode: res.mode,
+            fillBots: res.fillBots,
+            preferHost: res.isHost,
+            autoStartAgentSelect: res.autoStartAgentSelect,
+          });
         });
       },
     });
@@ -1062,6 +1073,7 @@ export default function App() {
     selectedMode,
     selectedTeam,
     socialState?.me?.displayTag,
+    triggerMatchFound,
   ]);
 
   const handleCancelMatchmaking = useCallback(() => {
@@ -1924,6 +1936,9 @@ export default function App() {
           }
         }}
       />
+
+      {/* Match Found 5 -> 0 Countdown Screen before entering Character Select */}
+      {matchFoundActive && <MatchFoundOverlay onComplete={handleMatchFoundComplete} />}
 
       {/* Zero-Latency Local Web Audio + IndexedDB Sound Manager & Soundboard */}
       <SoundManagerModal

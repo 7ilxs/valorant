@@ -761,6 +761,16 @@ export interface BotWorldContext {
   activeHazards?: Array<{ pos: Vec3Like; radius: number; ownerTeam?: Team; dps?: number }>;
   incomingFlashes?: Array<{ pos: Vec3Like; detonateAtSec: number; ownerTeam?: Team }>;
   enemyDeployables?: Array<{ id: string; pos: Vec3Like; hp: number }>;
+  // Human ally leadership & co-op combat awareness
+  allyHumanLeader?: {
+    id: string;
+    pos: Vec3Like;
+    yaw: number;
+    alive: boolean;
+    combatTargetPos: Vec3Like | null;
+    inCombat: boolean;
+  } | null;
+  allySpottedEnemies?: Array<{ id: string; pos: Vec3Like }>;
 }
 
 export interface BotTacticalDecision {
@@ -1031,6 +1041,155 @@ export class BotTacticalDecisionEngine {
     };
   }
 
+  /**
+   * Independent Tactical Wingman Follow & Co-op Combat Support:
+   * Keeps ally bots loosely accompanying the human player at distinct per-bot tactical
+   * offsets/waypoints (4.5m–8.5m away, NEVER mirroring the player's exact path or inputs)
+   * and coordinates flanking angles to shoot enemies together when combat breaks out.
+   */
+  private static evaluateWingmanSupport(
+    bot: BotEntityView,
+    ctx: BotWorldContext,
+    objectiveRef: Vec3Like
+  ): BotTacticalDecision | null {
+    const leader = ctx.allyHumanLeader;
+    if (!leader || !leader.alive || leader.id === bot.id) return null;
+
+    // 1. Co-op Firefight Assist: if the player or a nearby ally is engaging an enemy,
+    // move to an independent flanking/support angle to fight the enemy together!
+    const teamThreat =
+      leader.combatTargetPos ||
+      ctx.allySpottedEnemies
+        ?.slice()
+        .sort((a, b) => distXZ(a.pos, leader.pos) - distXZ(b.pos, leader.pos))[0]?.pos ||
+      null;
+
+    if (teamThreat && distXZ(teamThreat, leader.pos) <= 28.0) {
+      const distToThreat = distXZ(bot.pos, teamThreat);
+      // Pick a distinct lateral wingman firing angle off the player-to-enemy vector
+      const wingmanLateral = (bot.laneBias === 0 ? 1 : Math.sign(bot.laneBias)) * (3.2 + Math.abs(bot.laneBias) * 2.2);
+      const rawAssistPos = this.offsetPointFrom(
+        leader.pos,
+        teamThreat,
+        Math.min(5.0, Math.max(1.5, distToThreat * 0.28)),
+        wingmanLateral
+      );
+      const assistSpot = this.snapToWalkableWaypoint(
+        rawAssistPos,
+        ctx.waypoints,
+        leader.pos,
+        14.0,
+        bot.laneBias
+      );
+      const nearAssist = distXZ(bot.pos, assistSpot) < 2.3;
+      return {
+        state: BotTacticalState.ATK_TRADE_FOLLOW,
+        goalPos: nearAssist && distToThreat < 18.0 ? null : assistSpot,
+        lookAtPos: { ...teamThreat },
+        holdPosition: nearAssist && distToThreat < 18.0,
+        shouldWalk: false,
+        wantUtility: null,
+        utilityTargetPos: null,
+        wantPlant: false,
+        wantDefuse: false,
+        wantFakeDefuseRelease: false,
+      };
+    }
+
+    // 2. Independent Wingman Accompaniment:
+    // Each bot gets a distinct role-based offset around the player's general area so bots stay
+    // nearby without mimicking the player's exact path, strafes, or speed.
+    const fwdX = -Math.sin(leader.yaw);
+    const fwdZ = -Math.cos(leader.yaw);
+    const rightX = Math.cos(leader.yaw);
+    const rightZ = -Math.sin(leader.yaw);
+
+    const roleForwardOffset =
+      bot.botRole === 'entry'
+        ? 4.2
+        : bot.botRole === 'midControl'
+        ? 2.2
+        : bot.botRole === 'support'
+        ? -2.8
+        : bot.botRole === 'anchor'
+        ? -3.5
+        : 1.5;
+    const lateralSign = bot.laneBias >= 0 ? 1 : -1;
+    const roleLateralOffset =
+      (bot.botRole === 'lurker' ? 7.2 : bot.botRole === 'entry' ? 4.4 : 5.4) *
+      lateralSign *
+      (0.85 + Math.abs(bot.laneBias) * 0.3);
+
+    const desiredAnchor: Vec3Like = {
+      x: leader.pos.x + fwdX * roleForwardOffset + rightX * roleLateralOffset,
+      y: leader.pos.y,
+      z: leader.pos.z + fwdZ * roleForwardOffset + rightZ * roleLateralOffset,
+    };
+    const snappedAnchor = this.snapToWalkableWaypoint(
+      desiredAnchor,
+      ctx.waypoints,
+      leader.pos,
+      14.0,
+      bot.laneBias
+    );
+
+    const distToPlayer = distXZ(bot.pos, leader.pos);
+    const distToAnchor = distXZ(bot.pos, snappedAnchor);
+    const lookForward: Vec3Like = ctx.heardEnemySounds[0]?.pos ?? {
+      x: leader.pos.x + fwdX * 14.0 + rightX * (roleLateralOffset * 0.5),
+      y: leader.pos.y,
+      z: leader.pos.z + fwdZ * 14.0 + rightZ * (roleLateralOffset * 0.5),
+    };
+
+    // Hysteresis comfort ring (3.4m..9.2m from player): hold/watch an independent angle calmly
+    // instead of shadowing every micro-step of the player!
+    if (distToPlayer >= 3.4 && distToPlayer <= 9.2 && distToAnchor <= 3.6) {
+      return {
+        state: BotTacticalState.ATK_TRADE_FOLLOW,
+        goalPos: null,
+        lookAtPos: lookForward,
+        holdPosition: true,
+        shouldWalk: true,
+        wantUtility: null,
+        utilityTargetPos: null,
+        wantPlant: false,
+        wantDefuse: false,
+        wantFakeDefuseRelease: false,
+      };
+    }
+
+    // If too close to the player (< 3.2m), step out to own flank spot rather than bumping/stacking
+    if (distToPlayer < 3.2) {
+      return {
+        state: BotTacticalState.ATK_TRADE_FOLLOW,
+        goalPos: snappedAnchor,
+        lookAtPos: lookForward,
+        holdPosition: false,
+        shouldWalk: true,
+        wantUtility: null,
+        utilityTargetPos: null,
+        wantPlant: false,
+        wantDefuse: false,
+        wantFakeDefuseRelease: false,
+      };
+    }
+
+    // Advance independently along the waypoint graph toward own wingman spot near the player
+    const catchupGoal = distToPlayer > 14.0 ? snappedAnchor : snappedAnchor;
+    return {
+      state: BotTacticalState.ATK_TRADE_FOLLOW,
+      goalPos: catchupGoal || objectiveRef,
+      lookAtPos: lookForward,
+      holdPosition: false,
+      shouldWalk: distToPlayer < 11.5 && ctx.heardEnemySounds.length === 0,
+      wantUtility: null,
+      utilityTargetPos: null,
+      wantPlant: false,
+      wantDefuse: false,
+      wantFakeDefuseRelease: false,
+    };
+  }
+
   public static decide(
     bot: BotEntityView,
     ctx: BotWorldContext,
@@ -1298,6 +1457,15 @@ export class BotTacticalDecisionEngine {
       bot.laneBias
     );
     const distToSite = distXZ(bot.pos, siteCenter);
+
+    // If a human teammate is alive and this bot is not carrying the Spike, accompany the human player
+    // as an independent wingman and fight enemies together!
+    if (!isCarrier && ctx.allyHumanLeader?.alive) {
+      const wingmanDecision = this.evaluateWingmanSupport(bot, ctx, siteCenter);
+      if (wingmanDecision) {
+        return wingmanDecision;
+      }
+    }
 
     if (!bb.attackExecuteStarted) {
       const alliesNearStaging = aliveAllies.filter(
@@ -1807,6 +1975,15 @@ export class BotTacticalDecisionEngine {
         wantDefuse: false,
         wantFakeDefuseRelease: false,
       };
+    }
+
+    // If a human Defender teammate is alive and no urgent rush rotate is overriding us,
+    // accompany the human player at an independent wingman cover angle and engage enemies together!
+    if (ctx.allyHumanLeader?.alive) {
+      const wingmanDecision = this.evaluateWingmanSupport(bot, ctx, mySiteCenter);
+      if (wingmanDecision) {
+        return wingmanDecision;
+      }
     }
 
     // Otherwise anchor on assigned site or Mid walkable waypoint (never inside a wall!)

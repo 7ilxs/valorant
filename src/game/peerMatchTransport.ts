@@ -153,6 +153,8 @@ interface HostBotBrain {
   survivedLastRound: boolean;
   lastDefuseSoundSec: number;
   tacticalState: BotTacticalState;
+  reactionTimer: number;
+  duelShotsFired: number;
 }
 
 interface HostRoomState {
@@ -1169,6 +1171,8 @@ export class PeerMatchTransport {
           survivedLastRound: false,
           lastDefuseSoundSec: -999,
           tacticalState: BotTacticalState.BUY_PHASE,
+          reactionTimer: 0.95 + Math.random() * 0.35,
+          duelShotsFired: 0,
         });
       }
     }
@@ -1438,7 +1442,7 @@ export class PeerMatchTransport {
       ready: true,
       invulnerable: false,
       agentId,
-      agentLocked: true,
+      agentLocked: r.phase !== 'agentSelect',
       isBot: true,
       alive: true,
       hp: 100,
@@ -1490,6 +1494,8 @@ export class PeerMatchTransport {
       survivedLastRound: false,
       lastDefuseSoundSec: -999,
       tacticalState: BotTacticalState.BUY_PHASE,
+      reactionTimer: 0.95 + Math.random() * 0.35,
+      duelShotsFired: 0,
     });
 
     return bot;
@@ -1553,6 +1559,50 @@ export class PeerMatchTransport {
     }
   }
 
+  private randomizeAndLockBots(): void {
+    const r = this.hostState;
+    if (!r) return;
+    const usedByTeam: Record<Team, Set<AgentId>> = {
+      attackers: new Set(),
+      defenders: new Set(),
+    };
+    r.players.forEach((p) => {
+      if (p.role === 'player' && !p.isBot) {
+        p.agentLocked = true;
+        usedByTeam[p.team].add(p.agentId);
+      }
+    });
+    const shuffle = <T,>(arr: T[]): T[] => {
+      const copy = arr.slice();
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = copy[i];
+        copy[i] = copy[j];
+        copy[j] = tmp;
+      }
+      return copy;
+    };
+    const poolByTeam: Record<Team, AgentId[]> = {
+      attackers: shuffle(AGENT_IDS.filter((id) => !usedByTeam.attackers.has(id))),
+      defenders: shuffle(AGENT_IDS.filter((id) => !usedByTeam.defenders.has(id))),
+    };
+    const cursor: Record<Team, number> = { attackers: 0, defenders: 0 };
+    r.players.forEach((p) => {
+      if (p.role !== 'player' || !p.isBot) return;
+      const pool = poolByTeam[p.team];
+      while (cursor[p.team] < pool.length && usedByTeam[p.team].has(pool[cursor[p.team]])) {
+        cursor[p.team]++;
+      }
+      const picked =
+        pool[cursor[p.team]++] ||
+        AGENT_IDS.find((id) => !usedByTeam[p.team].has(id)) ||
+        'sova';
+      p.agentId = picked;
+      p.agentLocked = true;
+      usedByTeam[p.team].add(picked);
+    });
+  }
+
   private startMatchInHostRoom(): void {
     const r = this.hostState;
     if (!r) return;
@@ -1574,15 +1624,14 @@ export class PeerMatchTransport {
       p.primaryWeapon = r.mode === 'deathmatch' ? 'vandal' : null;
       p.secondaryWeapon = 'classic';
       p.weaponId = r.mode === 'deathmatch' ? 'vandal' : 'classic';
-      if (!p.isBot) {
-        p.agentLocked = false;
-      } else {
-        p.agentLocked = true;
-      }
+      // Bots NEVER pre-select before humans lock in!
+      p.agentLocked = false;
     });
 
     this.syncBotsIfNeeded();
-    this.ensureNoDuplicateTeamAgents();
+    r.players.forEach((p) => {
+      if (p.isBot) p.agentLocked = false;
+    });
 
     const humanPlayers = Array.from(r.players.values()).filter(
       (p) => !p.isBot && p.role === 'player'
@@ -2370,6 +2419,7 @@ export class PeerMatchTransport {
             other.id !== sender.id &&
             other.role === 'player' &&
             other.team === sender.team &&
+            (!other.isBot || other.agentLocked) &&
             other.agentId === msg.agentId
           ) {
             takenByTeammate = true;
@@ -2389,6 +2439,7 @@ export class PeerMatchTransport {
           (p) => !p.isBot && p.role === 'player'
         );
         if (humans.length > 0 && humans.every((h) => h.agentLocked)) {
+          this.randomizeAndLockBots();
           this.startNextRoundInHostRoom();
         } else {
           this.broadcastSnapshot();
@@ -2626,9 +2677,7 @@ export class PeerMatchTransport {
     if (r.phase === 'agentSelect') {
       r.phaseTimer -= dt;
       if (r.phaseTimer <= 0) {
-        r.players.forEach((p) => {
-          p.agentLocked = true;
-        });
+        this.randomizeAndLockBots();
         this.startNextRoundInHostRoom();
         return;
       }
@@ -2747,12 +2796,15 @@ export class PeerMatchTransport {
             neighbors: w.neighbors || [],
           }));
     const allPlayers = Array.from(r.players.values()).filter((p) => p.role === 'player' && p.alive);
-    const diffAcc =
-      r.customConfig.botDifficulty === 'hard'
-        ? 0.34
-        : r.customConfig.botDifficulty === 'easy'
-        ? 0.14
-        : 0.22;
+    const botDiff = r.customConfig.botDifficulty || 'normal';
+    const diffAccHuman = botDiff === 'hard' ? 0.2 : botDiff === 'easy' ? 0.08 : 0.13;
+    const diffAccBot = botDiff === 'hard' ? 0.3 : botDiff === 'easy' ? 0.18 : 0.24;
+    const lerpYaw = (cur: number, target: number, alpha: number) => {
+      let diff = target - cur;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      return cur + diff * Math.min(1, alpha);
+    };
 
     const hasLos = (
       ax: number,
@@ -2948,6 +3000,49 @@ export class PeerMatchTransport {
       );
       const alliesView = bot.team === 'attackers' ? atkViews : defViews;
       const selfView = alliesView.find((v) => v.id === bot.id)!;
+      // Identify alive human teammate for independent wingman follow & co-op combat
+      let allyHumanLeader: BotWorldContext['allyHumanLeader'] = null;
+      let allySpottedEnemies: BotWorldContext['allySpottedEnemies'] = undefined;
+      if (r.mode === 'tactical') {
+        const humanAlly = allPlayers
+          .filter((p) => !p.isBot && p.alive && p.team === bot.team)
+          .sort(
+            (a, b) =>
+              Math.hypot(a.x - bot.x, a.z - bot.z) - Math.hypot(b.x - bot.x, b.z - bot.z)
+          )[0];
+        if (humanAlly) {
+          const spotted: Array<{ id: string; pos: Vec3Like }> = [];
+          let combatTargetPos: Vec3Like | null = null;
+          let closestToLeader = 26.0;
+          for (const enemy of allPlayers) {
+            if (!enemy.alive || enemy.team === bot.team) continue;
+            const dLeader = Math.hypot(enemy.x - humanAlly.x, enemy.z - humanAlly.z);
+            if (
+              dLeader < 28 &&
+              hasLos(humanAlly.x, humanAlly.y + 1.45, humanAlly.z, enemy.x, enemy.y + 1.35, enemy.z)
+            ) {
+              const ep = { x: enemy.x, y: enemy.y, z: enemy.z };
+              spotted.push({ id: enemy.id, pos: ep });
+              if (dLeader < closestToLeader) {
+                closestToLeader = dLeader;
+                combatTargetPos = ep;
+              }
+            }
+          }
+          allyHumanLeader = {
+            id: humanAlly.id,
+            pos: { x: humanAlly.x, y: humanAlly.y, z: humanAlly.z },
+            yaw: humanAlly.yaw,
+            alive: true,
+            combatTargetPos,
+            inCombat: Boolean(combatTargetPos),
+          };
+          if (spotted.length > 0) {
+            allySpottedEnemies = spotted;
+          }
+        }
+      }
+
       const worldCtx: BotWorldContext = {
         mode: r.mode,
         phase: r.phase === 'lobby' ? 'buy' : r.phase,
@@ -2967,6 +3062,8 @@ export class PeerMatchTransport {
         visibleEnemies,
         aliveEnemyCount: bot.team === 'attackers' ? defViews.length : atkViews.length,
         heardEnemySounds: heardSounds,
+        allyHumanLeader,
+        allySpottedEnemies,
       };
 
       const decision = BotTacticalDecisionEngine.decide(
@@ -3021,13 +3118,18 @@ export class PeerMatchTransport {
         brain.defusingProgress = 0;
         const ex = nearest.x - bot.x;
         const ez = nearest.z - bot.z;
-        bot.yaw = Math.atan2(-ex, -ez);
+        const targetYaw = Math.atan2(-ex, -ez);
+        const turnRate = botDiff === 'hard' ? 5.2 : botDiff === 'easy' ? 2.6 : 3.5;
+        bot.yaw = lerpYaw(bot.yaw, targetYaw, dt * turnRate);
         bot.pitch = BotAimHeadliner.computeHeadlinePitch(
           { x: bot.x, y: bot.y, z: bot.z },
           bot.crouching,
           { x: nearest.x, y: nearest.y, z: nearest.z },
           nearest.crouching
         );
+
+        brain.reactionTimer = Math.max(0, brain.reactionTimer - dt);
+        const reactionReady = brain.reactionTimer <= 0;
 
         const motion = {
           velX: brain.velX,
@@ -3044,7 +3146,7 @@ export class PeerMatchTransport {
           brain.botRole === 'anchor' ? 'crouch' : 'strafe',
           bot.weaponId,
           1.0,
-          true,
+          reactionReady,
           dt
         );
         brain.velX = motion.velX;
@@ -3065,42 +3167,95 @@ export class PeerMatchTransport {
           }
         }
 
-        if (brain.burstPause > 0) {
-          brain.burstPause = Math.max(0, brain.burstPause - dt);
-        } else if (brain.fireCooldown <= 0 && stopStep.isStopped) {
-          // Only pull trigger once stopped to speed ~0!
-          brain.fireCooldown = 0.5 + Math.random() * 0.55;
-          brain.burstPause = 0.42 + Math.random() * 0.32;
-          const acc = Math.max(0.06, diffAcc - stopStep.movementSpread * 2.5);
-          const hit = Math.random() < acc;
-          const headshot = hit && Math.random() < 0.24;
-          const origin = { x: bot.x, y: bot.y + 1.45, z: bot.z };
-          const endPoint = {
-            x: nearest.x + (hit ? 0 : (Math.random() - 0.5) * 1.8),
-            y: nearest.y + (headshot ? 1.56 : 1.15),
-            z: nearest.z + (hit ? 0 : (Math.random() - 0.5) * 1.8),
-          };
-          this.hostSoundSystem.emit('gunshot', bot.id, bot.team, { x: bot.x, y: bot.y, z: bot.z }, nowSec);
-          this.broadcastAll({
-            type: 'combat:tracer',
-            shooterId: bot.id,
-            weaponId: bot.weaponId,
-            origin,
-            endPoint,
-            hitTargetId: hit ? nearest.id : undefined,
-            headshot,
-          });
-          if (hit) {
-            this.applyAuthoritativeDamage(
-              bot,
-              nearest,
-              bot.weaponId,
-              headshot ? 'head' : 'body',
-              bestDist
-            );
+        if (reactionReady) {
+          if (brain.burstPause > 0) {
+            brain.burstPause = Math.max(0, brain.burstPause - dt);
+          } else if (brain.fireCooldown <= 0 && stopStep.isStopped) {
+            brain.duelShotsFired += 1;
+            brain.fireCooldown =
+              botDiff === 'hard'
+                ? 0.5 + Math.random() * 0.35
+                : botDiff === 'easy'
+                ? 0.95 + Math.random() * 0.55
+                : 0.72 + Math.random() * 0.45;
+            brain.burstPause =
+              botDiff === 'hard'
+                ? 0.65 + Math.random() * 0.35
+                : botDiff === 'easy'
+                ? 1.2 + Math.random() * 0.55
+                : 0.95 + Math.random() * 0.45;
+            const targetIsHuman = !nearest.isBot;
+            const baseAcc = targetIsHuman ? diffAccHuman : diffAccBot;
+            let acc = Math.max(0.03, baseAcc - bestDist * 0.0035 - stopStep.movementSpread * 2.5);
+            if (targetIsHuman && botDiff !== 'hard') {
+              if (brain.duelShotsFired === 1) acc *= 0.45;
+              else if (brain.duelShotsFired === 2) acc *= 0.65;
+            }
+            const hit = Math.random() < acc;
+            const hsRate = targetIsHuman
+              ? botDiff === 'hard'
+                ? 0.06
+                : botDiff === 'easy'
+                ? 0.01
+                : 0.03
+              : 0.1;
+            const headshot = hit && Math.random() < hsRate;
+            const origin = { x: bot.x, y: bot.y + 1.45, z: bot.z };
+            const endPoint = {
+              x: nearest.x + (hit ? 0 : (Math.random() - 0.5) * 2.2),
+              y: nearest.y + (headshot ? 1.56 : 1.15),
+              z: nearest.z + (hit ? 0 : (Math.random() - 0.5) * 2.2),
+            };
+            this.hostSoundSystem.emit('gunshot', bot.id, bot.team, { x: bot.x, y: bot.y, z: bot.z }, nowSec);
+            this.broadcastAll({
+              type: 'combat:tracer',
+              shooterId: bot.id,
+              weaponId: bot.weaponId,
+              origin,
+              endPoint,
+              hitTargetId: hit ? nearest.id : undefined,
+              headshot,
+            });
+            if (hit) {
+              const rawWeaponDmg = computeWeaponDamage(
+                bot.weaponId,
+                headshot ? 'head' : 'body',
+                bestDist
+              );
+              const dmgScale = targetIsHuman
+                ? botDiff === 'hard'
+                  ? 0.68
+                  : botDiff === 'easy'
+                  ? 0.4
+                  : 0.52
+                : 0.82;
+              const headCap = targetIsHuman
+                ? botDiff === 'hard'
+                  ? 62
+                  : botDiff === 'easy'
+                  ? 32
+                  : 44
+                : 84;
+              const scaledDmg = Math.max(
+                6,
+                Math.round(headshot ? Math.min(headCap, rawWeaponDmg * dmgScale) : rawWeaponDmg * dmgScale)
+              );
+              this.applyAuthoritativeDamage(
+                bot,
+                nearest,
+                bot.weaponId,
+                headshot ? 'head' : 'body',
+                bestDist,
+                scaledDmg
+              );
+            }
           }
         }
         continue;
+      } else {
+        const baseReact = botDiff === 'hard' ? 0.58 : botDiff === 'easy' ? 1.25 : 0.92;
+        brain.reactionTimer = baseReact + Math.random() * 0.35;
+        brain.duelShotsFired = 0;
       }
 
       // Authentic 4.0s Spike Plant in Multiplayer
@@ -3242,12 +3397,12 @@ export class PeerMatchTransport {
               decision.goalPos!.z
             )));
 
-      const navX = useDirectGoal ? decision.goalPos!.x : brain.waypointX;
-      const navZ = useDirectGoal ? decision.goalPos!.z : brain.waypointZ;
+      let navX = useDirectGoal ? decision.goalPos!.x : brain.waypointX;
+      let navZ = useDirectGoal ? decision.goalPos!.z : brain.waypointZ;
 
-      const dx = navX - bot.x;
-      const dz = navZ - bot.z;
-      const distWp = Math.hypot(dx, dz);
+      let dx = navX - bot.x;
+      let dz = navZ - bot.z;
+      let distWp = Math.hypot(dx, dz);
 
       if (useDirectGoal) {
         if (distWp < 0.72) {
@@ -3255,7 +3410,11 @@ export class PeerMatchTransport {
           brain.velZ = 0;
           brain.stuckTimer = 0;
           if (decision.lookAtPos) {
-            bot.yaw = Math.atan2(-(decision.lookAtPos.x - bot.x), -(decision.lookAtPos.z - bot.z));
+            bot.yaw = lerpYaw(
+              bot.yaw,
+              Math.atan2(-(decision.lookAtPos.x - bot.x), -(decision.lookAtPos.z - bot.z)),
+              dt * 6.0
+            );
             bot.pitch = BotAimHeadliner.computeHeadlinePitch(
               { x: bot.x, y: bot.y, z: bot.z },
               bot.crouching,
@@ -3264,12 +3423,17 @@ export class PeerMatchTransport {
           }
           continue;
         }
-      } else if (distWp < 1.75) {
+      } else if (distWp < 1.65) {
         pickNextWaypoint(bot, brain, decision.goalPos);
         brain.stuckTimer = 0;
         brain.lastCheckX = bot.x;
         brain.lastCheckZ = bot.z;
-        continue;
+        navX = brain.waypointX;
+        navZ = brain.waypointZ;
+        dx = navX - bot.x;
+        dz = navZ - bot.z;
+        distWp = Math.hypot(dx, dz);
+        if (distWp < 0.45) continue;
       }
 
       const probeRay = (rx: number, rz: number, maxD: number): number => {

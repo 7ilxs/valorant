@@ -1109,42 +1109,61 @@ export class TacticalGameEngine {
     this.emitHud();
   }
 
-  private applyResolvedGraphicsQuality(resolved: ResolvedGraphicsQuality) {
+  private applyResolvedGraphicsQuality(resolved: ResolvedGraphicsQuality, isAutoAdjust = false) {
     if (!this.renderer) return;
     const cfg = getQualityConfig(resolved, this.isSoftwareGl);
-    const targetPixelRatio =
-      cfg.pixelRatioScale < 1.0
-        ? cfg.pixelRatioScale
-        : Math.min(window.devicePixelRatio || 1, cfg.maxPixelRatio);
-    if (Math.abs(this.renderer.getPixelRatio() - targetPixelRatio) > 0.01) {
-      this.renderer.setPixelRatio(targetPixelRatio);
+    const inActiveMatch =
+      this.running &&
+      !this.renderPaused &&
+      (this.phase === 'buy' || this.phase === 'combat' || this.phase === 'planted');
+
+    // Never resize the WebGL drawing buffer or recreate shadow maps mid-combat during auto-adjust,
+    // as resizing the canvas buffer clears the framebuffer to black and causes brief mid-game darkening flashes!
+    if (!isAutoAdjust || !inActiveMatch) {
+      const targetPixelRatio =
+        cfg.pixelRatioScale < 1.0
+          ? cfg.pixelRatioScale
+          : Math.min(window.devicePixelRatio || 1, cfg.maxPixelRatio);
+      const pixelRatioChanged = Math.abs(this.renderer.getPixelRatio() - targetPixelRatio) > 0.01;
+      if (pixelRatioChanged) {
+        this.renderer.setPixelRatio(targetPixelRatio);
+      }
+
+      const prevShadows = this.renderer.shadowMap.enabled;
+      this.renderer.shadowMap.enabled = cfg.shadowsEnabled;
+      this.renderer.shadowMap.type = cfg.shadowType;
+
+      if (this.sunLight) {
+        this.sunLight.castShadow = cfg.shadowsEnabled;
+        if (
+          cfg.shadowsEnabled &&
+          (this.sunLight.shadow.mapSize.width !== cfg.shadowMapSize ||
+            this.sunLight.shadow.mapSize.height !== cfg.shadowMapSize)
+        ) {
+          this.sunLight.shadow.map?.dispose();
+          this.sunLight.shadow.map = null;
+          this.sunLight.shadow.mapSize.set(cfg.shadowMapSize, cfg.shadowMapSize);
+        }
+        if (cfg.shadowsEnabled || prevShadows !== cfg.shadowsEnabled) {
+          this.renderer.shadowMap.needsUpdate = true;
+        }
+      }
+
+      // Immediately redraw after any buffer resize so no cleared black frame is ever presented
+      if (pixelRatioChanged && !this.renderPaused && this.scene && this.camera) {
+        this.renderer.render(this.scene, this.camera);
+      }
     }
 
-    const prevShadows = this.renderer.shadowMap.enabled;
-    this.renderer.shadowMap.enabled = cfg.shadowsEnabled;
-    this.renderer.shadowMap.type = cfg.shadowType;
     this.maxActiveTracers = cfg.maxTracers;
     this.maxActiveImpacts = cfg.maxImpacts;
     this.ballisticFx?.applyQuality(cfg.id);
 
+    // Keep global environment brightness consistent across quality tiers so quality shifts never darken the world
     if (this.scene) {
-      this.scene.environmentIntensity = 0.72 * cfg.envIntensityMultiplier;
+      this.scene.environmentIntensity = 0.72;
     }
-    if (this.sunLight) {
-      this.sunLight.castShadow = cfg.shadowsEnabled;
-      if (
-        cfg.shadowsEnabled &&
-        (this.sunLight.shadow.mapSize.width !== cfg.shadowMapSize ||
-          this.sunLight.shadow.mapSize.height !== cfg.shadowMapSize)
-      ) {
-        this.sunLight.shadow.map?.dispose();
-        this.sunLight.shadow.map = null;
-        this.sunLight.shadow.mapSize.set(cfg.shadowMapSize, cfg.shadowMapSize);
-      }
-      if (cfg.shadowsEnabled || prevShadows !== cfg.shadowsEnabled) {
-        this.renderer.shadowMap.needsUpdate = true;
-      }
-    }
+
     const maxAniso = Math.min(
       cfg.anisotropyCap,
       this.renderer.capabilities.getMaxAnisotropy()
@@ -2410,9 +2429,9 @@ export class TacticalGameEngine {
     }
     if (this.phase !== 'agentSelect') return;
     if (this.playerAgentLocked) return;
-    // Prevent selecting or locking an agent already taken by an ally bot on the same team
+    // Bots wait until the player locks in before picking, so only non-bot teammates can block selection
     const takenByAlly = this.actors.some(
-      (a) => a.team === this.playerTeam && a.agentId === agentId
+      (a) => !a.isBot && a.team === this.playerTeam && a.agentId === agentId
     );
     if (takenByAlly) {
       audioEngine.playUiClick(false);
@@ -2420,11 +2439,12 @@ export class TacticalGameEngine {
     }
     this.playerAgent = agentId;
     this.playerAgentLocked = lock;
-    this.ensureUniqueSoloAllyAgents();
     if (lock) {
       if (agentId !== this.viewModelAgentId) {
         this.rebuildViewModels(agentId);
       }
+      // After player locks in, bots randomly pick unique remaining agents
+      this.randomizeSoloBotAgentsAfterLock();
       audioEngine.playUiClick(true);
       // Solo lock-in: transition immediately into Round 1 FPS gameplay and engage Pointer Lock inside user gesture
       this.startSoloRound();
@@ -3440,6 +3460,64 @@ export class TacticalGameEngine {
     }
   }
 
+  private randomizeSoloBotAgentsAfterLock() {
+    const shuffle = <T,>(arr: T[]): T[] => {
+      const copy = arr.slice();
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = copy[i];
+        copy[i] = copy[j];
+        copy[j] = tmp;
+      }
+      return copy;
+    };
+
+    const usedAllies = new Set<AgentId>([this.playerAgent]);
+    const usedEnemies = new Set<AgentId>();
+    const allyCandidates = shuffle(AGENT_IDS.filter((id) => !usedAllies.has(id)));
+    const enemyCandidates = shuffle(AGENT_IDS.slice());
+    let allyCursor = 0;
+    let enemyCursor = 0;
+
+    for (const bot of this.actors) {
+      if (!bot.isBot) continue;
+      let nextAgent: AgentId = bot.agentId;
+      if (bot.team === this.playerTeam) {
+        while (allyCursor < allyCandidates.length && usedAllies.has(allyCandidates[allyCursor])) {
+          allyCursor++;
+        }
+        nextAgent =
+          allyCandidates[allyCursor++] ||
+          AGENT_IDS.find((id) => !usedAllies.has(id)) ||
+          'sova';
+        usedAllies.add(nextAgent);
+      } else {
+        while (enemyCursor < enemyCandidates.length && usedEnemies.has(enemyCandidates[enemyCursor])) {
+          enemyCursor++;
+        }
+        nextAgent =
+          enemyCandidates[enemyCursor++] ||
+          AGENT_IDS.find((id) => !usedEnemies.has(id)) ||
+          'reyna';
+        usedEnemies.add(nextAgent);
+      }
+
+      if (bot.agentId !== nextAgent) {
+        bot.agentId = nextAgent;
+        this.scene.remove(bot.model.root);
+        disposeObject3D(bot.model.root);
+        bot.model = buildAgentModel(bot.team, nextAgent, this.textures, {
+          textureScope: 'match',
+          priority: AssetPriority.HIGH,
+          initialWeaponId: bot.weaponId,
+        });
+        this.tintActorByPerspective(bot.model, bot.team);
+        this.scene.add(bot.model.root);
+      }
+      bot.agentLocked = true;
+    }
+  }
+
   private clearActors() {
     this.actors.forEach((b) => {
       this.scene?.remove(b.model.root);
@@ -3487,7 +3565,8 @@ export class TacticalGameEngine {
       this.tintActorByPerspective(model, this.playerTeam);
       this.scene.add(model.root);
       const entity = this.makeActorEntity(`ally_${idx}`, name, this.playerTeam, ag, true, model);
-      entity.agentLocked = true;
+      // Do NOT pre-lock bots before the player locks in during Character Select
+      entity.agentLocked = false;
       this.actors.push(entity);
     }
 
@@ -3501,7 +3580,9 @@ export class TacticalGameEngine {
       });
       this.tintActorByPerspective(model, enemyTeam);
       this.scene.add(model.root);
-      this.actors.push(this.makeActorEntity(`enemy_${idx}`, name, enemyTeam, ag, true, model));
+      const enemyEntity = this.makeActorEntity(`enemy_${idx}`, name, enemyTeam, ag, true, model);
+      enemyEntity.agentLocked = false;
+      this.actors.push(enemyEntity);
     }
   }
 
@@ -7232,7 +7313,7 @@ export class TacticalGameEngine {
         assetManager.reportFrameTime(rawMs);
         const autoNext = this.perfController.recordFrame(rawMs, this.isSoftwareGl, now);
         if (autoNext) {
-          this.applyResolvedGraphicsQuality(autoNext);
+          this.applyResolvedGraphicsQuality(autoNext, true);
           this.emitHud();
         }
       }
@@ -7313,7 +7394,7 @@ export class TacticalGameEngine {
       }
     }
 
-    // Hollow smoke interior haze check
+    // Hollow smoke interior haze check (smooth fade from rim so it never flashes black suddenly)
     let targetSmoke = 0;
     if (this.playerAlive && this.smokes.length > 0) {
       const camX = this.playerPos.x;
@@ -7322,12 +7403,13 @@ export class TacticalGameEngine {
       for (let i = 0; i < this.smokes.length; i++) {
         const s = this.smokes[i];
         const d = Math.hypot(camX - s.pos.x, camY - s.pos.y, camZ - s.pos.z);
-        if (d < s.radius * 0.98) {
-          targetSmoke = Math.max(targetSmoke, THREE.MathUtils.clamp((1 - d / s.radius) * 2.2, 0.55, 1.0));
+        if (d < s.radius * 0.92) {
+          const depth = THREE.MathUtils.clamp(1 - d / (s.radius * 0.92), 0, 1);
+          targetSmoke = Math.max(targetSmoke, Math.pow(depth, 1.25) * 0.85);
         }
       }
     }
-    this.inSmokeIntensity = THREE.MathUtils.damp(this.inSmokeIntensity, targetSmoke, 11, dt);
+    this.inSmokeIntensity = THREE.MathUtils.damp(this.inSmokeIntensity, targetSmoke, 8, dt);
 
     // Strict isolation during lobby & agentSelect: NEVER run movement, combat, chasm death, or bots
     // so Agent Select stays open reliably until the player locks in or the timer runs out!
@@ -7337,7 +7419,7 @@ export class TacticalGameEngine {
         if (this.phaseTimer <= 0) {
           if (!this.playerAgentLocked) {
             this.playerAgentLocked = true;
-            this.ensureUniqueSoloAllyAgents();
+            this.randomizeSoloBotAgentsAfterLock();
           }
           this.startSoloRound();
         }
@@ -9347,6 +9429,39 @@ export class TacticalGameEngine {
           hp: d.hp,
         }));
 
+      // Compute human ally leadership & co-op spotted enemies so ally bots accompany the player
+      // and fight enemies together without copying the player's exact path/inputs!
+      let allyHumanLeader: BotWorldContext['allyHumanLeader'] = null;
+      let allySpottedEnemies: BotWorldContext['allySpottedEnemies'] = undefined;
+      if (this.mode === 'tactical' && bot.team === this.playerTeam && this.playerAlive) {
+        const spotted: Array<{ id: string; pos: Vec3Like }> = [];
+        let playerCombatTarget: Vec3Like | null = null;
+        let closestEnemyToPlayer = 26.0;
+        for (const candidate of this.actors) {
+          if (!candidate.alive || candidate.team === this.playerTeam) continue;
+          const dPlayer = candidate.pos.distanceTo(this.playerPos);
+          if (dPlayer < 30 && this.hasLineOfSight(this.playerPos, candidate.pos)) {
+            const p = { x: candidate.pos.x, y: candidate.pos.y, z: candidate.pos.z };
+            spotted.push({ id: candidate.id, pos: p });
+            if (dPlayer < closestEnemyToPlayer) {
+              closestEnemyToPlayer = dPlayer;
+              playerCombatTarget = p;
+            }
+          }
+        }
+        allyHumanLeader = {
+          id: 'player',
+          pos: { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
+          yaw: this.playerYaw,
+          alive: true,
+          combatTargetPos: playerCombatTarget,
+          inCombat: Boolean(playerCombatTarget),
+        };
+        if (spotted.length > 0) {
+          allySpottedEnemies = spotted;
+        }
+      }
+
       const worldCtx: BotWorldContext = {
         mode: this.mode,
         phase: this.phase === 'lobby' ? 'buy' : this.phase,
@@ -9369,6 +9484,8 @@ export class TacticalGameEngine {
         activeHazards,
         incomingFlashes,
         enemyDeployables,
+        allyHumanLeader,
+        allySpottedEnemies,
       };
 
       const decision = BotTacticalDecisionEngine.decide(
@@ -9467,8 +9584,8 @@ export class TacticalGameEngine {
         const dx = target.pos.x - bot.pos.x;
         const dz = target.pos.z - bot.pos.z;
         const targetYaw = Math.atan2(-dx, -dz);
-        const baseTurn = diff === 'hard' ? 7.6 : diff === 'easy' ? 4.2 : 5.6;
-        const turnSpeed = baseTurn * (0.88 + (bot.speedMult - 0.8) * 0.7);
+        const baseTurn = diff === 'hard' ? 5.0 : diff === 'easy' ? 2.6 : 3.4;
+        const turnSpeed = baseTurn * (0.88 + (bot.speedMult - 0.8) * 0.6);
         bot.yaw = this.lerpAngle(bot.yaw, targetYaw, dt * turnSpeed);
 
         // Lock vertical aim strictly on enemy headshot height (accounting for elevation & crouch)
@@ -9478,7 +9595,7 @@ export class TacticalGameEngine {
           { x: target.pos.x, y: target.pos.y, z: target.pos.z },
           target.crouching
         );
-        bot.pitch = THREE.MathUtils.damp(bot.pitch, targetPitch, turnSpeed * 1.4, dt);
+        bot.pitch = THREE.MathUtils.damp(bot.pitch, targetPitch, turnSpeed * 1.25, dt);
 
         bot.reactionTimer -= dt;
         const reactionReady = bot.reactionTimer <= 0;
@@ -9533,11 +9650,12 @@ export class TacticalGameEngine {
         this.applyActorLocomotion(bot, bot.pos.x - prevX, bot.pos.z - prevZ, dt, emitCombatSteps);
         continue;
       } else {
-        const baseReact = diff === 'hard' ? 0.34 : diff === 'easy' ? 0.88 : 0.56;
-        const reactJitter = diff === 'hard' ? 0.14 : diff === 'easy' ? 0.34 : 0.22;
+        // Approachable reaction speed so players comfortably react and win gunfights
+        const baseReact = diff === 'hard' ? 0.58 : diff === 'easy' ? 1.25 : 0.92;
+        const reactJitter = diff === 'hard' ? 0.24 : diff === 'easy' ? 0.45 : 0.38;
         const roleReactBonus =
-          bot.botRole === 'anchor' || decision.holdPosition ? -0.06 : bot.botRole === 'lurker' ? 0.04 : 0;
-        bot.reactionTimer = Math.max(0.2, baseReact + roleReactBonus + Math.random() * reactJitter);
+          bot.botRole === 'anchor' || decision.holdPosition ? -0.05 : bot.botRole === 'lurker' ? 0.05 : 0;
+        bot.reactionTimer = Math.max(0.35, baseReact + roleReactBonus + Math.random() * reactJitter);
         bot.duelShotsFired = 0;
         this.updateBotNavigation(bot, dt, decision, nowSec);
       }
@@ -9790,18 +9908,17 @@ export class TacticalGameEngine {
 
     const cfg = WEAPONS[bot.weaponId];
     const diff = this.customMatchConfig?.botDifficulty ?? 'normal';
-    // Human-paced burst cadence so regular players have time to duel & counter-aim
-    // Task 1: Concuss / Stun slows fire rate by -50% (2.0x fire interval)
+    // Relaxed burst cadence so players have generous time to aim and win duels
     const concussPenalty = (bot.stunTimer ?? 0) > 0 ? STATUS_CONSTANTS.CONCUSS_FIRE_INTERVAL_MULT : 1.0;
-    const cadenceMult = (diff === 'hard' ? 1.12 : diff === 'easy' ? 1.85 : 1.48) * concussPenalty;
+    const cadenceMult = (diff === 'hard' ? 1.38 : diff === 'easy' ? 2.25 : 1.85) * concussPenalty;
     bot.fireCooldown = (60 / cfg.rpm) * cadenceMult;
 
-    // Task 3 Priority 1: Fire 3-4 shot bursts then pause and micro-strafe to reset recoil
-    const defaultBurst = diff === 'hard' ? 4 : 3;
+    // Short 2-3 shot bursts with generous pauses between bursts
+    const defaultBurst = diff === 'hard' ? 3 : 2;
     bot.burstShotsLeft = bot.burstShotsLeft > 0 ? bot.burstShotsLeft - 1 : defaultBurst - 1;
     if (bot.burstShotsLeft <= 0) {
-      const pauseBase = diff === 'hard' ? 0.50 : diff === 'easy' ? 1.05 : 0.80;
-      const pauseJitter = diff === 'hard' ? 0.28 : diff === 'easy' ? 0.52 : 0.42;
+      const pauseBase = diff === 'hard' ? 0.72 : diff === 'easy' ? 1.35 : 1.05;
+      const pauseJitter = diff === 'hard' ? 0.36 : diff === 'easy' ? 0.6 : 0.5;
       bot.burstPause = pauseBase + Math.random() * pauseJitter;
     }
 
@@ -9826,10 +9943,10 @@ export class TacticalGameEngine {
     bot.actionAnimKind = 'shoot';
 
     const aimDir = targetChest.clone().sub(origin).normalize();
-    const diffSpreadMult = diff === 'easy' ? 1.75 : diff === 'hard' ? 0.82 : 1.25;
+    const diffSpreadMult = diff === 'easy' ? 2.15 : diff === 'hard' ? 1.1 : 1.6;
     // Include real movement spread penalty if ever fired while moving above stop threshold
     const inaccuracy =
-      ((0.068 + Math.min(0.072, dist * 0.0021)) * diffSpreadMult + movementSpread * 2.4) *
+      ((0.088 + Math.min(0.085, dist * 0.0026)) * diffSpreadMult + movementSpread * 2.6) *
       (botMods?.spreadMult ?? 1.0);
     aimDir.x += (Math.random() - 0.5) * inaccuracy;
     aimDir.y += (Math.random() - 0.5) * inaccuracy;
@@ -9895,58 +10012,59 @@ export class TacticalGameEngine {
 
     bot.duelShotsFired += 1;
 
-    // Fair accuracy tuned for casual & average players (bot-vs-bot stays brisk, vs-player is forgiving)
+    // Approachable accuracy so regular players can comfortably win gunfights against bots
     const baseHit = target.isPlayer
       ? diff === 'hard'
-        ? 0.36
+        ? 0.21
         : diff === 'easy'
-        ? 0.14
-        : 0.22
+        ? 0.08
+        : 0.13
       : diff === 'hard'
-      ? 0.42
-      : 0.30;
-    const distDrop = diff === 'hard' ? 0.0065 : 0.0055;
+      ? 0.34
+      : 0.24;
+    const distDrop = diff === 'hard' ? 0.0055 : 0.0045;
     let hitChance = THREE.MathUtils.clamp(
       baseHit - dist * distDrop,
-      diff === 'easy' ? 0.04 : 0.06,
-      target.isPlayer ? (diff === 'hard' ? 0.42 : diff === 'easy' ? 0.16 : 0.25) : 0.48
+      diff === 'easy' ? 0.025 : 0.04,
+      target.isPlayer ? (diff === 'hard' ? 0.24 : diff === 'easy' ? 0.09 : 0.15) : 0.4
     );
-    // First warning shot in a duel is wider so the player has a fair chance to react & fight back
-    if (target.isPlayer && bot.duelShotsFired === 1 && diff !== 'hard') {
-      hitChance *= 0.55;
+    // First 2 shots in a duel are wider warning shots so players can always react & counter-aim
+    if (target.isPlayer && diff !== 'hard') {
+      if (bot.duelShotsFired === 1) hitChance *= 0.45;
+      else if (bot.duelShotsFired === 2) hitChance *= 0.65;
     }
     if (isBotMoving || movementSpread > 0.01) {
-      hitChance *= Math.max(0.18, 0.62 - movementSpread * 3.2);
+      hitChance *= Math.max(0.15, 0.58 - movementSpread * 3.2);
     }
     if ((botMods?.spreadMult ?? 1.0) > 1.05) {
-      hitChance *= 0.7;
+      hitChance *= 0.68;
     }
 
     if (Math.random() < hitChance) {
       const hsRate = target.isPlayer
         ? diff === 'hard'
-          ? 0.15
+          ? 0.07
           : diff === 'easy'
-          ? 0.04
-          : 0.07
-        : 0.14;
+          ? 0.01
+          : 0.03
+        : 0.1;
       const isHead = Math.random() < hsRate;
       const dmgScale = target.isPlayer
         ? diff === 'hard'
-          ? 0.92
+          ? 0.68
           : diff === 'easy'
-          ? 0.60
-          : 0.72
-        : 0.92;
+          ? 0.4
+          : 0.52
+        : 0.82;
       const headCap = target.isPlayer
         ? diff === 'hard'
-          ? 92
+          ? 62
           : diff === 'easy'
-          ? 48
-          : 64
-        : 98;
+          ? 32
+          : 44
+        : 84;
       const rawDmg = isHead ? Math.min(headCap, cfg.damageHead * dmgScale) : cfg.damageBody * dmgScale;
-      const dmg = Math.max(8, Math.round(rawDmg));
+      const dmg = Math.max(6, Math.round(rawDmg));
       if (target.isPlayer) {
         this.applyDamageToPlayer(dmg, isHead, bot.name, bot.team, bot.weaponId);
       } else {
@@ -10388,9 +10506,9 @@ export class TacticalGameEngine {
       goalZ = wp.z + bot.wpOffsetZ;
     }
 
-    const dx = goalX - bot.pos.x;
-    const dz = goalZ - bot.pos.z;
-    const dist = Math.hypot(dx, dz);
+    let dx = goalX - bot.pos.x;
+    let dz = goalZ - bot.pos.z;
+    let dist = Math.hypot(dx, dz);
 
     if (usingDirectGoal) {
       if (dist < 0.72) {
@@ -10400,7 +10518,8 @@ export class TacticalGameEngine {
         applyHeadlinePreAim(bot.yaw, decision.lookAtPos);
         return;
       }
-    } else if (dist < 1.75) {
+    } else if (dist < 1.65) {
+      // Smooth waypoint handoff: advance to the next waypoint and keep moving in the same frame without stutter
       if (bot.waypointTarget) {
         bot.lastWaypointId = bot.waypointTarget.id;
         bot.waypointTarget = this.pickBestWaypointToward(bot, tacGoal, bot.waypointTarget);
@@ -10408,8 +10527,17 @@ export class TacticalGameEngine {
       bot.navStuckCount = 0;
       bot.navCheckTimer = 0;
       bot.navLastCheckPos.copy(bot.pos);
-      applyHeadlinePreAim(bot.yaw, decision.lookAtPos);
-      return;
+      if (bot.waypointTarget) {
+        goalX = bot.waypointTarget.x + bot.wpOffsetX;
+        goalZ = bot.waypointTarget.z + bot.wpOffsetZ;
+        dx = goalX - bot.pos.x;
+        dz = goalZ - bot.pos.z;
+        dist = Math.hypot(dx, dz);
+      }
+      if (dist < 0.45) {
+        applyHeadlinePreAim(bot.yaw, decision.lookAtPos);
+        return;
+      }
     }
 
     const wp = bot.waypointTarget || { id: 'tac_direct', x: goalX, z: goalZ, neighbors: [] };

@@ -1329,15 +1329,11 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                     {String(matchmakingStatus.elapsedSec % 60).padStart(2, '0')}
                   </span>
                   <span className="border border-[#ECE8A1]/40 bg-[#ECE8A1]/10 px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-[#ECE8A1]">
-                    {matchmakingStatus.foundPlayers} 名待機中
+                    {matchmakingStatus.foundPlayers} / {matchmakingStatus.neededPlayers} 名待機中
                   </span>
                 </div>
                 <div className="mt-0.5 text-xs text-[#9fb2c5]">
-                  {matchmakingStatus.statusText}（AIボット自動補充まで残り{' '}
-                  <span className="font-mono-tabular font-bold text-[#18E6B8]">
-                    {matchmakingStatus.botBackfillInSec}秒
-                  </span>
-                  ）
+                  {matchmakingStatus.statusText}
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -1347,7 +1343,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                     onClick={onForceStartMatchmakingWithBots}
                     className="cursor-pointer bg-[#18E6B8] px-4 py-2 text-xs font-bold text-[#0f1923] hover:bg-[#5ef3d1] whitespace-nowrap"
                   >
-                    今すぐAI補充で開始
+                    BOTで埋める
                   </button>
                 )}
                 {onCancelMatchmaking && (

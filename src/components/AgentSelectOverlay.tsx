@@ -166,7 +166,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
   const teammates = hud.scoreboard.filter((s) => s.team === myTeam);
   const takenByTeammates = new Map<AgentId, { name: string; locked: boolean; isBot: boolean }>();
   teammates.forEach((t) => {
-    if (!t.isPlayer) {
+    if (!t.isPlayer && (!t.isBot || t.agentLocked)) {
       takenByTeammates.set(t.agentId, {
         name: t.name,
         locked: Boolean(t.agentLocked),
@@ -966,7 +966,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
         {fiveSlots.map((slot, idx) => {
           const member = slot.member;
           const ag = member ? AGENTS[member.agentId] || AGENTS.jett : null;
-          const showPortrait = Boolean(ag && member);
+          const showPortrait = Boolean(ag && member && (!member.isBot || member.agentLocked));
 
           return (
             <div key={member?.id || `slot-${idx}`} className="flex w-[112px] flex-col items-center">
@@ -1027,7 +1027,11 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                     {slot.displayLabel}
                   </div>
                   <div className="mt-0.5 text-[10px] font-semibold text-white/45">
-                    {member?.agentLocked ? 'ロックイン' : '選択中...'}
+                    {member?.agentLocked
+                      ? 'ロックイン'
+                      : member?.isBot
+                      ? '確定待ち...'
+                      : '選択中...'}
                   </div>
                 </div>
               </div>
@@ -1054,13 +1058,17 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
          ===================================================================== */}
       <div className="pointer-events-none absolute bottom-16 right-12 z-20 flex flex-col items-center">
         <div className="mb-2 text-xs font-bold tracking-widest text-white/60">
-          敵チーム選択完了
+          {hud.playerAgentLocked ? '敵チーム選択完了' : '敵チーム選択待機中'}
         </div>
         <div className="flex items-center gap-3.5">
           {[0, 1, 2, 3, 4].map((i) => (
             <span
               key={i}
-              className="h-2.5 w-2.5 rotate-45 bg-white shadow-[0_0_6px_rgba(255,255,255,0.8)]"
+              className={`h-2.5 w-2.5 rotate-45 ${
+                hud.playerAgentLocked
+                  ? 'bg-white shadow-[0_0_6px_rgba(255,255,255,0.8)]'
+                  : 'border border-white/45 bg-white/15'
+              }`}
             />
           ))}
         </div>

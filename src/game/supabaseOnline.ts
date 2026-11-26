@@ -1960,6 +1960,9 @@ export class SupabaseMatchmaker {
   private onMatchedCb: ((res: SupabaseMatchResult) => void) | null = null;
   private onStatusCb: ((st: MatchmakingStatus | null) => void) | null = null;
 
+  private activeUserId = '';
+  private activeNeededPlayers = 10;
+
   public async startQueue(params: {
     userId: string;
     displayTag: string;
@@ -1976,13 +1979,14 @@ export class SupabaseMatchmaker {
     this.matched = false;
     this.activeMode = params.mode;
     this.activeMapPref = params.mapPref;
+    this.activeUserId = params.userId;
     this.onMatchedCb = params.onMatched;
     this.onStatusCb = params.onStatus;
 
     const sb = getSupabaseClient();
     const useSupabase = Boolean(sb && isSupabaseActive());
-    const timeoutSec = useSupabase ? params.botBackfillTimeoutSec ?? 14 : 3;
-    const neededPlayers = 2;
+    const neededPlayers = params.mode === 'deathmatch' ? 8 : 10;
+    this.activeNeededPlayers = neededPlayers;
     let elapsedSec = 0;
     let foundPlayers = 1;
     const joinedAt = Date.now();
@@ -1993,7 +1997,7 @@ export class SupabaseMatchmaker {
         mode: params.mode,
         mapPref: params.mapPref,
         elapsedSec,
-        botBackfillInSec: Math.max(0, timeoutSec - elapsedSec),
+        botBackfillInSec: 0,
         foundPlayers,
         neededPlayers,
         statusText,
@@ -2003,50 +2007,12 @@ export class SupabaseMatchmaker {
 
     pushStatus(
       useSupabase
-        ? 'Supabase オンライン対戦相手・待機中ルームを検索中...'
-        : 'オフライン/ゲストモード: AIボット対戦を準備中...'
+        ? `全員揃うまで待機中（${foundPlayers} / ${neededPlayers}名）—「BOTで埋める」で空き枠をAI補充して開始できます`
+        : `オフライン待機中（1 / ${neededPlayers}名）—「BOTで埋める」で空き枠をAI補充して開始できます`
     );
 
     if (useSupabase && sb) {
-      // 0. Open Matchmade Rooms channel: if another online player recently started a match in Agent Select, join them immediately!
-      const openCh = sb.channel(`val-mm-open-${params.mode}`);
-      const checkOpenRooms = () => {
-        if (this.cancelled || this.matched) return;
-        const state = openCh.presenceState<OpenMatchRoomListing>();
-        const now = Date.now();
-        const candidates: OpenMatchRoomListing[] = [];
-        Object.values(state).forEach((list) => {
-          const latest = list[list.length - 1];
-          if (
-            latest &&
-            latest.roomCode &&
-            latest.hostPeerId &&
-            latest.hostUserId !== params.userId &&
-            now - latest.createdAt < 45_000
-          ) {
-            candidates.push(latest);
-          }
-        });
-        candidates.sort((a, b) => b.createdAt - a.createdAt);
-        const best = candidates[0];
-        if (best) {
-          pushStatus('オンラインプレイヤーのルームを発見！合流中...');
-          this.completeMatch({
-            roomCode: best.roomCode,
-            hostPeerId: best.hostPeerId,
-            isHost: false,
-            mapId: best.mapId || pickRandomMap(params.mapPref),
-            mode: params.mode,
-            fillBots: true,
-            autoStartAgentSelect: true,
-            fallbackToLocalSolo: false,
-          });
-        }
-      };
-      openCh.on('presence', { event: 'sync' }, checkOpenRooms).subscribe();
-      this.openRoomsChannel = openCh;
-
-      // 1. Primary Realtime Presence + Broadcast Matchmaking Queue (works 100% without DB grants!)
+      // 1. Primary Realtime Presence + Broadcast Matchmaking Queue (waits until full or explicit "BOTで埋める")
       const mmCh = sb.channel(`val-mm-live-${params.mode}`, {
         config: { presence: { key: params.userId }, broadcast: { self: false } },
       });
@@ -2064,15 +2030,15 @@ export class SupabaseMatchmaker {
 
         pushStatus(
           foundPlayers >= neededPlayers
-            ? `オンラインプレイヤー ${foundPlayers}名とマッチング成功！ルーム生成中...`
-            : 'Supabase オンライン対戦相手を検索中...'
+            ? `全員揃いました（${foundPlayers} / ${neededPlayers}名）！対戦を開始します...`
+            : `全員揃うまで待機中（${foundPlayers} / ${neededPlayers}名）—「BOTで埋める」で空き枠をAI補充して開始できます`
         );
 
         if (entries.length >= neededPlayers && entries[0]?.userId === params.userId) {
           const roomCode = generateRoomCode('MM');
           const hostPeerId = makeDeterministicRoomPeerId(roomCode);
           const mapId = pickRandomMap(params.mapPref);
-          const matchedUserIds = entries.slice(0, 10).map((e) => e.userId);
+          const matchedUserIds = entries.slice(0, neededPlayers).map((e) => e.userId);
           void mmCh.send({
             type: 'broadcast',
             event: 'mm:matched',
@@ -2082,6 +2048,7 @@ export class SupabaseMatchmaker {
               hostUserId: params.userId,
               mapId,
               mode: params.mode,
+              fillBots: false,
               matchedUserIds,
             },
           });
@@ -2091,7 +2058,7 @@ export class SupabaseMatchmaker {
             isHost: true,
             mapId,
             mode: params.mode,
-            fillBots: true,
+            fillBots: false,
             autoStartAgentSelect: true,
             fallbackToLocalSolo: false,
           });
@@ -2113,7 +2080,7 @@ export class SupabaseMatchmaker {
             isHost: payload.hostUserId === params.userId,
             mapId: (payload.mapId as MapId) || pickRandomMap(params.mapPref),
             mode: params.mode,
-            fillBots: true,
+            fillBots: payload.fillBots !== false,
             autoStartAgentSelect: true,
             fallbackToLocalSolo: false,
           });
@@ -2140,7 +2107,7 @@ export class SupabaseMatchmaker {
 
       this.channel = mmCh;
 
-      // 2. Secondary DB `matchmaking_queue` mirror + active pair matching when DB tables are granted
+      // 2. Secondary DB `matchmaking_queue` mirror (only auto-starts when full neededPlayers are waiting)
       if (isSupabaseDbTablesAvailable()) {
         try {
           await sb
@@ -2187,8 +2154,7 @@ export class SupabaseMatchmaker {
                 return;
               }
 
-              // Actively discover other waiting players in DB queue
-              const cutoff = new Date(Date.now() - 45_000).toISOString();
+              const cutoff = new Date(Date.now() - 120_000).toISOString();
               const { data: waitingRows } = await sb
                 .from('matchmaking_queue')
                 .select('*')
@@ -2196,10 +2162,13 @@ export class SupabaseMatchmaker {
                 .eq('status', 'waiting')
                 .gte('created_at', cutoff)
                 .order('created_at', { ascending: true })
-                .limit(10);
+                .limit(neededPlayers);
+
+              if (waitingRows && waitingRows.length > 0) {
+                foundPlayers = Math.max(foundPlayers, waitingRows.length);
+              }
 
               if (waitingRows && waitingRows.length >= neededPlayers) {
-                foundPlayers = Math.max(foundPlayers, waitingRows.length);
                 if (waitingRows[0]?.id === this.queueRowId) {
                   const roomCode = generateRoomCode('MM');
                   const hostPeerId = makeDeterministicRoomPeerId(roomCode);
@@ -2220,7 +2189,7 @@ export class SupabaseMatchmaker {
                     isHost: true,
                     mapId,
                     mode: params.mode,
-                    fillBots: true,
+                    fillBots: false,
                     autoStartAgentSelect: true,
                     fallbackToLocalSolo: false,
                   });
@@ -2241,7 +2210,6 @@ export class SupabaseMatchmaker {
             this.pollTimer = window.setInterval(() => {
               void checkDbQueue();
               evaluateRealtimeQueue();
-              checkOpenRooms();
             }, 2200);
           }
         } catch {
@@ -2252,23 +2220,19 @@ export class SupabaseMatchmaker {
       if (this.pollTimer === null) {
         this.pollTimer = window.setInterval(() => {
           evaluateRealtimeQueue();
-          checkOpenRooms();
         }, 2000);
       }
     }
 
+    // Never auto-backfill on timeout — wait until full player count OR explicit "BOTで埋める" click!
     this.tickTimer = window.setInterval(() => {
       if (this.cancelled || this.matched) return;
       elapsedSec += 1;
-      if (elapsedSec >= timeoutSec) {
-        this.forceStartWithBots();
-      } else {
-        pushStatus(
-          useSupabase
-            ? 'Supabase オンライン対戦相手を優先検索中...（見つからない場合のみAIボット補充）'
-            : 'ローカルゲストモード: AIボット戦を開始します...'
-        );
-      }
+      pushStatus(
+        useSupabase
+          ? `全員揃うまで待機中（${foundPlayers} / ${neededPlayers}名）—「BOTで埋める」で空き枠をAI補充して開始できます`
+          : `オフライン待機中（1 / ${neededPlayers}名）—「BOTで埋める」で空き枠をAI補充して開始できます`
+      );
     }, 1000);
   }
 
@@ -2278,6 +2242,57 @@ export class SupabaseMatchmaker {
     const roomCode = generateRoomCode('MM');
     const hostPeerId = makeDeterministicRoomPeerId(roomCode);
     const mapId = pickRandomMap(this.activeMapPref);
+
+    // Gather all currently queued human players so everyone waiting enters the room together,
+    // and only the remaining empty slots are filled with bots!
+    const matchedUserIds: string[] = [];
+    if (this.channel) {
+      const state = this.channel.presenceState<RealtimeQueueEntry>();
+      const entries: RealtimeQueueEntry[] = [];
+      Object.values(state).forEach((list) => {
+        const latest = list[list.length - 1];
+        if (latest && latest.userId) entries.push(latest);
+      });
+      entries.sort((a, b) => a.joinedAt - b.joinedAt || a.userId.localeCompare(b.userId));
+      for (const e of entries.slice(0, this.activeNeededPlayers)) {
+        if (!matchedUserIds.includes(e.userId)) matchedUserIds.push(e.userId);
+      }
+      if (this.activeUserId && !matchedUserIds.includes(this.activeUserId)) {
+        matchedUserIds.push(this.activeUserId);
+      }
+      if (matchedUserIds.length > 1) {
+        void this.channel.send({
+          type: 'broadcast',
+          event: 'mm:matched',
+          payload: {
+            roomCode,
+            hostPeerId,
+            hostUserId: this.activeUserId,
+            mapId,
+            mode: this.activeMode,
+            fillBots: true,
+            matchedUserIds,
+          },
+        });
+      }
+    }
+
+    const sb = getSupabaseClient();
+    if (useOnlineHost && sb && isSupabaseDbTablesAvailable() && matchedUserIds.length > 1) {
+      void sb
+        .from('matchmaking_queue')
+        .update({
+          status: 'matched',
+          room_code: roomCode,
+          host_peer_id: hostPeerId,
+          matched_map_id: mapId,
+        })
+        .eq('mode', this.activeMode)
+        .eq('status', 'waiting')
+        .in('user_id', matchedUserIds);
+    }
+
+    const hasOtherHumans = matchedUserIds.length > 1;
     this.completeMatch({
       roomCode,
       hostPeerId,
@@ -2286,7 +2301,7 @@ export class SupabaseMatchmaker {
       mode: this.activeMode,
       fillBots: true,
       autoStartAgentSelect: true,
-      fallbackToLocalSolo: !useOnlineHost,
+      fallbackToLocalSolo: !useOnlineHost && !hasOtherHumans,
     });
   }
 

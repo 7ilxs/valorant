@@ -253,14 +253,14 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           }}
         />
       )}
-      {showPlayerHud && (hud.inSmokeIntensity ?? 0) > 0.02 && (
+      {showPlayerHud && (hud.inSmokeIntensity ?? 0) > 0.04 && (
         <div
-          className="fixed inset-0 transition-opacity duration-100"
+          className="fixed inset-0 transition-opacity duration-150"
           style={{
-            opacity: Math.min(0.92, hud.inSmokeIntensity ?? 0),
+            opacity: Math.min(0.74, hud.inSmokeIntensity ?? 0),
             background:
-              'radial-gradient(circle at 50% 50%, rgba(18, 28, 38, 0.52) 0%, rgba(8, 14, 22, 0.88) 78%, rgba(4, 8, 14, 0.96) 100%)',
-            backdropFilter: `blur(${Math.round((hud.inSmokeIntensity ?? 0) * 6)}px)`,
+              'radial-gradient(circle at 50% 50%, rgba(56, 72, 88, 0.42) 0%, rgba(30, 42, 54, 0.68) 78%, rgba(20, 30, 40, 0.8) 100%)',
+            backdropFilter: `blur(${Math.round((hud.inSmokeIntensity ?? 0) * 5)}px)`,
           }}
         />
       )}
