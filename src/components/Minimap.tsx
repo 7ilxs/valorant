@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { AGENTS } from '../game/constants';
 import { MAP_BOUNDS, MAPS_DATA } from '../game/mapsData';
 import { globalMapMarkerRegistry } from '../game/systems/mapMarkers';
 import { HudSnapshot, PingType, TacticalPing } from '../game/types';
@@ -9,6 +10,12 @@ interface MinimapProps {
   jammed?: boolean;
   interactive?: boolean;
   scale?: number;
+  sizePx?: number;
+  zoom?: number;
+  rotate?: boolean;
+  keepCentered?: boolean;
+  showVisionCones?: boolean;
+  showCallouts?: boolean;
   onMapClick?: (worldX: number, worldZ: number) => void;
 }
 
@@ -48,6 +55,12 @@ const MinimapInner: React.FC<MinimapProps> = ({
   jammed = false,
   interactive = false,
   scale = 1,
+  sizePx,
+  zoom = 1,
+  rotate = false,
+  keepCentered = true,
+  showVisionCones = true,
+  showCallouts = true,
   onMapClick,
 }) => {
   const mapDef = MAPS_DATA[hud.mapId] || MAPS_DATA.ascent;
@@ -353,39 +366,51 @@ const MinimapInner: React.FC<MinimapProps> = ({
         )}
 
         {/* Key Callouts */}
-        {mapDef.callouts.slice(0, 12).map((lbl) => (
-          <text
-            key={lbl.label}
-            x={toSvgX(lbl.x)}
-            y={toSvgY(lbl.z) + 2.5}
-            textAnchor="middle"
-            fill="rgba(236, 232, 225, 0.56)"
-            fontSize="5.8"
-            fontWeight="700"
-            fontFamily="Chakra Petch, sans-serif"
-          >
-            {lbl.label}
-          </text>
-        ))}
+        {showCallouts &&
+          mapDef.callouts.slice(0, 12).map((lbl) => (
+            <text
+              key={lbl.label}
+              x={toSvgX(lbl.x)}
+              y={toSvgY(lbl.z) + 2.5}
+              textAnchor="middle"
+              fill="rgba(236, 232, 225, 0.56)"
+              fontSize="5.8"
+              fontWeight="700"
+              fontFamily="Chakra Petch, sans-serif"
+            >
+              {lbl.label}
+            </text>
+          ))}
       </>
     );
 
     return { floorSvgPath: floorPath, staticMapLayers: layers };
-  }, [mapDef, realMap, activeBounds.minX, activeBounds.minZ, mapW, mapH]);
+  }, [mapDef, realMap, activeBounds.minX, activeBounds.minZ, mapW, mapH, showCallouts]);
 
-  // Frameless circular radar for in-game HUD (matches authentic VALORANT screenshots)
+  // Frameless circular radar for in-game HUD
   if (!interactive) {
-    const circleSize = Math.round(212 * scale);
+    const circleSize = Math.round((sizePx ?? 212) * scale);
+    const clampedZoom = Math.max(0.8, Math.min(1.5, zoom));
+    const cx = SVG_W / 2;
+    const cy = SVG_H / 2;
+    const pivotX = keepCentered && hud.playerAlive && hud.myRole === 'player' ? px : cx;
+    const pivotY = keepCentered && hud.playerAlive && hud.myRole === 'player' ? py : cy;
+    const radarGroupTransform = `translate(${cx.toFixed(1)} ${cy.toFixed(1)}) scale(${clampedZoom.toFixed(2)})${
+      rotate ? ` rotate(${(-yawDeg).toFixed(1)})` : ''
+    } translate(${(-pivotX).toFixed(1)} ${(-pivotY).toFixed(1)})`;
+
     return (
       <div className="pointer-events-none select-none flex flex-col items-start">
-        {/* Floating frameless FPS + Callout header */}
-        <div className="mb-1 flex w-full items-center justify-between px-1 val-text-shadow">
-          <span className="font-mono-tabular text-[10px] font-bold tracking-wider text-white/75">
-            FPS {hud.fps ?? 60}
+        {/* Floating frameless Map Name + Callout header */}
+        <div className="mb-1 flex w-full items-center justify-between gap-2 px-1 val-text-shadow">
+          <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#18E6B8]">
+            {mapDef.codename}
           </span>
-          <span className="truncate max-w-[140px] font-display text-[11px] font-bold uppercase tracking-[0.1em] text-[#ECE8E1]">
-            {jammed ? 'SIGNAL JAMMED' : hud.callout}
-          </span>
+          {showCallouts && (
+            <span className="truncate max-w-[140px] font-display text-[11px] font-bold uppercase tracking-[0.08em] text-[#ECE8E1]">
+              {jammed ? 'SIGNAL JAMMED' : hud.callout}
+            </span>
+          )}
         </div>
 
         {/* Circular Radar Ring (Zero dark square box) */}
@@ -432,7 +457,8 @@ const MinimapInner: React.FC<MinimapProps> = ({
               )}
             </defs>
 
-            <g opacity="0.82">{staticMapLayers}</g>
+            <g transform={radarGroupTransform}>
+              <g opacity="0.82">{staticMapLayers}</g>
 
             {/* Buy Phase Barrier Lines */}
             {hud.phase === 'buy' &&
@@ -471,6 +497,27 @@ const MinimapInner: React.FC<MinimapProps> = ({
               );
             })}
 
+            {/* Active Ability Zones (Molotov / Slow Fields) */}
+            {(hud.minimapAbilityZones || []).map((zone) => {
+              const zx = toSvgX(zone.x);
+              const zy = toSvgY(zone.z);
+              const zr = Math.max(4, toSvgW(zone.radius));
+              const color = zone.kind === 'molly' ? '#f97316' : '#38bdf8';
+              return (
+                <g key={zone.id} transform={`translate(${zx}, ${zy})`}>
+                  <circle r={zr} fill={color} fillOpacity="0.24" />
+                  <circle
+                    r={zr}
+                    fill="none"
+                    stroke={color}
+                    strokeOpacity="0.78"
+                    strokeWidth="1"
+                    strokeDasharray="2.5 2"
+                  />
+                </g>
+              );
+            })}
+
             {/* Spike Marker */}
             {hud.spikePosition && (
               <g transform={`translate(${toSvgX(hud.spikePosition.x)}, ${toSvgY(hud.spikePosition.z)})`}>
@@ -486,7 +533,7 @@ const MinimapInner: React.FC<MinimapProps> = ({
               </g>
             )}
 
-            {/* Allies & Spotted Enemies */}
+            {/* Allies & Rule-Detected Enemies */}
             {hud.minimapEntities
               .filter((e) => e.visible && !e.isPlayer)
               .map((e) => {
@@ -498,24 +545,40 @@ const MinimapInner: React.FC<MinimapProps> = ({
                     ? e.team === 'attackers'
                     : e.team === hud.playerTeam;
                 const isSpecFocused = hud.spectating && hud.spectateTargetId === e.id;
+                const agInitial = e.agentId
+                  ? (AGENTS[e.agentId]?.codename || e.agentId).slice(0, 2).toUpperCase()
+                  : '';
                 return (
                   <g key={e.id} transform={`translate(${ex}, ${ey})`}>
                     {isSpecFocused && (
-                      <circle r={7.5} fill="none" stroke="#ffffff" strokeWidth="1.5" />
+                      <circle r={8.5} fill="none" stroke="#ffffff" strokeWidth="1.5" />
                     )}
                     <g transform={`rotate(${eYaw})`}>
                       <polygon
-                        points="0,-6.5 3.6,-2 -3.6,-2"
+                        points="0,-8 3.8,-3.2 -3.8,-3.2"
                         fill={isTeal ? '#18E6B8' : '#FF4655'}
                         opacity="0.95"
                       />
                     </g>
                     <circle
-                      r={3.8}
-                      fill={isTeal ? '#18E6B8' : '#FF4655'}
-                      stroke="#090d14"
-                      strokeWidth="1.1"
+                      r={isTeal ? 5.2 : 4.2}
+                      fill={isTeal ? '#0d262b' : '#FF4655'}
+                      stroke={isTeal ? '#18E6B8' : '#090d14'}
+                      strokeWidth="1.2"
                     />
+                    {isTeal && agInitial && (
+                      <text
+                        x="0"
+                        y="1.8"
+                        textAnchor="middle"
+                        fill="#ECE8E1"
+                        fontSize="4.6"
+                        fontWeight="800"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {agInitial}
+                      </text>
+                    )}
                   </g>
                 );
               })}
@@ -541,14 +604,17 @@ const MinimapInner: React.FC<MinimapProps> = ({
             {/* Player FOV Cone & Arrow */}
             {hud.playerAlive && hud.myRole === 'player' && (
               <g transform={`translate(${px}, ${py}) rotate(${yawDeg})`}>
-                <path
-                  d="M 0 0 L -16 -32 A 36 36 0 0 1 16 -32 Z"
-                  fill="rgba(255, 255, 255, 0.22)"
-                />
+                {showVisionCones && (
+                  <path
+                    d="M 0 0 L -16 -32 A 36 36 0 0 1 16 -32 Z"
+                    fill="rgba(255, 255, 255, 0.22)"
+                  />
+                )}
                 <polygon points="0,-7.5 3.8,-2 -3.8,-2" fill="#ffffff" />
                 <circle r={4.0} fill="#18E6B8" stroke="#ffffff" strokeWidth="1.4" />
               </g>
             )}
+            </g>
           </svg>
 
           {jammed && (
@@ -659,6 +725,27 @@ const MinimapInner: React.FC<MinimapProps> = ({
             );
           })}
 
+          {/* Active Ability Zones (Molotov / Slow Fields) */}
+          {(hud.minimapAbilityZones || []).map((zone) => {
+            const zx = toSvgX(zone.x);
+            const zy = toSvgY(zone.z);
+            const zr = Math.max(4, toSvgW(zone.radius));
+            const color = zone.kind === 'molly' ? '#f97316' : '#38bdf8';
+            return (
+              <g key={zone.id} transform={`translate(${zx}, ${zy})`}>
+                <circle r={zr} fill={color} fillOpacity="0.24" />
+                <circle
+                  r={zr}
+                  fill="none"
+                  stroke={color}
+                  strokeOpacity="0.78"
+                  strokeWidth="1"
+                  strokeDasharray="2.5 2"
+                />
+              </g>
+            );
+          })}
+
           {hud.spikePosition && (
             <g transform={`translate(${toSvgX(hud.spikePosition.x)}, ${toSvgY(hud.spikePosition.z)})`}>
               {hud.spikeState === 'planted' && (
@@ -703,24 +790,40 @@ const MinimapInner: React.FC<MinimapProps> = ({
                   ? e.team === 'attackers'
                   : e.team === hud.playerTeam;
               const isSpecFocused = hud.spectating && hud.spectateTargetId === e.id;
+              const agInitial = e.agentId
+                ? (AGENTS[e.agentId]?.codename || e.agentId).slice(0, 2).toUpperCase()
+                : '';
               return (
                 <g key={e.id} transform={`translate(${ex}, ${ey})`}>
                   {isSpecFocused && (
-                    <circle r={7.5} fill="none" stroke="#ffffff" strokeWidth="1.5" />
+                    <circle r={8.5} fill="none" stroke="#ffffff" strokeWidth="1.5" />
                   )}
                   <g transform={`rotate(${eYaw})`}>
                     <polygon
-                      points="0,-6.5 3.6,-2 -3.6,-2"
+                      points="0,-8 3.8,-3.2 -3.8,-3.2"
                       fill={isTeal ? '#18E6B8' : '#FF4655'}
                       opacity="0.92"
                     />
                   </g>
                   <circle
-                    r={3.8}
-                    fill={isTeal ? '#18E6B8' : '#FF4655'}
-                    stroke="#090d14"
+                    r={isTeal ? 5.2 : 4.2}
+                    fill={isTeal ? '#0d262b' : '#FF4655'}
+                    stroke={isTeal ? '#18E6B8' : '#090d14'}
                     strokeWidth="1.2"
                   />
+                  {isTeal && agInitial && (
+                    <text
+                      x="0"
+                      y="1.8"
+                      textAnchor="middle"
+                      fill="#ECE8E1"
+                      fontSize="4.6"
+                      fontWeight="800"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      {agInitial}
+                    </text>
+                  )}
                 </g>
               );
             })}
@@ -747,10 +850,12 @@ const MinimapInner: React.FC<MinimapProps> = ({
 
           {hud.playerAlive && hud.myRole === 'player' && (
             <g transform={`translate(${px}, ${py}) rotate(${yawDeg})`}>
-              <path
-                d="M 0 0 L -16 -32 A 36 36 0 0 1 16 -32 Z"
-                fill="rgba(24, 230, 184, 0.22)"
-              />
+              {showVisionCones && (
+                <path
+                  d="M 0 0 L -16 -32 A 36 36 0 0 1 16 -32 Z"
+                  fill="rgba(24, 230, 184, 0.22)"
+                />
+              )}
               <polygon points="0,-7.5 3.8,-2 -3.8,-2" fill="#ffffff" />
               <circle r={4.2} fill="#ffffff" stroke="#0f1923" strokeWidth="1.6" />
             </g>

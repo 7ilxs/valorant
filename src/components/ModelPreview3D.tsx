@@ -534,7 +534,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
       {/* Minimal non-image loading badge while 3D mesh streams */}
       {mode === 'agent' && modelLoading && !webglStatusError && (
         <div className="pointer-events-none absolute inset-x-0 bottom-14 z-10 flex items-center justify-center">
-          <div className="flex items-center gap-2 border border-[#65e8cb]/40 bg-[#09111a]/82 px-3 py-1.5 backdrop-blur-sm">
+          <div className="flex items-center gap-2 border border-[#65e8cb]/45 bg-[#09111a]/95 px-3 py-1.5">
             <span className="h-3 w-3 animate-spin rounded-full border-2 border-[#65e8cb]/30 border-t-[#65e8cb]" />
             <span className="text-[11px] font-bold tracking-wider text-[#65e8cb]">
               3Dモデル読込中...
@@ -546,7 +546,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
       {/* Clean retry banner if a transient network failure prevents 3D model loading */}
       {mode === 'agent' && modelError && !modelLoading && !webglStatusError && (
         <div className="absolute inset-x-0 bottom-14 z-10 flex items-center justify-center">
-          <div className="flex items-center gap-2.5 border border-[#ff4655]/50 bg-[#09111a]/90 px-3 py-1.5 backdrop-blur-sm">
+          <div className="flex items-center gap-2.5 border border-[#ff4655]/55 bg-[#09111a]/95 px-3 py-1.5">
             <span className="text-[11px] font-bold text-[#ff8b94]">3Dモデルの読込に失敗しました</span>
             <button
               type="button"

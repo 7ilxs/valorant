@@ -590,16 +590,18 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
             {/* Mode & Custom Options */}
             <div className="border border-white/15 bg-[#0b131c] p-3.5">
               <div className="mb-2 flex items-center justify-between text-[11px] font-bold text-[#9fb2c5]">
-                <span>ゲームモード / カスタムオプション</span>
-                <span className="font-mono text-[10px] text-[#65e8cb]">リアルタイム同期</span>
+                <span>ゲームモード / カスタム設定</span>
+                <span className="font-mono text-[10px] text-[#18e6b8]">
+                  オンライン同期対象
+                </span>
               </div>
 
               <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
-                    { id: 'standard', label: 'スタンダード', sub: '13勝' },
-                    { id: 'swiftplay', label: 'スイフト', sub: '5勝' },
-                    { id: 'deathmatch', label: 'デスマッチ', sub: '40K' },
+                    { id: 'standard', label: 'アンレート', sub: '13勝先取' },
+                    { id: 'swiftplay', label: 'スイフト', sub: '5勝先取' },
+                    { id: 'deathmatch', label: 'デスマッチ', sub: '40キル' },
                   ] as const
                 ).map((m) => (
                   <button
@@ -614,47 +616,70 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
                     }`}
                   >
                     <div className="text-[11px] font-bold">{m.label}</div>
-                    <div className="font-mono text-[9px] text-white/60">{m.sub}</div>
+                    <div className="font-mono text-[9px] text-white/60 tabular-nums">{m.sub}</div>
                   </button>
                 ))}
               </div>
 
-              {/* Core VALORANT Toggles */}
+              {/* Round & Timer Controls (Online Synced via Room Config) */}
+              {snapshot.mode === 'tactical' && (
+                <div className="mt-2.5 grid grid-cols-3 gap-1.5 text-[10px]">
+                  <label className="flex flex-col gap-1 border border-white/10 bg-[#101b27] px-2 py-1.5">
+                    <span className="text-[#8ea3b8]">勝利ラウンド</span>
+                    <select
+                      disabled={!isHost}
+                      value={customCfg.maxRoundsToWin}
+                      onChange={(e) =>
+                        patchCustomRule({ maxRoundsToWin: Number(e.target.value) })
+                      }
+                      className="cursor-pointer bg-transparent font-mono text-xs font-bold text-[#18e6b8] focus:outline-none disabled:opacity-65"
+                    >
+                      {[3, 5, 7, 13].map((n) => (
+                        <option key={n} value={n} className="bg-[#0b131c] text-white">
+                          {n} 勝先取
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 border border-white/10 bg-[#101b27] px-2 py-1.5">
+                    <span className="text-[#8ea3b8]">ラウンド時間</span>
+                    <select
+                      disabled={!isHost}
+                      value={customCfg.roundTimeSec}
+                      onChange={(e) =>
+                        patchCustomRule({ roundTimeSec: Number(e.target.value) })
+                      }
+                      className="cursor-pointer bg-transparent font-mono text-xs font-bold text-white focus:outline-none disabled:opacity-65"
+                    >
+                      {[60, 80, 95, 100, 120].map((sec) => (
+                        <option key={sec} value={sec} className="bg-[#0b131c] text-white">
+                          {sec} 秒
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 border border-white/10 bg-[#101b27] px-2 py-1.5">
+                    <span className="text-[#8ea3b8]">購入時間</span>
+                    <select
+                      disabled={!isHost}
+                      value={customCfg.buyTimeSec}
+                      onChange={(e) =>
+                        patchCustomRule({ buyTimeSec: Number(e.target.value) })
+                      }
+                      className="cursor-pointer bg-transparent font-mono text-xs font-bold text-white focus:outline-none disabled:opacity-65"
+                    >
+                      {[10, 12, 20, 30].map((sec) => (
+                        <option key={sec} value={sec} className="bg-[#0b131c] text-white">
+                          {sec} 秒
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              {/* Core Custom Toggles */}
               <div className="mt-2.5 space-y-1.5 text-xs">
-                <button
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() => patchCustomRule({ allowCheats: !customCfg.allowCheats })}
-                  className={`flex w-full cursor-pointer items-center justify-between border px-3 py-1.5 font-bold disabled:cursor-default ${
-                    customCfg.allowCheats
-                      ? 'border-[#65e8cb]/70 bg-[#65e8cb]/15 text-white'
-                      : 'border-white/12 bg-[#111d2a] text-[#9fb2c5]'
-                  }`}
-                >
-                  <span>チート許可 (ESCチートメニュー解放)</span>
-                  <span className="font-mono text-[11px]">
-                    {customCfg.allowCheats ? 'ON' : 'OFF'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() =>
-                    patchCustomRule({ overtimeWinByTwo: !customCfg.overtimeWinByTwo })
-                  }
-                  className={`flex w-full cursor-pointer items-center justify-between border px-3 py-1.5 font-bold disabled:cursor-default ${
-                    customCfg.overtimeWinByTwo
-                      ? 'border-[#65e8cb]/70 bg-[#65e8cb]/15 text-white'
-                      : 'border-amber-400/50 bg-amber-500/12 text-amber-100'
-                  }`}
-                >
-                  <span>オーバータイム</span>
-                  <span className="font-mono text-[11px]">
-                    {customCfg.overtimeWinByTwo ? '2本差決着 (ON)' : 'サドンデス (OFF)'}
-                  </span>
-                </button>
-
                 <button
                   type="button"
                   disabled={!isHost}
@@ -667,65 +692,105 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
                   }
                   className={`flex w-full cursor-pointer items-center justify-between border px-3 py-1.5 font-bold disabled:cursor-default ${
                     snapshot.fillBots
-                      ? 'border-[#65e8cb]/70 bg-[#65e8cb]/15 text-white'
+                      ? 'border-[#18e6b8]/70 bg-[#18e6b8]/15 text-white'
                       : 'border-white/12 bg-[#111d2a] text-[#9fb2c5]'
                   }`}
                 >
-                  <span>オートバランス (空き枠BOT自動補充)</span>
+                  <span>空き枠にBOTを補充 (オンライン同期)</span>
                   <span className="font-mono text-[11px]">
                     {snapshot.fillBots ? 'ON' : 'OFF'}
                   </span>
                 </button>
+
+                <button
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() =>
+                    patchCustomRule({ overtimeWinByTwo: !customCfg.overtimeWinByTwo })
+                  }
+                  className={`flex w-full cursor-pointer items-center justify-between border px-3 py-1.5 font-bold disabled:cursor-default ${
+                    customCfg.overtimeWinByTwo
+                      ? 'border-[#18e6b8]/70 bg-[#18e6b8]/15 text-white'
+                      : 'border-amber-400/50 bg-amber-500/12 text-amber-100'
+                  }`}
+                >
+                  <span>オーバータイム</span>
+                  <span className="font-mono text-[11px]">
+                    {customCfg.overtimeWinByTwo ? '2本差決着' : 'サドンデス'}
+                  </span>
+                </button>
               </div>
 
-              {/* Compact Modifiers & Bot Difficulty */}
-              <div className="mt-2 grid grid-cols-2 gap-1.5">
-                {(
-                  [
-                    { key: 'unrestrictedBuy', label: '購入制限解除' },
-                    { key: 'friendlyFire', label: '味方誤射 (FF)' },
-                    { key: 'infiniteAmmo', label: '無限弾薬' },
-                    { key: 'infiniteAbilities', label: '無限アビリティ' },
-                  ] as const
-                ).map((mod) => {
-                  const active = Boolean(customCfg[mod.key]);
-                  return (
-                    <button
-                      key={mod.key}
-                      type="button"
-                      disabled={!isHost}
-                      onClick={() => patchCustomRule({ [mod.key]: !active })}
-                      className={`flex cursor-pointer items-center justify-between border px-2 py-1 text-[10px] font-bold disabled:cursor-default ${
-                        active
-                          ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
-                          : 'border-white/10 bg-[#111d2a] text-[#7f93a8]'
-                      }`}
-                    >
-                      <span>{mod.label}</span>
-                      <span className="font-mono">{active ? 'ON' : 'OFF'}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              {/* Host-Applied Rules & BOT Difficulty */}
+              <div className="mt-2.5 border-t border-white/10 pt-2">
+                <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold text-[#8ea3b8]">
+                  <span>ホスト適用ルール・練習用チート</span>
+                  <span className="font-mono text-amber-300/85">ホスト権限で適用</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => patchCustomRule({ allowCheats: !customCfg.allowCheats })}
+                  className={`mb-1.5 flex w-full cursor-pointer items-center justify-between border px-3 py-1.5 text-xs font-bold disabled:cursor-default ${
+                    customCfg.allowCheats
+                      ? 'border-[#18e6b8]/70 bg-[#18e6b8]/15 text-white'
+                      : 'border-white/12 bg-[#111d2a] text-[#9fb2c5]'
+                  }`}
+                >
+                  <span>チート許可 (ESCチートメニュー)</span>
+                  <span className="font-mono text-[11px]">
+                    {customCfg.allowCheats ? 'ON' : 'OFF'}
+                  </span>
+                </button>
 
-              <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-[#9fb2c5]">BOT難易度</span>
-                <div className="flex gap-1">
-                  {(['easy', 'normal', 'hard'] as BotDifficulty[]).map((diff) => (
-                    <button
-                      key={diff}
-                      type="button"
-                      disabled={!isHost}
-                      onClick={() => patchCustomRule({ botDifficulty: diff })}
-                      className={`cursor-pointer border px-2 py-0.5 text-[10px] font-bold uppercase disabled:cursor-default ${
-                        customCfg.botDifficulty === diff
-                          ? 'border-[#65e8cb] bg-[#65e8cb]/20 text-white'
-                          : 'border-white/10 bg-[#13202d] text-[#7f93a8]'
-                      }`}
-                    >
-                      {diff}
-                    </button>
-                  ))}
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { key: 'unrestrictedBuy', label: '購入制限解除' },
+                      { key: 'friendlyFire', label: '味方誤射 (FF)' },
+                      { key: 'infiniteAmmo', label: '無限弾薬' },
+                      { key: 'infiniteAbilities', label: '無限アビリティ' },
+                    ] as const
+                  ).map((mod) => {
+                    const active = Boolean(customCfg[mod.key]);
+                    return (
+                      <button
+                        key={mod.key}
+                        type="button"
+                        disabled={!isHost}
+                        onClick={() => patchCustomRule({ [mod.key]: !active })}
+                        className={`flex cursor-pointer items-center justify-between border px-2 py-1 text-[10px] font-bold disabled:cursor-default ${
+                          active
+                            ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                            : 'border-white/10 bg-[#111d2a] text-[#7f93a8]'
+                        }`}
+                      >
+                        <span>{mod.label}</span>
+                        <span className="font-mono">{active ? 'ON' : 'OFF'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[#9fb2c5]">BOT難易度</span>
+                  <div className="flex gap-1">
+                    {(['easy', 'normal', 'hard', 'radiant'] as BotDifficulty[]).map((diff) => (
+                      <button
+                        key={diff}
+                        type="button"
+                        disabled={!isHost}
+                        onClick={() => patchCustomRule({ botDifficulty: diff })}
+                        className={`cursor-pointer border px-2 py-0.5 text-[10px] font-bold uppercase disabled:cursor-default ${
+                          customCfg.botDifficulty === diff
+                            ? 'border-[#18e6b8] bg-[#18e6b8]/20 text-white'
+                            : 'border-white/10 bg-[#13202d] text-[#7f93a8]'
+                        }`}
+                      >
+                        {diff}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>

@@ -427,8 +427,8 @@ export const CustomMatchView: React.FC<CustomMatchViewProps> = ({
 
                 <div>
                   <div className="mb-1 text-[11px] text-[#9fb2c5]">BOT難易度</div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(['easy', 'normal', 'hard'] as BotDifficulty[]).map((d) => (
+                  <div className="grid grid-cols-4 gap-1">
+                    {(['easy', 'normal', 'hard', 'radiant'] as BotDifficulty[]).map((d) => (
                       <button
                         key={d}
                         type="button"
@@ -439,7 +439,7 @@ export const CustomMatchView: React.FC<CustomMatchViewProps> = ({
                             : 'border-white/15 bg-[#08101a] text-[#7f93a8]'
                         }`}
                       >
-                        {d.slice(0, 4)}
+                        {d === 'radiant' ? 'RAD' : d.slice(0, 4)}
                       </button>
                     ))}
                   </div>

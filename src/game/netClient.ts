@@ -64,6 +64,7 @@ export class TacticalNetClient {
 
   public getNetworkStats(): {
     pingMs: number | null;
+    packetLossPct?: number | null;
     bytesSentPerSec: number | null;
     bytesRecvPerSec: number | null;
   } {
@@ -71,7 +72,7 @@ export class TacticalNetClient {
       return this.peerTransport.getNetworkStats();
     }
     if (!this.connected) {
-      return { pingMs: null, bytesSentPerSec: null, bytesRecvPerSec: null };
+      return { pingMs: null, packetLossPct: null, bytesSentPerSec: null, bytesRecvPerSec: null };
     }
     const now = performance.now();
     const elapsed = (now - this.lastWindowResetMs) / 1000;
@@ -84,6 +85,7 @@ export class TacticalNetClient {
     }
     return {
       pingMs: this.lastPingMs,
+      packetLossPct: 0,
       bytesSentPerSec: this.bytesSentPerSec,
       bytesRecvPerSec: this.bytesRecvPerSec,
     };

@@ -12,23 +12,26 @@ import {
   setAllWeaponsSkinId,
   setWeaponSkinId,
 } from '../game/weaponSkinsData';
+import { getWeaponChromaDef } from '../game/progressionStore';
 import {
   OfficialAgentImg,
   OfficialWeaponIcon,
   ShieldCrestSvg,
 } from './ValorantArt';
 
+type BuyActionResult = void | { ok: boolean; reason?: string };
+
 interface BuyMenuProps {
   hud: HudSnapshot;
-  onBuyWeapon: (id: WeaponId) => void;
-  onBuyShield: (id: 'light' | 'heavy') => void;
-  onBuyAbility?: (key: AbilityKey) => void;
-  onRefundWeapon?: (id: WeaponId) => void;
-  onRefundShield?: () => void;
-  onRefundAbility?: (key: AbilityKey) => void;
-  onRequestWeapon?: (id: WeaponId) => void;
+  onBuyWeapon: (id: WeaponId) => BuyActionResult;
+  onBuyShield: (id: 'light' | 'heavy') => BuyActionResult;
+  onBuyAbility?: (key: AbilityKey) => BuyActionResult;
+  onRefundWeapon?: (id: WeaponId) => BuyActionResult;
+  onRefundShield?: () => BuyActionResult;
+  onRefundAbility?: (key: AbilityKey) => BuyActionResult;
+  onRequestWeapon?: (id: WeaponId) => BuyActionResult;
   onCancelWeaponRequest?: () => void;
-  onBuyWeaponForAlly?: (requesterId: string) => void;
+  onBuyWeaponForAlly?: (requesterId: string) => BuyActionResult;
   onSkipBuy: () => void;
   onClose: () => void;
   onSendChat?: (text: string, channel: 'all' | 'team') => void;
@@ -74,76 +77,90 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
     kind: 'weapon',
     id: hud.primaryWeapon || hud.secondaryWeapon || 'vandal',
   }));
-  const [statusNotice, setStatusNotice] = useState<string>(
-    isDm
+  const [statusNotice, setStatusNotice] = useState<{ text: string; tone: 'info' | 'ok' | 'error' }>({
+    text: isDm
       ? 'FREE ARSENAL READY'
       : hud.phase === 'buy'
       ? '購入フェーズ中 — 右クリックで売却 / 武器リクエスト可'
-      : '交戦中 — 購入・売却ロック'
-  );
+      : '交戦中 — 購入・売却ロック',
+    tone: hud.phase === 'buy' || isFreeBuy ? 'info' : 'error',
+  });
   const [, setSkinRefreshTick] = useState<number>(0);
 
-  // Estimate guaranteed minimum next-round credits (VALORANT loss bonus base = 1900)
+  // Estimate guaranteed minimum next-round credits (Loss +1900 / Win +3000)
   const minNextRound = Math.min(9000, hud.credits + 1900);
+  const winNextRound = Math.min(9000, hud.credits + 3000);
+
+  const reportActionResult = (res: BuyActionResult, successText: string) => {
+    if (res && typeof res === 'object' && 'ok' in res) {
+      if (res.ok) {
+        setStatusNotice({ text: successText, tone: 'ok' });
+      } else {
+        setStatusNotice({ text: res.reason || '操作を実行できませんでした', tone: 'error' });
+      }
+      return;
+    }
+    setStatusNotice({ text: successText, tone: 'ok' });
+  };
 
   const handleBuyWeaponClick = (wId: WeaponId) => {
-    onBuyWeapon(wId);
+    const res = onBuyWeapon(wId);
     setInspect({ kind: 'weapon', id: wId });
-    setStatusNotice(`${WEAPONS[wId].name} を購入しました`);
+    reportActionResult(res, `${WEAPONS[wId].name} を購入しました`);
   };
 
   const handleRefundWeaponClick = (wId: WeaponId) => {
     if (!isBuyPhaseRefundable) {
-      setStatusNotice('購入フェーズ終了後は売却できません');
+      setStatusNotice({ text: '購入フェーズ終了後は売却できません', tone: 'error' });
       return;
     }
-    onRefundWeapon?.(wId);
-    setStatusNotice(`${WEAPONS[wId].name} を売却（全額返金）しました`);
+    const res = onRefundWeapon?.(wId);
+    reportActionResult(res, `${WEAPONS[wId].name} を売却（全額返金）しました`);
   };
 
   const handleBuyShieldClick = (tier: 'light' | 'heavy') => {
-    onBuyShield(tier);
+    const res = onBuyShield(tier);
     setInspect({ kind: 'shield', id: tier });
-    setStatusNotice(`${tier === 'heavy' ? 'ヘビー' : 'ライト'}シールドを購入しました`);
+    reportActionResult(res, `${tier === 'heavy' ? 'ヘビー' : 'ライト'}シールドを購入しました`);
   };
 
   const handleRefundShieldClick = () => {
     if (!isBuyPhaseRefundable) {
-      setStatusNotice('購入フェーズ終了後は売却できません');
+      setStatusNotice({ text: '購入フェーズ終了後は売却できません', tone: 'error' });
       return;
     }
-    onRefundShield?.();
-    setStatusNotice('シールドを売却（全額返金）しました');
+    const res = onRefundShield?.();
+    reportActionResult(res, 'シールドを売却（全額返金）しました');
   };
 
   const handleBuyAbilityClick = (ab: AbilityDef) => {
     setInspect({ kind: 'ability', ability: ab });
     if (ab.key === 'X' || !canBuy) return;
-    onBuyAbility?.(ab.key);
-    setStatusNotice(`[${ab.key}] ${ab.name} チャージを購入しました`);
+    const res = onBuyAbility?.(ab.key);
+    reportActionResult(res, `[${ab.key}] ${ab.name} チャージを購入しました`);
   };
 
   const handleRefundAbilityClick = (ab: AbilityDef) => {
     if (!isBuyPhaseRefundable) return;
-    onRefundAbility?.(ab.key);
-    setStatusNotice(`[${ab.key}] ${ab.name} チャージを売却しました`);
+    const res = onRefundAbility?.(ab.key);
+    reportActionResult(res, `[${ab.key}] ${ab.name} チャージを売却しました`);
   };
 
   const handleRequestWeaponClick = (wId: WeaponId) => {
     if (hud.mode !== 'tactical' || hud.phase !== 'buy') return;
-    onRequestWeapon?.(wId);
+    const res = onRequestWeapon?.(wId);
     setInspect({ kind: 'weapon', id: wId });
-    setStatusNotice(`${WEAPONS[wId].name} を味方にリクエストしました`);
+    reportActionResult(res, `${WEAPONS[wId].name} を味方にリクエストしました`);
   };
 
   const handleBuyForAllyClick = (requesterId: string, requesterName: string, wId: WeaponId) => {
-    onBuyWeaponForAlly?.(requesterId);
-    setStatusNotice(`${requesterName} に ${WEAPONS[wId].name} を購入しました！`);
+    const res = onBuyWeaponForAlly?.(requesterId);
+    reportActionResult(res, `${requesterName} に ${WEAPONS[wId].name} を購入しました！`);
   };
 
   const handleRadioCallout = (label: string, message: string) => {
     onSendChat?.(message, 'team');
-    setStatusNotice(label);
+    setStatusNotice({ text: label, tone: 'info' });
   };
 
   const isWeaponRefundable = (wId: WeaponId) =>
@@ -285,13 +302,13 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center select-none px-4 py-3 text-[#ECE8E1]"
+      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto select-none px-4 py-2 text-[#ECE8E1] 2xl:items-center 2xl:py-3"
       style={{
         background:
           'radial-gradient(circle at 50% 45%, rgba(12, 20, 30, 0.90) 0%, rgba(6, 11, 18, 0.95) 100%)',
       }}
     >
-      <div className="w-full max-w-[1360px] flex flex-col gap-2.5">
+      <div className="my-auto w-full max-w-[1360px] flex flex-col gap-1.5 2xl:gap-2.5">
         {/* Top Economy & Owned Loadout Status Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 border border-white/15 bg-[#121c26]/86 px-4 py-2">
           {/* Left: Current Credits + Min Next Round Guaranteed */}
@@ -316,10 +333,18 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
 
             <div>
               <div className="text-[10px] font-mono tracking-[0.16em] text-white/50">
-                MIN NEXT ROUND (最低保証)
+                NEXT ROUND (最低 / 勝利時)
               </div>
-              <div className="font-mono text-sm font-bold text-[#ECE8A1] tabular-nums">
-                {isDm ? '¤ ∞' : `¤ ${minNextRound.toLocaleString()}`}
+              <div className="font-mono text-sm font-bold tabular-nums">
+                {isDm ? (
+                  <span className="text-[#ECE8A1]">¤ ∞</span>
+                ) : (
+                  <>
+                    <span className="text-[#ECE8A1]">¤ {minNextRound.toLocaleString()}</span>
+                    <span className="mx-1.5 text-white/30">/</span>
+                    <span className="text-[#18E6B8]">¤ {winNextRound.toLocaleString()}</span>
+                  </>
+                )}
               </div>
             </div>
 
@@ -360,8 +385,16 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
 
           {/* Right: Status Notice, Radio Callouts, Timer, Close */}
           <div className="flex items-center gap-2">
-            <span className="hidden font-mono text-[10px] text-[#18E6B8] lg:inline">
-              {statusNotice}
+            <span
+              className={`hidden font-mono text-[10px] font-semibold lg:inline ${
+                statusNotice.tone === 'error'
+                  ? 'text-[#FF4655]'
+                  : statusNotice.tone === 'ok'
+                  ? 'text-[#18E6B8]'
+                  : 'text-[#ECE8A1]'
+              }`}
+            >
+              {statusNotice.text}
             </span>
             <div className="hidden items-center gap-1 xl:flex">
               <button
@@ -402,6 +435,48 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Ally Team Economy & Loadout Strip */}
+        {hud.mode === 'tactical' && (
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+            {hud.scoreboard
+              .filter((p) => p.team === hud.playerTeam)
+              .slice(0, 5)
+              .map((ally) => {
+                const allyW = WEAPONS[ally.weaponId] || WEAPONS.classic;
+                return (
+                  <div
+                    key={ally.id}
+                    className={`flex items-center justify-between gap-2 border px-2.5 py-1.5 text-[11px] ${
+                      ally.isPlayer
+                        ? 'border-[#18E6B8]/55 bg-[#122a30]/85'
+                        : 'border-white/12 bg-[#0f1924]/82'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <OfficialAgentImg
+                        agentId={ally.agentId}
+                        variant="display"
+                        alt={ally.name}
+                        className="h-6 w-6 shrink-0 object-contain object-bottom"
+                      />
+                      <div className="min-w-0 leading-tight">
+                        <div className="truncate font-bold text-[#ece8e1]">
+                          {ally.name}
+                        </div>
+                        <div className="truncate font-mono text-[9px] text-[#9fb2c5]">
+                          {allyW.name}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right font-mono text-[10px] font-bold tabular-nums text-[#18E6B8]">
+                      ¤{(ally.isPlayer ? hud.credits : ally.credits).toLocaleString()}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        )}
 
         {/* Team Weapon Requests Strip (Request & Buy-for-Ally) */}
         {activeRequests.length > 0 && hud.phase === 'buy' && (
@@ -475,7 +550,7 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
             <div className="col-span-2 flex flex-col gap-1.5">
               {renderCategoryHeader('サイドアーム')}
               <div className="flex flex-col gap-1.5 flex-1 justify-between">
-                {SIDEARM_IDS.map((id) => renderWeaponCard(id, 'h-[76px]'))}
+                {SIDEARM_IDS.map((id) => renderWeaponCard(id, 'h-[62px] 2xl:h-[76px]'))}
               </div>
             </div>
 
@@ -483,11 +558,11 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
             <div className="col-span-2 flex flex-col justify-between gap-2">
               <div className="flex flex-col gap-1.5">
                 {renderCategoryHeader('SMG')}
-                {SMG_IDS.map((id) => renderWeaponCard(id, 'h-[86px]'))}
+                {SMG_IDS.map((id) => renderWeaponCard(id, 'h-[70px] 2xl:h-[86px]'))}
               </div>
               <div className="flex flex-col gap-1.5">
                 {renderCategoryHeader('ショットガン')}
-                {SHOTGUN_IDS.map((id) => renderWeaponCard(id, 'h-[86px]'))}
+                {SHOTGUN_IDS.map((id) => renderWeaponCard(id, 'h-[70px] 2xl:h-[86px]'))}
               </div>
             </div>
 
@@ -496,17 +571,17 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
               <div className="flex flex-col gap-1.5">
                 {renderCategoryHeader('ライフル')}
                 <div className="flex flex-col justify-between gap-1.5 flex-1">
-                  {RIFLE_IDS.map((id) => renderWeaponCard(id, 'h-[94px]'))}
+                  {RIFLE_IDS.map((id) => renderWeaponCard(id, 'h-[78px] 2xl:h-[94px]'))}
                 </div>
               </div>
               <div className="flex flex-col justify-between gap-2">
                 <div className="flex flex-col gap-1.5">
                   {renderCategoryHeader('スナイパー')}
-                  {SNIPER_IDS.map((id) => renderWeaponCard(id, 'h-[70px]'))}
+                  {SNIPER_IDS.map((id) => renderWeaponCard(id, 'h-[58px] 2xl:h-[70px]'))}
                 </div>
                 <div className="flex flex-col gap-1.5">
                   {renderCategoryHeader('ヘビー')}
-                  {HEAVY_IDS.map((id) => renderWeaponCard(id, 'h-[72px]'))}
+                  {HEAVY_IDS.map((id) => renderWeaponCard(id, 'h-[60px] 2xl:h-[72px]'))}
                 </div>
               </div>
             </div>
@@ -530,7 +605,7 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
                           e.preventDefault();
                           if (refundable) handleRefundShieldClick();
                         }}
-                        className={`relative min-h-[152px] p-2 border transition-all flex flex-col justify-between text-left ${
+                        className={`relative min-h-[124px] 2xl:min-h-[152px] p-2 border transition-all flex flex-col justify-between text-left ${
                           owned
                             ? 'border-[#18E6B8] bg-gradient-to-t from-[#18E6B8]/25 via-[#1a4944]/55 to-[#12262a]/60'
                             : isHovered && affordable
@@ -771,6 +846,16 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
                     {/* Weapon Specs */}
                     <div className="mt-2 space-y-1 font-mono text-[10px]">
                       <div className="flex justify-between border-b border-white/5 pb-0.5">
+                        <span className="text-white/50">FIRE MODE</span>
+                        <span className="text-[#18E6B8] uppercase">
+                          {inspectWeaponCfg.fireMode === 'auto'
+                            ? 'FULL AUTO'
+                            : inspectWeaponCfg.hasBurst
+                            ? 'SEMI / BURST'
+                            : inspectWeaponCfg.fireMode.toUpperCase()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between border-b border-white/5 pb-0.5">
                         <span className="text-white/50">FIRE RATE</span>
                         <span className="text-[#ECE8E1] tabular-nums">
                           {(inspectWeaponCfg.rpm / 60).toFixed(2)} / SEC
@@ -783,6 +868,12 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
                         </span>
                       </div>
                       <div className="flex justify-between border-b border-white/5 pb-0.5">
+                        <span className="text-white/50">EQUIP / RELOAD</span>
+                        <span className="text-[#ECE8E1] tabular-nums">
+                          {inspectWeaponCfg.equipTime.toFixed(2)}s / {inspectWeaponCfg.reloadTime.toFixed(2)}s
+                        </span>
+                      </div>
+                      <div className="flex justify-between border-b border-white/5 pb-0.5">
                         <span className="text-white/50">MAGAZINE</span>
                         <span className="text-[#ECE8E1] tabular-nums">
                           {inspectWeaponCfg.magSize} / {inspectWeaponCfg.reserveAmmo}
@@ -791,7 +882,7 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
                       <div className="flex justify-between border-b border-white/5 pb-0.5">
                         <span className="text-white/50">WALL PEN</span>
                         <span className="text-[#ECE8E1] uppercase">
-                          {inspectWeaponCfg.penetration}
+                          {inspectWeaponCfg.penetration || 'MEDIUM'}
                         </span>
                       </div>
                     </div>
@@ -867,7 +958,7 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
                   <div className="border border-white/10 bg-[#0b121a]/85 p-2">
                     <div className="mb-1 flex items-center justify-between">
                       <span className="font-mono text-[9px] font-bold tracking-wider text-[#7eead1]">
-                        3D SKIN
+                        3D SKIN · {getWeaponChromaDef(inspectWeaponCfg.id).nameJa}
                       </span>
                       <button
                         type="button"

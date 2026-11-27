@@ -7,11 +7,11 @@ interface PerformanceOverlayProps {
 }
 
 const QUALITY_LABELS: Record<PerfTelemetry['effectiveQuality'], string> = {
-  ultra: '最高品質',
-  high: '高品質',
-  medium: '中品質',
-  low: '低品質',
-  very_low: '最低品質',
+  ultra: '最高品質 (ULTRA)',
+  high: '高品質 (HIGH)',
+  medium: '中品質 (MEDIUM)',
+  low: '低品質 (LOW)',
+  very_low: '最低品質 (COMPETITIVE)',
 };
 
 export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
@@ -30,8 +30,8 @@ export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
       if (next) setData(next);
     };
     read();
-    // Rate-limited independent polling (400ms) so monitoring never hurts game FPS
-    const id = window.setInterval(read, 400);
+    // Rate-limited independent polling (350ms) so monitoring never hurts game FPS
+    const id = window.setInterval(read, 350);
     return () => window.clearInterval(id);
   }, [mode, getTelemetry]);
 
@@ -45,22 +45,24 @@ export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
     const movErr = data.movementError ?? 0;
     const stopOk = data.isStoppingAccurate ?? movErr === 0;
     return (
-      <div className="pointer-events-none fixed right-3 top-3 z-[85] border border-white/15 bg-[#0b121c]/82 px-3 py-1.5 font-mono text-[11px] tabular-nums text-white/90 backdrop-blur-sm">
+      <div className="pointer-events-none fixed right-3 top-3 z-[85] border border-white/15 bg-[#0b121c]/94 px-3 py-1.5 font-mono text-[11px] tabular-nums text-white/90">
         <div className="flex items-center gap-3">
           <span>
             FPS <strong className={fpsColor}>{data.fps}</strong>
           </span>
           <span className="text-white/55">AVG {data.avgFps}</span>
+          <span className="text-white/55">1%L {data.onePercentLowFps}</span>
           <span className="text-white/55">{data.frameTimeMs.toFixed(1)}ms</span>
-          <span className="text-white/75">
-            SPD {spd.toFixed(2)}m/s
-          </span>
-          <span className={stopOk ? 'text-emerald-300 font-bold' : 'text-amber-300'}>
-            ERR {movErr.toFixed(3)} {stopOk ? 'STOP' : 'MOVE'}
+          {data.networkPingMs !== null && (
+            <span className="text-white/70">RTT {data.networkPingMs}ms</span>
+          )}
+          <span className="text-white/75">SPD {spd.toFixed(2)}m/s</span>
+          <span className={stopOk ? 'font-bold text-emerald-300' : 'text-amber-300'}>
+            {stopOk ? 'STOP' : 'MOVE'}
           </span>
           <span className="text-cyan-300">
             {data.autoQualityEnabled
-              ? `オート（現在：${QUALITY_LABELS[data.effectiveQuality]} / ${data.avgFps} FPS）`
+              ? `AUTO (${QUALITY_LABELS[data.effectiveQuality]})`
               : QUALITY_LABELS[data.effectiveQuality]}
           </span>
         </div>
@@ -73,16 +75,17 @@ export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
   const movErr = data.movementError ?? 0;
   const fireErr = data.firingError ?? 0;
   const stopOk = data.isStoppingAccurate ?? movErr === 0;
+  const history = data.frameTimeHistoryMs ?? [];
 
   return (
-    <div className="pointer-events-none fixed right-3 top-3 z-[85] w-[268px] border border-white/15 bg-[#0b121c]/88 p-3 font-mono text-[11px] tabular-nums text-white/90 shadow-lg backdrop-blur-sm">
+    <div className="pointer-events-none fixed right-3 top-3 z-[85] w-[290px] border border-white/15 bg-[#0b121c]/94 p-3 font-mono text-[11px] tabular-nums text-white/90 shadow-lg">
       <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-1.5">
         <span className="text-[10px] font-bold tracking-[0.2em] text-cyan-300">
-          PERF TELEMETRY
+          PERF TELEMETRY [F3]
         </span>
         <span className="text-[10px] text-white/75">
           {data.autoQualityEnabled
-            ? `オート（${QUALITY_LABELS[data.effectiveQuality]} / ${data.avgFps}FPS）`
+            ? `AUTO (${QUALITY_LABELS[data.effectiveQuality]})`
             : QUALITY_LABELS[data.effectiveQuality]}
         </span>
       </div>
@@ -97,11 +100,11 @@ export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
           <span>{data.avgFps}</span>
         </div>
         <div className="flex justify-between">
-          <span className="text-white/55">1% LOW</span>
+          <span className="text-white/55">1% LOW FPS</span>
           <span>{data.onePercentLowFps}</span>
         </div>
         <div className="flex justify-between">
-          <span className="text-white/55">FRAME</span>
+          <span className="text-white/55">FRAME TIME</span>
           <span>{data.frameTimeMs.toFixed(1)}ms</span>
         </div>
         <div className="flex justify-between">
@@ -116,9 +119,33 @@ export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
         </div>
       </div>
 
+      {/* Real-time Frame Time Sparkline Graph */}
+      {history.length > 1 && (
+        <div className="mt-2 border border-white/10 bg-[#070d14] p-1.5">
+          <div className="mb-1 flex items-center justify-between text-[9px] text-white/55">
+            <span>FRAME TIME GRAPH (実測 {history.length}F)</span>
+            <span>16.7ms (60FPS基準)</span>
+          </div>
+          <div className="flex h-8 items-end gap-[2px]">
+            {history.map((ms, idx) => {
+              const heightPct = Math.min(100, Math.max(12, Math.round((ms / 33.3) * 100)));
+              const barColor =
+                ms <= 18.0 ? 'bg-emerald-400/80' : ms <= 28.0 ? 'bg-amber-400/85' : 'bg-rose-500/90';
+              return (
+                <div
+                  key={idx}
+                  className={`flex-1 ${barColor}`}
+                  style={{ height: `${heightPct}%` }}
+                />
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="my-2 border-t border-white/10 pt-2">
         <div className="mb-1 flex items-center justify-between text-[10px]">
-          <span className="font-bold tracking-wider text-cyan-300">STOPPING DEBUG</span>
+          <span className="font-bold tracking-wider text-cyan-300">MOVEMENT / STOPPING</span>
           <span className={stopOk ? 'font-bold text-emerald-300' : 'font-bold text-amber-300'}>
             {stopOk ? 'STOP OK (0 ERR)' : 'MOVING'}
           </span>
@@ -132,7 +159,7 @@ export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
           </div>
           <div className="flex justify-between">
             <span className="text-white/55">MOV ERR</span>
-            <span className={movErr === 0 ? 'text-emerald-300 font-bold' : 'text-amber-300'}>
+            <span className={movErr === 0 ? 'font-bold text-emerald-300' : 'text-amber-300'}>
               {movErr.toFixed(4)}
             </span>
           </div>
@@ -150,53 +177,52 @@ export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
       <div className="my-2 border-t border-white/10 pt-2">
         <div className="grid grid-cols-2 gap-x-3 gap-y-1">
           <div className="flex justify-between">
-            <span className="text-white/55">DRAWS</span>
+            <span className="text-white/55">OBJECTS</span>
+            <span>{data.renderedObjects ?? data.drawCalls}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-white/55">DRAW CALLS</span>
             <span>{data.drawCalls}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-white/55">TRIS</span>
+            <span className="text-white/55">TRIANGLES</span>
             <span>{data.triangles.toLocaleString()}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-white/55">GEOS</span>
-            <span>{data.geometries}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-white/55">TEX</span>
-            <span>{data.textures}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-white/55">CACHE</span>
-            <span>{data.cachedAssets}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-white/55">LOADS</span>
-            <span>{data.activeLoads}</span>
+            <span className="text-white/55">GEOS / TEX</span>
+            <span>
+              {data.geometries}/{data.textures}
+            </span>
           </div>
         </div>
       </div>
 
-      <div className="border-t border-white/10 pt-2 text-[10px] space-y-1">
+      {/* Network & Memory / Honest Browser Hardware Metrics */}
+      <div className="space-y-1 border-t border-white/10 pt-2 text-[10px]">
         <div className="flex justify-between">
-          <span className="text-white/55">JS HEAP</span>
+          <span className="text-white/55">NET RTT / LOSS</span>
           <span>
-            {data.jsHeapUsedMb !== null
-              ? `${data.jsHeapUsedMb} / ${data.jsHeapLimitMb ?? '-'} MB`
-              : '取得不可'}
+            {data.networkPingMs !== null
+              ? `${data.networkPingMs}ms / ${data.packetLossPct ?? 0}% (${Math.round((data.bytesRecvPerSec ?? 0) / 1024)}KB/s)`
+              : 'LOCAL (0ms / 0%)'}
           </span>
         </div>
         <div className="flex justify-between">
-          <span className="text-white/55">GPU / VRAM / TEMP</span>
-          <span className="text-white/45">取得不可</span>
+          <span className="text-white/55">JS HEAP MEMORY</span>
+          <span>
+            {data.jsHeapUsedMb !== null
+              ? `${data.jsHeapUsedMb} / ${data.jsHeapLimitMb ?? '-'} MB`
+              : '取得不可 (ブラウザAPI非対応)'}
+          </span>
         </div>
-        {data.networkPingMs !== null && (
-          <div className="flex justify-between">
-            <span className="text-white/55">NET</span>
-            <span>
-              {data.networkPingMs}ms ({Math.round((data.bytesRecvPerSec ?? 0) / 1024)}KB/s)
-            </span>
-          </div>
-        )}
+        <div className="flex justify-between">
+          <span className="text-white/55">GPU使用率 / VRAM</span>
+          <span className="text-white/45">取得不可 (ブラウザAPI制限)</span>
+        </div>
+        <div className="flex justify-between">
+          <span className="text-white/55">GPU温度 / CPU使用率</span>
+          <span className="text-white/45">取得不可 (ブラウザAPI制限)</span>
+        </div>
       </div>
     </div>
   );

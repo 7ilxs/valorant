@@ -10,6 +10,7 @@ import { MAPS_DATA } from '../game/mapsData';
 import { ChatMessage } from '../game/netTypes';
 import {
   CrosshairSettings,
+  GameSettings,
   HudSnapshot,
   PingType,
   PracticeConfig,
@@ -27,7 +28,7 @@ import {
   SpikeIconSvg,
   ValorantKillMedallionSvg,
 } from './ValorantArt';
-import { ValorantCrosshairRenderer } from './SettingsModal';
+import { ValorantCrosshairRenderer } from './ValorantCrosshair';
 
 interface HudOverlayProps {
   hud: HudSnapshot;
@@ -55,6 +56,8 @@ interface HudOverlayProps {
   onClosePingWheel?: () => void;
   onPlacePing?: (type: PingType, worldPos?: { x: number; z: number }) => void;
   onClearPings?: () => void;
+  settings?: GameSettings;
+  activeSpray?: { glyph: string; nameJa: string; color: string } | null;
 }
 
 const PING_OPTIONS: Array<{ type: PingType; label: string; color: string; short: string }> = [
@@ -92,6 +95,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
   onClosePingWheel,
   onPlacePing,
   onClearPings,
+  settings,
+  activeSpray = null,
 }) => {
   const [chatText, setChatText] = useState('');
   const [chatChannel, setChatChannel] = useState<'team' | 'all'>('team');
@@ -210,8 +215,15 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
     );
   };
 
+  const hudOpacity = settings?.hudOpacity ?? 1;
+  const hudScale = settings?.hudScale ?? 1;
+  const showCombatReport = settings?.showCombatReport !== false;
+
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 overflow-hidden">
+    <div
+      className="pointer-events-none fixed inset-0 z-20 overflow-hidden"
+      style={{ opacity: Math.max(0.7, Math.min(1, hudOpacity)) }}
+    >
       {/* Screen Flashes & Ability Fullscreen VFX */}
       {showPlayerHud && hud.damageFlash > 0 && (
         <div
@@ -243,13 +255,43 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           }}
         />
       )}
+      {showPlayerHud && hud.lowHpWarning && hud.playerAlive && (
+        <div
+          className="rp-low-hp-pulse fixed inset-0 pointer-events-none"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 50%, transparent 56%, rgba(255, 50, 68, 0.32) 100%)',
+          }}
+        />
+      )}
+      {showPlayerHud &&
+        hud.playerAlive &&
+        hud.damageIndicators &&
+        hud.damageIndicators.length > 0 && (
+          <div className="pointer-events-none fixed left-1/2 top-1/2 h-56 w-56 -translate-x-1/2 -translate-y-1/2">
+            {hud.damageIndicators.map((ind) => (
+              <div
+                key={ind.id}
+                className="rp-damage-arc absolute inset-0"
+                style={{ transform: `rotate(${Math.round(ind.angleDeg)}deg)` }}
+              >
+                <svg viewBox="0 0 220 220" className="h-full w-full">
+                  <path
+                    d="M 86 18 Q 110 8 134 18 L 128 32 Q 110 24 92 32 Z"
+                    fill="#FF4655"
+                    opacity={Math.min(0.95, 0.45 + Math.min(1, ind.amount / 60) * 0.5)}
+                  />
+                </svg>
+              </div>
+            ))}
+          </div>
+        )}
       {showPlayerHud && hud.concussActive && (
         <div
           className="fixed inset-0 pointer-events-none"
           style={{
             background:
-              'radial-gradient(circle at 50% 50%, transparent 45%, rgba(250, 204, 21, 0.22) 100%)',
-            backdropFilter: 'blur(1.5px)',
+              'radial-gradient(circle at 50% 50%, transparent 45%, rgba(250, 204, 21, 0.24) 100%)',
           }}
         />
       )}
@@ -257,10 +299,9 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         <div
           className="fixed inset-0 transition-opacity duration-150"
           style={{
-            opacity: Math.min(0.74, hud.inSmokeIntensity ?? 0),
+            opacity: Math.min(0.68, hud.inSmokeIntensity ?? 0),
             background:
-              'radial-gradient(circle at 50% 50%, rgba(56, 72, 88, 0.42) 0%, rgba(30, 42, 54, 0.68) 78%, rgba(20, 30, 40, 0.8) 100%)',
-            backdropFilter: `blur(${Math.round((hud.inSmokeIntensity ?? 0) * 5)}px)`,
+              'radial-gradient(circle at 50% 50%, rgba(56, 72, 88, 0.36) 0%, rgba(30, 42, 54, 0.58) 78%, rgba(20, 30, 40, 0.72) 100%)',
           }}
         />
       )}
@@ -306,9 +347,20 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* Top-Left: Frameless Circular VALORANT Radar + Subtle Ping Callouts (No Debug Box) */}
+      {/* Top-Left: Frameless Circular Tactical Radar + Subtle Ping Callouts */}
       <div className="fixed left-4 top-3 flex flex-col gap-1.5">
-        <Minimap hud={hud} pings={hud.pings} jammed={hud.minimapJammed} />
+        <Minimap
+          hud={hud}
+          pings={hud.pings}
+          jammed={hud.minimapJammed}
+          sizePx={settings?.minimapSize ?? 212}
+          zoom={settings?.minimapZoom ?? 1}
+          rotate={Boolean(settings?.minimapRotate)}
+          keepCentered={settings?.minimapKeepCentered !== false}
+          showVisionCones={settings?.minimapVisionCones !== false}
+          showCallouts={settings?.minimapShowCallouts !== false}
+          scale={hudScale}
+        />
         {hud.pings && hud.pings.length > 0 && (
           <div className="flex max-w-[220px] flex-col gap-0.5 pl-1">
             {hud.pings.slice(-2).map((p) => {
@@ -409,9 +461,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   style={{
                     backgroundColor:
                       hud.spikeState === 'planted'
-                        ? 'rgba(180, 30, 46, 0.58)'
-                        : 'rgba(20, 30, 42, 0.48)',
-                    backdropFilter: 'blur(4px)',
+                        ? 'rgba(180, 30, 46, 0.72)'
+                        : 'rgba(14, 22, 32, 0.78)',
                   }}
                 >
                   {hud.spikeState === 'planted' ? (
@@ -475,6 +526,16 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 {rightRoster.slice(0, 5).map((p) => renderPortraitTile(p, false))}
               </div>
             </div>
+            {settings?.colorblindLabels && (
+              <div className="mt-0.5 flex items-center gap-6 font-mono text-[9px] font-black tracking-[0.2em] val-text-shadow">
+                <span className="text-[#18E6B8]">
+                  ALLY · {myTeam === 'attackers' ? 'ATK' : 'DEF'}
+                </span>
+                <span className="text-[#FF4655]">
+                  ENEMY · {enemyTeam === 'attackers' ? 'ATK' : 'DEF'}
+                </span>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -492,8 +553,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             hud.myRole === 'spectator'
               ? entry.victimTeam === 'attackers'
               : entry.victimTeam === hud.playerTeam;
-          const leftBg = killerIsAlly ? 'rgba(24, 180, 152, 0.54)' : 'rgba(220, 56, 72, 0.56)';
-          const rightBg = victimIsAlly ? 'rgba(24, 180, 152, 0.54)' : 'rgba(220, 56, 72, 0.56)';
+          const leftBg = killerIsAlly ? 'rgba(20, 148, 128, 0.76)' : 'rgba(196, 46, 62, 0.78)';
+          const rightBg = victimIsAlly ? 'rgba(20, 148, 128, 0.76)' : 'rgba(196, 46, 62, 0.78)';
           const killerAgent = findAgentByName(entry.killerName);
           const victimAgent = findAgentByName(entry.victimName);
 
@@ -503,10 +564,9 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               className="val-killfeed-enter flex h-7 items-center gap-2 px-1.5 text-[11px] val-text-shadow"
               style={{
                 background: `linear-gradient(108deg, ${leftBg} 0%, ${leftBg} 49%, ${rightBg} 51%, ${rightBg} 100%)`,
-                backdropFilter: 'blur(3px)',
               }}
             >
-              {/* Killer Portrait + Name */}
+              {/* Killer Portrait + Name + Optional Assist / First Blood */}
               <OfficialAgentImg
                 agentId={killerAgent}
                 variant="display"
@@ -516,15 +576,33 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               <span className="font-display font-bold tracking-wide text-white">
                 {entry.killerName}
               </span>
+              {entry.assisterName && (
+                <span className="font-mono text-[9px] font-bold text-[#ECE8A1]">
+                  +{entry.assisterName}
+                </span>
+              )}
+              {entry.isFirstBlood && (
+                <span className="bg-[#ECE8A1]/20 px-1 py-0.5 font-mono text-[8px] font-black tracking-wider text-[#ECE8A1]">
+                  FB
+                </span>
+              )}
 
-              {/* White Weapon Silhouette + Headshot Glyph */}
+              {/* White Weapon Silhouette / Ability Tag + Headshot Glyph */}
               <span className="flex items-center gap-1 px-1.5">
-                <OfficialWeaponIcon
-                  weaponId={entry.weaponId}
-                  variant="killStream"
-                  invertToWhite
-                  className="h-3.5 w-auto max-w-[54px] text-white val-icon-shadow"
-                />
+                {entry.weaponId === 'ability' ? (
+                  <span className="bg-black/35 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#65E8CB]">
+                    {entry.abilityName || 'ABILITY'}
+                  </span>
+                ) : entry.weaponId === 'spike' ? (
+                  <SpikeIconSvg className="h-3.5 w-3.5 text-[#ECE8A1]" />
+                ) : (
+                  <OfficialWeaponIcon
+                    weaponId={entry.weaponId}
+                    variant="killStream"
+                    invertToWhite
+                    className="h-3.5 w-auto max-w-[54px] text-white val-icon-shadow"
+                  />
+                )}
                 {entry.headshot && (
                   <svg
                     width="13"
@@ -561,7 +639,11 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         (hud.spectating && hud.spectateCameraMode === 'pov' && hud.spectateTargetId)) && (
         <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
           <ValorantCrosshairRenderer
-            crosshair={crosshair}
+            crosshair={
+              hud.isAds && settings?.useSeparateAdsCrosshair && settings?.adsCrosshair
+                ? settings.adsCrosshair
+                : crosshair
+            }
             movementErrorPx={showPlayerHud ? (hud.movementErrorPx ?? 0) : 0}
             firingErrorPx={showPlayerHud ? (hud.firingErrorPx ?? 0) : 0}
           />
@@ -640,6 +722,39 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   style={{ width: `${Math.round(hud.reloadProgress * 100)}%` }}
                 />
               </div>
+            </div>
+          )}
+
+          {!hud.isReloading && hud.emptyMagWarning && hud.playerAlive && (
+            <div
+              className="border border-[#ff4655]/85 px-4 py-1 text-xs font-bold tracking-wider text-[#ff8a94]"
+              style={{ backgroundColor: 'rgba(38, 10, 16, 0.9)' }}
+            >
+              [{formatKeyCode(kb.reload, true)}] 弾薬切れ — リロード
+            </div>
+          )}
+
+          {!hud.actionLabel && hud.nearbyDroppedWeapon && hud.playerAlive && (
+            <div
+              key={hud.nearbyDroppedWeapon.id}
+              className="rp-pickup-enter flex items-center gap-2.5 border border-[#18e6b8]/70 px-4 py-1.5 text-xs font-bold text-[#ece8e1]"
+              style={{ backgroundColor: 'rgba(10, 20, 30, 0.92)' }}
+            >
+              <span className="border border-[#18e6b8] bg-[#18e6b8]/20 px-1.5 py-0.5 font-mono text-[10px] font-black text-[#18e6b8]">
+                F
+              </span>
+              <OfficialWeaponIcon
+                weaponId={hud.nearbyDroppedWeapon.weaponId}
+                variant="display"
+                invertToWhite
+                className="h-4 w-auto max-w-[68px] text-white"
+              />
+              <span>
+                {WEAPONS[hud.nearbyDroppedWeapon.weaponId]?.name || hud.nearbyDroppedWeapon.weaponId} を拾う
+              </span>
+              <span className="font-mono text-[10px] text-[#9fb2c5] tabular-nums">
+                ({hud.nearbyDroppedWeapon.ammoInMag}/{hud.nearbyDroppedWeapon.ammoReserve})
+              </span>
             </div>
           )}
 
@@ -751,6 +866,22 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             </div>
           )}
 
+          {settings?.audioVisualIndicators &&
+            (hud.spikeState === 'planted' ||
+              hud.lowHpWarning ||
+              (hud.damageIndicators && hud.damageIndicators.length > 0)) && (
+              <div
+                className="border border-amber-300/75 px-3 py-1 font-mono text-[10px] font-bold tracking-wider text-amber-200"
+                style={{ backgroundColor: 'rgba(12, 18, 28, 0.92)' }}
+              >
+                {hud.spikeState === 'planted'
+                  ? `▲ SPIKE BEEP (${hud.spikeFuseRemaining.toFixed(1)}s)`
+                  : hud.damageIndicators && hud.damageIndicators.length > 0
+                  ? '● GUNFIRE / DAMAGE DETECTED'
+                  : '♥ LOW HP HEARTBEAT'}
+              </div>
+            )}
+
           {hud.isoDuelActive && (
             <div
               className="border border-violet-400 px-4 py-1 text-xs font-bold text-violet-200"
@@ -790,34 +921,91 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
       )}
 
       {/* Round / Match Banner (High-Impact Tactical Presentation) */}
-      {hud.roundBanner && (
-        <div className="pointer-events-none fixed left-1/2 top-24 -translate-x-1/2 text-center">
+      {hud.roundBanner && (() => {
+        const bannerText = `${hud.roundBanner.title} ${hud.roundBanner.subtitle}`.toUpperCase();
+        const specialTag =
+          hud.roundBanner.badge ||
+          (bannerText.includes('CLUTCH')
+            ? 'CLUTCH'
+            : bannerText.includes('FLAWLESS')
+            ? 'FLAWLESS'
+            : bannerText.includes('ACE')
+            ? 'ACE'
+            : bannerText.includes('OVERTIME')
+            ? 'OVERTIME'
+            : bannerText.includes('MATCH POINT') || bannerText.includes('マッチポイント')
+            ? 'MATCH POINT'
+            : bannerText.includes('SWAP') || bannerText.includes('攻守交代')
+            ? 'SIDE SWAP'
+            : null);
+        return (
           <div
-            className={`relative border-y-2 px-14 py-3.5 shadow-2xl ${
-              hud.roundBanner.tone === 'attackers'
-                ? 'border-[#4fd1c5] shadow-[#4fd1c5]/20'
-                : hud.roundBanner.tone === 'defenders'
-                ? 'border-[#ff4655] shadow-[#ff4655]/25'
-                : 'border-[#ece8e1]/45'
-            }`}
-            style={{ backgroundColor: 'rgba(11, 18, 28, 0.94)' }}
+            key={hud.roundBanner.eventId ?? hud.roundBanner.title}
+            className="pointer-events-none fixed left-1/2 top-24 -translate-x-1/2 text-center rp-banner-enter"
           >
             <div
-              className={`text-[10px] font-mono font-bold tracking-[0.34em] uppercase ${
+              className={`relative border-y-2 px-14 py-3.5 shadow-2xl ${
                 hud.roundBanner.tone === 'attackers'
-                  ? 'text-[#65e8cb]'
+                  ? 'border-[#4fd1c5] shadow-[#4fd1c5]/20'
                   : hud.roundBanner.tone === 'defenders'
-                  ? 'text-[#ff4655]'
-                  : 'text-white/60'
+                  ? 'border-[#ff4655] shadow-[#ff4655]/25'
+                  : 'border-[#ece8e1]/45'
               }`}
+              style={{ backgroundColor: 'rgba(11, 18, 28, 0.94)' }}
             >
-              {hud.phase === 'matchEnd' ? 'MATCH RESULT' : `ROUND ${hud.roundNumber}`}
+              <div className="flex items-center justify-center gap-2.5">
+                <span
+                  className={`text-[10px] font-mono font-bold tracking-[0.34em] uppercase ${
+                    hud.roundBanner.tone === 'attackers'
+                      ? 'text-[#65e8cb]'
+                      : hud.roundBanner.tone === 'defenders'
+                      ? 'text-[#ff4655]'
+                      : 'text-white/60'
+                  }`}
+                >
+                  {hud.phase === 'matchEnd' ? 'MATCH RESULT' : `ROUND ${hud.roundNumber}`}
+                </span>
+                {specialTag && (
+                  <span className="border border-amber-300/60 bg-amber-300/15 px-1.5 py-0.5 font-mono text-[9px] font-black tracking-[0.2em] text-amber-300">
+                    {specialTag}
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 font-valorant text-5xl font-bold leading-none tracking-[0.14em] text-[#ece8e1]">
+                {hud.roundBanner.title}
+              </div>
+              <div className="mt-1.5 text-xs font-semibold tracking-wider text-[#cbd5e1]">
+                {hud.roundBanner.subtitle}
+              </div>
             </div>
-            <div className="mt-0.5 font-valorant text-5xl font-bold leading-none tracking-[0.14em] text-[#ece8e1]">
-              {hud.roundBanner.title}
+          </div>
+        );
+      })()}
+
+      {/* Deathmatch Respawn Status Indicator */}
+      {hud.mode === 'deathmatch' && !hud.playerAlive && hud.phase !== 'matchEnd' && (
+        <div className="pointer-events-none fixed left-1/2 top-44 -translate-x-1/2 border border-[#ff4655]/60 bg-[#0b131e]/92 px-6 py-2.5 text-center shadow-xl">
+          <div className="font-mono text-[10px] font-bold tracking-[0.26em] text-[#ff4655]">
+            DEATHMATCH RESPAWN
+          </div>
+          <div className="mt-0.5 font-valorant text-2xl font-bold tracking-wider text-white">
+            まもなくリスポーンします...
+          </div>
+        </div>
+      )}
+
+      {/* Equipped Spray Decal Callout ([T] Key) */}
+      {activeSpray && (
+        <div className="pointer-events-none fixed bottom-44 left-1/2 z-30 -translate-x-1/2 rp-banner-enter">
+          <div
+            className="flex flex-col items-center border-2 bg-[#0b131e]/92 px-6 py-3 text-center shadow-2xl"
+            style={{ borderColor: activeSpray.color }}
+          >
+            <div className="text-4xl font-black leading-none" style={{ color: activeSpray.color }}>
+              {activeSpray.glyph}
             </div>
-            <div className="mt-1.5 text-xs font-semibold tracking-wider text-[#cbd5e1]">
-              {hud.roundBanner.subtitle}
+            <div className="mt-1 font-mono text-[10px] font-bold tracking-[0.22em] text-white">
+              SPRAY · {activeSpray.nameJa}
             </div>
           </div>
         </div>
@@ -839,7 +1027,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               : null;
           return (
             <div
-              key={kb.timestamp}
+              key={kb.eventId ?? kb.timestamp}
               className="val-killbanner-enter pointer-events-none fixed bottom-28 left-1/2 flex flex-col items-center"
             >
               {isAce ? (
@@ -849,6 +1037,10 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               ) : kb.isFinalKill ? (
                 <div className="mb-1 px-3 py-0.5 font-mono text-[10px] font-black tracking-[0.28em] text-[#ECE8A1] val-text-shadow">
                   FINAL KILL
+                </div>
+              ) : kb.isFirstBlood ? (
+                <div className="mb-1 px-3 py-0.5 font-mono text-[10px] font-black tracking-[0.28em] text-[#FF4655] val-text-shadow">
+                  FIRST BLOOD
                 </div>
               ) : null}
 
@@ -943,26 +1135,27 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           );
         })()}
 
-      {/* Right-Side Authentic VALORANT Combat Report (Shown on Death or Round End) */}
-      {(!hud.playerAlive || hud.phase === 'roundEnd') &&
+      {/* Right-Side Tactical Combat Report (Shown on Death or Round End) */}
+      {showCombatReport &&
+        (!hud.playerAlive || hud.phase === 'roundEnd') &&
         hud.combatReport &&
         hud.combatReport.length > 0 && (
           <div
-            className="fixed right-4 top-1/2 -translate-y-1/2 w-72 border border-white/20 p-3 shadow-2xl"
+            className="fixed right-4 top-1/2 -translate-y-1/2 w-76 border border-white/20 p-3 shadow-2xl rp-screen-enter"
             style={{ backgroundColor: 'rgba(11, 17, 26, 0.94)' }}
           >
             <div className="flex items-center justify-between border-b border-white/15 pb-1.5 mb-2">
               <span className="font-display text-xs font-bold tracking-[0.18em] text-[#ff4655] uppercase">
                 COMBAT REPORT
               </span>
-              <span className="text-[10px] text-white/50">ダメージレポート</span>
+              <span className="text-[10px] text-white/50">ダメージ詳細</span>
             </div>
             <div className="grid grid-cols-12 text-[9px] font-mono uppercase text-white/45 pb-1 border-b border-white/10">
               <span className="col-span-4 text-left">与ダメ (DEALT)</span>
               <span className="col-span-4 text-center">OPPONENT</span>
               <span className="col-span-4 text-right">被ダメ (TAKEN)</span>
             </div>
-            <div className="divide-y divide-white/10 max-h-60 overflow-y-auto">
+            <div className="divide-y divide-white/10 max-h-64 overflow-y-auto">
               {hud.combatReport.map((entry) => {
                 const oppAg = AGENTS[entry.opponentAgent] || AGENTS.jett;
                 const dealtHits =
@@ -974,20 +1167,30 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                     key={entry.opponentName}
                     className="grid grid-cols-12 items-center py-2 text-xs font-mono tabular-nums"
                   >
-                    {/* Dealt */}
+                    {/* Dealt + Hit-Zone Dots */}
                     <div className="col-span-4 text-left">
                       <div className="text-base font-bold text-[#4fd1c5] leading-none">
                         {entry.dmgDealt}
                       </div>
-                      <div className="text-[9px] text-white/50 mt-0.5">
-                        {dealtHits} HIT{entry.hitsDealt.head > 0 ? ` (${entry.hitsDealt.head} HS)` : ''}
+                      <div className="text-[9px] text-white/55 mt-0.5">
+                        {dealtHits} HIT{entry.hitsDealt.head > 0 ? ` · ${entry.hitsDealt.head} HS` : ''}
+                      </div>
+                      <div className="mt-1 flex items-center gap-1 text-[8px] text-white/60">
+                        <span className={entry.hitsDealt.head > 0 ? 'text-[#ff4655] font-bold' : ''}>
+                          H:{entry.hitsDealt.head}
+                        </span>
+                        <span className={entry.hitsDealt.body > 0 ? 'text-[#18e6b8]' : ''}>
+                          B:{entry.hitsDealt.body}
+                        </span>
+                        <span>L:{entry.hitsDealt.leg}</span>
                       </div>
                     </div>
 
                     {/* Opponent Center */}
                     <div className="col-span-4 flex flex-col items-center justify-center text-center">
-                      <img
-                        src={oppAg.iconUrl}
+                      <OfficialAgentImg
+                        agentId={entry.opponentAgent}
+                        variant="display"
                         alt={oppAg.nameJa}
                         className="w-7 h-7 object-cover border border-white/20"
                       />
@@ -996,13 +1199,20 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                       </span>
                     </div>
 
-                    {/* Taken */}
+                    {/* Taken + Hit-Zone Dots */}
                     <div className="col-span-4 text-right">
                       <div className="text-base font-bold text-[#ff4655] leading-none">
                         {entry.dmgTaken}
                       </div>
-                      <div className="text-[9px] text-white/50 mt-0.5">
-                        {takenHits} HIT{entry.hitsTaken.head > 0 ? ` (${entry.hitsTaken.head} HS)` : ''}
+                      <div className="text-[9px] text-white/55 mt-0.5">
+                        {takenHits} HIT{entry.hitsTaken.head > 0 ? ` · ${entry.hitsTaken.head} HS` : ''}
+                      </div>
+                      <div className="mt-1 flex items-center justify-end gap-1 text-[8px] text-white/60">
+                        <span className={entry.hitsTaken.head > 0 ? 'text-[#ff4655] font-bold' : ''}>
+                          H:{entry.hitsTaken.head}
+                        </span>
+                        <span>B:{entry.hitsTaken.body}</span>
+                        <span>L:{entry.hitsTaken.leg}</span>
                       </div>
                     </div>
                   </div>
@@ -1015,7 +1225,13 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
       {/* Pointer-unlock menu bar intentionally omitted during active gameplay; ESC Pause Menu in App.tsx handles pause actions */}
 
       {/* In-Game VALORANT Chat Box (Left side above HP dock) */}
-      {showPlayerHud && (
+      {showPlayerHud && (() => {
+        const allowAll = settings?.textChatAllEnabled !== false;
+        const allowTeam = settings?.textChatTeamEnabled !== false;
+        const visibleChat = chatMessages.filter((m) =>
+          m.channel === 'team' ? allowTeam : allowAll
+        );
+        return (
         <div className="fixed bottom-28 left-4 w-72">
           <div
             className={`border transition-colors ${
@@ -1026,14 +1242,14 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             style={{
               backgroundColor: chatOpen
                 ? 'rgba(13, 21, 31, 0.94)'
-                : chatMessages.length > 0
+                : visibleChat.length > 0
                 ? 'rgba(13, 21, 31, 0.58)'
                 : 'transparent',
             }}
           >
-            {(chatOpen || chatMessages.length > 0) && (
+            {(chatOpen || visibleChat.length > 0) && (
               <div className="max-h-32 space-y-1 overflow-y-auto px-2.5 py-1.5 text-xs">
-                {(chatOpen ? chatMessages.slice(-14) : chatMessages.slice(-4)).map((m) => (
+                {(chatOpen ? visibleChat.slice(-14) : visibleChat.slice(-4)).map((m) => (
                   <div key={m.id} className="leading-snug drop-shadow">
                     <span className="mr-1 text-[10px] font-bold text-[#9fb2c5]">
                       [{m.channel === 'team' ? 'TEAM' : 'ALL'}]
@@ -1105,7 +1321,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Reference-Matched Frameless Floating Bottom HUD (Zero Dark Boxes!) */}
       {showPlayerHud && (
@@ -1412,21 +1629,20 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         </>
       )}
 
-      {/* Reference-Matched Translucent VALORANT [TAB] Scoreboard (NAME | ULTIMATE | KDA | LOADOUT | CREDS | PING + Middle Round History Bar) */}
+      {/* Reference-Matched Translucent VALORANT [TAB] Scoreboard (NAME | ULTIMATE | ACS | KDA | LOADOUT | CREDS | PING) */}
       {showScoreboard && (
         <div className="fixed inset-0 z-30 flex items-center justify-center p-4">
           <div
-            className="w-full max-w-[880px] overflow-hidden shadow-2xl"
+            className="w-full max-w-[920px] overflow-hidden border border-white/15 shadow-2xl"
             style={{
-              backgroundColor: 'rgba(14, 21, 28, 0.72)',
-              backdropFilter: 'blur(8px)',
-              WebkitBackdropFilter: 'blur(8px)',
+              backgroundColor: 'rgba(10, 16, 24, 0.90)',
             }}
           >
             {/* Column Headers Row */}
-            <div className="grid grid-cols-12 items-center border-b border-white/15 bg-black/35 px-4 py-1.5 font-mono text-[10px] font-bold tracking-[0.16em] text-white/75 uppercase">
+            <div className="grid grid-cols-12 items-center border-b border-white/15 bg-black/45 px-4 py-1.5 font-mono text-[10px] font-bold tracking-[0.16em] text-white/75 uppercase">
               <span className="col-span-3 pl-8">NAME</span>
-              <span className="col-span-2 text-center">ULTIMATE</span>
+              <span className="col-span-1 text-center">ULT</span>
+              <span className="col-span-1 text-right">ACS</span>
               <span className="col-span-2 text-center">K D A</span>
               <span className="col-span-2 text-center">LOADOUT</span>
               <span className="col-span-2 text-right">CREDS</span>
@@ -1443,6 +1659,11 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   const ultCur = row.ultPoints ?? (row.isPlayer ? hud.ultPoints ?? 0 : 0);
                   const ultMax = row.ultMaxPoints ?? 7;
                   const ultReady = ultCur >= ultMax;
+                  const pingLabel = row.isBot
+                    ? 'BOT'
+                    : row.pingMs !== null && row.pingMs !== undefined
+                    ? `${row.pingMs}ms`
+                    : '—';
                   return (
                     <div
                       key={row.id}
@@ -1451,8 +1672,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                       }`}
                       style={{
                         backgroundColor: row.isPlayer
-                          ? 'rgba(28, 128, 118, 0.62)'
-                          : 'rgba(20, 88, 84, 0.52)',
+                          ? 'rgba(28, 128, 118, 0.68)'
+                          : 'rgba(20, 88, 84, 0.56)',
                       }}
                     >
                       <div className="col-span-3 flex items-center gap-2.5 min-w-0">
@@ -1466,14 +1687,17 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                           {row.name}
                         </span>
                       </div>
-                      <div className="col-span-2 text-center font-mono-tabular text-[11px] font-bold">
+                      <div className="col-span-1 text-center font-mono-tabular text-[10px] font-bold">
                         {ultReady ? (
-                          <span className="text-[#ECE8A1]">READY</span>
+                          <span className="text-[#ECE8A1]">RDY</span>
                         ) : (
                           <span className="text-white/85">
-                            {ultCur} / {ultMax}
+                            {ultCur}/{ultMax}
                           </span>
                         )}
+                      </div>
+                      <div className="col-span-1 text-right font-mono-tabular text-[11px] font-bold text-[#ECE8A1]">
+                        {row.acs ?? 0}
                       </div>
                       <div className="col-span-2 flex items-center justify-center gap-3 font-mono-tabular text-xs font-bold text-white">
                         <span>{row.kills}</span>
@@ -1494,8 +1718,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                       <div className="col-span-2 text-right font-mono-tabular text-xs font-semibold text-white/95">
                         ¤ {row.credits.toLocaleString()}
                       </div>
-                      <div className="col-span-1 text-right font-mono-tabular text-[11px] text-white/80">
-                        {row.pingMs ?? 12}
+                      <div className="col-span-1 text-right font-mono-tabular text-[10px] text-white/80">
+                        {pingLabel}
                       </div>
                     </div>
                   );
@@ -1593,13 +1817,18 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   const ultCur = row.ultPoints ?? 0;
                   const ultMax = row.ultMaxPoints ?? 7;
                   const ultReady = ultCur >= ultMax;
+                  const pingLabel = row.isBot
+                    ? 'BOT'
+                    : row.pingMs !== null && row.pingMs !== undefined
+                    ? `${row.pingMs}ms`
+                    : '—';
                   return (
                     <div
                       key={row.id}
                       className={`grid grid-cols-12 items-center px-4 py-1.5 text-xs val-text-shadow ${
                         !row.alive ? 'opacity-50' : ''
                       }`}
-                      style={{ backgroundColor: 'rgba(128, 38, 48, 0.54)' }}
+                      style={{ backgroundColor: 'rgba(128, 38, 48, 0.58)' }}
                     >
                       <div className="col-span-3 flex items-center gap-2.5 min-w-0">
                         <OfficialAgentImg
@@ -1612,14 +1841,17 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                           {row.name}
                         </span>
                       </div>
-                      <div className="col-span-2 text-center font-mono-tabular text-[11px] font-bold">
+                      <div className="col-span-1 text-center font-mono-tabular text-[10px] font-bold">
                         {ultReady ? (
-                          <span className="text-[#ECE8A1]">READY</span>
+                          <span className="text-[#ECE8A1]">RDY</span>
                         ) : (
                           <span className="text-white/85">
-                            {ultCur} / {ultMax}
+                            {ultCur}/{ultMax}
                           </span>
                         )}
+                      </div>
+                      <div className="col-span-1 text-right font-mono-tabular text-[11px] font-bold text-[#ECE8A1]">
+                        {row.acs ?? 0}
                       </div>
                       <div className="col-span-2 flex items-center justify-center gap-3 font-mono-tabular text-xs font-bold text-white">
                         <span>{row.kills}</span>
@@ -1641,8 +1873,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                       <div className="col-span-2 text-right font-mono-tabular text-xs font-semibold text-white/85">
                         ¤ {row.credits.toLocaleString()}
                       </div>
-                      <div className="col-span-1 text-right font-mono-tabular text-[11px] text-white/80">
-                        {row.pingMs ?? 18}
+                      <div className="col-span-1 text-right font-mono-tabular text-[10px] text-white/80">
+                        {pingLabel}
                       </div>
                     </div>
                   );
@@ -1773,6 +2005,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 pings={hud.pings}
                 jammed={hud.minimapJammed}
                 interactive
+                showVisionCones={settings?.minimapVisionCones !== false}
+                showCallouts={settings?.minimapShowCallouts !== false}
                 scale={2.1}
                 onMapClick={(wx, wz) => onPlacePing?.(mapPingType, { x: wx, z: wz })}
               />

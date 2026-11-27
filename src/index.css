@@ -57,11 +57,9 @@
   clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
 }
 
-/* Official VALORANT Sharp Translucent Navy Panels (used in menus/modals only, not frameless HUD) */
+/* Official VALORANT Sharp Translucent Navy Panels (no backdrop-blur over WebGL) */
 .val-hud-panel {
-  background-color: rgba(15, 25, 35, 0.85);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background-color: rgba(15, 25, 35, 0.94);
   border: 1px solid rgba(236, 232, 225, 0.2);
 }
 
@@ -173,6 +171,331 @@
 .val-speedlines-anim {
   animation: valSpeedlinePulse 120ms ease-out infinite alternate;
 }
+
+/* === RADIANT POINT Unified Commercial Tactical UI Tokens & Motion === */
+:root {
+  --rp-bg-deep: #080e16;
+  --rp-bg-surface: #0f1923;
+  --rp-bg-elevated: #152230;
+  --rp-bg-panel: rgba(15, 25, 35, 0.88);
+  --rp-border-subtle: rgba(236, 232, 225, 0.14);
+  --rp-border-strong: rgba(236, 232, 225, 0.28);
+  --rp-ink-primary: #ece8e1;
+  --rp-ink-secondary: #cbd5e1;
+  --rp-ink-muted: #8ea3b8;
+  --rp-accent-crimson: #ff4655;
+  --rp-accent-mint: #18e6b8;
+  --rp-accent-gold: #f5d16c;
+  --rp-team-atk: #ff4655;
+  --rp-team-def: #18e6b8;
+  --rp-ally: #38bdf8;
+  --rp-enemy: #ff4655;
+}
+
+/* Custom Tactical Scrollbar */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(159, 178, 197, 0.34) rgba(8, 14, 22, 0.6);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(8, 14, 22, 0.65);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(159, 178, 197, 0.32);
+  border-radius: 0;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(24, 230, 184, 0.65);
+}
+
+/* Accessible Focus Rings */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #18e6b8;
+  outline-offset: 2px;
+}
+
+.rp-chamfer-lg {
+  clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 16px 100%, 0 calc(100% - 16px));
+}
+
+.rp-chamfer-md {
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+}
+
+.rp-cta-primary {
+  clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease, box-shadow 180ms ease;
+}
+
+.rp-cta-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 26px rgba(255, 70, 85, 0.34);
+}
+
+.rp-cta-primary:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+.rp-cta-mint {
+  clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease, box-shadow 180ms ease;
+}
+
+.rp-cta-mint:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 26px rgba(24, 230, 184, 0.32);
+}
+
+.rp-cta-mint:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+.rp-tactical-grid {
+  background-image:
+    linear-gradient(to right, rgba(236, 232, 225, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(236, 232, 225, 0.035) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+@keyframes rpScreenFadeIn {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rp-screen-enter {
+  animation: rpScreenFadeIn 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes rpDrawerSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.rp-drawer-enter {
+  animation: rpDrawerSlideIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes rpCountPop {
+  0% {
+    opacity: 0.25;
+    transform: scale(1.24);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.rp-count-pop {
+  animation: rpCountPop 280ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes rpBannerReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scaleX(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scaleX(1);
+  }
+}
+
+.rp-banner-enter {
+  animation: rpBannerReveal 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes rpRankUpBurst {
+  0% {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.rp-rankup-enter {
+  animation: rpRankUpBurst 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes rpBootProgress {
+  0% {
+    transform: scaleX(0.05);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.rp-boot-bar {
+  transform-origin: left center;
+  animation: rpBootProgress 1.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* 3D Perspective Card Flip for Night Market */
+.rp-flip-perspective {
+  perspective: 1100px;
+}
+
+.rp-flip-inner {
+  transform-style: preserve-3d;
+  transition: transform 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.rp-flip-inner.is-revealed {
+  transform: rotateY(180deg);
+}
+
+.rp-flip-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.rp-flip-back {
+  transform: rotateY(180deg);
+}
+
+@keyframes rpDamageArcFade {
+  0% {
+    opacity: 0.96;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+.rp-damage-arc {
+  animation: rpDamageArcFade 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes rpLowHpPulse {
+  0%, 100% {
+    opacity: 0.38;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
+.rp-low-hp-pulse {
+  animation: rpLowHpPulse 1.35s ease-in-out infinite;
+}
+
+@keyframes rpPickupSlide {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.rp-pickup-enter {
+  animation: rpPickupSlide 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes rpMatchEndReveal {
+  0% {
+    opacity: 0;
+    transform: scale(1.12);
+    letter-spacing: 0.36em;
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    letter-spacing: 0.16em;
+  }
+}
+
+.rp-match-end-reveal {
+  animation: rpMatchEndReveal 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rp-screen-enter,
+  .rp-drawer-enter,
+  .rp-count-pop,
+  .rp-banner-enter,
+  .rp-rankup-enter,
+  .rp-boot-bar,
+  .rp-damage-arc,
+  .rp-low-hp-pulse,
+  .rp-pickup-enter,
+  .rp-match-end-reveal,
+  .val-killfeed-enter,
+  .val-killbanner-enter,
+  .val-killring-enter,
+  .val-wing-l,
+  .val-wing-r,
+  .val-speedlines-anim {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+[data-reduced-motion="true"] .rp-screen-enter,
+[data-reduced-motion="true"] .rp-drawer-enter,
+[data-reduced-motion="true"] .rp-count-pop,
+[data-reduced-motion="true"] .rp-banner-enter,
+[data-reduced-motion="true"] .rp-rankup-enter,
+[data-reduced-motion="true"] .rp-boot-bar,
+[data-reduced-motion="true"] .rp-damage-arc,
+[data-reduced-motion="true"] .rp-low-hp-pulse,
+[data-reduced-motion="true"] .rp-pickup-enter,
+[data-reduced-motion="true"] .rp-match-end-reveal,
+[data-reduced-motion="true"] .val-killfeed-enter,
+[data-reduced-motion="true"] .val-killbanner-enter,
+[data-reduced-motion="true"] .val-killring-enter,
+[data-reduced-motion="true"] .val-wing-l,
+[data-reduced-motion="true"] .val-wing-r,
+[data-reduced-motion="true"] .val-speedlines-anim {
+  animation: none !important;
+  transition: none !important;
+}
+
+[data-high-contrast="true"] .val-text-shadow {
+  text-shadow: 0 1px 2px #000000, 0 0 6px #000000, 0 0 12px rgba(0, 0, 0, 0.9);
+}
+
+[data-high-contrast="true"] .val-hud-panel {
+  background-color: rgba(8, 13, 21, 0.96);
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
 
 .gsi-material-button {
   -moz-user-select: none;

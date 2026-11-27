@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getWeaponChromaDef } from './progressionStore';
 
 export interface WeaponSkinTheme {
   id: string;
@@ -315,7 +316,19 @@ export function getWeaponSkinId(weaponId: string): string {
 
 export function getWeaponSkinTheme(weaponId: string, skinIdOverride?: string): WeaponSkinTheme {
   const skinId = skinIdOverride || getWeaponSkinId(weaponId);
-  return WEAPON_SKIN_THEMES.find(s => s.id === skinId) || WEAPON_SKIN_THEMES[0];
+  const base = WEAPON_SKIN_THEMES.find(s => s.id === skinId) || WEAPON_SKIN_THEMES[0];
+  const chroma = getWeaponChromaDef(weaponId);
+  if (!chroma || chroma.id === 'base') {
+    return base;
+  }
+  return {
+    ...base,
+    id: `${base.id}__chroma_${chroma.id}`,
+    primaryColor: chroma.tintHex,
+    accentColor: chroma.tintHex,
+    emissiveColor: chroma.emissiveHex,
+    emissiveIntensity: Math.max(base.emissiveIntensity, 0.36),
+  };
 }
 
 export function setWeaponSkinId(weaponId: string, skinId: string): void {

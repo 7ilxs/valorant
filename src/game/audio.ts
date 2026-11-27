@@ -438,6 +438,16 @@ class TacticalAudioEngine {
   private reverbReturn: GainNode | null = null;
   private shaperCurve: Float32Array<ArrayBuffer> | null = null;
   private volume = 0.68;
+  private masterMuted = false;
+  private weaponVolume = 0.85;
+  private footstepVolume = 0.9;
+  private abilityVolume = 0.85;
+  private uiVolume = 0.75;
+  private bgmVolume = 0.6;
+  private killSoundVolume = 0.9;
+  private announcerVolume = 0.85;
+  private ambientVolume = 0.65;
+  private spatialAudioEnabled = true;
   private noiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
   private muzzleTransientBuffer: AudioBuffer | null = null;
@@ -518,7 +528,65 @@ class TacticalAudioEngine {
   public setVolume(v: number) {
     this.volume = Math.max(0, Math.min(1, v));
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.02);
+      const effective = this.masterMuted ? 0 : this.volume;
+      this.masterGain.gain.setTargetAtTime(effective, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  public setChannelSettings(opts: {
+    volume?: number;
+    masterMuted?: boolean;
+    weaponVolume?: number;
+    footstepVolume?: number;
+    abilityVolume?: number;
+    uiVolume?: number;
+    bgmVolume?: number;
+    killSoundVolume?: number;
+    announcerVolume?: number;
+    ambientVolume?: number;
+    spatialAudioEnabled?: boolean;
+  }) {
+    if (opts.volume !== undefined) this.volume = Math.max(0, Math.min(1, opts.volume));
+    if (opts.masterMuted !== undefined) this.masterMuted = Boolean(opts.masterMuted);
+    if (opts.weaponVolume !== undefined) this.weaponVolume = Math.max(0, Math.min(1, opts.weaponVolume));
+    if (opts.footstepVolume !== undefined) this.footstepVolume = Math.max(0, Math.min(1, opts.footstepVolume));
+    if (opts.abilityVolume !== undefined) this.abilityVolume = Math.max(0, Math.min(1, opts.abilityVolume));
+    if (opts.uiVolume !== undefined) this.uiVolume = Math.max(0, Math.min(1, opts.uiVolume));
+    if (opts.bgmVolume !== undefined) this.bgmVolume = Math.max(0, Math.min(1, opts.bgmVolume));
+    if (opts.killSoundVolume !== undefined) this.killSoundVolume = Math.max(0, Math.min(1, opts.killSoundVolume));
+    if (opts.announcerVolume !== undefined) this.announcerVolume = Math.max(0, Math.min(1, opts.announcerVolume));
+    if (opts.ambientVolume !== undefined) this.ambientVolume = Math.max(0, Math.min(1, opts.ambientVolume));
+    if (opts.spatialAudioEnabled !== undefined) this.spatialAudioEnabled = Boolean(opts.spatialAudioEnabled);
+
+    if (this.masterGain && this.ctx) {
+      const effective = this.masterMuted ? 0 : this.volume;
+      this.masterGain.gain.setTargetAtTime(effective, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  private getCategoryScale(
+    cat: 'weapon' | 'footstep' | 'ability' | 'ui' | 'bgm' | 'kill' | 'announcer' | 'ambient'
+  ): number {
+    if (this.masterMuted) return 0;
+    switch (cat) {
+      case 'weapon':
+        return this.weaponVolume;
+      case 'footstep':
+        return this.footstepVolume;
+      case 'ability':
+        return this.abilityVolume;
+      case 'ui':
+        return this.uiVolume;
+      case 'bgm':
+        return this.bgmVolume;
+      case 'kill':
+        return this.killSoundVolume;
+      case 'announcer':
+        return this.announcerVolume;
+      case 'ambient':
+        return this.ambientVolume;
+      default:
+        return 1;
     }
   }
 
@@ -1392,7 +1460,8 @@ class TacticalAudioEngine {
   ): boolean {
     const buffer = this.decodedBuffers.get(slotId);
     if (!buffer) return false;
-    const ready = this.ensureReady();
+    const isKillSlot = slotId.startsWith('kill_');
+    const ready = this.ensureReady(false, isKillSlot ? 'kill' : 'weapon');
     if (!ready) return false;
     const { ctx, out } = ready;
     const startAt = ctx.currentTime + Math.max(0, opts?.delaySec ?? 0);
@@ -1668,10 +1737,15 @@ class TacticalAudioEngine {
     return curve;
   }
 
-  private ensureReady(allowWhenSuppressed = false): { ctx: AudioContext; out: GainNode } | null {
+  private ensureReady(
+    allowWhenSuppressed = false,
+    category: 'weapon' | 'footstep' | 'ability' | 'ui' | 'bgm' | 'kill' | 'announcer' | 'ambient' = 'weapon'
+  ): { ctx: AudioContext; out: GainNode } | null {
     if (this.matchAudioSuppressed && !allowWhenSuppressed && this.previewBypassDepth === 0) {
       return null;
     }
+    const catScale = this.getCategoryScale(category);
+    if (catScale <= 0.001) return null;
     if (!this.ctx || !this.masterGain || !this.matchBus) {
       this.unlock();
     }
@@ -1679,14 +1753,24 @@ class TacticalAudioEngine {
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    const baseBus = allowWhenSuppressed ? this.masterGain : this.matchBus;
+    if (Math.abs(catScale - 1) < 0.01) {
+      return {
+        ctx: this.ctx,
+        out: baseBus,
+      };
+    }
+    const chGain = this.ctx.createGain();
+    chGain.gain.setValueAtTime(catScale, this.ctx.currentTime);
+    chGain.connect(baseBus);
     return {
       ctx: this.ctx,
-      out: allowWhenSuppressed ? this.masterGain : this.matchBus,
+      out: chGain,
     };
   }
 
   private createSpatialDest(ctx: AudioContext, out: GainNode, pan: number): AudioNode {
-    if (Math.abs(pan) > 0.02 && typeof ctx.createStereoPanner === 'function') {
+    if (this.spatialAudioEnabled && Math.abs(pan) > 0.02 && typeof ctx.createStereoPanner === 'function') {
       const panner = ctx.createStereoPanner();
       panner.pan.setValueAtTime(Math.max(-1, Math.min(1, pan)), ctx.currentTime);
       panner.connect(out);
@@ -2206,7 +2290,7 @@ class TacticalAudioEngine {
       }
       return;
     }
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'kill');
     if (!ready) return;
     const { ctx, out } = ready;
     // Separate kill chime slightly after headshot dink so players hear DINK -> KILL CHIME!
@@ -2361,7 +2445,7 @@ class TacticalAudioEngine {
   }
 
   public playRoundResult(victory: boolean) {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'announcer');
     if (!ready) return;
     const { ctx, out } = ready;
     const now = ctx.currentTime;
@@ -2488,7 +2572,7 @@ class TacticalAudioEngine {
     pan = 0,
     isEnemy = false
   ) {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'footstep');
     if (!ready || !this.noiseBuffer || !this.pinkNoiseBuffer) return;
     const { ctx, out } = ready;
     const now = ctx.currentTime;
@@ -2576,7 +2660,7 @@ class TacticalAudioEngine {
   }
 
   public playLand(surface: FootstepSurface = 'concrete', distance = 0, pan = 0) {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'footstep');
     if (!ready || !this.pinkNoiseBuffer) return;
     const { ctx, out } = ready;
     const now = ctx.currentTime;
@@ -2628,7 +2712,7 @@ class TacticalAudioEngine {
   }
 
   public playAbility(type: 'dash' | 'updraft' | 'smoke' | 'recon' | 'flash' | 'heal' | 'wall' | 'shock') {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'ability');
     if (!ready) return;
     const { ctx, out } = ready;
     const now = ctx.currentTime;
@@ -2753,7 +2837,7 @@ class TacticalAudioEngine {
   }
 
   public playUiClick(positive = true) {
-    const ready = this.ensureReady(true);
+    const ready = this.ensureReady(true, 'ui');
     if (!ready) return;
     const { ctx, out } = ready;
     const now = ctx.currentTime;
@@ -2766,6 +2850,241 @@ class TacticalAudioEngine {
     osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.065);
+  }
+
+  public playUiHover() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const ready = this.ensureReady(true, 'ui');
+    if (!ready) return;
+    const { ctx, out } = ready;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1180, now);
+    osc.frequency.exponentialRampToValueAtTime(920, now + 0.025);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.032, now);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.028);
+    osc.connect(gain).connect(out);
+    osc.start(now);
+    osc.stop(now + 0.032);
+  }
+
+  public playUiBack() {
+    const ready = this.ensureReady(true, 'ui');
+    if (!ready) return;
+    const { ctx, out } = ready;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(240, now + 0.075);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    osc.connect(gain).connect(out);
+    osc.start(now);
+    osc.stop(now + 0.085);
+  }
+
+  public playUiConfirm() {
+    const ready = this.ensureReady(true, 'ui');
+    if (!ready) return;
+    const { ctx, out } = ready;
+    const now = ctx.currentTime;
+    [523.25, 783.99].forEach((freq, idx) => {
+      const t0 = now + idx * 0.042;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.11, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.09);
+      osc.connect(gain).connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.1);
+    });
+  }
+
+  public playMatchFoundChime() {
+    const ready = this.ensureReady(true, 'announcer');
+    if (!ready) return;
+    const { ctx, out } = ready;
+    const now = ctx.currentTime;
+    // Crisp 3-note tactical horn chord + sub impact
+    [440, 659.25, 880].forEach((freq, idx) => {
+      const t0 = now + idx * 0.055;
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(2400, t0);
+      filter.frequency.exponentialRampToValueAtTime(620, t0 + 0.36);
+      osc.frequency.setValueAtTime(freq, t0);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.linearRampToValueAtTime(0.09, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.38);
+      osc.connect(filter).connect(gain).connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.4);
+    });
+  }
+
+  public playAgentLockIn() {
+    const ready = this.ensureReady(true, 'ui');
+    if (!ready) return;
+    const { ctx, out } = ready;
+    const now = ctx.currentTime;
+    [330, 493.88, 659.25, 987.77].forEach((freq, idx) => {
+      const t0 = now + idx * 0.036;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.11, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.24);
+      osc.connect(gain).connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.26);
+    });
+  }
+
+  public playEmptyClick() {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, out } = ready;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(1450, now);
+    osc.frequency.exponentialRampToValueAtTime(480, now + 0.025);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1800, now);
+    bp.Q.value = 2.4;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+    osc.connect(bp).connect(gain).connect(out);
+    osc.start(now);
+    osc.stop(now + 0.036);
+  }
+
+  public playWeaponPickup() {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, out } = ready;
+    const now = ctx.currentTime;
+    [290, 520].forEach((freq, idx) => {
+      const t0 = now + idx * 0.048;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.18, t0 + 0.065);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.12, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.075);
+      osc.connect(gain).connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.085);
+    });
+  }
+
+  public playFirstBloodSting() {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, out } = ready;
+    const now = ctx.currentTime;
+    [392.0, 587.33, 783.99].forEach((freq, idx) => {
+      const t0 = now + idx * 0.035;
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(2200, t0);
+      lp.frequency.exponentialRampToValueAtTime(640, t0 + 0.28);
+      osc.frequency.setValueAtTime(freq, t0);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.linearRampToValueAtTime(0.09, t0 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.3);
+      osc.connect(lp).connect(gain).connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.32);
+    });
+  }
+
+  public playClutchFanfare() {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, out } = ready;
+    const now = ctx.currentTime;
+    [440, 554.37, 659.25, 880, 1108.73].forEach((freq, idx) => {
+      const t0 = now + idx * 0.065;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.linearRampToValueAtTime(0.11, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.52);
+      osc.connect(gain).connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.56);
+    });
+  }
+
+  public playAceFanfare() {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, out } = ready;
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+    notes.forEach((freq, idx) => {
+      const t0 = now + idx * 0.072;
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(3200, t0);
+      lp.frequency.exponentialRampToValueAtTime(880, t0 + 0.65);
+      osc.frequency.setValueAtTime(freq, t0);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.linearRampToValueAtTime(0.105, t0 + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.72);
+      osc.connect(lp).connect(gain).connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.76);
+    });
+  }
+
+  public playMatchEndFanfare(won: boolean) {
+    const ready = this.ensureReady(true, 'announcer');
+    if (!ready) return;
+    const { ctx, out } = ready;
+    const now = ctx.currentTime;
+    const notes = won
+      ? [261.63, 329.63, 392.0, 523.25, 659.25]
+      : [293.66, 261.63, 220.0, 174.61];
+    notes.forEach((freq, idx) => {
+      const t0 = now + idx * (won ? 0.095 : 0.14);
+      const osc = ctx.createOscillator();
+      osc.type = won ? 'triangle' : 'sawtooth';
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(won ? 2600 : 1200, t0);
+      lp.frequency.exponentialRampToValueAtTime(won ? 760 : 280, t0 + 0.9);
+      osc.frequency.setValueAtTime(freq, t0);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.linearRampToValueAtTime(won ? 0.13 : 0.095, t0 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.95);
+      osc.connect(lp).connect(gain).connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 1.0);
+    });
   }
 }
 

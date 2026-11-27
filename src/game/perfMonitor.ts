@@ -232,6 +232,8 @@ export class PerformanceAndAutoQualityController {
     bytesSentPerSec: number | null;
     bytesRecvPerSec: number | null;
     activeBallisticFx: number;
+    renderedObjects?: number;
+    packetLossPct?: number | null;
     horizontalSpeed?: number;
     maxMoveSpeed?: number;
     movementError?: number;
@@ -273,6 +275,14 @@ export class PerformanceAndAutoQualityController {
       onePercentLowFps = Math.round(1000 / p99Ms);
     }
 
+    // Collect up to the last 40 frame time samples in chronological order for live sparkline
+    const histCount = Math.min(40, n);
+    const frameTimeHistoryMs: number[] = [];
+    for (let i = histCount - 1; i >= 0; i--) {
+      const idx = (this.writeIdx - 1 - i + RING_CAPACITY) % RING_CAPACITY;
+      frameTimeHistoryMs.push(Math.round(this.samples[idx] * 10) / 10);
+    }
+
     const fps = latest > 0 ? Math.round(1000 / Math.max(1, latest)) : 0;
     const avgFps = avgMs > 0 ? Math.round(1000 / Math.max(1, avgMs)) : 0;
 
@@ -303,10 +313,12 @@ export class PerformanceAndAutoQualityController {
       onePercentLowFps,
       frameTimeMs: Math.round(latest * 10) / 10,
       frameTimeJitterMs: Math.round(jitterMs * 10) / 10,
+      frameTimeHistoryMs,
       drawCalls: info?.render.calls ?? 0,
       triangles: info?.render.triangles ?? 0,
       geometries: info?.memory.geometries ?? 0,
       textures: info?.memory.textures ?? 0,
+      renderedObjects: params.renderedObjects ?? info?.render.calls ?? 0,
       activeLoads: assetStats.activeLoads + assetStats.queuedCount,
       cachedAssets: assetStats.cachedCount,
       jsHeapUsedMb,
@@ -315,6 +327,7 @@ export class PerformanceAndAutoQualityController {
       effectiveQuality: this.effectiveQuality,
       autoQualityEnabled: this.userQuality === 'auto',
       networkPingMs: params.networkPingMs,
+      packetLossPct: params.packetLossPct ?? null,
       bytesSentPerSec: params.bytesSentPerSec,
       bytesRecvPerSec: params.bytesRecvPerSec,
       activeBallisticFx: params.activeBallisticFx,

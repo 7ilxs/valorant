@@ -540,13 +540,16 @@ export class PeerMatchTransport {
     defenders: createInitialTeamBlackboard(2, 0),
   };
 
-  // Network telemetry
+  // Network telemetry & host security rate limiters
   private bytesSentWindow = 0;
   private bytesRecvWindow = 0;
   private bytesSentPerSec = 0;
   private bytesRecvPerSec = 0;
   private lastWindowResetMs = nowMs();
   private lastPingMs: number | null = null;
+  private pingsSentCount = 0;
+  private pongsRecvCount = 0;
+  private lastPlayerShotAtMs = new Map<string, number>();
 
   constructor(callbacks: PeerTransportCallbacks) {
     this.callbacks = callbacks;
@@ -701,11 +704,12 @@ export class PeerMatchTransport {
 
   public getNetworkStats(): {
     pingMs: number | null;
+    packetLossPct: number | null;
     bytesSentPerSec: number | null;
     bytesRecvPerSec: number | null;
   } {
     if (!this.connected) {
-      return { pingMs: null, bytesSentPerSec: null, bytesRecvPerSec: null };
+      return { pingMs: null, packetLossPct: null, bytesSentPerSec: null, bytesRecvPerSec: null };
     }
     const now = nowMs();
     const elapsed = (now - this.lastWindowResetMs) / 1000;
@@ -716,8 +720,23 @@ export class PeerMatchTransport {
       this.bytesRecvWindow = 0;
       this.lastWindowResetMs = now;
     }
+    const lossPct =
+      this.isHost || this.pingsSentCount <= 1
+        ? 0
+        : Math.max(
+            0,
+            Math.min(
+              100,
+              Math.round(
+                ((Math.max(0, this.pingsSentCount - 1 - this.pongsRecvCount)) /
+                  Math.max(1, this.pingsSentCount - 1)) *
+                  100
+              )
+            )
+          );
     return {
       pingMs: this.isHost ? 1 : this.lastPingMs,
+      packetLossPct: lossPct,
       bytesSentPerSec: this.bytesSentPerSec,
       bytesRecvPerSec: this.bytesRecvPerSec,
     };
@@ -830,6 +849,7 @@ export class PeerMatchTransport {
       if (this.manualClose || this.isHost) return;
       const data = payload as { to?: string; ts?: number } | null;
       if (!data || data.to !== this.myClientId || typeof data.ts !== 'number') return;
+      this.pongsRecvCount += 1;
       const rtt = Math.round(nowMs() - data.ts);
       if (rtt >= 0 && rtt < 3000) {
         this.lastPingMs =
@@ -1012,6 +1032,7 @@ export class PeerMatchTransport {
     if (this.pingInterval === null) {
       this.pingInterval = setInterval(() => {
         if (!this.manualClose && this.connected && !this.isHost) {
+          this.pingsSentCount += 1;
           this.sendBroadcast('ping', { from: this.myClientId, ts: nowMs() });
         }
       }, 2500);
@@ -2458,22 +2479,61 @@ export class PeerMatchTransport {
       }
 
       case 'player:move': {
-        sender.x = msg.x;
-        sender.y = msg.y;
-        sender.z = msg.z;
+        // Host-authoritative coordinate & state validation (rejects NaN, Infinite, or out-of-bounds packets)
+        if (
+          !Number.isFinite(msg.x) ||
+          !Number.isFinite(msg.y) ||
+          !Number.isFinite(msg.z) ||
+          !Number.isFinite(msg.yaw) ||
+          !Number.isFinite(msg.pitch)
+        ) {
+          return;
+        }
+        const clampedX = Math.max(-85, Math.min(85, msg.x));
+        const clampedY = Math.max(-25, Math.min(35, msg.y));
+        const clampedZ = Math.max(-85, Math.min(85, msg.z));
+        sender.x = clampedX;
+        sender.y = clampedY;
+        sender.z = clampedZ;
         sender.yaw = msg.yaw;
-        sender.pitch = msg.pitch;
-        sender.crouching = msg.crouching;
-        sender.walkPhase = msg.walkPhase;
-        sender.weaponId = msg.weaponId;
+        sender.pitch = Math.max(-Math.PI * 0.5, Math.min(Math.PI * 0.5, msg.pitch));
+        sender.crouching = Boolean(msg.crouching);
+        sender.walkPhase = Number.isFinite(msg.walkPhase) ? msg.walkPhase : sender.walkPhase;
+        if (WEAPONS[msg.weaponId]) {
+          sender.weaponId = msg.weaponId;
+        }
         if (r.spikeCarrierId === sender.id && r.spikeState === 'carried') {
-          r.spikePos = { x: msg.x, y: msg.y, z: msg.z };
+          r.spikePos = { x: clampedX, y: clampedY, z: clampedZ };
         }
         break;
       }
 
       case 'player:shoot': {
         if (!sender.alive) return;
+        const wCfg = WEAPONS[msg.weaponId];
+        if (!wCfg) return;
+        if (
+          !msg.origin ||
+          !msg.endPoint ||
+          !Number.isFinite(msg.origin.x) ||
+          !Number.isFinite(msg.origin.y) ||
+          !Number.isFinite(msg.origin.z) ||
+          !Number.isFinite(msg.endPoint.x) ||
+          !Number.isFinite(msg.endPoint.y) ||
+          !Number.isFinite(msg.endPoint.z)
+        ) {
+          return;
+        }
+        // Host fire-rate cooldown validation (rejects impossible rapid-fire packets)
+        const nowShotMs = nowMs();
+        const rps = Math.max(0.5, (wCfg.rpm || 600) / 60);
+        const minIntervalMs = Math.max(35, (1000 / rps) * 0.55);
+        const prevShotMs = this.lastPlayerShotAtMs.get(sender.id) ?? 0;
+        if (nowShotMs - prevShotMs < minIntervalMs) {
+          return;
+        }
+        this.lastPlayerShotAtMs.set(sender.id, nowShotMs);
+
         this.broadcastAll(
           {
             type: 'combat:tracer',
@@ -2489,13 +2549,19 @@ export class PeerMatchTransport {
         if (msg.hitTargetId) {
           const victim = r.players.get(msg.hitTargetId);
           if (victim && victim.alive) {
+            const safeDist =
+              typeof msg.distance === 'number' && Number.isFinite(msg.distance) && msg.distance >= 0
+                ? msg.distance
+                : Math.hypot(victim.x - sender.x, victim.z - sender.z);
+            // Ignore client customDamage unless cheats are explicitly enabled in custom room config
+            const verifiedCustomDmg = r.customConfig.allowCheats ? msg.customDamage : undefined;
             this.applyAuthoritativeDamage(
               sender,
               victim,
               msg.weaponId,
               msg.hitZone || 'body',
-              msg.distance || 15,
-              msg.customDamage
+              safeDist,
+              verifiedCustomDmg
             );
           }
         }
@@ -2637,12 +2703,13 @@ export class PeerMatchTransport {
       }
 
       case 'ping:create': {
+        if (!Number.isFinite(msg.x) || !Number.isFinite(msg.y) || !Number.isFinite(msg.z)) return;
         const ping: TacticalPing = {
           id: `ping_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           type: msg.pingType,
-          x: msg.x,
-          y: msg.y,
-          z: msg.z,
+          x: Math.max(-90, Math.min(90, msg.x)),
+          y: Math.max(-30, Math.min(40, msg.y)),
+          z: Math.max(-90, Math.min(90, msg.z)),
           team: sender.team,
           senderId: sender.id,
           senderName: sender.name,
@@ -2797,8 +2864,22 @@ export class PeerMatchTransport {
           }));
     const allPlayers = Array.from(r.players.values()).filter((p) => p.role === 'player' && p.alive);
     const botDiff = r.customConfig.botDifficulty || 'normal';
-    const diffAccHuman = botDiff === 'hard' ? 0.2 : botDiff === 'easy' ? 0.08 : 0.13;
-    const diffAccBot = botDiff === 'hard' ? 0.3 : botDiff === 'easy' ? 0.18 : 0.24;
+    const diffAccHuman =
+      botDiff === 'radiant'
+        ? 0.28
+        : botDiff === 'hard'
+        ? 0.2
+        : botDiff === 'easy'
+        ? 0.08
+        : 0.13;
+    const diffAccBot =
+      botDiff === 'radiant'
+        ? 0.38
+        : botDiff === 'hard'
+        ? 0.3
+        : botDiff === 'easy'
+        ? 0.18
+        : 0.24;
     const lerpYaw = (cur: number, target: number, alpha: number) => {
       let diff = target - cur;
       while (diff > Math.PI) diff -= Math.PI * 2;

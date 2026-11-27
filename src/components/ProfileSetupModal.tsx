@@ -100,7 +100,7 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[95] flex items-center justify-center bg-[#060b12]/88 p-4 backdrop-blur-md">
+    <div className="fixed inset-0 z-[95] flex items-center justify-center bg-[#060b12]/92 p-4">
       <div className="w-full max-w-md border border-white/20 bg-[#0f1923] shadow-2xl">
         {/* Top Accent Strip */}
         <div className="h-1 w-full bg-[#ff4655]" />

@@ -1,11 +1,4 @@
-import { getApps, initializeApp } from 'firebase/app';
-import {
-  getAuth,
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  signInWithPopup,
-  User,
-} from 'firebase/auth';
+import type { User } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { MapId } from './types';
 
@@ -241,33 +234,52 @@ export const KNOWN_DRIVE_MAP_FILES: DriveMapFileEntry[] = [
   },
 ];
 
-const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
-const auth = getAuth(app);
-
-const provider = new GoogleAuthProvider();
-SCOPES.forEach((scope) => provider.addScope(scope));
-
 let isSigningIn = false;
 // In-memory access token cache (never stored in localStorage/sessionStorage per security rules)
 let cachedAccessToken: string | null = null;
+
+async function ensureDriveFirebaseAuth() {
+  const [{ getApps, initializeApp }, authMod] = await Promise.all([
+    import('firebase/app'),
+    import('firebase/auth'),
+  ]);
+  const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
+  const auth = authMod.getAuth(app);
+  const provider = new authMod.GoogleAuthProvider();
+  SCOPES.forEach((scope) => provider.addScope(scope));
+  return { authMod, auth, provider };
+}
 
 export const initDriveAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
-  return onAuthStateChanged(auth, async (user: User | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        if (onAuthFailure) onAuthFailure();
-      }
-    } else {
-      cachedAccessToken = null;
-      if (onAuthFailure) onAuthFailure();
-    }
-  });
+  let active = true;
+  let unsubscribeInner: (() => void) | null = null;
+  void ensureDriveFirebaseAuth()
+    .then(({ authMod, auth }) => {
+      if (!active) return;
+      unsubscribeInner = authMod.onAuthStateChanged(auth, async (user: User | null) => {
+        if (user) {
+          if (cachedAccessToken) {
+            if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
+          } else if (!isSigningIn) {
+            cachedAccessToken = null;
+            if (onAuthFailure) onAuthFailure();
+          }
+        } else {
+          cachedAccessToken = null;
+          if (onAuthFailure) onAuthFailure();
+        }
+      });
+    })
+    .catch(() => {
+      if (active && onAuthFailure) onAuthFailure();
+    });
+  return () => {
+    active = false;
+    unsubscribeInner?.();
+  };
 };
 
 export const googleSignInForDrive = async (): Promise<{
@@ -276,8 +288,9 @@ export const googleSignInForDrive = async (): Promise<{
 } | null> => {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const { authMod, auth, provider } = await ensureDriveFirebaseAuth();
+    const result = await authMod.signInWithPopup(auth, provider);
+    const credential = authMod.GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error('Google Drive アクセストークンの取得に失敗しました');
     }
@@ -291,6 +304,7 @@ export const googleSignInForDrive = async (): Promise<{
 export const getDriveAccessToken = (): string | null => cachedAccessToken;
 
 export const logoutDrive = async () => {
+  const { auth } = await ensureDriveFirebaseAuth();
   await auth.signOut();
   cachedAccessToken = null;
 };

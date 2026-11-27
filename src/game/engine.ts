@@ -87,7 +87,8 @@ import type {
   SpectatorCameraMode,
 } from './netTypes';
 import { PerformanceAndAutoQualityController } from './perfMonitor';
-import { PracticeRangeController } from './practiceRange';
+import { PRACTICE_DIFFICULTY_PRESETS, PracticeRangeController } from './practiceRange';
+import { RecordedRoundReplay, RoundReplayRecorder } from './replayRecorder';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import {
   AbilityChargeState,
@@ -97,6 +98,7 @@ import {
   CombatReportEntry,
   CustomMatchConfig,
   CustomRoomVisibility,
+  DamageIndicatorEntry,
   GameMode,
   GameSettings,
   GraphicsQuality,
@@ -104,18 +106,22 @@ import {
   KillFeedEntry,
   MapId,
   MapPreference,
+  MinimapAbilityZone,
   MinimapEntity,
   MinimapSmoke,
+  NearbyDroppedWeaponInfo,
   PerfTelemetry,
   PingType,
   PracticeConfig,
   RefundableBuyState,
+  ReplayHudState,
   WeaponRequestEntry,
   ResolvedGraphicsQuality,
   RoundHistoryEntry as HudRoundHistoryEntry,
   RoundPhase,
   ScoreboardEntry,
   SiteId,
+  SpectatorTargetAbilitySummary,
   TacticalPing,
   Team,
   TeamPreference,
@@ -374,6 +380,11 @@ interface ActorEntity {
   deathFallProgress?: number;
   deathFallDir?: number;
   ultPoints?: number;
+  damageDealt?: number;
+  firstKills?: number;
+  firstDeaths?: number;
+  spikePlants?: number;
+  spikeDefuses?: number;
   // VALORANT Tactical AI state (FSM, stopping velocity, stealth walk, utility charges)
   tacticalState: BotTacticalState;
   isWalking: boolean;
@@ -442,6 +453,7 @@ export class TacticalGameEngine {
 
   private frameId = 0;
   private lastTime = performance.now();
+  private lastPacedFrameMs = 0;
   private disposed = false;
   private contextLost = false;
   private renderPaused = false;
@@ -499,6 +511,7 @@ export class TacticalGameEngine {
   private keys: Record<string, boolean> = {};
   private mouseDownLeft = false;
   private pointerLocked = false;
+  private uiInputBlocked = false;
 
   // Real 3D .glb combat arena overlay (replaces blocky fallback with authentic .glb map)
   private driveArena: DriveMapArena | null = null;
@@ -683,6 +696,38 @@ export class TacticalGameEngine {
   private killStreakBanner: HudSnapshot['killStreakBanner'] = null;
   private killFeed: KillFeedEntry[] = [];
   private killFeedSeq = 1;
+  private bannerEventSeq = 1;
+  private killBannerEventSeq = 1;
+  private damageIndicators: DamageIndicatorEntry[] = [];
+  private damageIndicatorSeq = 1;
+  private recentDamageByVictim = new Map<
+    string,
+    Array<{ attackerId: string; attackerName: string; team: Team; atMs: number }>
+  >();
+  private firstBloodTakenThisRound = false;
+  private playerEnteredClutchThisRound = false;
+  private droppedWeapons: Array<{
+    id: number;
+    weaponId: WeaponId;
+    ammoInMag: number;
+    ammoReserve: number;
+    pos: THREE.Vector3;
+    mesh: THREE.Group;
+  }> = [];
+  private droppedWeaponSeq = 1;
+
+  // Custom Match Observer Real 3D Round Replay State
+  private replayRecorder = new RoundReplayRecorder();
+  private replayActive = false;
+  private replayPlaying = false;
+  private replaySpeed: 0.5 | 1 | 2 = 1;
+  private replayTimeSec = 0;
+  private replayTargetRound: RecordedRoundReplay | null = null;
+  private savedLiveActorTransforms = new Map<
+    string,
+    { x: number; y: number; z: number; yaw: number; pitch: number; alive: boolean; visible: boolean }
+  >();
+  private savedLiveSpikeState: { visible: boolean; x: number; y: number; z: number } | null = null;
 
   // Actors (Solo Bots OR Multiplayer Remote Players & Bots)
   private actors: ActorEntity[] = [];
@@ -708,8 +753,23 @@ export class TacticalGameEngine {
   private matchShotsHit = 0;
   private matchHeadshots = 0;
   private matchDamageDealt = 0;
+  private matchFirstKills = 0;
+  private matchFirstDeaths = 0;
+  private matchSpikePlants = 0;
+  private matchSpikeDefuses = 0;
+  private matchHitZones: { head: number; body: number; leg: number } = { head: 0, body: 0, leg: 0 };
+  private matchAbilityUsage: Partial<Record<AbilityKey, number>> = { C: 0, Q: 0, E: 0, X: 0 };
   private matchWeaponKills: Partial<Record<WeaponId | 'ability' | 'spike', number>> = {};
   private matchRoundResults: RoundHistoryEntry[] = [];
+  private currentRoundPlayerDamage = 0;
+  private currentRoundPlayerDied = false;
+  private currentRoundSpikePlanted = false;
+  private currentRoundSpikeDefused = false;
+  private currentRoundEvents: Array<{
+    t?: number;
+    kind: 'kill' | 'plant' | 'defuse' | 'roundEnd' | 'info';
+    description: string;
+  }> = [];
   private matchSaved = false;
 
   // Custom Agent Status & Visual Viewmodel Sway
@@ -1120,31 +1180,47 @@ export class TacticalGameEngine {
     // Never resize the WebGL drawing buffer or recreate shadow maps mid-combat during auto-adjust,
     // as resizing the canvas buffer clears the framebuffer to black and causes brief mid-game darkening flashes!
     if (!isAutoAdjust || !inActiveMatch) {
-      const targetPixelRatio =
+      const resScale = Math.max(0.7, Math.min(1.0, this.settings.resolutionScale ?? 1.0));
+      const basePixelRatio =
         cfg.pixelRatioScale < 1.0
           ? cfg.pixelRatioScale
           : Math.min(window.devicePixelRatio || 1, cfg.maxPixelRatio);
+      const targetPixelRatio = Math.max(0.55, basePixelRatio * resScale);
       const pixelRatioChanged = Math.abs(this.renderer.getPixelRatio() - targetPixelRatio) > 0.01;
       if (pixelRatioChanged) {
         this.renderer.setPixelRatio(targetPixelRatio);
       }
 
+      const shadowSetting = this.settings.shadowQuality;
+      const effectiveShadowsEnabled =
+        shadowSetting === 'off' ? false : shadowSetting ? true : cfg.shadowsEnabled;
+      const targetShadowMapSize =
+        shadowSetting === 'low'
+          ? 512
+          : shadowSetting === 'medium'
+          ? 1024
+          : shadowSetting === 'high'
+          ? this.isSoftwareGl
+            ? 1024
+            : 2048
+          : cfg.shadowMapSize;
+
       const prevShadows = this.renderer.shadowMap.enabled;
-      this.renderer.shadowMap.enabled = cfg.shadowsEnabled;
+      this.renderer.shadowMap.enabled = effectiveShadowsEnabled;
       this.renderer.shadowMap.type = cfg.shadowType;
 
       if (this.sunLight) {
-        this.sunLight.castShadow = cfg.shadowsEnabled;
+        this.sunLight.castShadow = effectiveShadowsEnabled;
         if (
-          cfg.shadowsEnabled &&
-          (this.sunLight.shadow.mapSize.width !== cfg.shadowMapSize ||
-            this.sunLight.shadow.mapSize.height !== cfg.shadowMapSize)
+          effectiveShadowsEnabled &&
+          (this.sunLight.shadow.mapSize.width !== targetShadowMapSize ||
+            this.sunLight.shadow.mapSize.height !== targetShadowMapSize)
         ) {
           this.sunLight.shadow.map?.dispose();
           this.sunLight.shadow.map = null;
-          this.sunLight.shadow.mapSize.set(cfg.shadowMapSize, cfg.shadowMapSize);
+          this.sunLight.shadow.mapSize.set(targetShadowMapSize, targetShadowMapSize);
         }
-        if (cfg.shadowsEnabled || prevShadows !== cfg.shadowsEnabled) {
+        if (effectiveShadowsEnabled || prevShadows !== effectiveShadowsEnabled) {
           this.renderer.shadowMap.needsUpdate = true;
         }
       }
@@ -1155,13 +1231,33 @@ export class TacticalGameEngine {
       }
     }
 
-    this.maxActiveTracers = cfg.maxTracers;
-    this.maxActiveImpacts = cfg.maxImpacts;
-    this.ballisticFx?.applyQuality(cfg.id);
+    const pQuality = this.settings.particleQuality;
+    if (pQuality === 'low') {
+      this.maxActiveTracers = Math.min(cfg.maxTracers, 16);
+      this.maxActiveImpacts = Math.min(cfg.maxImpacts, 12);
+      this.ballisticFx?.applyQuality('low');
+    } else if (pQuality === 'medium') {
+      this.maxActiveTracers = Math.min(cfg.maxTracers, 36);
+      this.maxActiveImpacts = Math.min(cfg.maxImpacts, 24);
+      this.ballisticFx?.applyQuality('medium');
+    } else {
+      this.maxActiveTracers = cfg.maxTracers;
+      this.maxActiveImpacts = cfg.maxImpacts;
+      this.ballisticFx?.applyQuality(cfg.id);
+    }
+
+    if (this.camera) {
+      const dd = this.settings.drawDistance;
+      const targetFar = dd === 'near' ? 165 : dd === 'medium' ? 245 : 340;
+      if (Math.abs(this.camera.far - targetFar) > 1) {
+        this.camera.far = targetFar;
+        this.camera.updateProjectionMatrix();
+      }
+    }
 
     // Keep global environment brightness consistent across quality tiers so quality shifts never darken the world
     if (this.scene) {
-      this.scene.environmentIntensity = 0.72;
+      this.scene.environmentIntensity = this.settings.bloomEnabled === false ? 0.62 : 0.72;
     }
 
     const maxAniso = Math.min(
@@ -1181,9 +1277,11 @@ export class TacticalGameEngine {
       contextLost: this.contextLost,
       isSoftwareGl: this.isSoftwareGl,
       networkPingMs: netStats?.pingMs ?? null,
+      packetLossPct: netStats?.packetLossPct ?? null,
       bytesSentPerSec: netStats?.bytesSentPerSec ?? null,
       bytesRecvPerSec: netStats?.bytesRecvPerSec ?? null,
       activeBallisticFx: this.ballisticFx?.getActiveCount() ?? 0,
+      renderedObjects: this.scene ? this.scene.children.length : undefined,
       horizontalSpeed: stopState.horizontalSpeed,
       maxMoveSpeed: stopState.maxRunSpeed,
       movementError: stopState.moveSpread,
@@ -1702,12 +1800,18 @@ export class TacticalGameEngine {
     // Release pointer & clear all input flags
     this.keys = {};
     this.mouseDownLeft = false;
+    this.uiInputBlocked = false;
     this.isAds = false;
     this.isScoped = false;
     this.unlockPointer();
 
-    // Dispose dynamic 3D match entities, projectiles, smokes, decals, pings, and loaded 3D arena
+    // Dispose dynamic 3D match entities, projectiles, smokes, decals, pings, dropped weapons, and loaded 3D arena
     this.clearDynamicRoundEffects();
+    this.clearDroppedWeapons();
+    if (this.replayActive) this.exitReplay();
+    this.replayRecorder.resetMatch();
+    this.damageIndicators = [];
+    this.recentDamageByVictim.clear();
     this.clearActors();
     this.clearAllPingMeshes();
     this.disposeDriveArena();
@@ -1801,6 +1905,11 @@ export class TacticalGameEngine {
   public updateSettings(partial: Partial<GameSettings>) {
     const prevQuality = this.settings.graphicsQuality;
     const prevHighlight = this.settings.enemyHighlightColor;
+    const prevResScale = this.settings.resolutionScale ?? 1.0;
+    const prevShadow = this.settings.shadowQuality;
+    const prevParticle = this.settings.particleQuality;
+    const prevDraw = this.settings.drawDistance;
+    const prevBloom = this.settings.bloomEnabled;
     const nextKeybinds = partial.keybinds
       ? normalizeKeybinds(partial.keybinds)
       : this.keybinds;
@@ -1813,10 +1922,30 @@ export class TacticalGameEngine {
         ? { ...this.settings.crosshair, ...partial.crosshair }
         : this.settings.crosshair,
     };
-    audioEngine.setVolume(this.settings.volume);
+    audioEngine.setChannelSettings({
+      volume: this.settings.volume,
+      masterMuted: this.settings.masterMuted,
+      weaponVolume: this.settings.weaponVolume,
+      footstepVolume: this.settings.footstepVolume,
+      abilityVolume: this.settings.abilityVolume,
+      uiVolume: this.settings.uiVolume,
+      bgmVolume: this.settings.bgmVolume,
+      killSoundVolume: this.settings.killSoundVolume,
+      announcerVolume: this.settings.announcerVolume,
+      ambientVolume: this.settings.ambientVolume,
+      spatialAudioEnabled: this.settings.spatialAudioEnabled,
+    });
     this.updateCameraFov();
-    if (partial.graphicsQuality && partial.graphicsQuality !== prevQuality) {
-      this.applyGraphicsQuality(partial.graphicsQuality);
+    if (
+      (partial.graphicsQuality && partial.graphicsQuality !== prevQuality) ||
+      (typeof partial.resolutionScale === 'number' &&
+        Math.abs(partial.resolutionScale - prevResScale) > 0.01) ||
+      (partial.shadowQuality !== undefined && partial.shadowQuality !== prevShadow) ||
+      (partial.particleQuality !== undefined && partial.particleQuality !== prevParticle) ||
+      (partial.drawDistance !== undefined && partial.drawDistance !== prevDraw) ||
+      (partial.bloomEnabled !== undefined && partial.bloomEnabled !== prevBloom)
+    ) {
+      this.applyGraphicsQuality(this.settings.graphicsQuality ?? 'auto');
     }
     if (partial.enemyHighlightColor && partial.enemyHighlightColor !== prevHighlight) {
       const hex = resolveEnemyHighlightHex(this.settings.enemyHighlightColor);
@@ -1949,6 +2078,7 @@ export class TacticalGameEngine {
     this.practiceForwardDir.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
 
     this.resetLocalLoadoutForRound();
+    this.practiceController.setWeaponUsed(this.getCurrentWeaponId());
     this.rebuildPracticeBots();
     this.roundBanner = {
       title: 'PRACTICE RANGE',
@@ -2008,7 +2138,7 @@ export class TacticalGameEngine {
     bot.targetPos.copy(bot.pos);
     bot.hp = cfg.botHp;
     bot.maxHp = cfg.botHp;
-    bot.shield = 0;
+    bot.shield = cfg.botArmor ?? 0;
     bot.alive = true;
     bot.respawnTimer = 0;
     bot.blindTimer = 0;
@@ -2034,10 +2164,11 @@ export class TacticalGameEngine {
     if (needsRebuild) {
       this.practiceController.resetStats();
       this.rebuildPracticeBots();
-    } else if (prev.botHp !== next.botHp) {
+    } else if (prev.botHp !== next.botHp || prev.botArmor !== next.botArmor) {
       this.actors.forEach((b) => {
         b.maxHp = next.botHp;
         b.hp = next.botHp;
+        b.shield = next.botArmor ?? 0;
       });
     }
     this.emitHud();
@@ -2070,6 +2201,7 @@ export class TacticalGameEngine {
     this.magAmmo[wId] = cfg.magSize;
     this.reserveAmmo[wId] = cfg.reserveAmmo;
     this.isReloading = false;
+    this.practiceController.setWeaponUsed(this.getCurrentWeaponId());
     audioEngine.playUiClick(true);
     this.emitHud();
   }
@@ -2490,7 +2622,15 @@ export class TacticalGameEngine {
     }
   }
 
-  // --- Spectator Controls ---
+  public setUiInputBlocked(blocked: boolean) {
+    this.uiInputBlocked = blocked;
+    if (blocked) {
+      this.mouseDownLeft = false;
+      this.keys = {};
+    }
+  }
+
+  // --- Spectator & Custom Observer Controls ---
   public isSpectating(): boolean {
     if (this.myRole === 'spectator') return true;
     if (
@@ -2506,17 +2646,43 @@ export class TacticalGameEngine {
   }
 
   public setSpectateCameraMode(mode: SpectatorCameraMode) {
-    this.spectateCameraMode = mode === 'third' ? 'third' : 'pov';
+    if (this.myRole === 'spectator') {
+      const allowed: SpectatorCameraMode[] = [
+        'pov',
+        'third',
+        'free',
+        'siteA',
+        'mid',
+        'siteB',
+        'siteC',
+      ];
+      this.spectateCameraMode = allowed.includes(mode) ? mode : 'pov';
+      if (this.spectateCameraMode === 'free' && this.camera) {
+        this.freeCamPos.copy(this.camera.position);
+        const eul = new THREE.Euler().setFromQuaternion(this.camera.quaternion, 'YXZ');
+        this.freeCamYaw = eul.y;
+        this.freeCamPitch = THREE.MathUtils.clamp(eul.x, -Math.PI * 0.45, Math.PI * 0.45);
+      }
+    } else {
+      // Normal dead player: strictly locked to ally POV or 3rd-person follow (never free cam)
+      this.spectateCameraMode = mode === 'third' ? 'third' : 'pov';
+    }
     this.emitHud();
   }
 
   public toggleSpectateXray() {
-    this.spectateXray = false;
+    // Strictly Custom Observer only; normal dead players never receive enemy X-ray
+    if (this.myRole === 'spectator') {
+      this.spectateXray = !this.spectateXray;
+    } else {
+      this.spectateXray = false;
+    }
     this.emitHud();
   }
 
   public selectSpectateTarget(id: string) {
-    const target = this.actors.find((a) => a.id === id && a.alive && a.team === this.playerTeam);
+    const candidates = this.getSpectatableActors();
+    const target = candidates.find((a) => a.id === id);
     if (!target) return;
     this.spectateTargetId = target.id;
     if (this.spectateCameraMode !== 'pov' && this.spectateCameraMode !== 'third') {
@@ -2539,7 +2705,116 @@ export class TacticalGameEngine {
   }
 
   private getSpectatableActors(): ActorEntity[] {
+    if (this.myRole === 'spectator') {
+      return this.actors.filter((a) => a.alive);
+    }
+    // Normal team match dead player: strictly living allies only
     return this.actors.filter((a) => a.alive && a.team === this.playerTeam);
+  }
+
+  // --- Custom Match Observer Real 3D Round Replay Controls ---
+  public enterReplay(roundNumber?: number) {
+    if (this.myRole !== 'spectator') return;
+    const rec =
+      roundNumber !== undefined
+        ? this.replayRecorder.getRoundByNumber(roundNumber)
+        : this.replayRecorder.getLatestPlayableRound();
+    if (!rec || rec.frames.length < 4) return;
+
+    if (!this.replayActive) {
+      this.savedLiveActorTransforms.clear();
+      for (const a of this.actors) {
+        this.savedLiveActorTransforms.set(a.id, {
+          x: a.pos.x,
+          y: a.pos.y,
+          z: a.pos.z,
+          yaw: a.yaw,
+          pitch: a.pitch,
+          alive: a.alive,
+          visible: a.model.root.visible,
+        });
+      }
+      this.savedLiveSpikeState = {
+        visible: this.spikeMesh.visible,
+        x: this.spikeMesh.position.x,
+        y: this.spikeMesh.position.y,
+        z: this.spikeMesh.position.z,
+      };
+    }
+
+    this.replayTargetRound = rec;
+    this.replayActive = true;
+    this.replayPlaying = true;
+    this.replayTimeSec = 0;
+    this.applyReplayFrameAtTime(0);
+    this.emitHud();
+  }
+
+  public exitReplay() {
+    if (!this.replayActive) return;
+    this.replayActive = false;
+    this.replayPlaying = false;
+    this.replayTargetRound = null;
+    for (const a of this.actors) {
+      const saved = this.savedLiveActorTransforms.get(a.id);
+      if (saved) {
+        a.model.root.position.set(saved.x, saved.y, saved.z);
+        a.model.root.rotation.y = saved.yaw;
+        a.model.root.visible = saved.visible;
+      }
+    }
+    if (this.savedLiveSpikeState) {
+      this.spikeMesh.visible = this.savedLiveSpikeState.visible;
+      this.spikeMesh.position.set(
+        this.savedLiveSpikeState.x,
+        this.savedLiveSpikeState.y,
+        this.savedLiveSpikeState.z
+      );
+      this.savedLiveSpikeState = null;
+    }
+    this.savedLiveActorTransforms.clear();
+    this.emitHud();
+  }
+
+  public setReplayPlaying(playing: boolean) {
+    if (!this.replayActive) return;
+    this.replayPlaying = playing;
+    this.emitHud();
+  }
+
+  public setReplaySpeed(speed: 0.5 | 1 | 2) {
+    this.replaySpeed = speed;
+    this.emitHud();
+  }
+
+  public seekReplay(timeSec: number) {
+    if (!this.replayActive || !this.replayTargetRound) return;
+    this.replayTimeSec = Math.max(0, Math.min(this.replayTargetRound.durationSec, timeSec));
+    this.applyReplayFrameAtTime(this.replayTimeSec);
+    this.emitHud();
+  }
+
+  private applyReplayFrameAtTime(timeSec: number) {
+    if (!this.replayTargetRound) return;
+    const frame = RoundReplayRecorder.sampleInterpolatedFrame(this.replayTargetRound, timeSec);
+    if (!frame) return;
+    const frameMap = new Map(frame.actors.map((f) => [f.id, f]));
+    for (const a of this.actors) {
+      const fa = frameMap.get(a.id);
+      if (!fa) {
+        a.model.root.visible = false;
+        continue;
+      }
+      a.model.root.position.set(fa.x, fa.y, fa.z);
+      a.model.root.rotation.y = fa.yaw;
+      a.model.root.visible = fa.alive;
+    }
+    if (frame.spikeState === 'planted' || frame.spikeState === 'dropped') {
+      this.spikeMesh.visible = true;
+      this.spikeMesh.position.set(frame.spikeX, frame.spikeY, frame.spikeZ);
+    } else {
+      this.spikeMesh.visible = false;
+    }
   }
 
   private applyRoomSnapshot(snap: RoomSnapshot) {
@@ -2617,6 +2892,12 @@ export class TacticalGameEngine {
       this.matchShotsHit = 0;
       this.matchHeadshots = 0;
       this.matchDamageDealt = 0;
+      this.matchFirstKills = 0;
+      this.matchFirstDeaths = 0;
+      this.matchSpikePlants = 0;
+      this.matchSpikeDefuses = 0;
+      this.matchHitZones = { head: 0, body: 0, leg: 0 };
+      this.matchAbilityUsage = { C: 0, Q: 0, E: 0, X: 0 };
       this.matchWeaponKills = {};
       this.matchRoundResults = [];
     }
@@ -3429,8 +3710,19 @@ export class TacticalGameEngine {
     this.matchShotsHit = 0;
     this.matchHeadshots = 0;
     this.matchDamageDealt = 0;
+    this.matchFirstKills = 0;
+    this.matchFirstDeaths = 0;
+    this.matchSpikePlants = 0;
+    this.matchSpikeDefuses = 0;
+    this.matchHitZones = { head: 0, body: 0, leg: 0 };
+    this.matchAbilityUsage = { C: 0, Q: 0, E: 0, X: 0 };
     this.matchWeaponKills = {};
     this.matchRoundResults = [];
+    this.currentRoundPlayerDamage = 0;
+    this.currentRoundPlayerDied = false;
+    this.currentRoundSpikePlanted = false;
+    this.currentRoundSpikeDefused = false;
+    this.currentRoundEvents = [];
     this.hudRoundHistory = [];
     this.matchSaved = false;
   }
@@ -3864,6 +4156,32 @@ export class TacticalGameEngine {
         ? this.customMatchConfig.buyTimeSec
         : MATCH_RULE_CONSTANTS.BUY_PHASE_DURATION_SEC;
       this.setBarriersVisible(true);
+      const isMatchPointRound =
+        this.attackersScore === this.maxRoundsToWin - 1 ||
+        this.defendersScore === this.maxRoundsToWin - 1;
+      const buyBadge = isHalftime
+        ? 'SIDE SWAP'
+        : isOvertimeWinByTwo
+        ? 'OVERTIME'
+        : isMatchPointRound
+        ? 'MATCH POINT'
+        : 'BUY PHASE';
+      const sideJa = this.playerTeam === 'attackers' ? '攻撃側 (ATTACKERS)' : '防衛側 (DEFENDERS)';
+      this.roundBanner = {
+        eventId: this.bannerEventSeq++,
+        title:
+          isHalftime
+            ? 'SIDE SWAP'
+            : isOvertimeWinByTwo
+            ? 'OVERTIME'
+            : isMatchPointRound
+            ? 'MATCH POINT'
+            : `ROUND ${this.roundNumber}`,
+        subtitle: `${sideJa} — [B] 装備購入 / [F] 準備完了`,
+        badge: buyBadge,
+        tone: this.playerTeam,
+      };
+      this.roundBannerTimer = 2.6;
     }
 
     this.playerAlive = true;
@@ -3874,6 +4192,17 @@ export class TacticalGameEngine {
     this.healRemaining = 0;
     this.reconActiveTimer = 0;
     this.roundKillStreak = 0;
+    this.firstBloodTakenThisRound = false;
+    this.playerEnteredClutchThisRound = false;
+    this.currentRoundPlayerDamage = 0;
+    this.currentRoundPlayerDied = false;
+    this.currentRoundSpikePlanted = false;
+    this.currentRoundSpikeDefused = false;
+    this.currentRoundEvents = [];
+    this.recentDamageByVictim.clear();
+    this.damageIndicators = [];
+    this.clearDroppedWeapons();
+    if (this.replayActive) this.exitReplay();
     this.combatReport.clear();
     this.inspectTimer = 0;
     this.isAds = false;
@@ -3886,6 +4215,17 @@ export class TacticalGameEngine {
     this.actionProgress = 0;
     this.actionLabel = null;
     this.spectateTargetId = null;
+
+    this.replayRecorder.startRound(
+      this.roundNumber,
+      this.actors.map((a) => ({
+        id: a.id,
+        name: a.name,
+        team: a.team,
+        agentId: a.agentId,
+        isBot: a.isBot,
+      }))
+    );
 
     const attSpawns = this.map.attackerSpawns;
     const defSpawns = this.map.defenderSpawns;
@@ -4139,6 +4479,9 @@ export class TacticalGameEngine {
 
     const wId = this.getCurrentWeaponId();
     this.equipTimer = WEAPONS[wId].equipTime;
+    if (this.mode === 'practice') {
+      this.practiceController.setWeaponUsed(wId);
+    }
 
     const ensured = this.ensureViewModel(wId, AssetPriority.CRITICAL);
     (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
@@ -4213,9 +4556,146 @@ export class TacticalGameEngine {
     return false;
   }
 
+  private clearDroppedWeapons() {
+    for (const dw of this.droppedWeapons) {
+      this.disposeObj(dw.mesh);
+    }
+    this.droppedWeapons = [];
+  }
+
+  private spawnDroppedWeapon(
+    weaponId: WeaponId,
+    pos: THREE.Vector3,
+    ammoInMag: number,
+    ammoReserve: number
+  ) {
+    if (weaponId === 'knife' || weaponId === 'classic') return;
+    if (this.droppedWeapons.length >= 16) {
+      const oldest = this.droppedWeapons.shift();
+      if (oldest) this.disposeObj(oldest.mesh);
+    }
+    const cfg = WEAPONS[weaponId];
+    const group = new THREE.Group();
+    const isSidearm = cfg.category === 'sidearm';
+    const bodyGeo = new THREE.BoxGeometry(isSidearm ? 0.08 : 0.1, isSidearm ? 0.14 : 0.14, isSidearm ? 0.28 : 0.72);
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: cfg.accentColor,
+      roughness: 0.42,
+      metalness: 0.65,
+      emissive: 0x18e6b8,
+      emissiveIntensity: 0.14,
+    });
+    const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+    bodyMesh.position.y = 0.08;
+    group.add(bodyMesh);
+
+    const ringGeo = new THREE.RingGeometry(0.24, 0.31, 20);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x18e6b8,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.025;
+    group.add(ring);
+
+    const groundY = this.resolveSpikeGroundY(pos.x, pos.y, pos.z);
+    group.position.set(pos.x, groundY, pos.z);
+    group.rotation.y = Math.random() * Math.PI * 2;
+    this.scene.add(group);
+    this.droppedWeapons.push({
+      id: this.droppedWeaponSeq++,
+      weaponId,
+      ammoInMag,
+      ammoReserve,
+      pos: new THREE.Vector3(pos.x, groundY, pos.z),
+      mesh: group,
+    });
+  }
+
+  private findNearbyDroppedWeapon(): NearbyDroppedWeaponInfo | null {
+    if (!this.playerAlive || this.droppedWeapons.length === 0) return null;
+    let best: (typeof this.droppedWeapons)[number] | null = null;
+    let bestDistSq = 2.6 * 2.6;
+    for (const dw of this.droppedWeapons) {
+      const dx = dw.pos.x - this.playerPos.x;
+      const dz = dw.pos.z - this.playerPos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        best = dw;
+      }
+    }
+    if (!best) return null;
+    const cfg = WEAPONS[best.weaponId];
+    return {
+      id: best.id,
+      weaponId: best.weaponId,
+      ammoInMag: best.ammoInMag,
+      ammoReserve: best.ammoReserve,
+      slot: cfg.category === 'sidearm' ? 2 : 1,
+    };
+  }
+
+  private tryPickupNearbyWeapon(): boolean {
+    const info = this.findNearbyDroppedWeapon();
+    if (!info) return false;
+    const idx = this.droppedWeapons.findIndex((d) => d.id === info.id);
+    if (idx < 0) return false;
+    const picked = this.droppedWeapons[idx];
+    this.droppedWeapons.splice(idx, 1);
+    this.disposeObj(picked.mesh);
+
+    const dropPos = this.playerPos.clone().add(
+      new THREE.Vector3(-Math.sin(this.playerYaw) * 0.75, 0, -Math.cos(this.playerYaw) * 0.75)
+    );
+    if (info.slot === 1) {
+      if (this.primaryWeapon) {
+        this.spawnDroppedWeapon(
+          this.primaryWeapon,
+          dropPos,
+          this.magAmmo[this.primaryWeapon],
+          this.reserveAmmo[this.primaryWeapon]
+        );
+      }
+      this.primaryWeapon = picked.weaponId;
+      this.magAmmo[picked.weaponId] = picked.ammoInMag;
+      this.reserveAmmo[picked.weaponId] = picked.ammoReserve;
+      this.equipSlot(1);
+    } else {
+      if (this.secondaryWeapon !== 'classic') {
+        this.spawnDroppedWeapon(
+          this.secondaryWeapon,
+          dropPos,
+          this.magAmmo[this.secondaryWeapon],
+          this.reserveAmmo[this.secondaryWeapon]
+        );
+      }
+      this.secondaryWeapon = picked.weaponId;
+      this.magAmmo[picked.weaponId] = picked.ammoInMag;
+      this.reserveAmmo[picked.weaponId] = picked.ammoReserve;
+      this.equipSlot(2);
+    }
+    audioEngine.playWeaponPickup();
+    this.emitHud();
+    return true;
+  }
+
   private dropCurrentWeapon() {
     if (!this.playerAlive) return;
+    const dropPos = this.playerPos.clone().add(
+      new THREE.Vector3(-Math.sin(this.playerYaw) * 1.05, 0, -Math.cos(this.playerYaw) * 1.05)
+    );
     if (this.activeSlot === 1 && this.primaryWeapon) {
+      const droppedId = this.primaryWeapon;
+      this.spawnDroppedWeapon(
+        droppedId,
+        dropPos,
+        this.magAmmo[droppedId],
+        this.reserveAmmo[droppedId]
+      );
       this.primaryWeapon = null;
       this.isReloading = false;
       this.isScoped = false;
@@ -4226,6 +4706,13 @@ export class TacticalGameEngine {
       audioEngine.playUiClick(false);
       this.emitHud();
     } else if (this.activeSlot === 2 && this.secondaryWeapon !== 'classic') {
+      const droppedId = this.secondaryWeapon;
+      this.spawnDroppedWeapon(
+        droppedId,
+        dropPos,
+        this.magAmmo[droppedId],
+        this.reserveAmmo[droppedId]
+      );
       this.secondaryWeapon = 'classic';
       this.magAmmo.classic = WEAPONS.classic.magSize;
       this.reserveAmmo.classic = WEAPONS.classic.reserveAmmo;
@@ -4351,7 +4838,7 @@ export class TacticalGameEngine {
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
-    if (!this.running || isKeybindCaptureActive()) return;
+    if (!this.running || isKeybindCaptureActive() || this.uiInputBlocked) return;
     // Ignore hotkeys when typing in chat input
     const activeTag = document.activeElement?.tagName;
     if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
@@ -4363,14 +4850,18 @@ export class TacticalGameEngine {
     if (this.isSpectating()) {
       if (e.code === 'ArrowLeft') this.cycleSpectateTarget(-1);
       if (e.code === 'ArrowRight') this.cycleSpectateTarget(1);
-      if (e.code === 'KeyX') this.toggleSpectateXray();
+      if (e.code === 'KeyX' && this.myRole === 'spectator') this.toggleSpectateXray();
       if (e.code === 'KeyV') {
-        const hasC = this.map.sites.some((s) => s.id === 'C');
-        const order: SpectatorCameraMode[] = hasC
-          ? ['pov', 'third', 'free', 'siteA', 'mid', 'siteB', 'siteC']
-          : ['pov', 'third', 'free', 'siteA', 'mid', 'siteB'];
-        const next = order[(order.indexOf(this.spectateCameraMode) + 1) % order.length];
-        this.setSpectateCameraMode(next);
+        if (this.myRole === 'spectator') {
+          const hasC = this.map.sites.some((s) => s.id === 'C');
+          const order: SpectatorCameraMode[] = hasC
+            ? ['pov', 'third', 'free', 'siteA', 'mid', 'siteB', 'siteC']
+            : ['pov', 'third', 'free', 'siteA', 'mid', 'siteB'];
+          const next = order[(order.indexOf(this.spectateCameraMode) + 1) % order.length];
+          this.setSpectateCameraMode(next);
+        } else {
+          this.setSpectateCameraMode(this.spectateCameraMode === 'pov' ? 'third' : 'pov');
+        }
       }
       if (/^Digit[1-9]$/.test(e.code)) {
         const idx = parseInt(e.code.replace('Digit', ''), 10) - 1;
@@ -4390,7 +4881,15 @@ export class TacticalGameEngine {
       this.inspectTimer = 2.6;
       audioEngine.playUiClick(true);
     }
-    if (e.code === 'KeyF' && this.phase === 'buy') this.skipBuyPhase();
+    if (e.code === 'KeyF') {
+      if (this.tryPickupNearbyWeapon()) {
+        return;
+      }
+      if (this.phase === 'buy') {
+        this.skipBuyPhase();
+        return;
+      }
+    }
     // Hush Passive (Telekinesis): Remote Spike pickup up to 37m away (CD 30s)
     if (
       e.code === 'KeyF' &&
@@ -4491,15 +4990,17 @@ export class TacticalGameEngine {
   };
 
   private onMouseDown = (e: MouseEvent) => {
-    if (!this.pointerLocked || isKeybindCaptureActive()) return;
+    if (!this.pointerLocked || isKeybindCaptureActive() || this.uiInputBlocked) return;
     if (e.button === 3 || e.button === 4) {
       e.preventDefault();
     }
     audioEngine.unlock();
 
     if (this.isSpectating()) {
-      if (e.button === 0) this.cycleSpectateTarget(1);
-      else if (e.button === 2) this.cycleSpectateTarget(-1);
+      if (this.spectateCameraMode !== 'free') {
+        if (e.button === 0) this.cycleSpectateTarget(1);
+        else if (e.button === 2) this.cycleSpectateTarget(-1);
+      }
       return;
     }
 
@@ -4571,7 +5072,9 @@ export class TacticalGameEngine {
 
     const state = this.abilities.find((a) => a.key === key);
     const infiniteAbil =
-      this.mode === 'practice' || Boolean(this.customMatchConfig?.infiniteAbilities);
+      this.mode === 'practice'
+        ? this.practiceController.getConfig().infiniteAbilities !== false
+        : Boolean(this.customMatchConfig?.infiniteAbilities);
     if (!state) return;
 
     // Second-stage recall for Anchor Teleport (Chamber E, Waylay E, Yoru E, Veto C, Hush C) works without consuming extra charge
@@ -4624,6 +5127,10 @@ export class TacticalGameEngine {
         dir: { x: _dir.x, y: _dir.y, z: _dir.z },
         yaw: this.playerYaw,
       });
+    }
+
+    if (this.mode !== 'practice') {
+      this.matchAbilityUsage[key] = (this.matchAbilityUsage[key] ?? 0) + 1;
     }
 
     this.executeAbilityEffect(
@@ -5876,8 +6383,12 @@ export class TacticalGameEngine {
     if (this.magAmmo[wId] <= 0) {
       if (isInfAmmo) {
         this.magAmmo[wId] = cfg.magSize;
-      } else {
+      } else if (this.reserveAmmo[wId] > 0) {
         this.startReload();
+        return;
+      } else {
+        this.fireCooldown = 0.28;
+        audioEngine.playEmptyClick();
         return;
       }
     }
@@ -6330,7 +6841,7 @@ export class TacticalGameEngine {
         impactMaterial = 'flesh';
         if (!this.isMultiplayer) {
           const dmg = getWeaponDamageAtDistance(cfg, hit.distance, hitZone);
-          this.applyDamageToActor(hitActor, dmg, isHead, 'YOU', this.playerTeam, wId);
+          this.applyDamageToActor(hitActor, dmg, isHead, 'YOU', this.playerTeam, wId, hitZone);
         }
         this.spawnImpact(endPoint, isHead ? 0xff4655 : 0xfef08a);
         if (isHead) {
@@ -6644,7 +7155,8 @@ export class TacticalGameEngine {
     headshot: boolean,
     attackerName: string,
     attackerTeam: Team,
-    weaponId: WeaponId | 'ability'
+    weaponId: WeaponId | 'ability',
+    hitZone: 'head' | 'body' | 'limb' = headshot ? 'head' : 'body'
   ) {
     if (!bot.alive) return;
 
@@ -6671,6 +7183,27 @@ export class TacticalGameEngine {
     bot.flinchTimer = 0.28;
     bot.damageDir = Math.random() > 0.5 ? 1 : -1;
 
+    // Record real damage attribution for assists & scoreboard damage tracking
+    const attackerId =
+      attackerName === 'YOU'
+        ? 'player'
+        : this.actors.find((a) => a.name === attackerName)?.id || attackerName;
+    if (attackerName !== 'YOU') {
+      const attackerActorObj = this.actors.find((a) => a.name === attackerName);
+      if (attackerActorObj) {
+        attackerActorObj.damageDealt = (attackerActorObj.damageDealt ?? 0) + finalDmg;
+      }
+    }
+    if (attackerTeam !== bot.team && finalDmg > 0) {
+      const list = this.recentDamageByVictim.get(bot.id) || [];
+      const nowMs = Date.now();
+      const filtered = list.filter((e) => nowMs - e.atMs < 7000);
+      const prev = filtered.find((e) => e.attackerId === attackerId);
+      if (prev) prev.atMs = nowMs;
+      else filtered.push({ attackerId, attackerName, team: attackerTeam, atMs: nowMs });
+      this.recentDamageByVictim.set(bot.id, filtered);
+    }
+
     if (attackerName === 'YOU') {
       if (this.mode === 'practice') {
         this.practiceController.recordHit(bot.id, finalDmg, headshot, bot.hp <= 0);
@@ -6678,6 +7211,10 @@ export class TacticalGameEngine {
         this.matchShotsHit += 1;
         if (headshot) this.matchHeadshots += 1;
         this.matchDamageDealt += finalDmg;
+        this.currentRoundPlayerDamage += finalDmg;
+        if (hitZone === 'head' || headshot) this.matchHitZones.head += 1;
+        else if (hitZone === 'limb') this.matchHitZones.leg += 1;
+        else this.matchHitZones.body += 1;
       }
 
       const existing = this.combatReport.get(bot.name) || {
@@ -6693,7 +7230,8 @@ export class TacticalGameEngine {
         killedByOpponent: false,
       };
       existing.dmgDealt += finalDmg;
-      if (headshot) existing.hitsDealt.head += 1;
+      if (hitZone === 'head' || headshot) existing.hitsDealt.head += 1;
+      else if (hitZone === 'limb') existing.hitsDealt.leg += 1;
       else existing.hitsDealt.body += 1;
       existing.weaponId = weaponId;
       if (bot.hp <= 0) existing.killedOpponent = true;
@@ -6765,14 +7303,22 @@ export class TacticalGameEngine {
             ? this.actors.filter((a) => a.id !== bot.id && a.alive && a.team !== this.playerTeam).length
             : 1;
         const isFinalKill = this.mode === 'tactical' && remainingEnemies === 0;
+        const isFirstBlood = this.mode === 'tactical' && !this.firstBloodTakenThisRound;
 
         audioEngine.playHitmarker(headshot);
         audioEngine.playKillChime(this.roundKillStreak, headshot, isFinalKill);
+        if (this.roundKillStreak >= 5) {
+          audioEngine.playAceFanfare();
+        } else if (isFirstBlood) {
+          audioEngine.playFirstBloodSting();
+        }
         this.killStreakBanner = {
+          eventId: this.killBannerEventSeq++,
           count: this.roundKillStreak,
           headshot,
           timestamp: Date.now(),
           isFinalKill,
+          isFirstBlood,
           victimName: bot.name,
           weaponId,
         };
@@ -6805,10 +7351,56 @@ export class TacticalGameEngine {
     if (bot.hp <= 0) {
       bot.alive = false;
       bot.deaths += 1;
+      bot.ultPoints = Math.min(7, (bot.ultPoints ?? 0) + 1);
       if (attackerName !== 'YOU') {
         const killer = this.actors.find((b) => b.name === attackerName);
-        if (killer) killer.kills += 1;
+        if (killer) {
+          killer.kills += 1;
+          killer.ultPoints = Math.min(7, (killer.ultPoints ?? 0) + 1);
+        }
       }
+
+      // Award real assists to teammates who damaged this victim within the last 7s
+      const nowMs = Date.now();
+      const contributors = (this.recentDamageByVictim.get(bot.id) || []).filter(
+        (c) => nowMs - c.atMs < 7000 && c.team === attackerTeam && c.attackerId !== attackerId
+      );
+      let primaryAssisterName: string | undefined;
+      for (const c of contributors) {
+        if (!primaryAssisterName) primaryAssisterName = c.attackerName;
+        if (c.attackerId === 'player') {
+          this.playerAssists += 1;
+        } else {
+          const assisterActor = this.actors.find((a) => a.id === c.attackerId);
+          if (assisterActor) assisterActor.assists += 1;
+        }
+      }
+      this.recentDamageByVictim.delete(bot.id);
+
+      // Check clutch status when ally dies (player becomes last alive vs >= 1 living enemy)
+      if (this.mode === 'tactical' && this.playerAlive && bot.team === this.playerTeam) {
+        const alliesStillAlive = this.actors.filter(
+          (a) => a.alive && a.team === this.playerTeam
+        ).length;
+        const enemiesStillAlive = this.actors.filter(
+          (a) => a.alive && a.team !== this.playerTeam
+        ).length;
+        if (alliesStillAlive === 0 && enemiesStillAlive >= 1) {
+          this.playerEnteredClutchThisRound = true;
+        }
+      }
+
+      // Drop fallen combatant's non-classic weapon for tactical pickup
+      if (this.mode === 'tactical' && bot.weaponId !== 'classic' && bot.weaponId !== 'knife') {
+        const droppedCfg = WEAPONS[bot.weaponId];
+        this.spawnDroppedWeapon(
+          bot.weaponId,
+          bot.pos,
+          Math.max(1, Math.round(droppedCfg.magSize * 0.7)),
+          droppedCfg.reserveAmmo
+        );
+      }
+
       // Smooth ragdoll fall collapse instead of instant pop-out
       bot.deathAnimTimer = 0.001;
       bot.deathFallDir = Math.random() < 0.5 ? 1 : -1;
@@ -6845,7 +7437,38 @@ export class TacticalGameEngine {
         team: bot.team,
       };
 
-      this.pushKillFeed(attackerName, attackerTeam, bot.name, bot.team, weaponId, headshot);
+      const wasFirstBlood = this.mode === 'tactical' && !this.firstBloodTakenThisRound;
+      if (wasFirstBlood) {
+        this.firstBloodTakenThisRound = true;
+        bot.firstDeaths = (bot.firstDeaths ?? 0) + 1;
+        if (attackerName === 'YOU') {
+          this.matchFirstKills += 1;
+        } else {
+          const killerActor = this.actors.find((b) => b.name === attackerName);
+          if (killerActor) killerActor.firstKills = (killerActor.firstKills ?? 0) + 1;
+        }
+      }
+
+      this.currentRoundEvents.push({
+        kind: 'kill',
+        description: `${attackerName} が ${bot.name} を撃破${headshot ? ' (HEADSHOT)' : ''}${wasFirstBlood ? ' [FIRST BLOOD]' : ''}`,
+      });
+
+      this.replayRecorder.recordEvent(
+        'kill',
+        `${attackerName} → ${bot.name}`,
+        attackerTeam
+      );
+      this.pushKillFeed(
+        attackerName,
+        attackerTeam,
+        bot.name,
+        bot.team,
+        weaponId,
+        headshot,
+        primaryAssisterName,
+        wasFirstBlood
+      );
       this.checkSoloRoundEnd();
     }
   }
@@ -6855,7 +7478,8 @@ export class TacticalGameEngine {
     headshot: boolean,
     attackerName: string,
     attackerTeam: Team,
-    weaponId: WeaponId | 'ability'
+    weaponId: WeaponId | 'ability',
+    hitZone: 'head' | 'body' | 'limb' = headshot ? 'head' : 'body'
   ) {
     if (!this.playerAlive || this.phase === 'roundEnd' || this.phase === 'matchEnd') return;
     if (this.mode === 'practice' && this.practiceController.getConfig().godMode) return;
@@ -6884,6 +7508,28 @@ export class TacticalGameEngine {
     this.damageFlash = 0.75;
     audioEngine.playHitmarker(false);
 
+    // Compute directional damage bearing relative to player's look yaw
+    const attackerActor = this.actors.find((b) => b.name === attackerName);
+    if (attackerActor) {
+      attackerActor.damageDealt = (attackerActor.damageDealt ?? 0) + finalDmg;
+      const dx = attackerActor.pos.x - this.playerPos.x;
+      const dz = attackerActor.pos.z - this.playerPos.z;
+      const forwardX = -Math.sin(this.playerYaw);
+      const forwardZ = -Math.cos(this.playerYaw);
+      const rightX = Math.cos(this.playerYaw);
+      const rightZ = -Math.sin(this.playerYaw);
+      const fwdDot = dx * forwardX + dz * forwardZ;
+      const rightDot = dx * rightX + dz * rightZ;
+      const angleDeg = Math.atan2(rightDot, fwdDot) * (180 / Math.PI);
+      this.damageIndicators.push({
+        id: this.damageIndicatorSeq++,
+        angleDeg,
+        amount: finalDmg,
+        timestamp: Date.now(),
+      });
+      if (this.damageIndicators.length > 4) this.damageIndicators.shift();
+    }
+
     // Phoenix Run It Back: lethal damage returns player safely to flame marker with full HP
     if (this.hp <= 0 && this.phoenixReturnAnchor) {
       const anc = this.phoenixReturnAnchor;
@@ -6899,7 +7545,6 @@ export class TacticalGameEngine {
       return;
     }
 
-    const attackerActor = this.actors.find((b) => b.name === attackerName);
     const existing = this.combatReport.get(attackerName) || {
       opponentName: attackerName,
       opponentAgent: attackerActor?.agentId || 'jett',
@@ -6912,8 +7557,9 @@ export class TacticalGameEngine {
       killedOpponent: false,
       killedByOpponent: false,
     };
-    existing.dmgTaken += dmg;
-    if (headshot) existing.hitsTaken.head += 1;
+    existing.dmgTaken += finalDmg;
+    if (hitZone === 'head' || headshot) existing.hitsTaken.head += 1;
+    else if (hitZone === 'limb') existing.hitsTaken.leg += 1;
     else existing.hitsTaken.body += 1;
     existing.weaponId = weaponId;
     if (this.hp <= 0) existing.killedByOpponent = true;
@@ -6939,14 +7585,30 @@ export class TacticalGameEngine {
       }
       this.playerAlive = false;
       this.playerDeaths += 1;
+      this.ultPoints = Math.min(this.ultMaxPoints, this.ultPoints + 1);
+      this.mouseDownLeft = false;
+      this.isReloading = false;
+      this.reloadTimer = 0;
       const killer = this.actors.find((b) => b.name === attackerName);
-      if (killer) killer.kills += 1;
+      if (killer) {
+        killer.kills += 1;
+        killer.ultPoints = Math.min(7, (killer.ultPoints ?? 0) + 1);
+      }
       this.isScoped = false;
       this.isAds = false;
       this.scopeZoomLevel = 1;
       this.updateCameraFov();
       this.actionLabel = null;
       this.actionProgress = 0;
+
+      if (this.primaryWeapon && this.mode === 'tactical') {
+        this.spawnDroppedWeapon(
+          this.primaryWeapon,
+          this.playerPos,
+          this.magAmmo[this.primaryWeapon],
+          this.reserveAmmo[this.primaryWeapon]
+        );
+      }
 
       if (this.spikeCarrierId === 'player' && this.spikeState === 'carried') {
         this.spikeState = 'dropped';
@@ -6957,7 +7619,29 @@ export class TacticalGameEngine {
         this.spikeMesh.visible = true;
       }
 
-      this.pushKillFeed(attackerName, attackerTeam, 'YOU', this.playerTeam, weaponId, headshot);
+      const wasFirstBlood = this.mode === 'tactical' && !this.firstBloodTakenThisRound;
+      if (wasFirstBlood) {
+        this.firstBloodTakenThisRound = true;
+        this.matchFirstDeaths += 1;
+        const killerActor = this.actors.find((b) => b.name === attackerName);
+        if (killerActor) killerActor.firstKills = (killerActor.firstKills ?? 0) + 1;
+      }
+      this.currentRoundPlayerDied = true;
+      this.currentRoundEvents.push({
+        kind: 'kill',
+        description: `${attackerName} が YOU を撃破${headshot ? ' (HEADSHOT)' : ''}${wasFirstBlood ? ' [FIRST BLOOD]' : ''}`,
+      });
+      this.replayRecorder.recordEvent('kill', `${attackerName} → YOU`, attackerTeam);
+      this.pushKillFeed(
+        attackerName,
+        attackerTeam,
+        'YOU',
+        this.playerTeam,
+        weaponId,
+        headshot,
+        undefined,
+        wasFirstBlood
+      );
       if (this.mode === 'deathmatch') {
         this.roundKillStreak = 0;
         if (this.deathmatchRespawnTimer !== null) {
@@ -6998,16 +7682,20 @@ export class TacticalGameEngine {
     victimName: string,
     victimTeam: Team,
     weaponId: WeaponId | 'ability' | 'spike',
-    headshot: boolean
+    headshot: boolean,
+    assisterName?: string,
+    isFirstBlood?: boolean
   ) {
     this.killFeed.unshift({
       id: this.killFeedSeq++,
       killerName,
       killerTeam,
+      assisterName,
       victimName,
       victimTeam,
       weaponId,
       headshot,
+      isFirstBlood,
       timestamp: Date.now(),
     });
     if (this.killFeed.length > 5) this.killFeed.pop();
@@ -7047,6 +7735,18 @@ export class TacticalGameEngine {
       this.attackersLossStreak += 1;
     }
 
+    // Evaluate Flawless (zero deaths on winning team) and Clutch (player won 1vN)
+    const winningTeamTotal =
+      (this.playerTeam === winner ? 1 : 0) +
+      this.actors.filter((b) => b.team === winner).length;
+    const winningTeamAlive =
+      (this.playerTeam === winner && this.playerAlive ? 1 : 0) +
+      this.actors.filter((b) => b.team === winner && b.alive).length;
+    const isFlawless = winningTeamTotal >= 2 && winningTeamAlive === winningTeamTotal;
+    const isClutch =
+      winner === this.playerTeam && this.playerAlive && this.playerEnteredClutchThisRound;
+    const isAce = winner === this.playerTeam && this.roundKillStreak >= 5;
+
     if (!this.playerAlive) {
       this.primaryWeapon = null;
       this.shield = 0;
@@ -7056,10 +7756,32 @@ export class TacticalGameEngine {
       b.survivedLastRound = b.alive;
     });
 
+    this.replayRecorder.recordEvent('roundEnd', reason, winner);
+    this.replayRecorder.finalizeCurrentRoundIfValid();
+
+    const roundEventsSnapshot = [
+      ...this.currentRoundEvents,
+      {
+        kind: 'roundEnd' as const,
+        description: `ラウンド ${this.roundNumber} 終了: ${reason} (${winner === 'attackers' ? 'ATK' : 'DEF'} 勝利)`,
+      },
+    ];
     this.matchRoundResults.push({
       round: this.roundNumber,
       winner,
       reason,
+      playerSide: this.playerTeam,
+      attackersScore: this.attackersScore,
+      defendersScore: this.defendersScore,
+      playerKills: this.roundKillStreak,
+      playerDeaths: this.currentRoundPlayerDied ? 1 : 0,
+      playerDamage: Math.round(this.currentRoundPlayerDamage),
+      spikePlanted: this.currentRoundSpikePlanted,
+      spikeDefused: this.currentRoundSpikeDefused,
+      isAce,
+      isClutch,
+      isFlawless,
+      events: roundEventsSnapshot,
     });
     const hudReason: HudRoundHistoryEntry['reason'] = reason.includes('解除')
       ? 'defuse'
@@ -7072,6 +7794,19 @@ export class TacticalGameEngine {
       round: this.roundNumber,
       winner,
       reason: hudReason,
+      reasonDetail: reason,
+      playerSide: this.playerTeam,
+      attackersScore: this.attackersScore,
+      defendersScore: this.defendersScore,
+      playerKills: this.roundKillStreak,
+      playerDeaths: this.currentRoundPlayerDied ? 1 : 0,
+      playerDamage: Math.round(this.currentRoundPlayerDamage),
+      spikePlanted: this.currentRoundSpikePlanted,
+      spikeDefused: this.currentRoundSpikeDefused,
+      isAce,
+      isClutch,
+      isFlawless,
+      events: roundEventsSnapshot,
     });
 
     const reachedTarget =
@@ -7121,9 +7856,29 @@ export class TacticalGameEngine {
       b.credits = applyStandardEconomy(b.credits, b.team);
     });
 
-    audioEngine.playRoundResult(winner === this.playerTeam);
+    if (isClutch) {
+      audioEngine.playClutchFanfare();
+    } else {
+      audioEngine.playRoundResult(winner === this.playerTeam);
+    }
+
+    const roundBadge = isAce
+      ? 'ACE'
+      : isClutch
+      ? 'CLUTCH'
+      : isFlawless
+      ? 'FLAWLESS'
+      : undefined;
+
     this.roundBanner = {
-      title: winner === this.playerTeam ? 'ROUND WON' : 'ROUND LOST',
+      eventId: this.bannerEventSeq++,
+      title: isClutch
+        ? 'CLUTCH'
+        : isFlawless && winner === this.playerTeam
+        ? 'FLAWLESS'
+        : winner === this.playerTeam
+        ? 'ROUND WON'
+        : 'ROUND LOST',
       subtitle: enteringHalftime
         ? `${reason} — 次ラウンド：ハーフタイム攻守交代`
         : enteringOvertime
@@ -7131,6 +7886,7 @@ export class TacticalGameEngine {
         : enteringSuddenDeath
         ? `${reason} — 次ラウンド：サドンデス (¤5,000)`
         : reason,
+      badge: roundBadge,
       tone: winner,
     };
     this.roundBannerTimer = 3.8;
@@ -7140,8 +7896,9 @@ export class TacticalGameEngine {
     this.phase = 'matchEnd';
     this.phaseTimer = 999;
     const won = winner === this.playerTeam;
-    audioEngine.playRoundResult(won);
+    audioEngine.playMatchEndFanfare(won);
     this.roundBanner = {
+      eventId: this.bannerEventSeq++,
       title: won ? 'VICTORY' : 'DEFEAT',
       subtitle:
         this.mode === 'deathmatch'
@@ -7159,6 +7916,61 @@ export class TacticalGameEngine {
     if (this.matchSaved || this.mode === 'practice' || !this.matchId) return;
     this.matchSaved = true;
     const durationSec = Math.max(1, Math.round((Date.now() - this.matchStartMs) / 1000));
+    const roundsPlayed = Math.max(1, this.roundNumber);
+    const calcAcs = (kills: number, assists: number, dmgBonus = 0) =>
+      Math.round((kills * 185 + assists * 55 + dmgBonus) / roundsPlayed);
+    const myAcs = calcAcs(this.playerKills, this.playerAssists, this.matchDamageDealt);
+    const netPing =
+      (this.isMultiplayer && this.netClient ? this.netClient.getNetworkStats()?.pingMs : null) ??
+      (this.isMultiplayer ? 24 : 8);
+
+    const participants = [
+      {
+        id: this.myClientId || 'player',
+        name: this.playerProfileIdentity.playerName || 'YOU',
+        agentId: this.playerAgent,
+        team: this.playerTeam,
+        isPlayer: true,
+        isBot: false,
+        kills: this.playerKills,
+        deaths: this.playerDeaths,
+        assists: this.playerAssists,
+        acs: myAcs,
+        damageDealt: this.matchDamageDealt,
+        firstKills: this.matchFirstKills,
+        spikePlants: this.matchSpikePlants,
+        spikeDefuses: this.matchSpikeDefuses,
+        pingMs: this.isMultiplayer ? Math.round(netPing) : 0,
+      },
+      ...this.actors.map((b) => {
+        const realDmg = b.damageDealt ?? 0;
+        return {
+          id: b.id,
+          name: b.name,
+          agentId: b.agentId,
+          team: b.team,
+          isPlayer: false,
+          isBot: b.isBot,
+          kills: b.kills,
+          deaths: b.deaths,
+          assists: b.assists,
+          acs: calcAcs(b.kills, b.assists, realDmg),
+          damageDealt: realDmg,
+          firstKills: b.firstKills ?? 0,
+          spikePlants: b.spikePlants ?? 0,
+          spikeDefuses: b.spikeDefuses ?? 0,
+          pingMs: b.isBot ? null : Math.round(netPing),
+        };
+      }),
+    ];
+
+    const sortedAll = [...participants].sort((a, b) => b.acs - a.acs || b.kills - a.kills);
+    const sortedTeam = participants
+      .filter((p) => p.team === this.playerTeam)
+      .sort((a, b) => b.acs - a.acs || b.kills - a.kills);
+    const isMatchMvp = sortedAll[0]?.isPlayer === true;
+    const isTeamMvp = sortedTeam[0]?.isPlayer === true;
+
     const recordPayload = {
       matchId: this.matchId,
       timestamp: Date.now(),
@@ -7185,6 +7997,17 @@ export class TacticalGameEngine {
       defendersScore: this.defendersScore,
       weaponKills: { ...this.matchWeaponKills },
       roundResults: [...this.matchRoundResults],
+      acs: myAcs,
+      firstKills: this.matchFirstKills,
+      firstDeaths: this.matchFirstDeaths,
+      spikePlants: this.matchSpikePlants,
+      spikeDefuses: this.matchSpikeDefuses,
+      isMatchMvp,
+      isTeamMvp,
+      hitZones: { ...this.matchHitZones },
+      abilityUsage: { ...this.matchAbilityUsage },
+      participants,
+      combatReport: Array.from(this.combatReport.values()),
     };
     void saveMatchHistoryRecord(recordPayload);
     // Upload completed match results to server career & leaderboard API
@@ -7300,12 +8123,27 @@ export class TacticalGameEngine {
         return;
       }
       const now = performance.now();
+      const isHidden = typeof document !== 'undefined' && document.hidden;
+      const shouldRender = !this.renderPaused && !isHidden;
+
+      const fpsLimit = this.settings.fpsLimit ?? 0;
+      if (
+        shouldRender &&
+        !this.isSoftwareGl &&
+        fpsLimit > 0 &&
+        this.lastPacedFrameMs > 0
+      ) {
+        const minIntervalMs = 1000 / fpsLimit;
+        if (now - this.lastPacedFrameMs < minIntervalMs - 1.5) {
+          this.frameId = requestAnimationFrame(tick);
+          return;
+        }
+      }
+      this.lastPacedFrameMs = now;
+
       const rawMs = Math.max(1, now - this.lastTime);
       const dt = Math.min(0.05, rawMs / 1000);
       this.lastTime = now;
-
-      const isHidden = typeof document !== 'undefined' && document.hidden;
-      const shouldRender = !this.renderPaused && !isHidden;
 
       this.update(dt);
       if (shouldRender && this.renderer && this.scene && this.camera) {
@@ -7457,8 +8295,10 @@ export class TacticalGameEngine {
           this.phaseTimer = this.customMatchConfig ? this.customMatchConfig.roundTimeSec : 100;
           this.setBarriersVisible(false);
           this.roundBanner = {
+            eventId: this.bannerEventSeq++,
             title: 'ROUND START',
             subtitle: 'バリア解除 — 交戦開始',
+            badge: 'ROUND START',
             tone: 'neutral',
           };
           this.roundBannerTimer = 1.6;
@@ -7708,6 +8548,24 @@ export class TacticalGameEngine {
       );
     }
 
+    if (this.replayActive && this.replayTargetRound) {
+      if (this.replayPlaying) {
+        this.replayTimeSec += dt * this.replaySpeed;
+        if (this.replayTimeSec >= this.replayTargetRound.durationSec) {
+          this.replayTimeSec = this.replayTargetRound.durationSec;
+          this.replayPlaying = false;
+        }
+        this.applyReplayFrameAtTime(this.replayTimeSec);
+      }
+      this.updateSpectatorCamera(dt);
+      this.hudAccum += dt;
+      if (this.hudAccum >= 0.04) {
+        this.hudAccum = 0;
+        this.emitHud();
+      }
+      return;
+    }
+
     if (this.isSpectating()) {
       this.updateSpectatorCamera(dt);
     } else if (this.playerAlive && this.myRole === 'player') {
@@ -7719,8 +8577,10 @@ export class TacticalGameEngine {
     if (this.isMultiplayer) {
       this.updateMultiplayerActors(dt);
       if (this.myRole === 'player' && this.playerAlive) {
+        const packetRateHz = this.settings.packetRateHz ?? 30;
+        const syncInterval = 1 / Math.max(15, Math.min(60, packetRateHz));
         this.netSyncAccum += dt;
-        if (this.netSyncAccum >= 0.04) {
+        if (this.netSyncAccum >= syncInterval) {
           this.netSyncAccum = 0;
           this.netClient?.send({
             type: 'player:move',
@@ -7739,7 +8599,43 @@ export class TacticalGameEngine {
       this.updateSoloBots(dt);
     }
 
+    // Record compact 10Hz replay frames during active tactical/custom rounds
+    if (
+      this.mode === 'tactical' &&
+      (this.phase === 'buy' || this.phase === 'combat' || this.phase === 'planted')
+    ) {
+      this.replayRecorder.sampleTick(dt, () => ({
+        phase: this.phase,
+        phaseTimer: this.phaseTimer,
+        spikeState: this.spikeState,
+        spikeX: this.spikePos.x,
+        spikeY: this.spikePos.y,
+        spikeZ: this.spikePos.z,
+        spikeSite: this.spikeSite,
+        spikeFuseRemaining: this.spikeFuseRemaining,
+        actors: this.actors.map((a) => ({
+          id: a.id,
+          x: a.pos.x,
+          y: a.pos.y,
+          z: a.pos.z,
+          yaw: a.yaw,
+          pitch: a.pitch,
+          hp: Math.ceil(a.hp),
+          shield: Math.ceil(a.shield),
+          alive: a.alive,
+          crouching: a.crouching,
+          weaponId: a.weaponId,
+        })),
+      }));
+    }
+
     this.updateEffects(dt);
+
+    // Expire directional damage indicators after 950ms
+    if (this.damageIndicators.length > 0) {
+      const nowDmg = Date.now();
+      this.damageIndicators = this.damageIndicators.filter((d) => nowDmg - d.timestamp < 950);
+    }
 
     this.hudAccum += dt;
     if (this.hudAccum >= 0.033) {
@@ -7748,11 +8644,13 @@ export class TacticalGameEngine {
     }
   }
 
-  private updateSpectatorCamera(_dt: number) {
-    // Never reveal enemy positions or X-ray outlines during spectating
+  private updateSpectatorCamera(dt: number) {
+    const isCustomObserver = this.myRole === 'spectator';
+
+    // Strictly prevent X-ray or enemy leakage for normal dead players
     this.actors.forEach((a) => {
-      a.model.reconShell.visible = false;
-      if (a.model.root.visible) {
+      a.model.reconShell.visible = isCustomObserver && this.spectateXray && a.alive;
+      if (!this.replayActive && a.model.root.visible) {
         a.model.root.visible = a.alive;
       }
     });
@@ -7763,11 +8661,66 @@ export class TacticalGameEngine {
       if (vm) vm.group.visible = false;
     });
 
-    if (this.spectateCameraMode !== 'pov' && this.spectateCameraMode !== 'third') {
+    if (!isCustomObserver && this.spectateCameraMode !== 'pov' && this.spectateCameraMode !== 'third') {
       this.spectateCameraMode = 'pov';
     }
 
-    // Target-based POV or 3rd-Person Chase (Allies only)
+    // Custom Observer Free-Fly Camera (WASD + Space + Shift/Control)
+    if (isCustomObserver && this.spectateCameraMode === 'free') {
+      const flySpeed = this.keys['ShiftLeft'] || this.keys['ShiftRight'] ? 18 : 10;
+      const fwdX = -Math.sin(this.freeCamYaw) * Math.cos(this.freeCamPitch);
+      const fwdY = Math.sin(this.freeCamPitch);
+      const fwdZ = -Math.cos(this.freeCamYaw) * Math.cos(this.freeCamPitch);
+      const rightX = Math.cos(this.freeCamYaw);
+      const rightZ = -Math.sin(this.freeCamYaw);
+
+      let mx = 0;
+      let my = 0;
+      let mz = 0;
+      if (this.keys['KeyW']) { mx += fwdX; my += fwdY; mz += fwdZ; }
+      if (this.keys['KeyS']) { mx -= fwdX; my -= fwdY; mz -= fwdZ; }
+      if (this.keys['KeyD']) { mx += rightX; mz += rightZ; }
+      if (this.keys['KeyA']) { mx -= rightX; mz -= rightZ; }
+      if (this.keys['Space'] || this.keys['KeyE']) my += 1;
+      if (this.keys['ControlLeft'] || this.keys['KeyQ']) my -= 1;
+
+      const len = Math.hypot(mx, my, mz);
+      if (len > 0.001) {
+        this.freeCamPos.x += (mx / len) * flySpeed * dt;
+        this.freeCamPos.y = THREE.MathUtils.clamp(this.freeCamPos.y + (my / len) * flySpeed * dt, 1.5, 42);
+        this.freeCamPos.z += (mz / len) * flySpeed * dt;
+      }
+      this.camera.position.copy(this.freeCamPos);
+      _euler.set(this.freeCamPitch, this.freeCamYaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_euler);
+      return;
+    }
+
+    // Custom Observer Preset Site Broadcast Cameras
+    if (
+      isCustomObserver &&
+      (this.spectateCameraMode === 'siteA' ||
+        this.spectateCameraMode === 'siteB' ||
+        this.spectateCameraMode === 'siteC' ||
+        this.spectateCameraMode === 'mid')
+    ) {
+      const siteKey =
+        this.spectateCameraMode === 'siteA'
+          ? 'A'
+          : this.spectateCameraMode === 'siteB'
+          ? 'B'
+          : this.spectateCameraMode === 'siteC'
+          ? 'C'
+          : null;
+      const site = siteKey ? this.map.sites.find((s) => s.id === siteKey) : null;
+      const focusX = site ? site.x : 0;
+      const focusZ = site ? site.z : 0;
+      this.camera.position.set(focusX + 9, 13.5, focusZ + 11);
+      this.camera.lookAt(focusX, 1.2, focusZ);
+      return;
+    }
+
+    // Target-based POV or 3rd-Person Chase (Allies only for dead players, Both teams for Custom Observers)
     const candidates = this.getSpectatableActors();
     let target = candidates.find((a) => a.id === this.spectateTargetId);
     if (!target && candidates.length > 0) {
@@ -7776,17 +8729,21 @@ export class TacticalGameEngine {
     }
 
     if (!target) {
-      // Fallback overview camera
       this.camera.position.set(0, 15, 22);
       this.camera.lookAt(0, 0, 0);
       return;
     }
 
+    const posX = this.replayActive ? target.model.root.position.x : target.pos.x;
+    const posY = this.replayActive ? target.model.root.position.y : target.pos.y;
+    const posZ = this.replayActive ? target.model.root.position.z : target.pos.z;
+    const targetYaw = this.replayActive ? target.model.root.rotation.y : target.yaw;
+
     if (this.spectateCameraMode === 'pov') {
       target.model.root.visible = false; // Hide own body in POV
       const eyeY = target.crouching ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT;
-      this.camera.position.set(target.pos.x, target.pos.y + eyeY, target.pos.z);
-      _euler.set(target.pitch, target.yaw, 0, 'YXZ');
+      this.camera.position.set(posX, posY + eyeY, posZ);
+      _euler.set(target.pitch, targetYaw, 0, 'YXZ');
       this.camera.quaternion.setFromEuler(_euler);
       const vm = this.ensureViewModel(target.weaponId, AssetPriority.HIGH);
       if (vm) {
@@ -7798,11 +8755,11 @@ export class TacticalGameEngine {
       // 3rd-person chase cam behind target
       target.model.root.visible = true;
       const dist = 3.5;
-      const bx = target.pos.x + Math.sin(target.yaw) * dist;
-      const bz = target.pos.z + Math.cos(target.yaw) * dist;
-      const by = target.pos.y + 2.35;
+      const bx = posX + Math.sin(targetYaw) * dist;
+      const bz = posZ + Math.cos(targetYaw) * dist;
+      const by = posY + 2.35;
       this.camera.position.set(bx, by, bz);
-      this.camera.lookAt(target.pos.x, target.pos.y + 1.35, target.pos.z);
+      this.camera.lookAt(posX, posY + 1.35, posZ);
     }
   }
 
@@ -7930,9 +8887,14 @@ export class TacticalGameEngine {
       const prevX = a.pos.x;
       const prevY = a.pos.y;
       const prevZ = a.pos.z;
-      const nextX = THREE.MathUtils.damp(a.pos.x, a.targetPos.x, 16, dt);
-      const nextY = THREE.MathUtils.damp(a.pos.y, a.targetPos.y, 16, dt);
-      const nextZ = THREE.MathUtils.damp(a.pos.z, a.targetPos.z, 16, dt);
+      const interpRate = THREE.MathUtils.clamp(
+        720 / Math.max(25, this.settings.networkInterpDelayMs ?? 45),
+        5,
+        28
+      );
+      const nextX = THREE.MathUtils.damp(a.pos.x, a.targetPos.x, interpRate, dt);
+      const nextY = THREE.MathUtils.damp(a.pos.y, a.targetPos.y, interpRate, dt);
+      const nextZ = THREE.MathUtils.damp(a.pos.z, a.targetPos.z, interpRate, dt);
 
       if (a.isBot && this.driveArena) {
         const jumpDist = Math.hypot(a.targetPos.x - prevX, a.targetPos.z - prevZ);
@@ -7962,7 +8924,7 @@ export class TacticalGameEngine {
       } else {
         a.pos.set(nextX, nextY, nextZ);
       }
-      a.yaw = this.lerpAngle(a.yaw, a.targetYaw, dt * 16);
+      a.yaw = this.lerpAngle(a.yaw, a.targetYaw, dt * interpRate);
 
       this.applyActorLocomotion(a, a.pos.x - prevX, a.pos.z - prevZ, dt, true);
 
@@ -8891,8 +9853,15 @@ export class TacticalGameEngine {
           });
           this.actionProgress = 0;
           this.actionLabel = null;
+          this.matchSpikePlants += 1;
+          this.currentRoundSpikePlanted = true;
+          this.currentRoundEvents.push({
+            kind: 'plant',
+            description: `YOU が サイト ${site ? site.id : 'A'} にスパイクを設置`,
+          });
         } else {
-          this.completeSoloSpikePlant(this.playerPos.clone());
+          this.matchSpikePlants += 1;
+          this.completeSoloSpikePlant(this.playerPos.clone(), 'YOU');
         }
       }
     } else if (holdingInteract && this.canPlayerDefuse()) {
@@ -8935,8 +9904,20 @@ export class TacticalGameEngine {
             action: 'defuse_complete',
             pos: { x: this.playerPos.x, y: 0, z: this.playerPos.z },
           });
+          this.matchSpikeDefuses += 1;
+          this.currentRoundSpikeDefused = true;
+          this.currentRoundEvents.push({
+            kind: 'defuse',
+            description: 'YOU が スパイクを解除成功',
+          });
         } else {
           this.spikeState = 'defused';
+          this.matchSpikeDefuses += 1;
+          this.currentRoundSpikeDefused = true;
+          this.currentRoundEvents.push({
+            kind: 'defuse',
+            description: 'YOU が スパイクを解除成功',
+          });
           this.endSoloRound('defenders', 'スパイク解除成功');
         }
       }
@@ -8947,10 +9928,15 @@ export class TacticalGameEngine {
     }
   }
 
-  private completeSoloSpikePlant(pos: THREE.Vector3) {
+  private completeSoloSpikePlant(pos: THREE.Vector3, planterName = 'ATTACKER') {
     const site = this.map.sites.find((s) => Math.hypot(pos.x - s.x, pos.z - s.z) <= s.radius);
     this.spikeSite = site ? site.id : 'A';
     this.spikeState = 'planted';
+    this.currentRoundSpikePlanted = true;
+    this.currentRoundEvents.push({
+      kind: 'plant',
+      description: `${planterName} が サイト ${this.spikeSite} にスパイクを設置`,
+    });
     this.spikeCarrierId = null;
     const groundY = this.resolveSpikeGroundY(pos.x, pos.y, pos.z);
     this.spikePos.set(pos.x, groundY, pos.z);
@@ -9547,7 +10533,7 @@ export class TacticalGameEngine {
 
       const target = this.findBestTargetForBot(bot);
       bot.spottedByPlayer = this.canPlayerSeeActor(bot);
-      const diff = this.customMatchConfig?.botDifficulty ?? 'normal';
+      const diff = this.customMatchConfig?.botDifficulty ?? this.settings.botDifficulty ?? 'normal';
 
       // Task 3 Priority 2: If no enemy player/bot is visible, shoot and destroy detected enemy deployables (eyes/recon darts/cameras/turrets)
       if (!target && decision.targetDeployableId && bot.blindTimer <= 0) {
@@ -9584,7 +10570,8 @@ export class TacticalGameEngine {
         const dx = target.pos.x - bot.pos.x;
         const dz = target.pos.z - bot.pos.z;
         const targetYaw = Math.atan2(-dx, -dz);
-        const baseTurn = diff === 'hard' ? 5.0 : diff === 'easy' ? 2.6 : 3.4;
+        const baseTurn =
+          diff === 'radiant' ? 6.4 : diff === 'hard' ? 5.0 : diff === 'easy' ? 2.6 : 3.4;
         const turnSpeed = baseTurn * (0.88 + (bot.speedMult - 0.8) * 0.6);
         bot.yaw = this.lerpAngle(bot.yaw, targetYaw, dt * turnSpeed);
 
@@ -9651,11 +10638,14 @@ export class TacticalGameEngine {
         continue;
       } else {
         // Approachable reaction speed so players comfortably react and win gunfights
-        const baseReact = diff === 'hard' ? 0.58 : diff === 'easy' ? 1.25 : 0.92;
-        const reactJitter = diff === 'hard' ? 0.24 : diff === 'easy' ? 0.45 : 0.38;
+        const baseReact =
+          diff === 'radiant' ? 0.36 : diff === 'hard' ? 0.58 : diff === 'easy' ? 1.25 : 0.92;
+        const reactJitter =
+          diff === 'radiant' ? 0.14 : diff === 'hard' ? 0.24 : diff === 'easy' ? 0.45 : 0.38;
         const roleReactBonus =
           bot.botRole === 'anchor' || decision.holdPosition ? -0.05 : bot.botRole === 'lurker' ? 0.05 : 0;
-        bot.reactionTimer = Math.max(0.35, baseReact + roleReactBonus + Math.random() * reactJitter);
+        const minReact = diff === 'radiant' ? 0.2 : 0.35;
+        bot.reactionTimer = Math.max(minReact, baseReact + roleReactBonus + Math.random() * reactJitter);
         bot.duelShotsFired = 0;
         this.updateBotNavigation(bot, dt, decision, nowSec);
       }
@@ -9733,6 +10723,15 @@ export class TacticalGameEngine {
       const prevY = bot.pos.y;
       const prevZ = bot.pos.z;
       const slot = this.practiceController.getSlot(bot.id);
+      if (slot && (cfg.subMode === 'flick' || cfg.subMode === 'random')) {
+        const diffMeta = PRACTICE_DIFFICULTY_PRESETS[cfg.difficulty ?? 'medium'];
+        const exposureLimitMs =
+          diffMeta.exposureSec * 1000 * (cfg.subMode === 'flick' ? 1.15 : 2.35);
+        if (performance.now() - slot.spawnedAtMs > exposureLimitMs) {
+          this.placePracticeBotAtSlot(bot, idx, total);
+          continue;
+        }
+      }
 
       if (slot && cfg.botSpeed > 0.05 && cfg.botMotion !== 'static') {
         slot.strafeTimer -= dt;
@@ -9907,18 +10906,22 @@ export class TacticalGameEngine {
     if (bot.fireCooldown > 0) return;
 
     const cfg = WEAPONS[bot.weaponId];
-    const diff = this.customMatchConfig?.botDifficulty ?? 'normal';
+    const diff = this.customMatchConfig?.botDifficulty ?? this.settings.botDifficulty ?? 'normal';
     // Relaxed burst cadence so players have generous time to aim and win duels
     const concussPenalty = (bot.stunTimer ?? 0) > 0 ? STATUS_CONSTANTS.CONCUSS_FIRE_INTERVAL_MULT : 1.0;
-    const cadenceMult = (diff === 'hard' ? 1.38 : diff === 'easy' ? 2.25 : 1.85) * concussPenalty;
+    const cadenceMult =
+      (diff === 'radiant' ? 1.15 : diff === 'hard' ? 1.38 : diff === 'easy' ? 2.25 : 1.85) *
+      concussPenalty;
     bot.fireCooldown = (60 / cfg.rpm) * cadenceMult;
 
     // Short 2-3 shot bursts with generous pauses between bursts
-    const defaultBurst = diff === 'hard' ? 3 : 2;
+    const defaultBurst = diff === 'radiant' ? 4 : diff === 'hard' ? 3 : 2;
     bot.burstShotsLeft = bot.burstShotsLeft > 0 ? bot.burstShotsLeft - 1 : defaultBurst - 1;
     if (bot.burstShotsLeft <= 0) {
-      const pauseBase = diff === 'hard' ? 0.72 : diff === 'easy' ? 1.35 : 1.05;
-      const pauseJitter = diff === 'hard' ? 0.36 : diff === 'easy' ? 0.6 : 0.5;
+      const pauseBase =
+        diff === 'radiant' ? 0.48 : diff === 'hard' ? 0.72 : diff === 'easy' ? 1.35 : 1.05;
+      const pauseJitter =
+        diff === 'radiant' ? 0.22 : diff === 'hard' ? 0.36 : diff === 'easy' ? 0.6 : 0.5;
       bot.burstPause = pauseBase + Math.random() * pauseJitter;
     }
 
@@ -9943,7 +10946,8 @@ export class TacticalGameEngine {
     bot.actionAnimKind = 'shoot';
 
     const aimDir = targetChest.clone().sub(origin).normalize();
-    const diffSpreadMult = diff === 'easy' ? 2.15 : diff === 'hard' ? 1.1 : 1.6;
+    const diffSpreadMult =
+      diff === 'radiant' ? 0.85 : diff === 'easy' ? 2.15 : diff === 'hard' ? 1.1 : 1.6;
     // Include real movement spread penalty if ever fired while moving above stop threshold
     const inaccuracy =
       ((0.088 + Math.min(0.085, dist * 0.0026)) * diffSpreadMult + movementSpread * 2.6) *
@@ -10335,7 +11339,8 @@ export class TacticalGameEngine {
       if (bot.plantingProgress >= 1) {
         bot.plantingProgress = 0;
         bot.crouching = false;
-        this.completeSoloSpikePlant(bot.pos.clone());
+        bot.spikePlants = (bot.spikePlants ?? 0) + 1;
+        this.completeSoloSpikePlant(bot.pos.clone(), bot.name);
       }
       return;
     } else if (!decision.wantPlant && bot.plantingProgress > 0) {
@@ -10396,7 +11401,13 @@ export class TacticalGameEngine {
         if (bot.defusingProgress >= 1) {
           bot.defusingProgress = 0;
           bot.crouching = false;
+          bot.spikeDefuses = (bot.spikeDefuses ?? 0) + 1;
           this.spikeState = 'defused';
+          this.currentRoundSpikeDefused = true;
+          this.currentRoundEvents.push({
+            kind: 'defuse',
+            description: `${bot.name} が スパイクを解除成功`,
+          });
           this.endSoloRound('defenders', 'ボットがスパイクを解除した');
         }
         return;
@@ -11659,8 +12670,13 @@ export class TacticalGameEngine {
               kills: this.playerKills,
               deaths: this.playerDeaths,
               assists: this.playerAssists,
+              damageDealt: this.matchDamageDealt,
               acs: calcAcs(this.playerKills, this.playerAssists, this.matchDamageDealt ?? 0),
-              pingMs: Math.round(netPing),
+              firstKills: this.matchFirstKills,
+              firstDeaths: this.matchFirstDeaths,
+              spikePlants: this.matchSpikePlants,
+              spikeDefuses: this.matchSpikeDefuses,
+              pingMs: this.isMultiplayer ? Math.round(netPing) : 0,
               credits: this.credits,
               weaponId: wId,
               ultPoints: this.ultPoints,
@@ -11671,27 +12687,35 @@ export class TacticalGameEngine {
 
     const scoreboard: ScoreboardEntry[] = [
       ...myEntry,
-      ...this.actors.map((b, idx) => ({
-        id: b.id,
-        name: b.name,
-        team: b.team,
-        agentId: b.agentId,
-        agentLocked: b.agentLocked,
-        isPlayer: false,
-        isBot: b.isBot,
-        alive: b.alive,
-        hp: Math.ceil(b.hp),
-        shield: Math.ceil(b.shield),
-        kills: b.kills,
-        deaths: b.deaths,
-        assists: b.assists,
-        acs: calcAcs(b.kills, b.assists, b.kills * 70),
-        pingMs: b.isBot ? 12 + ((idx * 5) % 18) : Math.round(netPing + 8),
-        credits: b.credits,
-        weaponId: b.weaponId,
-        ultPoints: Math.min(7, (b.kills + b.deaths + idx) % 8),
-        ultMaxPoints: 7,
-      })),
+      ...this.actors.map((b) => {
+        const realDmg = b.damageDealt ?? 0;
+        return {
+          id: b.id,
+          name: b.name,
+          team: b.team,
+          agentId: b.agentId,
+          agentLocked: b.agentLocked,
+          isPlayer: false,
+          isBot: b.isBot,
+          alive: b.alive,
+          hp: Math.ceil(b.hp),
+          shield: Math.ceil(b.shield),
+          kills: b.kills,
+          deaths: b.deaths,
+          assists: b.assists,
+          damageDealt: realDmg,
+          acs: calcAcs(b.kills, b.assists, realDmg),
+          firstKills: b.firstKills ?? 0,
+          firstDeaths: b.firstDeaths ?? 0,
+          spikePlants: b.spikePlants ?? 0,
+          spikeDefuses: b.spikeDefuses ?? 0,
+          pingMs: b.isBot ? null : Math.round(netPing),
+          credits: b.credits,
+          weaponId: b.weaponId,
+          ultPoints: Math.min(7, b.ultPoints ?? 0),
+          ultMaxPoints: 7,
+        };
+      }),
     ];
 
     const attackersAlive = scoreboard.filter((s) => s.team === 'attackers' && s.alive).length;
@@ -11706,6 +12730,8 @@ export class TacticalGameEngine {
               z: this.playerPos.z,
               yaw: this.playerYaw,
               team: this.playerTeam,
+              agentId: this.playerAgent,
+              name: 'YOU',
               isPlayer: true,
               visible: this.playerAlive,
             },
@@ -11715,16 +12741,84 @@ export class TacticalGameEngine {
         .filter((b) => b.alive)
         .map((b) => ({
           id: b.id,
-          x: b.pos.x,
-          z: b.pos.z,
-          yaw: b.yaw,
+          x: this.replayActive ? b.model.root.position.x : b.pos.x,
+          z: this.replayActive ? b.model.root.position.z : b.pos.z,
+          yaw: this.replayActive ? b.model.root.rotation.y : b.yaw,
           team: b.team,
+          agentId: b.agentId,
+          name: b.name,
           isPlayer: false,
           visible:
+            this.myRole === 'spectator' ||
             b.team === this.playerTeam ||
             (!spectating && (b.spottedByPlayer || b.reconTimer > 0)),
         })),
     ];
+
+    const minimapAbilityZones: MinimapAbilityZone[] = [
+      ...this.dotPools.map((dp, i): MinimapAbilityZone => ({
+        id: `dot-${i}`,
+        x: dp.pos.x,
+        z: dp.pos.z,
+        radius: Math.max(1.2, dp.radius),
+        kind: 'molly',
+        colorHex: 0xf97316,
+      })),
+      ...this.slowFields.map((sf, i): MinimapAbilityZone => ({
+        id: `slow-${i}`,
+        x: sf.pos.x,
+        z: sf.pos.z,
+        radius: Math.max(1.4, sf.radius),
+        kind: 'slow',
+        colorHex: 0x38bdf8,
+      })),
+    ];
+
+    const specTargetAbilities: SpectatorTargetAbilitySummary[] | undefined = specTarget
+      ? AGENTS[specTarget.agentId].abilities.map((ab) => {
+          const isUlt = ab.key === 'X';
+          const charges = isUlt
+            ? (specTarget.ultPoints ?? 0) >= 7
+              ? 1
+              : 0
+            : specTarget.utility
+            ? ab.key === 'E'
+              ? specTarget.utility.smoke
+              : ab.key === 'Q'
+              ? specTarget.utility.flash
+              : Math.max(specTarget.utility.delay, specTarget.utility.recon)
+            : 1;
+          return {
+            key: ab.key,
+            name: ab.name,
+            charges,
+            maxCharges: Math.max(1, ab.maxCharges),
+            ready: charges > 0,
+          };
+        })
+      : undefined;
+
+    const specWeaponCfg = specTarget ? WEAPONS[specTarget.weaponId] : null;
+    const latestReplayRound =
+      this.myRole === 'spectator' ? this.replayRecorder.getLatestPlayableRound() : null;
+    const activeReplay = this.replayActive ? this.replayTargetRound : latestReplayRound;
+    const replayState: ReplayHudState | null =
+      this.myRole === 'spectator'
+        ? {
+            available: Boolean(latestReplayRound && latestReplayRound.frames.length >= 6),
+            active: this.replayActive,
+            playing: this.replayPlaying,
+            speed: this.replaySpeed,
+            roundNumber: activeReplay?.roundNumber ?? this.roundNumber,
+            availableRounds: this.replayRecorder.getRecordedRoundNumbers(),
+            currentSec: this.replayTimeSec,
+            durationSec: activeReplay?.durationSec ?? 0,
+            events: activeReplay?.events ?? [],
+          }
+        : null;
+
+    const nearbyDroppedWeapon =
+      this.myRole === 'player' && this.playerAlive ? this.findNearbyDroppedWeapon() : null;
 
     this.onHudUpdate({
       isMultiplayer: this.isMultiplayer,
@@ -11740,6 +12834,11 @@ export class TacticalGameEngine {
       spectateTargetHp: Math.ceil(specTarget?.hp ?? 0),
       spectateTargetShield: Math.ceil(specTarget?.shield ?? 0),
       spectateTargetWeapon: specTarget?.weaponId || null,
+      spectateTargetAmmo: specWeaponCfg ? specWeaponCfg.magSize : 0,
+      spectateTargetMaxMag: specWeaponCfg ? specWeaponCfg.magSize : 0,
+      spectateTargetReserve: specWeaponCfg ? specWeaponCfg.reserveAmmo : 0,
+      spectateTargetIsBot: specTarget?.isBot,
+      spectateTargetAbilities: specTargetAbilities,
       spectateTargetKills: specTarget?.kills ?? 0,
       spectateTargetDeaths: specTarget?.deaths ?? 0,
       spectateCameraMode: this.spectateCameraMode,
@@ -11797,6 +12896,14 @@ export class TacticalGameEngine {
       networkPingMs: Math.round(netPing),
       hitmarker: this.hitmarker,
       damageFlash: this.damageFlash,
+      damageIndicators: [...this.damageIndicators],
+      lowHpWarning: this.playerAlive && this.hp > 0 && this.hp <= 25,
+      emptyMagWarning:
+        this.playerAlive &&
+        cfg.magSize > 0 &&
+        this.magAmmo[wId] === 0 &&
+        !this.isReloading,
+      nearbyDroppedWeapon,
       blindFlash: this.blindFlash,
       healFlash: this.healFlash,
       reconActive: this.reconActiveTimer > 0,
@@ -11816,8 +12923,10 @@ export class TacticalGameEngine {
         radius: Math.max(1.2, s.radius),
         colorHex: s.colorHex,
       })),
+      minimapAbilityZones,
       pings: [...this.pings],
       playerPos: { x: this.playerPos.x, z: this.playerPos.z, yaw: this.playerYaw },
+      replayState,
       callout: this.map.calloutAt(
         specTarget ? specTarget.pos.x : this.playerPos.x,
         specTarget ? specTarget.pos.z : this.playerPos.z
@@ -11874,6 +12983,21 @@ export class TacticalGameEngine {
           : undefined,
       weaponRequests: this.phase === 'buy' ? [...this.weaponRequests] : [],
       halftimeRoundsPlayed: this.getEffectiveHalftimeRounds(),
+      matchSummaryTelemetry: {
+        matchId: this.matchId,
+        durationSec: Math.max(1, Math.round((Date.now() - (this.matchStartMs || Date.now())) / 1000)),
+        shotsFired: this.matchShotsFired,
+        shotsHit: this.matchShotsHit,
+        headshots: this.matchHeadshots,
+        damageDealt: this.matchDamageDealt,
+        firstKills: this.matchFirstKills,
+        firstDeaths: this.matchFirstDeaths,
+        spikePlants: this.matchSpikePlants,
+        spikeDefuses: this.matchSpikeDefuses,
+        hitZones: { ...this.matchHitZones },
+        weaponKills: { ...this.matchWeaponKills },
+        abilityUsage: { ...this.matchAbilityUsage },
+      },
     });
   }
 
@@ -11905,6 +13029,8 @@ export class TacticalGameEngine {
     this.unlockPointer();
 
     this.clearDynamicRoundEffects();
+    this.clearDroppedWeapons();
+    this.replayRecorder.resetMatch();
     this.clearActors();
 
     // Dispose upgraded subsystems

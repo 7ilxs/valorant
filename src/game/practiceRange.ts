@@ -1,16 +1,64 @@
-import type { PracticeConfig, PracticeDistance, PracticeStats, PracticeSubMode } from './types';
+import type {
+  PracticeConfig,
+  PracticeDifficulty,
+  PracticeDistance,
+  PracticeStats,
+  PracticeSubMode,
+  WeaponId,
+} from './types';
 
 export const DEFAULT_PRACTICE_CONFIG: PracticeConfig = {
   subMode: 'aim',
+  difficulty: 'medium',
   botCount: 5,
   botHp: 100,
+  botArmor: 50,
   botSpeed: 2.8,
-  botMotion: 'strafe',
+  botMotion: 'static',
   infiniteAmmo: true,
+  infiniteAbilities: true,
   godMode: true,
   durationSec: 60,
   targetDistance: 'medium',
   headshotOnly: false,
+};
+
+export const PRACTICE_DIFFICULTY_PRESETS: Record<
+  PracticeDifficulty,
+  { labelJa: string; labelEn: string; speedMult: number; botSpeed: number; botArmor: 0 | 25 | 50; exposureSec: number }
+> = {
+  easy: {
+    labelJa: 'EASY (初級)',
+    labelEn: 'EASY',
+    speedMult: 0.65,
+    botSpeed: 1.6,
+    botArmor: 0,
+    exposureSec: 2.6,
+  },
+  medium: {
+    labelJa: 'MEDIUM (中級)',
+    labelEn: 'MEDIUM',
+    speedMult: 1.0,
+    botSpeed: 2.8,
+    botArmor: 25,
+    exposureSec: 1.6,
+  },
+  hard: {
+    labelJa: 'HARD (上級)',
+    labelEn: 'HARD',
+    speedMult: 1.35,
+    botSpeed: 4.1,
+    botArmor: 50,
+    exposureSec: 0.95,
+  },
+  radiant: {
+    labelJa: 'RADIANT (最高難度)',
+    labelEn: 'RADIANT',
+    speedMult: 1.65,
+    botSpeed: 5.2,
+    botArmor: 50,
+    exposureSec: 0.65,
+  },
 };
 
 export const PRACTICE_SUBMODE_PRESETS: Record<
@@ -20,14 +68,34 @@ export const PRACTICE_SUBMODE_PRESETS: Record<
   aim: {
     botCount: 5,
     botHp: 100,
-    botSpeed: 2.4,
+    botArmor: 50,
+    botSpeed: 0,
     botMotion: 'static',
+    headshotOnly: false,
+    durationSec: 60,
+  },
+  moving: {
+    botCount: 5,
+    botHp: 100,
+    botArmor: 50,
+    botSpeed: 3.1,
+    botMotion: 'strafe',
+    headshotOnly: false,
+    durationSec: 60,
+  },
+  random: {
+    botCount: 4,
+    botHp: 100,
+    botArmor: 50,
+    botSpeed: 3.6,
+    botMotion: 'random',
     headshotOnly: false,
     durationSec: 60,
   },
   tracking: {
     botCount: 2,
     botHp: 250,
+    botArmor: 50,
     botSpeed: 4.4,
     botMotion: 'strafe',
     headshotOnly: false,
@@ -36,6 +104,7 @@ export const PRACTICE_SUBMODE_PRESETS: Record<
   flick: {
     botCount: 1,
     botHp: 100,
+    botArmor: 50,
     botSpeed: 0,
     botMotion: 'static',
     headshotOnly: false,
@@ -44,6 +113,7 @@ export const PRACTICE_SUBMODE_PRESETS: Record<
   recoil: {
     botCount: 1,
     botHp: 500,
+    botArmor: 50,
     botSpeed: 0,
     botMotion: 'static',
     headshotOnly: false,
@@ -52,10 +122,31 @@ export const PRACTICE_SUBMODE_PRESETS: Record<
   headshot: {
     botCount: 5,
     botHp: 100,
+    botArmor: 50,
     botSpeed: 2.9,
     botMotion: 'strafe',
     headshotOnly: true,
     durationSec: 60,
+  },
+  timed: {
+    botCount: 3,
+    botHp: 100,
+    botArmor: 50,
+    botSpeed: 3.0,
+    botMotion: 'strafe',
+    headshotOnly: false,
+    durationSec: 30,
+  },
+  free: {
+    botCount: 6,
+    botHp: 100,
+    botArmor: 50,
+    botSpeed: 2.4,
+    botMotion: 'strafe',
+    headshotOnly: false,
+    infiniteAmmo: true,
+    infiniteAbilities: true,
+    durationSec: 0,
   },
 };
 
@@ -82,6 +173,9 @@ export class PracticeRangeController {
   private lastHitHeadshot = false;
   private reactionSumMs = 0;
   private reactionCount = 0;
+  private fastestReactionMs: number | null = null;
+  private weaponUsed: WeaponId = 'vandal';
+  private timerCompleted = false;
   private slots = new Map<string, PracticeTargetSlot>();
 
   public getConfig(): PracticeConfig {
@@ -90,6 +184,10 @@ export class PracticeRangeController {
 
   public isActive(): boolean {
     return this.active;
+  }
+
+  public setWeaponUsed(weaponId: WeaponId): void {
+    this.weaponUsed = weaponId;
   }
 
   public start(partial?: Partial<PracticeConfig>): PracticeConfig {
@@ -109,11 +207,22 @@ export class PracticeRangeController {
 
   public updateConfig(partial: Partial<PracticeConfig>): PracticeConfig {
     const switchingMode = partial.subMode && partial.subMode !== this.config.subMode;
+    const switchingDifficulty =
+      partial.difficulty && partial.difficulty !== this.config.difficulty;
+
     if (switchingMode && partial.subMode) {
       const preset = PRACTICE_SUBMODE_PRESETS[partial.subMode];
       this.config = {
         ...this.config,
         ...preset,
+        ...partial,
+      };
+    } else if (switchingDifficulty && partial.difficulty) {
+      const diff = PRACTICE_DIFFICULTY_PRESETS[partial.difficulty];
+      this.config = {
+        ...this.config,
+        botSpeed: this.config.botMotion === 'static' ? 0 : diff.botSpeed,
+        botArmor: diff.botArmor,
         ...partial,
       };
     } else {
@@ -131,6 +240,12 @@ export class PracticeRangeController {
     this.config.botHp = Math.max(25, Math.min(600, Math.round(this.config.botHp)));
     this.config.botSpeed = Math.max(0, Math.min(7.5, Number(this.config.botSpeed)));
     this.config.durationSec = Math.max(0, Math.min(300, Math.round(this.config.durationSec)));
+    if (this.config.botArmor !== 0 && this.config.botArmor !== 25 && this.config.botArmor !== 50) {
+      this.config.botArmor = 50;
+    }
+    if (typeof this.config.infiniteAbilities !== 'boolean') {
+      this.config.infiniteAbilities = true;
+    }
   }
 
   public stop(): void {
@@ -149,6 +264,8 @@ export class PracticeRangeController {
     this.lastHitHeadshot = false;
     this.reactionSumMs = 0;
     this.reactionCount = 0;
+    this.fastestReactionMs = null;
+    this.timerCompleted = false;
     this.slots.clear();
   }
 
@@ -173,7 +290,7 @@ export class PracticeRangeController {
     let lateral = 0;
     let depthJitter = 0;
 
-    if (this.config.subMode === 'flick') {
+    if (this.config.subMode === 'flick' || this.config.subMode === 'random') {
       lateral = (Math.random() - 0.5) * 14.0;
       depthJitter = (Math.random() - 0.5) * 4.5;
     } else if (this.config.subMode === 'recoil') {
@@ -227,27 +344,41 @@ export class PracticeRangeController {
     const slot = this.slots.get(botId);
     if (slot && !slot.scoredFirstHit) {
       slot.scoredFirstHit = true;
-      const reactionMs = performance.now() - slot.spawnedAtMs;
-      if (reactionMs >= 60 && reactionMs <= 8000) {
+      const reactionMs = Math.round(performance.now() - slot.spawnedAtMs);
+      if (reactionMs >= 40 && reactionMs <= 12000) {
         this.reactionSumMs += reactionMs;
         this.reactionCount++;
+        if (this.fastestReactionMs === null || reactionMs < this.fastestReactionMs) {
+          this.fastestReactionMs = reactionMs;
+        }
       }
     }
+
+    const diffMult =
+      this.config.difficulty === 'radiant'
+        ? 1.5
+        : this.config.difficulty === 'hard'
+        ? 1.25
+        : this.config.difficulty === 'easy'
+        ? 0.8
+        : 1.0;
 
     let deltaScore = headshot ? 25 : 10;
     if (killed) {
       this.kills++;
       deltaScore += headshot ? 125 : 75;
     }
-    this.score += deltaScore;
+    this.score += Math.round(deltaScore * diffMult);
   }
 
   public tick(dt: number): boolean {
     if (!this.active) return false;
+    if (this.timerCompleted) return false;
     this.elapsedSec += dt;
     if (this.config.durationSec > 0 && this.elapsedSec >= this.config.durationSec) {
       this.elapsedSec = this.config.durationSec;
-      return true; // timer completed
+      this.timerCompleted = true;
+      return true; // timer just completed
     }
     return false;
   }
@@ -278,11 +409,14 @@ export class PracticeRangeController {
       accuracyPct,
       headshotPct,
       avgReactionMs,
+      fastestReactionMs: this.fastestReactionMs,
       elapsedSec: Math.round(this.elapsedSec * 10) / 10,
       remainingSec,
       score: this.score,
       lastDamage: this.lastDamage,
       lastHitHeadshot: this.lastHitHeadshot,
+      weaponUsed: this.weaponUsed,
+      timerCompleted: this.timerCompleted,
     };
   }
 }

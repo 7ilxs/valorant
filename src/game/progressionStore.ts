@@ -1,0 +1,1086 @@
+import type { AgentId, WeaponId } from './types';
+import { unlockSkin } from './weaponSkinsData';
+
+const PROGRESSION_STORAGE_KEY = 'radiant_point_progression_v2';
+
+export interface RankTierInfo {
+  id: string;
+  name: string;
+  nameJa: string;
+  minRr: number;
+  maxRr: number;
+  color: string;
+  accent: string;
+}
+
+export const RANK_TIERS: RankTierInfo[] = [
+  { id: 'iron_1', name: 'IRON I', nameJa: 'アイアン 1', minRr: 0, maxRr: 99, color: '#6b7280', accent: '#9ca3af' },
+  { id: 'iron_2', name: 'IRON II', nameJa: 'アイアン 2', minRr: 100, maxRr: 199, color: '#6b7280', accent: '#cbd5e1' },
+  { id: 'iron_3', name: 'IRON III', nameJa: 'アイアン 3', minRr: 200, maxRr: 299, color: '#78716c', accent: '#d6d3d1' },
+  { id: 'bronze_1', name: 'BRONZE I', nameJa: 'ブロンズ 1', minRr: 300, maxRr: 399, color: '#a16207', accent: '#f59e0b' },
+  { id: 'bronze_2', name: 'BRONZE II', nameJa: 'ブロンズ 2', minRr: 400, maxRr: 499, color: '#b45309', accent: '#fbbf24' },
+  { id: 'bronze_3', name: 'BRONZE III', nameJa: 'ブロンズ 3', minRr: 500, maxRr: 599, color: '#c2410c', accent: '#fdba74' },
+  { id: 'silver_1', name: 'SILVER I', nameJa: 'シルバー 1', minRr: 600, maxRr: 699, color: '#94a3b8', accent: '#e2e8f0' },
+  { id: 'silver_2', name: 'SILVER II', nameJa: 'シルバー 2', minRr: 700, maxRr: 799, color: '#cbd5e1', accent: '#f8fafc' },
+  { id: 'silver_3', name: 'SILVER III', nameJa: 'シルバー 3', minRr: 800, maxRr: 899, color: '#e2e8f0', accent: '#ffffff' },
+  { id: 'gold_1', name: 'GOLD I', nameJa: 'ゴールド 1', minRr: 900, maxRr: 999, color: '#eab308', accent: '#fef08a' },
+  { id: 'gold_2', name: 'GOLD II', nameJa: 'ゴールド 2', minRr: 1000, maxRr: 1099, color: '#f59e0b', accent: '#fde047' },
+  { id: 'gold_3', name: 'GOLD III', nameJa: 'ゴールド 3', minRr: 1100, maxRr: 1199, color: '#fbbf24', accent: '#fef9c3' },
+  { id: 'platinum_1', name: 'PLATINUM I', nameJa: 'プラチナ 1', minRr: 1200, maxRr: 1299, color: '#06b6d4', accent: '#67e8f9' },
+  { id: 'platinum_2', name: 'PLATINUM II', nameJa: 'プラチナ 2', minRr: 1300, maxRr: 1399, color: '#0891b2', accent: '#a5f3fc' },
+  { id: 'platinum_3', name: 'PLATINUM III', nameJa: 'プラチナ 3', minRr: 1400, maxRr: 1499, color: '#22d3ee', accent: '#cffafe' },
+  { id: 'diamond_1', name: 'DIAMOND I', nameJa: 'ダイヤモンド 1', minRr: 1500, maxRr: 1599, color: '#a855f7', accent: '#d8b4fe' },
+  { id: 'diamond_2', name: 'DIAMOND II', nameJa: 'ダイヤモンド 2', minRr: 1600, maxRr: 1699, color: '#c084fc', accent: '#e9d5ff' },
+  { id: 'ascendant_1', name: 'ASCENDANT', nameJa: 'アセンダント', minRr: 1700, maxRr: 1899, color: '#10b981', accent: '#6ee7b7' },
+  { id: 'immortal_1', name: 'IMMORTAL', nameJa: 'イモータル', minRr: 1900, maxRr: 2199, color: '#ff4655', accent: '#fda4af' },
+  { id: 'radiant', name: 'RADIANT', nameJa: 'レディアント', minRr: 2200, maxRr: 9999, color: '#fef08a', accent: '#ffffff' },
+];
+
+export function getRankInfoFromRr(totalRr: number): {
+  tier: RankTierInfo;
+  tierIndex: number;
+  rrInTier: number;
+} {
+  const clamped = Math.max(0, Math.round(totalRr));
+  let idx = 0;
+  for (let i = 0; i < RANK_TIERS.length; i++) {
+    if (clamped >= RANK_TIERS[i].minRr) idx = i;
+  }
+  const tier = RANK_TIERS[idx];
+  const span = Math.max(100, tier.maxRr - tier.minRr + 1);
+  const rrInTier =
+    tier.id === 'radiant'
+      ? clamped - tier.minRr
+      : Math.min(99, Math.floor(((clamped - tier.minRr) / span) * 100));
+  return { tier, tierIndex: idx, rrInTier };
+}
+
+export function getTierForRr(totalRr: number): RankTierInfo {
+  return getRankInfoFromRr(totalRr).tier;
+}
+
+export interface SkinChromaDef {
+  id: string;
+  name: string;
+  nameJa: string;
+  swatchHex: string;
+  secondaryHex: string;
+  tintHex: number;
+  emissiveHex: number;
+  rpCost: number;
+}
+
+export const SKIN_CHROMAS: SkinChromaDef[] = [
+  { id: 'base', name: 'DEFAULT', nameJa: '標準カラー', swatchHex: '#94a3b8', secondaryHex: '#1e293b', tintHex: 0xffffff, emissiveHex: 0x000000, rpCost: 0 },
+  { id: 'crimson', name: 'CRIMSON PROTOCOL', nameJa: 'クリムゾン', swatchHex: '#ff4655', secondaryHex: '#2a0f16', tintHex: 0xff5a67, emissiveHex: 0xff2a3c, rpCost: 15 },
+  { id: 'emerald', name: 'RADIANITE MINT', nameJa: 'ミントエメラルド', swatchHex: '#18e6b8', secondaryHex: '#0b2926', tintHex: 0x2ef2c8, emissiveHex: 0x10b981, rpCost: 15 },
+  { id: 'auric', name: 'SOLAR GOLD', nameJa: 'ソーラーゴールド', swatchHex: '#facc15', secondaryHex: '#2b2009', tintHex: 0xfde047, emissiveHex: 0xf59e0b, rpCost: 15 },
+  { id: 'obsidian', name: 'VOID VIOLET', nameJa: 'ヴォイドバイオレット', swatchHex: '#a855f7', secondaryHex: '#1e1033', tintHex: 0xc084fc, emissiveHex: 0x9333ea, rpCost: 15 },
+];
+
+export interface PlayerCardItem {
+  id: string;
+  name: string;
+  nameJa: string;
+  subtitle: string;
+  accentFrom: string;
+  accentTo: string;
+  motif: 'protocol' | 'horizon' | 'vanguard' | 'eclipse' | 'radiant' | 'cyber';
+  vpCost: number;
+}
+
+export const PLAYER_CARDS: PlayerCardItem[] = [
+  { id: 'card_protocol', name: 'RADIANT PROTOCOL', nameJa: 'レディアント・プロトコル', subtitle: 'STANDARD ISSUE', accentFrom: '#163547', accentTo: '#0c1824', motif: 'protocol', vpCost: 0 },
+  { id: 'card_crimson', name: 'SCARLET VANGUARD', nameJa: 'スカーレット・ヴァンガード', subtitle: 'ACT I COLLECTION', accentFrom: '#581523', accentTo: '#140c14', motif: 'vanguard', vpCost: 375 },
+  { id: 'card_horizon', name: 'TEAL HORIZON', nameJa: 'ティール・ホライズン', subtitle: 'BATTLE PASS TIER 2', accentFrom: '#0d4a46', accentTo: '#0b1824', motif: 'horizon', vpCost: 375 },
+  { id: 'card_eclipse', name: 'MIDNIGHT ECLIPSE', nameJa: 'ミッドナイト・エクリプス', subtitle: 'EXCLUSIVE EDITION', accentFrom: '#3b155e', accentTo: '#0d0c1d', motif: 'eclipse', vpCost: 475 },
+  { id: 'card_radiant', name: 'APEX RADIANCE', nameJa: 'エイペックス・ラディアンス', subtitle: 'BATTLE PASS TIER 8', accentFrom: '#7c5308', accentTo: '#18140d', motif: 'radiant', vpCost: 575 },
+  { id: 'card_cyber', name: 'TACTICAL GRID', nameJa: 'タクティカル・グリッド', subtitle: 'NIGHT OPS', accentFrom: '#0c3954', accentTo: '#08121c', motif: 'cyber', vpCost: 375 },
+];
+
+export interface PlayerTitleItem {
+  id: string;
+  text: string;
+  source: string;
+}
+
+export const PLAYER_TITLES: PlayerTitleItem[] = [
+  { id: 'title_recruit', text: 'RECRUIT', source: '初期解放' },
+  { id: 'title_vanguard', text: 'VANGUARD', source: '初期解放' },
+  { id: 'title_clutch', text: 'CLUTCH MASTER', source: 'バトルパス Tier 1' },
+  { id: 'title_sharpshooter', text: 'ONE TAP', source: 'バトルパス Tier 4' },
+  { id: 'title_phantom', text: 'SILENT STRIKER', source: 'バトルパス Tier 6' },
+  { id: 'title_radiant', text: 'RADIANT POINT', source: 'バトルパス Tier 10' },
+  { id: 'title_tactician', text: 'IGL // TACTICIAN', source: 'エージェント契約' },
+];
+
+export interface SprayItem {
+  id: string;
+  name: string;
+  nameJa: string;
+  glyph: string;
+  color: string;
+  tagline: string;
+}
+
+export const SPRAYS_CATALOG: SprayItem[] = [
+  { id: 'spray_gg', name: 'GGWP EMBLEM', nameJa: 'GGWP エンブレム', glyph: 'GG', color: '#18e6b8', tagline: 'GOOD GAME' },
+  { id: 'spray_ace', name: 'ACE CROWN', nameJa: 'エース・クラウン', glyph: 'ACE', color: '#facc15', tagline: '5K STREAK' },
+  { id: 'spray_hs', name: 'HEADHUNTER', nameJa: 'ヘッドハンター', glyph: '◎', color: '#ff4655', tagline: 'PRECISION' },
+  { id: 'spray_spike', name: 'DEFUSE THIS', nameJa: '解除してみろ', glyph: '◆', color: '#f97316', tagline: 'SITE LOCKED' },
+  { id: 'spray_vanguard', name: 'RP CREST', nameJa: 'RP クレスト', glyph: 'RP', color: '#38bdf8', tagline: 'PROTOCOL' },
+];
+
+export interface GunBuddyItem {
+  id: string;
+  name: string;
+  nameJa: string;
+  color: string;
+  accent: string;
+  shape: 'diamond' | 'shield' | 'star' | 'cube' | 'hex';
+  source: string;
+}
+
+export const GUN_BUDDIES: GunBuddyItem[] = [
+  { id: 'buddy_none', name: 'NONE', nameJa: 'なし', color: '#475569', accent: '#94a3b8', shape: 'diamond', source: '標準' },
+  { id: 'buddy_rp', name: 'RADIANT SHARD', nameJa: 'レディアント・シャード', color: '#18e6b8', accent: '#a7f3d0', shape: 'diamond', source: '初期解放' },
+  { id: 'buddy_crimson', name: 'CRIMSON CORE', nameJa: 'クリムゾン・コア', color: '#ff4655', accent: '#fecdd3', shape: 'hex', source: 'バトルパス Tier 3' },
+  { id: 'buddy_gold', name: 'APEX MEDALLION', nameJa: 'エイペックス・メダル', color: '#facc15', accent: '#fef9c3', shape: 'star', source: 'バトルパス Tier 7' },
+  { id: 'buddy_obsidian', name: 'VOID CUBE', nameJa: 'ヴォイド・キューブ', color: '#a855f7', accent: '#e9d5ff', shape: 'cube', source: 'ストア / 契約' },
+  { id: 'buddy_tactical', name: 'AEGIS CREST', nameJa: 'イージス・クレスト', color: '#38bdf8', accent: '#bae6fd', shape: 'shield', source: 'バトルパス Tier 5' },
+];
+
+export interface BattlePassTier {
+  tier: number;
+  xpRequired: number;
+  rewardType: 'title' | 'card' | 'buddy' | 'spray' | 'rp' | 'vp' | 'skin';
+  rewardId: string;
+  label: string;
+  labelJa: string;
+  amount?: number;
+  freeTier?: boolean;
+}
+
+export const BATTLE_PASS_TIERS: BattlePassTier[] = [
+  { tier: 1, xpRequired: 500, rewardType: 'title', rewardId: 'title_clutch', label: 'CLUTCH MASTER', labelJa: '称号: CLUTCH MASTER', freeTier: true },
+  { tier: 2, xpRequired: 1200, rewardType: 'card', rewardId: 'card_horizon', label: 'TEAL HORIZON', labelJa: 'プレイヤーカード: ティール・ホライズン' },
+  { tier: 3, xpRequired: 2000, rewardType: 'buddy', rewardId: 'buddy_crimson', label: 'CRIMSON CORE', labelJa: 'ガンバディ: クリムゾン・コア', freeTier: true },
+  { tier: 4, xpRequired: 3000, rewardType: 'rp', rewardId: 'rp_20', label: '+20 RP', labelJa: 'レディアナイトポイント +20', amount: 20, freeTier: true },
+  { tier: 5, xpRequired: 4200, rewardType: 'buddy', rewardId: 'buddy_tactical', label: 'AEGIS CREST', labelJa: 'ガンバディ: イージス・クレスト' },
+  { tier: 6, xpRequired: 5600, rewardType: 'spray', rewardId: 'spray_ace', label: 'ACE CROWN', labelJa: 'スプレー: エース・クラウン', freeTier: true },
+  { tier: 7, xpRequired: 7200, rewardType: 'buddy', rewardId: 'buddy_gold', label: 'APEX MEDALLION', labelJa: 'ガンバディ: エイペックス・メダル' },
+  { tier: 8, xpRequired: 9000, rewardType: 'card', rewardId: 'card_radiant', label: 'APEX RADIANCE', labelJa: 'プレイヤーカード: エイペックス・ラディアンス', freeTier: true },
+  { tier: 9, xpRequired: 11000, rewardType: 'vp', rewardId: 'vp_500', label: '+500 VP', labelJa: 'バーチャルポイント +500', amount: 500 },
+  { tier: 10, xpRequired: 13500, rewardType: 'skin', rewardId: 'araxys_iridescence', label: 'ARAXYS IRIDESCENCE', labelJa: '限定スキン: アラキシス // イリデッセンス', freeTier: true },
+];
+
+export interface AgentContractTierDef {
+  tier: number;
+  xpRequired: number;
+  rewardLabelJa: string;
+  rewardType: 'spray' | 'title' | 'rp' | 'card' | 'AgentUnlock' | 'buddy' | 'sidearmSkin';
+}
+
+export const AGENT_CONTRACT_TIERS: AgentContractTierDef[] = [
+  { tier: 1, xpRequired: 250, rewardLabelJa: 'エージェント・エンブレム スプレー', rewardType: 'spray' },
+  { tier: 2, xpRequired: 600, rewardLabelJa: 'エージェント専用プレイヤーカード', rewardType: 'card' },
+  { tier: 3, xpRequired: 1100, rewardLabelJa: 'エージェント初期称号', rewardType: 'title' },
+  { tier: 4, xpRequired: 1750, rewardLabelJa: 'レディアナイトポイント +10 RP', rewardType: 'rp' },
+  { tier: 5, xpRequired: 2500, rewardLabelJa: 'エージェント正式契約マスター称号', rewardType: 'AgentUnlock' },
+  { tier: 6, xpRequired: 3500, rewardLabelJa: 'シグネチャー・ガンバディ', rewardType: 'buddy' },
+  { tier: 7, xpRequired: 4800, rewardLabelJa: 'タクティカル・ホロ スプレー', rewardType: 'spray' },
+  { tier: 8, xpRequired: 6400, rewardLabelJa: 'レディアナイトポイント +15 RP', rewardType: 'rp' },
+  { tier: 9, xpRequired: 8200, rewardLabelJa: '契約完了記念プレイヤーカード', rewardType: 'card' },
+  { tier: 10, xpRequired: 10000, rewardLabelJa: '契約限定サイドアームフィニッシュ', rewardType: 'sidearmSkin' },
+];
+
+export function getAgentContractTierInfo(xp: number): {
+  currentTier: number;
+  maxTier: number;
+  nextTierXp: number;
+  prevTierXp: number;
+  pctInTier: number;
+  completed: boolean;
+} {
+  let currentTier = 0;
+  for (const t of AGENT_CONTRACT_TIERS) {
+    if (xp >= t.xpRequired) currentTier = t.tier;
+  }
+  const maxTier = AGENT_CONTRACT_TIERS.length;
+  const completed = currentTier >= maxTier;
+  const prevTierXp = currentTier === 0 ? 0 : AGENT_CONTRACT_TIERS[currentTier - 1].xpRequired;
+  const nextTierXp = completed
+    ? AGENT_CONTRACT_TIERS[maxTier - 1].xpRequired
+    : AGENT_CONTRACT_TIERS[currentTier].xpRequired;
+  const span = Math.max(1, nextTierXp - prevTierXp);
+  const pctInTier = completed ? 100 : Math.min(100, Math.max(0, Math.round(((xp - prevTierXp) / span) * 100)));
+  return { currentTier, maxTier, nextTierXp, prevTierXp, pctInTier, completed };
+}
+
+export interface MissionEntry {
+  id: string;
+  kind: 'daily' | 'weekly';
+  title: string;
+  description: string;
+  metric: 'kills' | 'headshots' | 'matches' | 'wins' | 'damage' | 'rounds';
+  progress: number;
+  target: number;
+  xpReward: number;
+  vpReward: number;
+  claimed: boolean;
+}
+
+export interface StoreOfferItem {
+  id: string;
+  skinId: string;
+  weaponId: WeaponId;
+  title: string;
+  jpTitle: string;
+  basePriceVp: number;
+  discountPct: number;
+  rarity: string;
+  rarityColor: string;
+  revealed?: boolean;
+  purchased?: boolean;
+}
+
+export interface PurchaseTransactionRecord {
+  id: string;
+  timestamp: string;
+  itemType: 'daily_offer' | 'night_market' | 'bundle' | 'card' | 'chroma' | 'premium_pass';
+  itemId: string;
+  itemNameJa: string;
+  currency: 'VP' | 'RP';
+  cost: number;
+  balanceAfter: number;
+}
+
+export interface PracticePersonalBest {
+  bestScore: number;
+  bestAccuracyPct: number;
+  bestHeadshotPct: number;
+  bestReactionMs: number | null;
+  totalSessions: number;
+  byMode?: Record<string, { bestScore: number; bestKills: number }>;
+}
+
+export interface MatchProgressionRewardSummary {
+  xpGained: number;
+  vpGained: number;
+  rrDelta: number;
+  prevTotalRr: number;
+  nextTotalRr: number;
+  rankChange: { fromTier: string; toTier: string; direction: 'up' | 'down' } | null;
+  levelBefore: number;
+  levelAfter: number;
+  rpLevelUpBonus?: number;
+  contractAgentId?: AgentId;
+  contractXpBefore?: number;
+  contractXpAfter?: number;
+  contractTierBefore?: number;
+  contractTierAfter?: number;
+  completedMissionTitles?: string[];
+}
+
+export interface ProgressionState {
+  vp: number; // Virtual Point (local-only, zero real-money billing)
+  rp: number; // Radianite Point (for chromas)
+  level: number;
+  xp: number;
+  totalRr: number; // Local provisional competitive RR
+  peakRr: number; // Season peak RR
+  seasonWins: number;
+  seasonMatches: number;
+  lastRrDelta: number;
+  lastRankUp?: { fromTier: string; toTier: string; direction: 'up' | 'down' } | null;
+  battlePassXp: number;
+  battlePassPremium: boolean;
+  claimedBpTiers: number[];
+  missions: MissionEntry[];
+  // Cosmetics
+  equippedCardId: string;
+  unlockedCardIds: string[];
+  favoriteCardIds: string[];
+  equippedTitleId: string;
+  unlockedTitleIds: string[];
+  favoriteTitleIds: string[];
+  equippedSprayId: string;
+  unlockedSprayIds: string[];
+  favoriteSprayIds: string[];
+  equippedBuddyByWeapon: Record<string, string>;
+  unlockedBuddyIds: string[];
+  favoriteBuddyIds: string[];
+  equippedChromaByWeapon: Record<string, string>;
+  unlockedChromaIds: string[];
+  // Agent Contract Progress (agentId -> xp) & Favorites
+  activeContractAgentId: AgentId;
+  agentContractXp: Record<string, number>;
+  favoriteAgentIds: AgentId[];
+  completedContractAgentIds: AgentId[];
+  // Store Rotation, Night Market & Transaction History
+  storeDateKey: string;
+  nightMarketExpiresAt: string;
+  dailyOffers: StoreOfferItem[];
+  nightMarketOffers: StoreOfferItem[];
+  ownedBundleIds: string[];
+  purchaseHistory: PurchaseTransactionRecord[];
+  // Practice Range personal bests
+  practiceBest: PracticePersonalBest;
+  // Last match reward summary
+  lastMatchRewardSummary?: MatchProgressionRewardSummary | null;
+}
+
+function getTodayKey(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function getNightMarketExpiryIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-28T23:59:59`;
+}
+
+function createDefaultMissions(): MissionEntry[] {
+  return [
+    {
+      id: 'd_kills',
+      kind: 'daily',
+      title: 'タクティカル排除',
+      description: '任意のモードで敵を 15 キルする',
+      metric: 'kills',
+      progress: 0,
+      target: 15,
+      xpReward: 750,
+      vpReward: 150,
+      claimed: false,
+    },
+    {
+      id: 'd_hs',
+      kind: 'daily',
+      title: '精密ヘッドショット',
+      description: 'ヘッドショットを 5 回決める',
+      metric: 'headshots',
+      progress: 0,
+      target: 5,
+      xpReward: 600,
+      vpReward: 120,
+      claimed: false,
+    },
+    {
+      id: 'd_match',
+      kind: 'daily',
+      title: '作戦完了',
+      description: 'マッチを 1 戦完了する',
+      metric: 'matches',
+      progress: 0,
+      target: 1,
+      xpReward: 500,
+      vpReward: 100,
+      claimed: false,
+    },
+    {
+      id: 'w_damage',
+      kind: 'weekly',
+      title: '重火力制圧 (WEEKLY)',
+      description: '累計 3,500 ダメージを与える',
+      metric: 'damage',
+      progress: 0,
+      target: 3500,
+      xpReward: 1800,
+      vpReward: 400,
+      claimed: false,
+    },
+    {
+      id: 'w_wins',
+      kind: 'weekly',
+      title: '勝利の証明 (WEEKLY)',
+      description: 'マッチで 3 勝する',
+      metric: 'wins',
+      progress: 0,
+      target: 3,
+      xpReward: 2200,
+      vpReward: 500,
+      claimed: false,
+    },
+  ];
+}
+
+function buildDailyOffers(): StoreOfferItem[] {
+  return [
+    {
+      id: 'daily_1',
+      skinId: 'elderflame_fantasy',
+      weaponId: 'vandal',
+      title: 'ELDERFLAME VANDAL',
+      jpTitle: 'エルダーフレイム ヴァンダル',
+      basePriceVp: 2175,
+      discountPct: 0,
+      rarity: 'ULTRA',
+      rarityColor: '#ef4444',
+      purchased: false,
+    },
+    {
+      id: 'daily_2',
+      skinId: 'kuronami_ronin',
+      weaponId: 'operator',
+      title: 'KURONAMI OPERATOR',
+      jpTitle: 'クロナミ オペレーター',
+      basePriceVp: 2375,
+      discountPct: 0,
+      rarity: 'EXCLUSIVE',
+      rarityColor: '#a855f7',
+      purchased: false,
+    },
+    {
+      id: 'daily_3',
+      skinId: 'reaver_wraith',
+      weaponId: 'ghost',
+      title: 'REAVER GHOST',
+      jpTitle: 'リーヴァー ゴースト',
+      basePriceVp: 1775,
+      discountPct: 0,
+      rarity: 'PREMIUM',
+      rarityColor: '#ec4899',
+      purchased: false,
+    },
+    {
+      id: 'daily_4',
+      skinId: 'araxys_iridescence',
+      weaponId: 'phantom',
+      title: 'ARAXYS PHANTOM',
+      jpTitle: 'アラキシス ファントム',
+      basePriceVp: 2175,
+      discountPct: 0,
+      rarity: 'EXCLUSIVE',
+      rarityColor: '#eab308',
+      purchased: false,
+    },
+  ];
+}
+
+function buildNightMarketOffers(): StoreOfferItem[] {
+  return [
+    {
+      id: 'nm_1',
+      skinId: 'elderflame_fantasy',
+      weaponId: 'sheriff',
+      title: 'ELDERFLAME SHERIFF',
+      jpTitle: 'エルダーフレイム シェリフ',
+      basePriceVp: 1775,
+      discountPct: 38,
+      rarity: 'ULTRA',
+      rarityColor: '#ef4444',
+      revealed: false,
+      purchased: false,
+    },
+    {
+      id: 'nm_2',
+      skinId: 'kuronami_ronin',
+      weaponId: 'vandal',
+      title: 'KURONAMI VANDAL',
+      jpTitle: 'クロナミ ヴァンダル',
+      basePriceVp: 2175,
+      discountPct: 44,
+      rarity: 'EXCLUSIVE',
+      rarityColor: '#a855f7',
+      revealed: false,
+      purchased: false,
+    },
+    {
+      id: 'nm_3',
+      skinId: 'reaver_wraith',
+      weaponId: 'phantom',
+      title: 'REAVER PHANTOM',
+      jpTitle: 'リーヴァー ファントム',
+      basePriceVp: 1775,
+      discountPct: 29,
+      rarity: 'PREMIUM',
+      rarityColor: '#ec4899',
+      revealed: false,
+      purchased: false,
+    },
+    {
+      id: 'nm_4',
+      skinId: 'araxys_iridescence',
+      weaponId: 'operator',
+      title: 'ARAXYS OPERATOR',
+      jpTitle: 'アラキシス オペレーター',
+      basePriceVp: 2175,
+      discountPct: 47,
+      rarity: 'EXCLUSIVE',
+      rarityColor: '#eab308',
+      revealed: false,
+      purchased: false,
+    },
+    {
+      id: 'nm_5',
+      skinId: 'prime_luxury',
+      weaponId: 'knife',
+      title: 'PRIME BLADE',
+      jpTitle: 'プライム ブレード',
+      basePriceVp: 2550,
+      discountPct: 35,
+      rarity: 'PREMIUM',
+      rarityColor: '#f59e0b',
+      revealed: false,
+      purchased: false,
+    },
+    {
+      id: 'nm_6',
+      skinId: 'iceland_frost',
+      weaponId: 'spectre',
+      title: 'AVALANCHE SPECTRE',
+      jpTitle: 'アヴァランチ スペクター',
+      basePriceVp: 1275,
+      discountPct: 49,
+      rarity: 'DELUXE',
+      rarityColor: '#06b6d4',
+      revealed: false,
+      purchased: false,
+    },
+  ];
+}
+
+function createInitialProgression(): ProgressionState {
+  return {
+    vp: 4200,
+    rp: 60,
+    level: 12,
+    xp: 420,
+    totalRr: 945, // Gold I 45 RR provisional local start
+    peakRr: 945,
+    seasonWins: 0,
+    seasonMatches: 0,
+    lastRrDelta: 0,
+    lastRankUp: null,
+    battlePassXp: 1350,
+    battlePassPremium: false,
+    claimedBpTiers: [1],
+    missions: createDefaultMissions(),
+    equippedCardId: 'card_protocol',
+    unlockedCardIds: ['card_protocol', 'card_cyber'],
+    favoriteCardIds: ['card_protocol'],
+    equippedTitleId: 'title_vanguard',
+    unlockedTitleIds: ['title_recruit', 'title_vanguard', 'title_clutch'],
+    favoriteTitleIds: ['title_vanguard'],
+    equippedSprayId: 'spray_gg',
+    unlockedSprayIds: ['spray_gg', 'spray_hs', 'spray_vanguard'],
+    favoriteSprayIds: ['spray_gg'],
+    equippedBuddyByWeapon: { '*': 'buddy_rp' },
+    unlockedBuddyIds: ['buddy_none', 'buddy_rp'],
+    favoriteBuddyIds: ['buddy_rp'],
+    equippedChromaByWeapon: {},
+    unlockedChromaIds: ['base', 'emerald'],
+    activeContractAgentId: 'jett',
+    agentContractXp: { jett: 1200, sova: 600 },
+    favoriteAgentIds: ['jett'],
+    completedContractAgentIds: [],
+    storeDateKey: getTodayKey(),
+    nightMarketExpiresAt: getNightMarketExpiryIso(),
+    dailyOffers: buildDailyOffers(),
+    nightMarketOffers: buildNightMarketOffers(),
+    ownedBundleIds: [],
+    purchaseHistory: [],
+    practiceBest: {
+      bestScore: 0,
+      bestAccuracyPct: 0,
+      bestHeadshotPct: 0,
+      bestReactionMs: null,
+      totalSessions: 0,
+      byMode: {},
+    },
+    lastMatchRewardSummary: null,
+  };
+}
+
+export function loadProgressionState(): ProgressionState {
+  try {
+    const raw = localStorage.getItem(PROGRESSION_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ProgressionState>;
+      const base = createInitialProgression();
+      const totalRr = typeof parsed.totalRr === 'number' ? parsed.totalRr : base.totalRr;
+      const merged: ProgressionState = {
+        ...base,
+        ...parsed,
+        totalRr,
+        peakRr: Math.max(typeof parsed.peakRr === 'number' ? parsed.peakRr : totalRr, totalRr),
+        missions:
+          Array.isArray(parsed.missions) && parsed.missions.length > 0
+            ? parsed.missions
+            : base.missions,
+        dailyOffers:
+          Array.isArray(parsed.dailyOffers) && parsed.dailyOffers.length === 4
+            ? parsed.dailyOffers
+            : base.dailyOffers,
+        nightMarketOffers:
+          Array.isArray(parsed.nightMarketOffers) && parsed.nightMarketOffers.length === 6
+            ? parsed.nightMarketOffers
+            : base.nightMarketOffers,
+        favoriteAgentIds: Array.isArray(parsed.favoriteAgentIds)
+          ? parsed.favoriteAgentIds
+          : base.favoriteAgentIds,
+        completedContractAgentIds: Array.isArray(parsed.completedContractAgentIds)
+          ? parsed.completedContractAgentIds
+          : base.completedContractAgentIds,
+        favoriteCardIds: Array.isArray(parsed.favoriteCardIds)
+          ? parsed.favoriteCardIds
+          : base.favoriteCardIds,
+        favoriteTitleIds: Array.isArray(parsed.favoriteTitleIds)
+          ? parsed.favoriteTitleIds
+          : base.favoriteTitleIds,
+        favoriteSprayIds: Array.isArray(parsed.favoriteSprayIds)
+          ? parsed.favoriteSprayIds
+          : base.favoriteSprayIds,
+        favoriteBuddyIds: Array.isArray(parsed.favoriteBuddyIds)
+          ? parsed.favoriteBuddyIds
+          : base.favoriteBuddyIds,
+        purchaseHistory: Array.isArray(parsed.purchaseHistory)
+          ? parsed.purchaseHistory
+          : base.purchaseHistory,
+        practiceBest: { ...base.practiceBest, ...(parsed.practiceBest || {}) },
+      };
+      return merged;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return createInitialProgression();
+}
+
+export function saveProgressionState(next: ProgressionState): boolean {
+  try {
+    localStorage.setItem(PROGRESSION_STORAGE_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent('rp-progression-updated'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getWeaponChromaId(weaponId: string): string {
+  const st = loadProgressionState();
+  return st.equippedChromaByWeapon[weaponId] || st.equippedChromaByWeapon['*'] || 'base';
+}
+
+export function getWeaponChromaDef(weaponId: string): SkinChromaDef {
+  const id = getWeaponChromaId(weaponId);
+  return SKIN_CHROMAS.find((c) => c.id === id) || SKIN_CHROMAS[0];
+}
+
+export function setWeaponChromaId(weaponId: string, chromaId: string): ProgressionState {
+  const st = loadProgressionState();
+  st.equippedChromaByWeapon = { ...st.equippedChromaByWeapon, [weaponId]: chromaId };
+  saveProgressionState(st);
+  window.dispatchEvent(
+    new CustomEvent('val-weapon-skin-changed', { detail: { weaponId, chromaId } })
+  );
+  return st;
+}
+
+export function setActiveAgentContract(agentId: AgentId): ProgressionState {
+  const st = loadProgressionState();
+  st.activeContractAgentId = agentId;
+  saveProgressionState(st);
+  return st;
+}
+
+export function toggleFavoriteAgent(agentId: AgentId): ProgressionState {
+  const st = loadProgressionState();
+  const exists = st.favoriteAgentIds.includes(agentId);
+  st.favoriteAgentIds = exists
+    ? st.favoriteAgentIds.filter((id) => id !== agentId)
+    : [...st.favoriteAgentIds, agentId];
+  saveProgressionState(st);
+  return st;
+}
+
+export function toggleFavoriteItem(
+  kind: 'card' | 'title' | 'spray' | 'buddy',
+  itemId: string
+): ProgressionState {
+  const st = loadProgressionState();
+  const toggle = (list: string[]) =>
+    list.includes(itemId) ? list.filter((id) => id !== itemId) : [...list, itemId];
+  if (kind === 'card') st.favoriteCardIds = toggle(st.favoriteCardIds);
+  else if (kind === 'title') st.favoriteTitleIds = toggle(st.favoriteTitleIds);
+  else if (kind === 'spray') st.favoriteSprayIds = toggle(st.favoriteSprayIds);
+  else if (kind === 'buddy') st.favoriteBuddyIds = toggle(st.favoriteBuddyIds);
+  saveProgressionState(st);
+  return st;
+}
+
+function appendTransaction(
+  st: ProgressionState,
+  tx: Omit<PurchaseTransactionRecord, 'id' | 'timestamp'>
+): void {
+  const record: PurchaseTransactionRecord = {
+    ...tx,
+    id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+  };
+  st.purchaseHistory = [record, ...(st.purchaseHistory || [])].slice(0, 60);
+}
+
+export function unlockChroma(
+  chromaId: string
+): { ok: boolean; state: ProgressionState; error?: string } {
+  const st = loadProgressionState();
+  if (st.unlockedChromaIds.includes(chromaId)) return { ok: true, state: st };
+  const def = SKIN_CHROMAS.find((c) => c.id === chromaId);
+  if (!def) return { ok: false, state: st, error: '無効なクロマです' };
+  if (st.rp < def.rpCost) {
+    return { ok: false, state: st, error: `RPが不足しています（必要: ${def.rpCost} RP）` };
+  }
+  const prevState = loadProgressionState();
+  st.rp -= def.rpCost;
+  st.unlockedChromaIds = [...st.unlockedChromaIds, chromaId];
+  appendTransaction(st, {
+    itemType: 'chroma',
+    itemId: chromaId,
+    itemNameJa: `クロマ: ${def.nameJa}`,
+    currency: 'RP',
+    cost: def.rpCost,
+    balanceAfter: st.rp,
+  });
+  if (!saveProgressionState(st)) {
+    return { ok: false, state: prevState, error: '保存に失敗したためロールバックしました' };
+  }
+  return { ok: true, state: st };
+}
+
+export function revealNightMarketOffer(offerId: string): ProgressionState {
+  const st = loadProgressionState();
+  st.nightMarketOffers = st.nightMarketOffers.map((o) =>
+    o.id === offerId ? { ...o, revealed: true } : o
+  );
+  saveProgressionState(st);
+  return st;
+}
+
+export function purchaseStoreOffer(
+  offerId: string,
+  source: 'daily' | 'nightMarket'
+): { ok: boolean; state: ProgressionState; error?: string } {
+  const st = loadProgressionState();
+  const list = source === 'daily' ? st.dailyOffers : st.nightMarketOffers;
+  const offer = list.find((o) => o.id === offerId);
+  if (!offer) return { ok: false, state: st, error: '商品が見つかりません' };
+  if (offer.purchased) return { ok: false, state: st, error: 'すでに所有しています' };
+  const finalPrice = Math.round(offer.basePriceVp * (1 - offer.discountPct / 100));
+  if (st.vp < finalPrice) {
+    return {
+      ok: false,
+      state: st,
+      error: `VPが不足しています（必要: ${finalPrice.toLocaleString()} VP）`,
+    };
+  }
+  const prevState = loadProgressionState();
+  st.vp -= finalPrice;
+  const updated = list.map((o) =>
+    o.id === offerId ? { ...o, purchased: true, revealed: true } : o
+  );
+  if (source === 'daily') st.dailyOffers = updated;
+  else st.nightMarketOffers = updated;
+  appendTransaction(st, {
+    itemType: source === 'daily' ? 'daily_offer' : 'night_market',
+    itemId: offer.id,
+    itemNameJa: offer.jpTitle,
+    currency: 'VP',
+    cost: finalPrice,
+    balanceAfter: st.vp,
+  });
+  if (!saveProgressionState(st)) {
+    return { ok: false, state: prevState, error: '保存に失敗したため取引をロールバックしました' };
+  }
+  unlockSkin(offer.skinId);
+  return { ok: true, state: st };
+}
+
+export function purchaseFeaturedBundle(
+  bundleId: string,
+  priceVp: number,
+  skinIds: string[],
+  cardId?: string,
+  buddyId?: string
+): { ok: boolean; state: ProgressionState; error?: string } {
+  const st = loadProgressionState();
+  if (st.ownedBundleIds.includes(bundleId)) return { ok: true, state: st };
+  if (st.vp < priceVp) {
+    return {
+      ok: false,
+      state: st,
+      error: `VPが不足しています（必要: ${priceVp.toLocaleString()} VP）`,
+    };
+  }
+  const prevState = loadProgressionState();
+  st.vp -= priceVp;
+  st.ownedBundleIds = [...st.ownedBundleIds, bundleId];
+  if (cardId && !st.unlockedCardIds.includes(cardId))
+    st.unlockedCardIds = [...st.unlockedCardIds, cardId];
+  if (buddyId && !st.unlockedBuddyIds.includes(buddyId))
+    st.unlockedBuddyIds = [...st.unlockedBuddyIds, buddyId];
+  appendTransaction(st, {
+    itemType: 'bundle',
+    itemId: bundleId,
+    itemNameJa: 'レディアント・エクリプス コレクション',
+    currency: 'VP',
+    cost: priceVp,
+    balanceAfter: st.vp,
+  });
+  if (!saveProgressionState(st)) {
+    return { ok: false, state: prevState, error: '保存に失敗したため取引をロールバックしました' };
+  }
+  for (const s of skinIds) unlockSkin(s);
+  return { ok: true, state: st };
+}
+
+export function claimMissionReward(missionId: string): { ok: boolean; state: ProgressionState } {
+  const st = loadProgressionState();
+  const m = st.missions.find((item) => item.id === missionId);
+  if (!m || m.claimed || m.progress < m.target) return { ok: false, state: st };
+  m.claimed = true;
+  st.vp += m.vpReward;
+  addXpToState(st, m.xpReward);
+  saveProgressionState(st);
+  return { ok: true, state: st };
+}
+
+export function claimBattlePassTier(tierNumber: number): { ok: boolean; state: ProgressionState } {
+  const st = loadProgressionState();
+  const tier = BATTLE_PASS_TIERS.find((t) => t.tier === tierNumber);
+  if (!tier) return { ok: false, state: st };
+  if (st.battlePassXp < tier.xpRequired) return { ok: false, state: st };
+  if (st.claimedBpTiers.includes(tierNumber)) return { ok: false, state: st };
+  if (!tier.freeTier && !st.battlePassPremium) return { ok: false, state: st };
+
+  st.claimedBpTiers = [...st.claimedBpTiers, tierNumber];
+  if (tier.rewardType === 'title' && !st.unlockedTitleIds.includes(tier.rewardId)) {
+    st.unlockedTitleIds = [...st.unlockedTitleIds, tier.rewardId];
+  } else if (tier.rewardType === 'card' && !st.unlockedCardIds.includes(tier.rewardId)) {
+    st.unlockedCardIds = [...st.unlockedCardIds, tier.rewardId];
+  } else if (tier.rewardType === 'buddy' && !st.unlockedBuddyIds.includes(tier.rewardId)) {
+    st.unlockedBuddyIds = [...st.unlockedBuddyIds, tier.rewardId];
+  } else if (tier.rewardType === 'spray' && !st.unlockedSprayIds.includes(tier.rewardId)) {
+    st.unlockedSprayIds = [...st.unlockedSprayIds, tier.rewardId];
+  } else if (tier.rewardType === 'rp') {
+    st.rp += tier.amount || 10;
+  } else if (tier.rewardType === 'vp') {
+    st.vp += tier.amount || 250;
+  } else if (tier.rewardType === 'skin') {
+    unlockSkin(tier.rewardId);
+  }
+  saveProgressionState(st);
+  return { ok: true, state: st };
+}
+
+export function upgradeBattlePassPremium(): {
+  ok: boolean;
+  state: ProgressionState;
+  error?: string;
+} {
+  const st = loadProgressionState();
+  if (st.battlePassPremium) return { ok: true, state: st };
+  if (st.vp < 1000) return { ok: false, state: st, error: 'VPが不足しています（必要: 1,000 VP）' };
+  const prevState = loadProgressionState();
+  st.vp -= 1000;
+  st.battlePassPremium = true;
+  appendTransaction(st, {
+    itemType: 'premium_pass',
+    itemId: 'bp_act1_premium',
+    itemNameJa: 'ACT I プレミアムバトルパス解放',
+    currency: 'VP',
+    cost: 1000,
+    balanceAfter: st.vp,
+  });
+  if (!saveProgressionState(st)) {
+    return { ok: false, state: prevState, error: '保存に失敗したためロールバックしました' };
+  }
+  return { ok: true, state: st };
+}
+
+function addXpToState(st: ProgressionState, xpGain: number): number {
+  let rpBonus = 0;
+  st.xp += xpGain;
+  st.battlePassXp += xpGain;
+  const curContract = st.activeContractAgentId || 'jett';
+  const nextContractXp = (st.agentContractXp[curContract] || 0) + xpGain;
+  st.agentContractXp = {
+    ...st.agentContractXp,
+    [curContract]: nextContractXp,
+  };
+  const contractInfo = getAgentContractTierInfo(nextContractXp);
+  if (
+    contractInfo.completed &&
+    !st.completedContractAgentIds.includes(curContract)
+  ) {
+    st.completedContractAgentIds = [...st.completedContractAgentIds, curContract];
+    if (!st.unlockedTitleIds.includes('title_tactician')) {
+      st.unlockedTitleIds = [...st.unlockedTitleIds, 'title_tactician'];
+    }
+  }
+  while (st.xp >= 1000) {
+    st.xp -= 1000;
+    st.level += 1;
+    st.rp += 5;
+    rpBonus += 5;
+  }
+  return rpBonus;
+}
+
+const rewardedMatchKeys = new Set<string>();
+
+/**
+ * Applies real match statistics to XP, Level, Battle Pass, Missions, Agent Contract, and Local Provisional RR.
+ * Deduplicated per matchKey so re-renders never double-grant rewards.
+ */
+export function recordMatchProgression(params: {
+  matchKey: string;
+  result: 'victory' | 'defeat' | 'draw';
+  kills: number;
+  deaths: number;
+  assists: number;
+  headshots: number;
+  damageDealt: number;
+  roundsPlayed: number;
+  agentId: AgentId;
+}): MatchProgressionRewardSummary {
+  const st = loadProgressionState();
+  if (rewardedMatchKeys.has(params.matchKey)) {
+    if (st.lastMatchRewardSummary) return st.lastMatchRewardSummary;
+    return {
+      xpGained: 0,
+      vpGained: 0,
+      rrDelta: st.lastRrDelta,
+      prevTotalRr: st.totalRr - st.lastRrDelta,
+      nextTotalRr: st.totalRr,
+      rankChange: st.lastRankUp ?? null,
+      levelBefore: st.level,
+      levelAfter: st.level,
+    };
+  }
+  rewardedMatchKeys.add(params.matchKey);
+
+  const prevLevel = st.level;
+  const prevTotalRr = st.totalRr;
+  const prevRank = getRankInfoFromRr(prevTotalRr);
+  const contractAgentId = st.activeContractAgentId || params.agentId;
+  const contractXpBefore = st.agentContractXp[contractAgentId] || 0;
+  const contractTierBefore = getAgentContractTierInfo(contractXpBefore).currentTier;
+
+  const xpGained =
+    350 +
+    params.roundsPlayed * 75 +
+    params.kills * 35 +
+    params.assists * 15 +
+    (params.result === 'victory' ? 300 : 120);
+  const vpGained = params.result === 'victory' ? 180 : 90;
+
+  // Performance-weighted RR delta
+  const perfBonus = Math.min(10, Math.floor((params.kills - params.deaths) * 1.2));
+  const rrDelta =
+    params.result === 'victory'
+      ? Math.max(14, Math.min(32, 20 + perfBonus))
+      : params.result === 'defeat'
+      ? -Math.max(10, Math.min(24, 17 - Math.floor(perfBonus * 0.5)))
+      : Math.max(0, perfBonus);
+
+  st.totalRr = Math.max(0, st.totalRr + rrDelta);
+  st.peakRr = Math.max(st.peakRr || 0, st.totalRr);
+  st.seasonMatches = (st.seasonMatches || 0) + 1;
+  if (params.result === 'victory') {
+    st.seasonWins = (st.seasonWins || 0) + 1;
+  }
+  st.lastRrDelta = rrDelta;
+  st.vp += vpGained;
+  const rpLevelUpBonus = addXpToState(st, xpGained);
+
+  const contractXpAfter = st.agentContractXp[contractAgentId] || 0;
+  const contractTierAfter = getAgentContractTierInfo(contractXpAfter).currentTier;
+
+  const nextRank = getRankInfoFromRr(st.totalRr);
+  let rankChange: { fromTier: string; toTier: string; direction: 'up' | 'down' } | null = null;
+  if (nextRank.tierIndex > prevRank.tierIndex) {
+    rankChange = { fromTier: prevRank.tier.name, toTier: nextRank.tier.name, direction: 'up' };
+  } else if (nextRank.tierIndex < prevRank.tierIndex) {
+    rankChange = { fromTier: prevRank.tier.name, toTier: nextRank.tier.name, direction: 'down' };
+  }
+  st.lastRankUp = rankChange;
+
+  const completedMissionTitles: string[] = [];
+  st.missions = st.missions.map((m) => {
+    if (m.claimed) return m;
+    const wasDone = m.progress >= m.target;
+    let delta = 0;
+    if (m.metric === 'kills') delta = params.kills;
+    else if (m.metric === 'headshots') delta = params.headshots;
+    else if (m.metric === 'matches') delta = 1;
+    else if (m.metric === 'wins') delta = params.result === 'victory' ? 1 : 0;
+    else if (m.metric === 'damage') delta = params.damageDealt;
+    else if (m.metric === 'rounds') delta = params.roundsPlayed;
+    const nextProgress = Math.min(m.target, m.progress + delta);
+    if (!wasDone && nextProgress >= m.target) {
+      completedMissionTitles.push(m.title);
+    }
+    return { ...m, progress: nextProgress };
+  });
+
+  const summary: MatchProgressionRewardSummary = {
+    xpGained,
+    vpGained,
+    rrDelta,
+    prevTotalRr,
+    nextTotalRr: st.totalRr,
+    rankChange,
+    levelBefore: prevLevel,
+    levelAfter: st.level,
+    rpLevelUpBonus,
+    contractAgentId,
+    contractXpBefore,
+    contractXpAfter,
+    contractTierBefore,
+    contractTierAfter,
+    completedMissionTitles,
+  };
+
+  st.lastMatchRewardSummary = summary;
+  saveProgressionState(st);
+
+  return summary;
+}
+
+export function recordPracticeSessionBest(stats: {
+  subMode?: string;
+  kills?: number;
+  score: number;
+  accuracyPct: number;
+  headshotPct: number;
+  avgReactionMs: number | null;
+}): PracticePersonalBest {
+  const st = loadProgressionState();
+  const prev = st.practiceBest;
+  const nextByMode = { ...(prev.byMode || {}) };
+  if (stats.subMode) {
+    const curMode = nextByMode[stats.subMode] || { bestScore: 0, bestKills: 0 };
+    nextByMode[stats.subMode] = {
+      bestScore: Math.max(curMode.bestScore, stats.score),
+      bestKills: Math.max(curMode.bestKills, stats.kills ?? 0),
+    };
+  }
+  const next: PracticePersonalBest = {
+    bestScore: Math.max(prev.bestScore, stats.score),
+    bestAccuracyPct: Math.max(prev.bestAccuracyPct, stats.accuracyPct),
+    bestHeadshotPct: Math.max(prev.bestHeadshotPct, stats.headshotPct),
+    bestReactionMs:
+      stats.avgReactionMs !== null
+        ? prev.bestReactionMs === null
+          ? stats.avgReactionMs
+          : Math.min(prev.bestReactionMs, stats.avgReactionMs)
+        : prev.bestReactionMs,
+    totalSessions: prev.totalSessions + 1,
+    byMode: nextByMode,
+  };
+  st.practiceBest = next;
+  saveProgressionState(st);
+  return next;
+}

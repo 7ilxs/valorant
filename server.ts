@@ -585,7 +585,8 @@ function sanitizeCustomConfig(
   const diff: BotDifficulty =
     partial?.botDifficulty === 'easy' ||
     partial?.botDifficulty === 'normal' ||
-    partial?.botDifficulty === 'hard'
+    partial?.botDifficulty === 'hard' ||
+    partial?.botDifficulty === 'radiant'
       ? partial.botDifficulty
       : fallback.botDifficulty;
   const modeVal: 'tactical' | 'deathmatch' =
@@ -1570,10 +1571,14 @@ setInterval(() => {
       const mapDef = getEffectiveMapNav(room.mapId);
       const playersList = Array.from(room.players.values());
       const botDiff = room.customConfig.botDifficulty;
-      const botHitChance = botDiff === 'hard' ? 0.30 : botDiff === 'easy' ? 0.10 : 0.16;
-      const botCdBase = botDiff === 'hard' ? 0.52 : botDiff === 'easy' ? 1.15 : 0.85;
-      const botCdJitter = botDiff === 'hard' ? 0.32 : botDiff === 'easy' ? 0.60 : 0.45;
-      const botDmgScale = botDiff === 'hard' ? 0.90 : botDiff === 'easy' ? 0.62 : 0.74;
+      const botHitChance =
+        botDiff === 'radiant' ? 0.42 : botDiff === 'hard' ? 0.30 : botDiff === 'easy' ? 0.10 : 0.16;
+      const botCdBase =
+        botDiff === 'radiant' ? 0.38 : botDiff === 'hard' ? 0.52 : botDiff === 'easy' ? 1.15 : 0.85;
+      const botCdJitter =
+        botDiff === 'radiant' ? 0.22 : botDiff === 'hard' ? 0.32 : botDiff === 'easy' ? 0.60 : 0.45;
+      const botDmgScale =
+        botDiff === 'radiant' ? 1.0 : botDiff === 'hard' ? 0.90 : botDiff === 'easy' ? 0.62 : 0.74;
 
       for (const bot of playersList) {
         if (!bot.isBot || bot.role !== 'player') continue;
@@ -1685,7 +1690,14 @@ setInterval(() => {
         } else {
           // Give bots a human reaction buffer when re-acquiring a new target
           if (meta.fireCooldown < 0.55) {
-            meta.fireCooldown = botDiff === 'hard' ? 0.35 : botDiff === 'easy' ? 0.95 : 0.65;
+            meta.fireCooldown =
+              botDiff === 'radiant'
+                ? 0.22
+                : botDiff === 'hard'
+                ? 0.35
+                : botDiff === 'easy'
+                ? 0.95
+                : 0.65;
           }
 
           // Staggered round-start departure so bots never move out as one synchronized clump

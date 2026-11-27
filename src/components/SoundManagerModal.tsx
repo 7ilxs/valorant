@@ -744,7 +744,7 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-[#060a10]/85 p-3 backdrop-blur-xs sm:p-5"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-[#060a10]/90 p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-label="サウンドマネージャー"
@@ -1383,7 +1383,7 @@ export const SoundManagerModal: React.FC<SoundManagerModalProps> = ({
         {/* Sub-Modal: Audio Asset Acquisition Guide */}
         {guideOpen && (
           <div
-            className="absolute inset-0 z-20 flex items-center justify-center bg-[#060a10]/90 p-4 backdrop-blur-xs"
+            className="absolute inset-0 z-20 flex items-center justify-center bg-[#060a10]/94 p-4"
             onClick={(e) => {
               if (e.target === e.currentTarget) setGuideOpen(false);
             }}

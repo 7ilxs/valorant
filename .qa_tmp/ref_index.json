@@ -1,0 +1,457 @@
+[
+  {
+    "idx": 1,
+    "slug": "valorant-victory-2",
+    "url": "https://interfaceingame.com/screenshots/valorant-victory-2/",
+    "hero_img": null,
+    "hero_vid": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-victory.mp4"
+  },
+  {
+    "idx": 2,
+    "slug": "valorant-ability",
+    "url": "https://interfaceingame.com/screenshots/valorant-ability/",
+    "hero_img": null,
+    "hero_vid": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-ability.mp4"
+  },
+  {
+    "idx": 3,
+    "slug": "valorant-mvp",
+    "url": "https://interfaceingame.com/screenshots/valorant-mvp/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-mvp.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 4,
+    "slug": "valorant-progression-2",
+    "url": "https://interfaceingame.com/screenshots/valorant-progression-2/",
+    "hero_img": null,
+    "hero_vid": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-progression.mp4"
+  },
+  {
+    "idx": 5,
+    "slug": "valorant-breach-contract",
+    "url": "https://interfaceingame.com/screenshots/valorant-breach-contract/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-breach-contract.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 6,
+    "slug": "valorant-buy",
+    "url": "https://interfaceingame.com/screenshots/valorant-buy/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-buy.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 7,
+    "slug": "valorant-agents",
+    "url": "https://interfaceingame.com/screenshots/valorant-agents/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-agents.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 8,
+    "slug": "valorant-combat-report",
+    "url": "https://interfaceingame.com/screenshots/valorant-combat-report/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-combat-report.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 9,
+    "slug": "valorant-defeat-2",
+    "url": "https://interfaceingame.com/screenshots/valorant-defeat-2/",
+    "hero_img": null,
+    "hero_vid": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-defeat.mp4"
+  },
+  {
+    "idx": 10,
+    "slug": "valorant-headshot-2",
+    "url": "https://interfaceingame.com/screenshots/valorant-headshot-2/",
+    "hero_img": null,
+    "hero_vid": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-headshot.mp4"
+  },
+  {
+    "idx": 11,
+    "slug": "valorant-main-menu",
+    "url": "https://interfaceingame.com/screenshots/valorant-main-menu/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-main-menu.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 12,
+    "slug": "valorant-lobby",
+    "url": "https://interfaceingame.com/screenshots/valorant-lobby/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-lobby.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 13,
+    "slug": "valorant-ace",
+    "url": "https://interfaceingame.com/screenshots/valorant-ace/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-ace.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 14,
+    "slug": "valorant-headshot",
+    "url": "https://interfaceingame.com/screenshots/valorant-headshot/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-headshot.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 15,
+    "slug": "valorant-summary",
+    "url": "https://interfaceingame.com/screenshots/valorant-summary/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-summary.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 16,
+    "slug": "valorant-arsenal",
+    "url": "https://interfaceingame.com/screenshots/valorant-arsenal/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-arsenal.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 17,
+    "slug": "valorant-loading",
+    "url": "https://interfaceingame.com/screenshots/valorant-loading/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-loading.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 18,
+    "slug": "valorant-aim-sensitivity",
+    "url": "https://interfaceingame.com/screenshots/valorant-aim-sensitivity/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-aim-sensitivity.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 19,
+    "slug": "valorant-buy-phase",
+    "url": "https://interfaceingame.com/screenshots/valorant-buy-phase/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-buy-phase.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 20,
+    "slug": "valorant-select-character",
+    "url": "https://interfaceingame.com/screenshots/valorant-select-character/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-select-character.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 21,
+    "slug": "valorant-won-2",
+    "url": "https://interfaceingame.com/screenshots/valorant-won-2/",
+    "hero_img": null,
+    "hero_vid": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-won.mp4"
+  },
+  {
+    "idx": 22,
+    "slug": "valorant-clutch",
+    "url": "https://interfaceingame.com/screenshots/valorant-clutch/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-clutch.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 23,
+    "slug": "valorant-scoreboard",
+    "url": "https://interfaceingame.com/screenshots/valorant-scoreboard/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-scoreboard.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 24,
+    "slug": "valorant-buy-radianite",
+    "url": "https://interfaceingame.com/screenshots/valorant-buy-radianite/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-buy-radianite.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 25,
+    "slug": "valorant-player-cards",
+    "url": "https://interfaceingame.com/screenshots/valorant-player-cards/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-player-cards.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 26,
+    "slug": "valorant-timeline",
+    "url": "https://interfaceingame.com/screenshots/valorant-timeline/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-timeline.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 27,
+    "slug": "valorant-defeat",
+    "url": "https://interfaceingame.com/screenshots/valorant-defeat/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-defeat.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 28,
+    "slug": "valorant-scoreboard-2",
+    "url": "https://interfaceingame.com/screenshots/valorant-scoreboard-2/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-scoreboard-2.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 29,
+    "slug": "valorant-contract-tier",
+    "url": "https://interfaceingame.com/screenshots/valorant-contract-tier/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-contract-tier.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 30,
+    "slug": "valorant-victory",
+    "url": "https://interfaceingame.com/screenshots/valorant-victory/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-victory.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 31,
+    "slug": "valorant-ignition-act-1",
+    "url": "https://interfaceingame.com/screenshots/valorant-ignition-act-1/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-ignition-act-1.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 32,
+    "slug": "valorant-lost",
+    "url": "https://interfaceingame.com/screenshots/valorant-lost/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-lost.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 33,
+    "slug": "valorant-progression",
+    "url": "https://interfaceingame.com/screenshots/valorant-progression/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-progression.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 34,
+    "slug": "valorant-buddies",
+    "url": "https://interfaceingame.com/screenshots/valorant-buddies/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-buddies.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 35,
+    "slug": "valorant-loading-map",
+    "url": "https://interfaceingame.com/screenshots/valorant-loading-map/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-loading-map.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 36,
+    "slug": "valorant-match-history",
+    "url": "https://interfaceingame.com/screenshots/valorant-match-history/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-match-history.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 37,
+    "slug": "valorant-movement",
+    "url": "https://interfaceingame.com/screenshots/valorant-movement/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-movement.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 38,
+    "slug": "valorant-performance",
+    "url": "https://interfaceingame.com/screenshots/valorant-performance/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-performance.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 39,
+    "slug": "valorant-skins",
+    "url": "https://interfaceingame.com/screenshots/valorant-skins/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-skins.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 40,
+    "slug": "valorant-confirm-purchase",
+    "url": "https://interfaceingame.com/screenshots/valorant-confirm-purchase/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-confirm-purchase.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 41,
+    "slug": "valorant-crosshair",
+    "url": "https://interfaceingame.com/screenshots/valorant-crosshair/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-crosshair.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 42,
+    "slug": "valorant-custom-game",
+    "url": "https://interfaceingame.com/screenshots/valorant-custom-game/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-custom-game.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 43,
+    "slug": "valorant-earned-rewards",
+    "url": "https://interfaceingame.com/screenshots/valorant-earned-rewards/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-earned-rewards.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 44,
+    "slug": "valorant-interface",
+    "url": "https://interfaceingame.com/screenshots/valorant-interface/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-interface.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 45,
+    "slug": "valorant-introduction",
+    "url": "https://interfaceingame.com/screenshots/valorant-introduction/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-introduction.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 46,
+    "slug": "valorant-match-found",
+    "url": "https://interfaceingame.com/screenshots/valorant-match-found/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-match-found.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 47,
+    "slug": "valorant-spike-initiating",
+    "url": "https://interfaceingame.com/screenshots/valorant-spike-initiating/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-spike-initiating.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 48,
+    "slug": "valorant-buy-finisher",
+    "url": "https://interfaceingame.com/screenshots/valorant-buy-finisher/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-buy-finisher.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 49,
+    "slug": "valorant-defusing",
+    "url": "https://interfaceingame.com/screenshots/valorant-defusing/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-defusing.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 50,
+    "slug": "valorant-pick-up-weapon",
+    "url": "https://interfaceingame.com/screenshots/valorant-pick-up-weapon/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-pick-up-weapon.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 51,
+    "slug": "valorant-play-to-unlock-free-agents",
+    "url": "https://interfaceingame.com/screenshots/valorant-play-to-unlock-free-agents/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-play-to-unlock-free-agents.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 52,
+    "slug": "valorant-removing-spy",
+    "url": "https://interfaceingame.com/screenshots/valorant-removing-spy/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-removing-spy.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 53,
+    "slug": "valorant-report",
+    "url": "https://interfaceingame.com/screenshots/valorant-report/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-report.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 54,
+    "slug": "valorant-scope",
+    "url": "https://interfaceingame.com/screenshots/valorant-scope/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-scope.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 55,
+    "slug": "valorant-select-payment",
+    "url": "https://interfaceingame.com/screenshots/valorant-select-payment/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-select-payment.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 56,
+    "slug": "valorant-select-practice-mode",
+    "url": "https://interfaceingame.com/screenshots/valorant-select-practice-mode/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-select-practice-mode.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 57,
+    "slug": "valorant-sounds",
+    "url": "https://interfaceingame.com/screenshots/valorant-sounds/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-sounds.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 58,
+    "slug": "valorant-sprays",
+    "url": "https://interfaceingame.com/screenshots/valorant-sprays/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-sprays.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 59,
+    "slug": "valorant-store",
+    "url": "https://interfaceingame.com/screenshots/valorant-store/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-store.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 60,
+    "slug": "valorant-use-ability",
+    "url": "https://interfaceingame.com/screenshots/valorant-use-ability/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-use-ability.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 61,
+    "slug": "valorant-video",
+    "url": "https://interfaceingame.com/screenshots/valorant-video/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-video.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 62,
+    "slug": "valorant-flawless",
+    "url": "https://interfaceingame.com/screenshots/valorant-flawless/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-flawless.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 63,
+    "slug": "valorant-recruit-agent",
+    "url": "https://interfaceingame.com/screenshots/valorant-recruit-agent/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-recruit-agent.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 64,
+    "slug": "valorant-recruited-breach",
+    "url": "https://interfaceingame.com/screenshots/valorant-recruited-breach/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-recruited-breach.png",
+    "hero_vid": null
+  },
+  {
+    "idx": 65,
+    "slug": "valorant-won",
+    "url": "https://interfaceingame.com/screenshots/valorant-won/",
+    "hero_img": "https://interfaceingame.com/wp-content/uploads/valorant/valorant-won.png",
+    "hero_vid": null
+  }
+]

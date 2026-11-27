@@ -10,6 +10,7 @@ export type KeybindActionId =
   | 'ads'
   | 'reload'
   | 'dropWeapon'
+  | 'interact'
   | 'equipPrimary'
   | 'equipSecondary'
   | 'equipMelee'
@@ -20,6 +21,12 @@ export type KeybindActionId =
   | 'ultimate'
   | 'buyMenu'
   | 'scoreboard'
+  | 'fullMap'
+  | 'ping'
+  | 'chat'
+  | 'spectateNext'
+  | 'spectatePrev'
+  | 'spectateMode'
   | 'menu';
 
 export type KeybindMap = Record<KeybindActionId, string>;
@@ -36,6 +43,7 @@ export const DEFAULT_KEYBINDS: KeybindMap = {
   ads: 'Mouse2',
   reload: 'KeyR',
   dropWeapon: 'KeyG',
+  interact: 'KeyF',
   equipPrimary: 'Digit1',
   equipSecondary: 'Digit2',
   equipMelee: 'Digit3',
@@ -46,8 +54,20 @@ export const DEFAULT_KEYBINDS: KeybindMap = {
   ultimate: 'KeyX',
   buyMenu: 'KeyB',
   scoreboard: 'Tab',
+  fullMap: 'KeyN',
+  ping: 'KeyV',
+  chat: 'Enter',
+  spectateNext: 'Mouse0',
+  spectatePrev: 'Mouse2',
+  spectateMode: 'Space',
   menu: 'Escape',
 };
+
+const SPECTATOR_ACTION_SET = new Set<KeybindActionId>([
+  'spectateNext',
+  'spectatePrev',
+  'spectateMode',
+]);
 
 export interface KeybindActionMeta {
   id: KeybindActionId;
@@ -57,7 +77,7 @@ export interface KeybindActionMeta {
 }
 
 export interface KeybindSectionMeta {
-  id: 'movement' | 'action' | 'combat' | 'ability' | 'ui';
+  id: 'movement' | 'action' | 'combat' | 'ability' | 'ui' | 'spectator';
   titleJa: string;
   titleEn: string;
   actions: KeybindActionMeta[];
@@ -83,6 +103,7 @@ export const KEYBIND_SECTIONS: KeybindSectionMeta[] = [
       { id: 'jump', labelJa: 'ジャンプ', labelEn: 'JUMP' },
       { id: 'crouch', labelJa: 'しゃがみ', labelEn: 'CROUCH' },
       { id: 'walk', labelJa: '歩き / スニーク', labelEn: 'WALK / SILENT' },
+      { id: 'interact', labelJa: '武器を拾う / オブジェクト操作', labelEn: 'USE / PICKUP OBJECT' },
     ],
   },
   {
@@ -94,9 +115,9 @@ export const KEYBIND_SECTIONS: KeybindSectionMeta[] = [
       { id: 'ads', labelJa: 'ADS / ズーム・オルト射撃', labelEn: 'ALT FIRE / ZOOM' },
       { id: 'reload', labelJa: 'リロード', labelEn: 'RELOAD' },
       { id: 'dropWeapon', labelJa: '武器ドロップ', labelEn: 'DROP WEAPON' },
-      { id: 'equipPrimary', labelJa: 'メイン武器', labelEn: 'EQUIP PRIMARY' },
-      { id: 'equipSecondary', labelJa: 'サブ武器', labelEn: 'EQUIP SIDEARM' },
-      { id: 'equipMelee', labelJa: '近接 / ナイフ', labelEn: 'EQUIP MELEE' },
+      { id: 'equipPrimary', labelJa: 'メイン武器 (武器切替1)', labelEn: 'EQUIP PRIMARY' },
+      { id: 'equipSecondary', labelJa: 'サブ武器 (武器切替2)', labelEn: 'EQUIP SIDEARM' },
+      { id: 'equipMelee', labelJa: '近接 / ナイフ (武器切替3)', labelEn: 'EQUIP MELEE' },
       {
         id: 'equipSpike',
         labelJa: 'スパイク装備 / 設置・解除',
@@ -118,12 +139,25 @@ export const KEYBIND_SECTIONS: KeybindSectionMeta[] = [
   },
   {
     id: 'ui',
-    titleJa: 'UI・その他',
-    titleEn: 'INTERFACE & MENU',
+    titleJa: '通信・UI・マップ',
+    titleEn: 'COMMUNICATION & INTERFACE',
     actions: [
       { id: 'buyMenu', labelJa: '購入メニュー / バイメニュー', labelEn: 'BUY MENU' },
       { id: 'scoreboard', labelJa: 'スコアボード表示', labelEn: 'SCOREBOARD' },
+      { id: 'fullMap', labelJa: '全体戦術マップ表示', labelEn: 'FULL TACTICAL MAP' },
+      { id: 'ping', labelJa: '戦術ピン / ピンホイール', labelEn: 'TACTICAL PING WHEEL' },
+      { id: 'chat', labelJa: 'テキストチャットを開く', labelEn: 'OPEN TEXT CHAT' },
       { id: 'menu', labelJa: '設定 / ポーズメニュー', labelEn: 'SETTINGS / MENU' },
+    ],
+  },
+  {
+    id: 'spectator',
+    titleJa: '観戦操作',
+    titleEn: 'SPECTATOR CONTROLS',
+    actions: [
+      { id: 'spectateNext', labelJa: '観戦切替（次のプレイヤー）', labelEn: 'SPECTATE NEXT PLAYER' },
+      { id: 'spectatePrev', labelJa: '観戦切替（前のプレイヤー）', labelEn: 'SPECTATE PREVIOUS PLAYER' },
+      { id: 'spectateMode', labelJa: '観戦カメラモード切替 (1人称/3人称/フリー)', labelEn: 'CYCLE SPECTATOR CAMERA' },
     ],
   },
 ];
@@ -198,9 +232,12 @@ export function findConflictingActions(
   newCode: string
 ): KeybindActionId[] {
   if (!newCode) return [];
+  const isTargetSpectator = SPECTATOR_ACTION_SET.has(targetAction);
   const conflicts: KeybindActionId[] = [];
   (Object.keys(map) as KeybindActionId[]).forEach((id) => {
-    if (id !== targetAction && map[id] === newCode) {
+    if (id === targetAction) return;
+    if (SPECTATOR_ACTION_SET.has(id) !== isTargetSpectator) return;
+    if (map[id] === newCode) {
       conflicts.push(id);
     }
   });
@@ -208,14 +245,19 @@ export function findConflictingActions(
 }
 
 export function getAllDuplicateKeyCodes(map: KeybindMap): Set<string> {
-  const counts = new Map<string, number>();
+  const playerCounts = new Map<string, number>();
+  const specCounts = new Map<string, number>();
   (Object.keys(map) as KeybindActionId[]).forEach((id) => {
     const code = map[id];
     if (!code) return;
-    counts.set(code, (counts.get(code) || 0) + 1);
+    const bucket = SPECTATOR_ACTION_SET.has(id) ? specCounts : playerCounts;
+    bucket.set(code, (bucket.get(code) || 0) + 1);
   });
   const dupes = new Set<string>();
-  counts.forEach((cnt, code) => {
+  playerCounts.forEach((cnt, code) => {
+    if (cnt > 1) dupes.add(code);
+  });
+  specCounts.forEach((cnt, code) => {
     if (cnt > 1) dupes.add(code);
   });
   return dupes;
