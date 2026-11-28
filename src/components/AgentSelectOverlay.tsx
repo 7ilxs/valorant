@@ -10,7 +10,7 @@ import { AGENT_IDS, AGENTS } from '../game/constants';
 import { MAPS_DATA } from '../game/mapsData';
 import { buildAgentModel } from '../game/models';
 import { ChatMessage } from '../game/netTypes';
-import { AgentId, HudSnapshot } from '../game/types';
+import { AbilityKey, AgentId, HudSnapshot } from '../game/types';
 import { getCachedAgentVmeshSync } from '../game/vmeshLoader';
 import {
   clearScopedTextureCache,
@@ -20,7 +20,7 @@ import {
   markScopedTextureCacheNeedsUpdate,
   releaseWebGLRenderer,
 } from '../game/webglUtils';
-import { RpButton, RpCharacterCard, RpErrorBanner, RpLoadingSpinner } from './ui/RpUi';
+import { RpErrorBanner, RpLoadingSpinner } from './ui/RpUi';
 import { OfficialAgentImg } from './ValorantArt';
 
 let agentSelectScopeCounter = 0;
@@ -35,6 +35,7 @@ interface AgentSelectOverlayProps {
 
 const ROLE_FILTERS = ['ALL', 'Initiator', 'Duelist', 'Sentinel', 'Controller'] as const;
 type RoleFilterType = (typeof ROLE_FILTERS)[number];
+type AgentInfoTab = 'INFO' | AbilityKey;
 
 const ROLE_LABELS_JA: Record<RoleFilterType, string> = {
   ALL: 'すべて',
@@ -42,6 +43,17 @@ const ROLE_LABELS_JA: Record<RoleFilterType, string> = {
   Duelist: 'デュエリスト',
   Sentinel: 'センチネル',
   Controller: 'コントローラー',
+};
+
+const ROLE_DESCRIPTIONS_JA: Record<Exclude<RoleFilterType, 'ALL'>, string> = {
+  Duelist:
+    'アビリティーやスキルを駆使しながら、敵と素早く交戦して次々とキルを重ねていく、頼れる自己完結型アタッカー。',
+  Initiator:
+    'さまざまな角度から攻め込むことで、チームの戦線突破や敵の防衛網を切り崩す起点となる先駆者。',
+  Sentinel:
+    '攻守の両面においてエリアの防衛や裏取りの警戒に長け、チームを支える鉄壁のエキスパート。',
+  Controller:
+    '危険なエリアの視界を巧みに遮断し、味方が有利に戦える戦場を作り出す戦術のスペシャリスト。',
 };
 
 const RoleEmblemSvg: React.FC<{ role: RoleFilterType; className?: string }> = ({
@@ -54,7 +66,7 @@ const RoleEmblemSvg: React.FC<{ role: RoleFilterType; className?: string }> = ({
         <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
           {[5, 12, 19].map((cx) =>
             [5, 12, 19].map((cy) => (
-              <rect key={`${cx}-${cy}`} x={cx - 1.6} y={cy - 1.6} width="3.2" height="3.2" />
+              <rect key={`${cx}-${cy}`} x={cx - 1.7} y={cy - 1.7} width="3.4" height="3.4" />
             ))
           )}
         </svg>
@@ -62,36 +74,52 @@ const RoleEmblemSvg: React.FC<{ role: RoleFilterType; className?: string }> = ({
     case 'Initiator':
       return (
         <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-          <path d="M12 3L20 11L12 21L4 11L12 3Z" stroke="currentColor" strokeWidth="1.9" />
-          <path d="M13.5 6.5L8.5 12.5H12.5L10.5 17.5L15.5 11.5H11.5L13.5 6.5Z" fill="currentColor" />
+          <circle cx="12" cy="12" r="8.2" stroke="currentColor" strokeWidth="1.9" />
+          <path d="M13.5 5.5L8.2 12.6H12.2L10.4 18.5L15.8 11.4H11.8L13.5 5.5Z" fill="currentColor" />
         </svg>
       );
     case 'Duelist':
       return (
         <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-          <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.8" />
-          <path d="M7 7L17 17M17 7L7 17" stroke="currentColor" strokeWidth="2.1" />
-          <circle cx="12" cy="12" r="2.2" fill="#101a26" stroke="currentColor" strokeWidth="1.6" />
+          <circle cx="12" cy="12" r="8.5" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="1.9" />
+          <path d="M6.8 6.8L17.2 17.2M17.2 6.8L6.8 17.2" stroke="currentColor" strokeWidth="2.4" />
+          <circle cx="12" cy="12" r="2.1" fill="#1b4363" stroke="currentColor" strokeWidth="1.5" />
         </svg>
       );
     case 'Sentinel':
       return (
         <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-          <path d="M12 3L20 7.5V14.5L12 21L4 14.5V7.5L12 3Z" stroke="currentColor" strokeWidth="1.9" />
-          <polygon points="12,16.5 7.5,9 16.5,9" fill="currentColor" />
+          <path d="M12 3.2L19.8 7.5V14.4L12 20.8L4.2 14.4V7.5L12 3.2Z" stroke="currentColor" strokeWidth="1.9" />
+          <polygon points="12,16.8 7.4,9.2 16.6,9.2" fill="currentColor" />
         </svg>
       );
     case 'Controller':
       return (
         <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-          <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.7" strokeOpacity="0.65" />
-          <path d="M7.5 14.5L12 10L16.5 14.5" stroke="currentColor" strokeWidth="2" />
-          <path d="M9 17.2L12 14.2L15 17.2" stroke="currentColor" strokeWidth="2" />
-          <circle cx="12" cy="7.5" r="1.5" fill="currentColor" />
+          <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.7" strokeOpacity="0.72" />
+          <path d="M7.4 14.4L12 9.8L16.6 14.4" stroke="currentColor" strokeWidth="2.1" />
+          <path d="M9 17.4L12 14.4L15 17.4" stroke="currentColor" strokeWidth="2.1" />
+          <circle cx="12" cy="7.2" r="1.5" fill="currentColor" />
         </svg>
       );
   }
 };
+
+const MapEmblemSvg: React.FC<{ className?: string }> = ({ className = 'w-8 h-8' }) => (
+  <svg viewBox="0 0 40 40" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M7 9H33L20 33L7 9Z"
+      stroke="currentColor"
+      strokeWidth="2.6"
+      fill="currentColor"
+      fillOpacity="0.14"
+    />
+    <circle cx="14.5" cy="14" r="2.2" fill="currentColor" />
+    <circle cx="25.5" cy="14" r="2.2" fill="currentColor" />
+    <circle cx="20" cy="23.5" r="2.2" fill="currentColor" />
+    <path d="M14.5 14H25.5L20 23.5L14.5 14Z" stroke="currentColor" strokeWidth="1.4" />
+  </svg>
+);
 
 const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
   hud,
@@ -101,11 +129,12 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
   onOpenMenu,
 }) => {
   const [roleFilter, setRoleFilter] = useState<RoleFilterType>('ALL');
-  const [showMobileAbilities, setShowMobileAbilities] = useState<boolean>(false);
-  const [showChatPanel, setShowChatPanel] = useState<boolean>(false);
+  const [infoTab, setInfoTab] = useState<AgentInfoTab>('INFO');
+  const [chatExpanded, setChatExpanded] = useState<boolean>(false);
   const [chatText, setChatText] = useState('');
   const [channel, setChannel] = useState<'team' | 'all'>('team');
   const [previewAgentId, setPreviewAgentId] = useState<AgentId>(hud.playerAgent);
+  const [mutedSlots, setMutedSlots] = useState<Record<string, boolean>>({});
   const [stageModelLoading, setStageModelLoading] = useState<boolean>(false);
   const [stageModelError, setStageModelError] = useState<boolean>(false);
   const [stageRetryNonce, setStageRetryNonce] = useState<number>(0);
@@ -118,8 +147,8 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
   const stageAgentGroupRef = useRef<THREE.Group | null>(null);
   const activeAgentBundleRef = useRef<ReturnType<typeof buildAgentModel> | null>(null);
   const dragYawRef = useRef<{ yaw: number; targetYaw: number; dragging: boolean; lastX: number }>({
-    yaw: -0.14,
-    targetYaw: -0.14,
+    yaw: -0.08,
+    targetYaw: -0.08,
     dragging: false,
     lastX: 0,
   });
@@ -150,18 +179,16 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
   const activeAgent = AGENTS[previewAgentId] || AGENTS[hud.playerAgent] || AGENTS.jett;
   const isTakenByLockedTeammate = takenByTeammates.has(previewAgentId);
 
-  // Order 5 team members with self pinned at top for clear scanability
+  // Order visible teammates cleanly with player first / centered
   const teamSlots = useMemo(() => {
     const me = teammates.find((t) => t.isPlayer) || null;
     const others = teammates.filter((t) => t !== me);
-    const ordered = [me, others[0] || null, others[1] || null, others[2] || null, others[3] || null];
-    return ordered.map((member, idx) => ({
+    const list = me ? [me, ...others.slice(0, 4)] : others.slice(0, 5);
+    return list.map((member, idx) => ({
       member,
       slotIndex: idx + 1,
-      displayLabel: member?.isPlayer
-        ? member.name || 'あなた'
-        : member?.name || `チームメンバー ${idx + 1}`,
-      isSelf: Boolean(member?.isPlayer),
+      displayLabel: member.isPlayer ? `自分 (${member.name || 'プレイヤー 1'})` : member.name,
+      isSelf: Boolean(member.isPlayer),
     }));
   }, [teammates]);
 
@@ -185,7 +212,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
 
   const scopeIdRef = useRef<string>(`agent-select-${++agentSelectScopeCounter}`);
 
-  // Mount single lightweight 3D Agent Preview renderer with ResizeObserver aspect lock
+  // Mount full-stage daylight Three.js 3D Agent Preview renderer with ResizeObserver
   useEffect(() => {
     const container = stageMountRef.current;
     if (!container) return;
@@ -195,9 +222,9 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     const initH = Math.max(container.clientHeight, 240);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(34, initW / initH, 0.1, 60);
-    camera.position.set(0, 1.28, 3.65);
-    camera.lookAt(0, 0.96, 0);
+    const camera = new THREE.PerspectiveCamera(31, initW / initH, 0.1, 60);
+    camera.position.set(0, 1.36, 2.55);
+    camera.lookAt(0, 1.18, 0);
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -219,52 +246,39 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.02;
+    renderer.toneMappingExposure = 1.08;
 
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // 3-Point Studio Lighting (Warm Key, Cool Hemisphere Fill, Crisp Rim)
-    const hemiLight = new THREE.HemisphereLight(0xeef6ff, 0x1b2636, 0.78);
+    // Bright Open-Sky Daylight 3-Point Lighting (Matches sunlit blue-sky airfield stage)
+    const hemiLight = new THREE.HemisphereLight(0xd9f2ff, 0x3b4450, 1.05);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff5e4, 1.38);
-    keyLight.position.set(2.8, 4.6, 3.8);
+    const keyLight = new THREE.DirectionalLight(0xfff6e5, 1.48);
+    keyLight.position.set(2.4, 4.8, 3.6);
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.48);
-    fillLight.position.set(-2.6, 1.9, 2.4);
+    const fillLight = new THREE.DirectionalLight(0xa3dcff, 0.62);
+    fillLight.position.set(-2.8, 2.2, 2.5);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0x65e8cb, 0.72);
-    rimLight.position.set(-2.8, 2.9, -2.6);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.72);
+    rimLight.position.set(-1.6, 3.1, -2.8);
     scene.add(rimLight);
 
-    // Grounded Contact Shadow & Tactical Stage Pedestal Ring
+    // Subtle grounded contact shadow beneath agent
     const shadowGeo = new THREE.CircleGeometry(0.62, 32);
     shadowGeo.rotateX(-Math.PI / 2);
     const shadowMat = new THREE.MeshBasicMaterial({
-      color: 0x05090f,
+      color: 0x0b1016,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.36,
       depthWrite: false,
     });
     const contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
     contactShadow.position.set(0, 0.002, 0);
     scene.add(contactShadow);
-
-    const ringGeo = new THREE.RingGeometry(0.68, 0.72, 48);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0x18e6b8,
-      transparent: true,
-      opacity: 0.38,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const stageRing = new THREE.Mesh(ringGeo, ringMat);
-    stageRing.position.set(0, 0.006, 0);
-    scene.add(stageRing);
 
     const agentStageGroup = new THREE.Group();
     agentStageGroup.position.set(0, 0, 0);
@@ -275,7 +289,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     let lastMs = 0;
     let contextLost = false;
     let disposed = false;
-    const minFrameMs = 28; // ~35fps lightweight preview budget
+    const minFrameMs = 28;
 
     const stopLoop = () => {
       if (rafId) {
@@ -393,8 +407,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
       const w = Math.max(container.clientWidth, 240);
       const h = Math.max(container.clientHeight, 200);
       camera.aspect = w / h;
-      // Dynamically adjust distance on very wide or narrow viewports so agent stays cleanly framed
-      camera.position.z = w / h < 1.05 ? 4.15 : 3.55;
+      camera.position.z = w / h < 1.35 ? 2.95 : 2.55;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
     };
@@ -426,7 +439,6 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
       window.removeEventListener('pointerup', onPointerUp);
       disposeObject3D(agentStageGroup);
       disposeObject3D(contactShadow);
-      disposeObject3D(stageRing);
       activeAgentBundleRef.current = null;
       stageAgentGroupRef.current = null;
       clearScopedTextureCache(scopeId);
@@ -434,7 +446,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     };
   }, []);
 
-  // Swap 3D agent model whenever previewAgentId changes (with switch flourish & abort safety)
+  // Swap 3D agent model whenever previewAgentId changes
   useEffect(() => {
     const group = stageAgentGroupRef.current;
     if (!group) return;
@@ -453,12 +465,11 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     setStageModelLoading(needsModelStream);
     setStageModelError(false);
 
-    // Subtle switch camera/angle accent
-    dragYawRef.current.yaw = -0.34;
-    dragYawRef.current.targetYaw = -0.14;
+    dragYawRef.current.yaw = -0.26;
+    dragYawRef.current.targetYaw = -0.08;
 
     const bundle = buildAgentModel('attackers', previewAgentId, undefined, {
-      hideWeapon: true,
+      hideWeapon: false,
       hideBadge: true,
       isShowcase: true,
       textureScope: scopeIdRef.current,
@@ -479,7 +490,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
       },
     });
     bundle.root.rotation.y = Math.PI;
-    bundle.root.scale.setScalar(1.06);
+    bundle.root.scale.setScalar(1.1);
     bundle.root.userData.selectFlourishRemain = 0.78;
     group.add(bundle.root);
     activeAgentBundleRef.current = bundle;
@@ -506,495 +517,621 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     hud.mode === 'deathmatch'
       ? 'デスマッチ'
       : hud.customConfig?.maxRoundsToWin === 13
-      ? 'アンレート (13勝先取)'
-      : `スイフトプレイ (${hud.customConfig?.maxRoundsToWin ?? 5}勝先取)`;
+      ? 'スタンダード - アンレート'
+      : hud.isMultiplayer
+      ? 'スタンダード - カスタム'
+      : 'スイフトプレイ';
 
   const remainingSec = Math.max(0, Math.ceil(hud.phaseTimer));
-  const agentAccentColor = activeAgent.accentHex || '#18e6b8';
 
   const lockButtonText = (() => {
     if (hud.playerAgentLocked) {
       const humanPlayers = hud.scoreboard.filter((s) => !s.isBot);
       const allHumansLocked =
         humanPlayers.length > 0 && humanPlayers.every((s) => s.agentLocked);
-      if (!hud.isMultiplayer) {
-        return `${activeAgent.nameJa} ロック済 (${Math.max(1, remainingSec)}秒後に開始)`;
-      }
-      if (allHumansLocked) {
-        return `全員確定 — ${Math.max(1, remainingSec)}秒後に開始`;
+      if (!hud.isMultiplayer || allHumansLocked) {
+        return `確定済 (${Math.max(1, remainingSec)}秒)`;
       }
       const lockedCount = humanPlayers.filter((s) => s.agentLocked).length;
-      return `${activeAgent.nameJa} 確定済 (${lockedCount}/${humanPlayers.length}名確定)`;
+      return `確定済 (${lockedCount}/${humanPlayers.length})`;
     }
     if (isTakenByLockedTeammate) return '味方が選択済み';
-    return `${activeAgent.nameJa} をロックイン`;
+    return '選択';
   })();
 
+  const selectedAbility =
+    infoTab === 'INFO'
+      ? null
+      : activeAgent.abilities.find((ab) => ab.key === infoTab) || activeAgent.abilities[0] || null;
+
+  const roleDescJa =
+    ROLE_DESCRIPTIONS_JA[activeAgent.role as Exclude<RoleFilterType, 'ALL'>] ||
+    ROLE_DESCRIPTIONS_JA.Duelist;
+
   return (
-    <div className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-[#080f18] text-[#ece8e1] select-none">
-      {/* Atmospheric Agent-Themed & Map-Tinted Stage Backdrop */}
-      <div className="pointer-events-none absolute inset-0">
-        <img
-          src={mapDef.splashUrl}
-          alt=""
-          referrerPolicy="no-referrer"
-          className="h-full w-full object-cover opacity-22"
-        />
+    <div className="fixed inset-0 z-40 overflow-hidden bg-[#2b98e6] text-white select-none">
+      {/* =====================================================================
+          OPEN DAYTIME SKY + DISTANT MOUNTAINS + CONCRETE RAILING + TARMAC STAGE
+         ===================================================================== */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+        {/* Bright Sky Gradient */}
         <div
-          className="absolute inset-0 rp-tactical-grid"
+          className="absolute inset-x-0 top-0 h-[74%]"
           style={{
-            background: `radial-gradient(ellipse 56% 58% at 48% 46%, ${agentAccentColor}26 0%, rgba(11, 20, 31, 0.86) 56%, rgba(7, 12, 20, 0.98) 100%)`,
+            background:
+              'linear-gradient(180deg, #1b8ae0 0%, #37a7f0 38%, #77cefc 74%, #bdeaff 100%)',
           }}
         />
+
+        {/* Stylized Soft Cloud Banks & Misty Mountain Silhouette */}
+        <svg
+          viewBox="0 0 1920 1080"
+          preserveAspectRatio="xMidYMax slice"
+          className="absolute inset-0 h-full w-full"
+          aria-hidden="true"
+        >
+          {/* Soft horizon cloud glow */}
+          <ellipse cx="320" cy="660" rx="420" ry="100" fill="#e6f7ff" fillOpacity="0.34" />
+          <ellipse cx="1480" cy="685" rx="520" ry="95" fill="#dff4ff" fillOpacity="0.22" />
+          <ellipse cx="890" cy="690" rx="540" ry="115" fill="#eefaff" fillOpacity="0.38" />
+
+          {/* Distant Blue-Green Mountain Ridge */}
+          <path
+            d="M0 785 L0 640 L110 612 L215 655 L340 620 L485 690 L660 720 L920 738 L1220 715 L1460 662 L1560 688 L1675 636 L1790 694 L1920 676 L1920 785 Z"
+            fill="#7a9eb2"
+            fillOpacity="0.42"
+          />
+          <path
+            d="M0 790 L0 708 L155 680 L280 712 L420 698 L560 742 L1340 746 L1495 704 L1665 676 L1775 724 L1920 710 L1920 790 Z"
+            fill="#56727e"
+            fillOpacity="0.58"
+          />
+
+          {/* Metallic/Concrete Low Runway Barrier Wall */}
+          <rect x="0" y="772" width="1920" height="44" fill="#a8b6c7" />
+          <rect x="0" y="772" width="1920" height="7" fill="#d7e1ec" />
+          <rect x="0" y="810" width="1920" height="10" fill="#6b7788" />
+          <line x1="0" y1="787" x2="1920" y2="787" stroke="#647182" strokeWidth="3" />
+          <line x1="0" y1="798" x2="1920" y2="798" stroke="#7d8a9c" strokeWidth="2" />
+          {Array.from({ length: 19 }).map((_, idx) => {
+            const x = 60 + idx * 100;
+            return (
+              <g key={idx}>
+                <polygon
+                  points={`${x},772 ${x + 14},772 ${x + 4},816 ${x - 10},816`}
+                  fill="#8795a7"
+                  fillOpacity="0.72"
+                />
+              </g>
+            );
+          })}
+
+          {/* Dark Asphalt Helipad / Airfield Tarmac Floor */}
+          <polygon points="0,818 1920,818 1920,1080 0,1080" fill="url(#rpTarmacGrad)" />
+          {/* Curved Golden-Yellow Runway Markings */}
+          <ellipse
+            cx="960"
+            cy="1125"
+            rx="1120"
+            ry="205"
+            fill="none"
+            stroke="#d4a024"
+            strokeWidth="5"
+            strokeOpacity="0.88"
+          />
+          <ellipse
+            cx="960"
+            cy="1155"
+            rx="840"
+            ry="150"
+            fill="none"
+            stroke="#596270"
+            strokeWidth="2"
+            strokeOpacity="0.45"
+          />
+          {/* Subtle yellow dashed taxi ticks on right */}
+          <polygon points="1540,836 1576,836 1605,848 1564,848" fill="#d4a024" fillOpacity="0.78" />
+          <polygon points="1618,862 1658,862 1692,876 1648,876" fill="#d4a024" fillOpacity="0.72" />
+
+          <defs>
+            <linearGradient id="rpTarmacGrad" x1="0" y1="818" x2="0" y2="1080" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#3c424c" />
+              <stop offset="45%" stopColor="#30353e" />
+              <stop offset="100%" stopColor="#23272e" />
+            </linearGradient>
+          </defs>
+        </svg>
       </div>
 
       {/* =====================================================================
-          1. TOP BAR: MAP & MODE | COUNTDOWN TIMER | UTILITY CONTROLS
+          CENTER 3D AGENT PREVIEW STAGE (Full-Viewport Interactive Canvas)
          ===================================================================== */}
-      <header className="relative z-20 flex shrink-0 items-center justify-between gap-4 border-b border-white/12 bg-[#0a131d]/92 px-4 py-2.5 sm:px-6">
-        {/* Left: Map Info & Game Mode */}
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="relative hidden h-11 w-20 shrink-0 overflow-hidden border border-white/20 sm:block">
-            <img
-              src={mapDef.splashUrl}
-              alt={mapDef.codename}
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-cover"
-            />
+      <div
+        ref={stageMountRef}
+        title="左右ドラッグで3Dモデルを回転"
+        className="absolute inset-0 z-10 cursor-grab active:cursor-grabbing"
+      />
+
+      {/* Clean 3D Model Loading / Error Toast */}
+      {stageModelLoading && (
+        <div className="pointer-events-none absolute left-1/2 top-6 z-30 -translate-x-1/2">
+          <div className="border border-white/25 bg-[#0d1926]/82 px-4 py-1.5 backdrop-blur-sm shadow-xl">
+            <RpLoadingSpinner label={`${activeAgent.nameJa} 3Dモデル読込中...`} />
           </div>
-          <div className="min-w-0">
-            <div className="flex items-baseline gap-2">
-              <span className="font-valorant text-2xl font-bold leading-none tracking-wider text-white">
-                {mapDef.codename}
-              </span>
-              <span className="truncate text-xs font-semibold text-[#9fb2c5]">
+        </div>
+      )}
+      {stageModelError && !stageModelLoading && (
+        <div className="absolute left-1/2 top-6 z-30 -translate-x-1/2">
+          <RpErrorBanner
+            message={`${activeAgent.nameJa} の3Dモデル読込に失敗しました`}
+            retryLabel="再読込"
+            onRetry={() => setStageRetryNonce((n) => n + 1)}
+          />
+        </div>
+      )}
+
+      {/* =====================================================================
+          TOP-RIGHT DISCREET RETURN BUTTON
+         ===================================================================== */}
+      <div className="absolute right-4 top-3 z-30 flex items-center gap-2 sm:right-6">
+        <button
+          type="button"
+          onClick={onOpenMenu}
+          className="cursor-pointer border border-white/30 bg-[#0d1e2e]/55 px-3 py-1.5 text-xs font-bold tracking-wider text-white/95 backdrop-blur-xs transition-colors hover:border-white/70 hover:bg-[#0d1e2e]/82"
+        >
+          ← ロビーへ戻る
+        </button>
+      </div>
+
+      {/* =====================================================================
+          LEFT FLOATING COLUMN: MAP BANNER + 5 ROLE ICONS + 4-COL AGENT GRID
+         ===================================================================== */}
+      <aside className="pointer-events-auto absolute left-4 top-6 z-20 flex w-[256px] flex-col sm:left-6 sm:top-10 sm:w-[292px] xl:w-[312px]">
+        {/* Compact Map Banner Card */}
+        <div className="relative h-[56px] w-full overflow-hidden border border-white/30 bg-[#131d29] shadow-lg sm:h-[62px]">
+          <img
+            src={mapDef.splashUrl}
+            alt={mapDef.nameJa}
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 h-full w-full object-cover opacity-75"
+          />
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(90deg, rgba(13, 21, 31, 0.94) 0%, rgba(13, 21, 31, 0.72) 56%, rgba(13, 21, 31, 0.25) 100%)',
+            }}
+          />
+          <div className="relative z-10 flex h-full items-center gap-2.5 px-3">
+            <MapEmblemSvg className="h-8 w-8 shrink-0 text-white/95" />
+            <div className="min-w-0">
+              <div className="truncate text-lg font-black leading-tight tracking-wide text-white sm:text-xl">
                 {mapDef.nameJa}
-              </span>
-            </div>
-            <div className="mt-0.5 text-[11px] font-medium text-[#18e6b8]">
-              {modeLabel} · {myTeam === 'attackers' ? '攻撃側 (ATTACKING)' : '防衛側 (DEFENDING)'}
+              </div>
+              <div className="truncate text-[11px] font-medium text-white/80">{modeLabel}</div>
             </div>
           </div>
         </div>
 
-        {/* Center: Crisp Countdown Clock */}
-        <div className="flex flex-col items-center">
-          <div className="text-[10px] font-bold tracking-[0.26em] text-[#9fb2c5]">
-            AGENT SELECT
-          </div>
-          <div
-            className={`font-valorant text-4xl font-bold leading-none tracking-wider tabular-nums ${
+        {/* 5 Square Role Filter Icon Buttons */}
+        <div className="mt-2.5 grid grid-cols-5 gap-1.5">
+          {ROLE_FILTERS.map((role) => {
+            const active = roleFilter === role;
+            return (
+              <button
+                key={role}
+                type="button"
+                title={ROLE_LABELS_JA[role]}
+                aria-label={ROLE_LABELS_JA[role]}
+                onMouseEnter={() => audioEngine.playUiHover()}
+                onClick={() => {
+                  audioEngine.playUiClick(true);
+                  setRoleFilter(role);
+                }}
+                className={`flex h-[42px] cursor-pointer items-center justify-center transition-all sm:h-[46px] ${
+                  active
+                    ? 'border-2 border-white bg-[#2c72a8]/75 text-white shadow-[0_0_12px_rgba(255,255,255,0.28)]'
+                    : 'border border-white/35 bg-[#205985]/45 text-white/85 hover:border-white/70 hover:bg-[#2a6ea3]/60 hover:text-white'
+                }`}
+              >
+                <RoleEmblemSvg role={role} className="h-5 w-5" />
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 4-Column Vertical Scrollable Agent Portrait Grid with Slim White Scrollbar */}
+        <div className="mt-2.5 grid max-h-[calc(100vh-258px)] grid-cols-4 gap-1.5 overflow-y-auto pr-2 [&::-webkit-scrollbar-thumb]:bg-white/90 [&::-webkit-scrollbar-track]:bg-white/20 [&::-webkit-scrollbar]:w-1.5">
+          {filteredAgents.map((ag) => {
+            const isSelected = previewAgentId === ag.id;
+            const takenInfo = takenByTeammates.get(ag.id);
+            const taken = Boolean(takenInfo);
+            const disabled = hud.myRole !== 'player' || hud.playerAgentLocked || taken;
+
+            return (
+              <button
+                key={ag.id}
+                type="button"
+                title={`${ag.nameJa} (${ag.roleJa})`}
+                disabled={disabled}
+                onMouseEnter={() => audioEngine.playUiHover()}
+                onClick={() => {
+                  if (taken || hud.playerAgentLocked || hud.myRole !== 'player') return;
+                  audioEngine.playUiClick(false);
+                  setPreviewAgentId(ag.id);
+                  onSelectAgent(ag.id, false);
+                }}
+                className={`group relative aspect-square overflow-hidden transition-all ${
+                  isSelected
+                    ? 'border-2 border-[#f6e891] bg-[#2a5c80]/75 shadow-[0_0_14px_rgba(246,232,145,0.45)]'
+                    : taken
+                    ? 'cursor-not-allowed border border-white/25 bg-[#122434]/75 opacity-55 grayscale'
+                    : 'cursor-pointer border border-white/40 bg-[#1a496d]/55 hover:border-white/90 hover:bg-[#276696]/70'
+                }`}
+              >
+                {/* Selected top-left golden corner triangle like VALORANT */}
+                {isSelected && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-0 top-0 z-10 h-0 w-0 border-r-[11px] border-t-[11px] border-r-transparent border-t-[#f6e891]"
+                  />
+                )}
+                <OfficialAgentImg
+                  agentId={ag.id}
+                  variant="display"
+                  alt={ag.nameJa}
+                  className="h-full w-full object-cover object-top transition-transform duration-150 group-hover:scale-105"
+                />
+                {taken && (
+                  <div className="absolute inset-x-0 bottom-0 bg-black/75 py-0.5 text-center text-[9px] font-bold text-[#ff707c]">
+                    {takenInfo?.locked ? '確定済' : '選択中'}
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </aside>
+
+      {/* =====================================================================
+          RIGHT FLOATING AGENT BIO & INFO/C/Q/E/X ABILITY TABS (Directly over Sky)
+         ===================================================================== */}
+      <aside className="pointer-events-auto absolute right-4 top-14 z-20 hidden w-[290px] flex-col sm:right-8 sm:top-16 md:flex lg:w-[332px] xl:right-12 xl:w-[356px]">
+        <div className="text-xs font-bold tracking-[0.12em] text-white/90 drop-shadow-[0_1px_3px_rgba(0,0,0,0.45)] sm:text-sm">
+          {activeAgent.roleJa}
+        </div>
+        <h2 className="mt-0.5 font-sans text-4xl font-black leading-none tracking-wide text-[#f6e891] drop-shadow-[0_2px_10px_rgba(0,0,0,0.3)] lg:text-5xl xl:text-[54px]">
+          {activeAgent.nameJa}
+        </h2>
+
+        {/* 5 Horizontal Glass Tabs: INFO, C, Q, E, X */}
+        <div className="mt-4 grid grid-cols-5 gap-1.5">
+          {(
+            [
+              { id: 'INFO' as const, label: 'INFO', iconUrl: null },
+              ...activeAgent.abilities.slice(0, 4).map((ab) => ({
+                id: ab.key as AgentInfoTab,
+                label: ab.key,
+                iconUrl: ab.iconUrl,
+              })),
+            ]
+          ).map((t) => {
+            const active = infoTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onMouseEnter={() => audioEngine.playUiHover()}
+                onClick={() => {
+                  audioEngine.playUiClick(false);
+                  setInfoTab(t.id);
+                }}
+                className={`flex h-[60px] cursor-pointer flex-col items-center justify-between py-2 transition-all sm:h-[66px] ${
+                  active
+                    ? 'border-t-2 border-white bg-gradient-to-b from-white/65 via-white/32 to-white/12 text-white shadow-[0_6px_18px_rgba(0,0,0,0.16)]'
+                    : 'border-t border-white/25 bg-[#1e5580]/30 text-white/85 hover:bg-white/22 hover:text-white'
+                }`}
+              >
+                <div className="flex h-7 w-7 items-center justify-center">
+                  {t.id === 'INFO' ? (
+                    <RoleEmblemSvg
+                      role={activeAgent.role as RoleFilterType}
+                      className="h-6 w-6 text-white"
+                    />
+                  ) : (
+                    <img
+                      src={t.iconUrl || ''}
+                      alt={t.label}
+                      referrerPolicy="no-referrer"
+                      className="h-6 w-6 object-contain brightness-110 drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]"
+                    />
+                  )}
+                </div>
+                <span className="font-mono text-[11px] font-bold tracking-wider">{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Clean Floating Copy directly over sky backdrop */}
+        <div className="mt-5 text-[13px] leading-relaxed text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.52)]">
+          {infoTab === 'INFO' ? (
+            <>
+              <p className="font-medium text-white/95">{activeAgent.tagline}</p>
+              <div className="mt-4">
+                <div className="text-sm font-black tracking-wide text-white">
+                  {activeAgent.roleJa}
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-white/90">{roleDescJa}</p>
+              </div>
+              {activeAgent.passive && (
+                <div className="mt-3.5 border-l-2 border-[#f6e891] bg-[#0e3454]/35 px-2.5 py-1.5 backdrop-blur-[1px]">
+                  <div className="text-[11px] font-bold text-[#f6e891]">
+                    パッシブ · {activeAgent.passive.nameJa}
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-snug text-white">
+                    {activeAgent.passive.description}
+                  </p>
+                </div>
+              )}
+            </>
+          ) : selectedAbility ? (
+            <div>
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="text-base font-black text-[#f6e891]">{selectedAbility.nameJa}</div>
+                <span className="font-mono text-[11px] font-bold text-white/90 tabular-nums">
+                  {selectedAbility.key === 'X'
+                    ? `ULT ${activeAgent.ultPoints ?? selectedAbility.ultCost ?? 7}pt`
+                    : (selectedAbility.creditCost ?? 0) > 0
+                    ? `${selectedAbility.creditCost} CR`
+                    : '無料'}
+                </span>
+              </div>
+              <div className="mt-0.5 font-mono text-[11px] uppercase tracking-wider text-white/75">
+                [{selectedAbility.key}] {selectedAbility.name}
+              </div>
+              <p className="mt-2.5 text-[13px] leading-relaxed text-white/95">
+                {selectedAbility.description}
+              </p>
+            </div>
+          ) : null}
+        </div>
+      </aside>
+
+      {/* =====================================================================
+          CENTER-BOTTOM: CHEVRON COUNTDOWN + CORAL-RED LOCK CTA + TEAMMATE CARDS
+         ===================================================================== */}
+      <div className="pointer-events-auto absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center sm:bottom-4">
+        {/* Translucent Triangle / Chevron Countdown Timer */}
+        <div className="relative mb-[-4px] flex h-[54px] w-[112px] items-end justify-center pb-2">
+          <svg
+            viewBox="0 0 112 56"
+            className="pointer-events-none absolute inset-0 h-full w-full"
+            aria-hidden="true"
+          >
+            <polygon
+              points="56,3 108,55 4,55"
+              fill="rgba(255,255,255,0.22)"
+              stroke="rgba(255,255,255,0.45)"
+              strokeWidth="1.2"
+            />
+          </svg>
+          <span
+            className={`relative z-10 font-sans text-3xl font-black leading-none tracking-tight tabular-nums drop-shadow-[0_2px_6px_rgba(0,0,0,0.45)] ${
               remainingSec <= 10 ? 'text-[#ff4655]' : 'text-white'
             }`}
           >
             {remainingSec}
+          </span>
+        </div>
+
+        {/* Coral-Red Flat Lock-In CTA Button */}
+        {hud.myRole === 'player' ? (
+          <button
+            type="button"
+            disabled={hud.playerAgentLocked || isTakenByLockedTeammate}
+            onMouseEnter={() => audioEngine.playUiHover()}
+            onClick={handleLockIn}
+            className={`h-[44px] w-[212px] text-center text-base font-black tracking-[0.14em] shadow-[0_8px_22px_rgba(0,0,0,0.35)] transition-all sm:h-[46px] sm:w-[236px] ${
+              hud.playerAgentLocked
+                ? 'cursor-default border border-[#5be6c8]/70 bg-[#15353c]/92 text-[#7ef7dc]'
+                : isTakenByLockedTeammate
+                ? 'cursor-not-allowed bg-[#5a222b]/90 text-white/75'
+                : 'cursor-pointer bg-[#ff4b57] text-white hover:bg-[#ff5e69] active:scale-[0.99]'
+            }`}
+          >
+            {lockButtonText}
+          </button>
+        ) : (
+          <div className="flex h-[44px] w-[220px] items-center justify-center border border-amber-300/60 bg-[#121c26]/90 text-xs font-bold text-amber-200">
+            観戦モード待機中
           </div>
-        </div>
+        )}
 
-        {/* Right: Abilities (mobile), Team Chat, Return to Lobby */}
-        <div className="flex items-center gap-2">
-          <RpButton
-            variant="secondary"
-            size="sm"
-            onClick={() => setShowMobileAbilities((v) => !v)}
-            className="lg:hidden"
-          >
-            スキル詳細
-          </RpButton>
-          <RpButton
-            variant={showChatPanel ? 'mint' : 'secondary'}
-            size="sm"
-            onClick={() => setShowChatPanel((v) => !v)}
-          >
-            チャット ({chatMessages.length})
-          </RpButton>
-          <RpButton variant="back" size="sm" onClick={onOpenMenu}>
-            ロビーへ戻る
-          </RpButton>
-        </div>
-      </header>
+        {/* Horizontal Teammate Pick Cards Row */}
+        <div className="mt-2.5 flex items-start justify-center gap-2">
+          {teamSlots.map((slot) => {
+            const member = slot.member;
+            const ag = AGENTS[member.agentId] || AGENTS.jett;
+            const showPortrait = Boolean(!member.isBot || member.agentLocked);
+            const isLocked = Boolean(member.agentLocked);
+            const isMuted = Boolean(mutedSlots[member.id]);
 
-      {/* =====================================================================
-          2. MAIN 3-COLUMN STAGE: LEFT (5 TEAMMATES) | CENTER (3D) | RIGHT (AGENT INFO & 4 ABILITIES)
-         ===================================================================== */}
-      <div className="relative z-10 grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
-        {/* LEFT COLUMN: 5 Team Members Roster */}
-        <aside className="hidden min-h-0 flex-col justify-between border-r border-white/10 bg-[#0a131d]/82 p-3 lg:col-span-3 lg:flex xl:p-4">
-          <div className="space-y-2 overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-white/10 pb-1.5 text-[11px] font-bold tracking-wider text-[#9fb2c5]">
-              <span>味方チーム (5名)</span>
-              <span className="font-mono text-[#18e6b8]">
-                {myTeam === 'attackers' ? 'ATTACKERS' : 'DEFENDERS'}
-              </span>
-            </div>
-
-            {teamSlots.map((slot) => {
-              const member = slot.member;
-              const ag = member ? AGENTS[member.agentId] || AGENTS.jett : null;
-              const showPortrait = Boolean(ag && member && (!member.isBot || member.agentLocked));
-              const isLocked = Boolean(member?.agentLocked);
-
-              return (
+            return (
+              <div
+                key={member.id}
+                className="flex w-[88px] flex-col items-center sm:w-[100px]"
+              >
+                {/* Portrait Tile */}
                 <div
-                  key={member?.id || `team-slot-${slot.slotIndex}`}
-                  className={`flex items-center gap-2.5 border px-2.5 py-2 transition-colors ${
+                  className={`relative h-[74px] w-full overflow-hidden border bg-[#123346]/85 shadow-lg sm:h-[82px] ${
                     slot.isSelf
                       ? isLocked
-                        ? 'border-[#18e6b8] bg-[#10262b]/90'
-                        : 'border-amber-300/65 bg-[#15212f]/90'
+                        ? 'border-[#5be6c8]'
+                        : 'border-white/70'
                       : isLocked
-                      ? 'border-[#38bdf8]/45 bg-[#101c28]/88'
-                      : 'border-white/10 bg-[#0d1621]/78'
+                      ? 'border-[#7dd3fc]/70'
+                      : 'border-white/30'
                   }`}
                 >
-                  {/* Agent Portrait Thumbnail */}
-                  <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden border border-white/15 bg-[#080f17]">
-                    {showPortrait && ag ? (
+                  {showPortrait ? (
+                    <>
                       <OfficialAgentImg
                         agentId={ag.id}
                         variant="display"
                         alt={ag.nameJa}
-                        className="h-full w-full object-contain object-bottom"
+                        className={`h-full w-full object-cover object-top ${
+                          !isLocked ? 'brightness-90 saturate-75' : ''
+                        }`}
                       />
-                    ) : (
-                      <div className="flex items-center gap-1 opacity-55">
-                        <span className="h-1.5 w-1.5 rotate-45 bg-white" />
-                        <span className="h-1.5 w-1.5 rotate-45 bg-white" />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Member Name & Pick Status */}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span
-                        className={`truncate text-xs font-bold ${
-                          slot.isSelf ? 'text-amber-200' : 'text-white'
-                        }`}
-                      >
-                        {slot.displayLabel}
-                      </span>
-                      {member?.isBot && (
-                        <span className="shrink-0 font-mono text-[10px] font-bold text-[#8ea3b8]">
-                          BOT
-                        </span>
+                      {/* Holographic scanline tint while still hovering (not locked) */}
+                      {!isLocked && (
+                        <div
+                          className="pointer-events-none absolute inset-0"
+                          style={{
+                            background:
+                              'repeating-linear-gradient(180deg, rgba(64,218,228,0.22) 0px, rgba(64,218,228,0.22) 2px, rgba(14,42,58,0.28) 2px, rgba(14,42,58,0.28) 4px)',
+                          }}
+                        />
                       )}
+                    </>
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center bg-[#12202d]/90">
+                      <span className="h-2 w-2 rotate-45 bg-white/40" />
                     </div>
-                    <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px]">
-                      <span className="truncate font-semibold text-[#cbd5e1]">
-                        {showPortrait && ag ? ag.nameJa : 'エージェント未確定'}
-                      </span>
-                      <span
-                        className={`shrink-0 font-bold ${
-                          isLocked
-                            ? 'text-[#18e6b8]'
-                            : member?.isBot
-                            ? 'text-[#8ea3b8]'
-                            : 'text-amber-300'
-                        }`}
-                      >
-                        {isLocked ? '確定済' : member?.isBot ? '確定待ち' : '選択中'}
-                      </span>
+                  )}
+                </div>
+
+                {/* Overlapping Diamond Role Emblem + Name/Status Caption Box */}
+                <div className="relative w-full border-x border-b border-white/15 bg-[#101820]/86 px-1 pb-1.5 pt-3 text-center">
+                  <div className="absolute left-1/2 top-0 flex h-[22px] w-[22px] -translate-x-1/2 -translate-y-1/2 rotate-45 items-center justify-center border border-white/55 bg-[#121c26]">
+                    <div className="-rotate-45">
+                      <RoleEmblemSvg
+                        role={(showPortrait ? ag.role : 'ALL') as RoleFilterType}
+                        className="h-3 w-3 text-white"
+                      />
                     </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Enemy Team Selection Summary */}
-          <div className="mt-3 border-t border-white/10 pt-2.5">
-            <div className="flex items-center justify-between text-[11px] text-[#9fb2c5]">
-              <span>敵チーム編成状況</span>
-              <span className="font-bold text-white">
-                {hud.playerAgentLocked ? '確定済' : '待機中'}
-              </span>
-            </div>
-            <div className="mt-2 flex items-center gap-2">
-              {[0, 1, 2, 3, 4].map((i) => (
-                <span
-                  key={i}
-                  className={`h-2 flex-1 ${
-                    hud.playerAgentLocked ? 'bg-[#ff4655]' : 'bg-white/15'
-                  }`}
-                />
-              ))}
-            </div>
-          </div>
-        </aside>
-
-        {/* CENTER STAGE: Large 3D Character Preview (Aspect-Ratio Locked via ResizeObserver) */}
-        <main className="relative flex min-h-0 flex-col lg:col-span-5 xl:col-span-6">
-          {/* Isolated WebGL mount container */}
-          <div
-            ref={stageMountRef}
-            title="左右ドラッグで3Dモデルを回転"
-            className="h-full w-full cursor-grab active:cursor-grabbing"
-          />
-
-          {/* Subtle drag hint */}
-          <div className="pointer-events-none absolute left-4 top-3 text-[11px] font-medium text-[#9fb2c5]/80">
-            左右ドラッグで3Dプレビュー回転
-          </div>
-
-          {/* Clean Loading State (never shows raw black screen or flickering 2D image) */}
-          {stageModelLoading && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-5 flex justify-center">
-              <div className="border border-white/20 bg-[#0b131d]/92 px-4 py-2 shadow-xl">
-                <RpLoadingSpinner label={`${activeAgent.nameJa} の3Dモデルを読込中...`} />
-              </div>
-            </div>
-          )}
-
-          {stageModelError && !stageModelLoading && (
-            <div className="absolute inset-x-4 bottom-5 flex justify-center">
-              <RpErrorBanner
-                message={`${activeAgent.nameJa} の3Dモデル読込に失敗しました`}
-                retryLabel="再読込"
-                onRetry={() => setStageRetryNonce((n) => n + 1)}
-              />
-            </div>
-          )}
-        </main>
-
-        {/* RIGHT PANEL: Agent Name, Role, Bio, and Real 4 Abilities */}
-        <aside
-          className={`${
-            showMobileAbilities
-              ? 'fixed inset-x-4 bottom-44 top-16 z-30 flex'
-              : 'hidden lg:flex'
-          } min-h-0 flex-col border-l border-white/10 bg-[#0a131d]/92 p-4 lg:static lg:col-span-4 xl:col-span-3`}
-        >
-          {/* Agent Header */}
-          <div className="border-b border-white/12 pb-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold tracking-wider text-[#18e6b8]">
-                <RoleEmblemSvg role={activeAgent.role as RoleFilterType} className="h-4 w-4" />
-                <span>{activeAgent.roleJa}</span>
-                <span aria-hidden="true" className="text-white/30">
-                  ·
-                </span>
-                <span className="font-mono text-[11px] text-[#9fb2c5]">{activeAgent.role}</span>
-              </div>
-              {showMobileAbilities && (
-                <RpButton
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setShowMobileAbilities(false)}
-                  className="lg:hidden"
-                >
-                  ✕
-                </RpButton>
-              )}
-            </div>
-            <div className="mt-1 flex items-baseline gap-2.5">
-              <h2 className="font-valorant text-4xl font-bold leading-none tracking-wider text-white">
-                {activeAgent.nameJa}
-              </h2>
-              <span className="font-mono text-xs font-bold tracking-widest text-[#9fb2c5]">
-                {activeAgent.codename}
-              </span>
-            </div>
-            <p className="mt-2 text-xs leading-relaxed text-[#b5c4d4]">
-              {activeAgent.tagline}
-            </p>
-          </div>
-
-          {/* Abilities List (Passive + C / Q / E / X) */}
-          <div className="mt-3 flex-1 space-y-2 overflow-y-auto pr-1">
-            {activeAgent.passive && (
-              <div className="border border-[#18e6b8]/35 bg-[#0d1f29]/90 p-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-[#18e6b8]">
-                    {activeAgent.passive.nameJa}
-                  </span>
-                  <span className="font-mono text-[10px] font-bold tracking-wider text-[#18e6b8]">
-                    PASSIVE
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] leading-snug text-[#cbd5e1]">
-                  {activeAgent.passive.description}
-                </p>
-              </div>
-            )}
-
-            {activeAgent.abilities.map((ab) => (
-              <div key={ab.id} className="border border-white/12 bg-[#101b28]/90 p-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <img
-                      src={ab.iconUrl}
-                      alt={ab.nameJa}
-                      referrerPolicy="no-referrer"
-                      className="h-6 w-6 shrink-0 object-contain"
-                    />
-                    <span className="truncate text-xs font-bold text-white">{ab.nameJa}</span>
-                  </div>
-                  <span
-                    className={`shrink-0 font-mono text-[10px] font-bold tabular-nums ${
-                      ab.key === 'X' ? 'text-[#ff4655]' : 'text-[#18e6b8]'
+                  <div
+                    className={`truncate text-[10px] font-bold leading-tight ${
+                      slot.isSelf ? 'text-[#f6e891]' : 'text-white/95'
                     }`}
                   >
-                    {ab.key === 'X'
-                      ? `ULT ${activeAgent.ultPoints ?? ab.ultCost ?? 7}pt`
-                      : `[${ab.key}] ${(ab.creditCost ?? 0) > 0 ? `${ab.creditCost} CR` : '無料'}`}
-                  </span>
+                    {slot.displayLabel}
+                  </div>
+                  <div
+                    className={`mt-0.5 truncate text-[9px] font-medium ${
+                      isLocked ? 'text-[#67ecd0]' : 'text-white/65'
+                    }`}
+                  >
+                    {isLocked ? '確定済' : member.isBot ? '確定待ち...' : '選択中...'}
+                  </div>
                 </div>
-                <p className="mt-1 text-[11px] leading-snug text-[#a5b6c7]">{ab.description}</p>
+
+                {/* Compact Voice / Mute Icon Square */}
+                <button
+                  type="button"
+                  title={isMuted ? 'ボイスミュート解除' : 'ボイスミュート'}
+                  onClick={() =>
+                    setMutedSlots((prev) => ({ ...prev, [member.id]: !prev[member.id] }))
+                  }
+                  className="mt-0.5 flex h-[19px] w-[28px] cursor-pointer items-center justify-center border border-white/15 bg-[#101820]/78 text-white/80 hover:bg-[#1b2938] hover:text-white"
+                >
+                  <svg viewBox="0 0 20 20" fill="currentColor" className="h-3 w-3" aria-hidden="true">
+                    {isMuted ? (
+                      <path d="M9.5 4.5L5.8 7.6H3v4.8h2.8l3.7 3.1V4.5zm3.3 3.2l2.1 2.3-2.1 2.3 1.1 1 2.1-2.3 2.1 2.3 1.1-1-2.1-2.3 2.1-2.3-1.1-1-2.1 2.3-2.1-2.3-1.1 1z" />
+                    ) : (
+                      <path d="M9.5 4.5L5.8 7.6H3v4.8h2.8l3.7 3.1V4.5zm3.1 2.3a4.3 4.3 0 010 6.4l1.1 1.1a5.9 5.9 0 000-8.6l-1.1 1.1z" />
+                    )}
+                  </svg>
+                </button>
               </div>
-            ))}
-          </div>
-        </aside>
+            );
+          })}
+        </div>
       </div>
 
       {/* =====================================================================
-          3. BOTTOM DOCK: ROLE FILTERS + AGENT ROSTER GRID + LOCK-IN CTA
+          BOTTOM-LEFT INLINE TEAM CHAT BAR (Expandable Log Popover)
          ===================================================================== */}
-      <footer className="relative z-20 shrink-0 border-t border-white/12 bg-[#0a131d]/95 px-4 py-3 sm:px-6">
-        <div className="mx-auto flex w-full max-w-[1520px] flex-col gap-2.5">
-          {/* Role Filter Strip + Lock-In Action Row */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {ROLE_FILTERS.map((role) => {
-                const active = roleFilter === role;
-                return (
-                  <button
-                    key={role}
-                    type="button"
-                    onMouseEnter={() => audioEngine.playUiHover()}
-                    onClick={() => {
-                      audioEngine.playUiClick(true);
-                      setRoleFilter(role);
-                    }}
-                    className={`inline-flex cursor-pointer items-center gap-1.5 border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap transition-colors ${
-                      active
-                        ? 'border-[#18e6b8] bg-[#18e6b8]/18 text-white'
-                        : 'border-white/15 bg-[#101c28] text-[#9fb2c5] hover:border-white/40 hover:text-white'
-                    }`}
-                  >
-                    <RoleEmblemSvg role={role} className="h-3.5 w-3.5" />
-                    <span>{ROLE_LABELS_JA[role]}</span>
-                  </button>
-                );
-              })}
-              <span className="ml-1 hidden font-mono text-[11px] text-[#7f93a8] sm:inline tabular-nums">
-                {filteredAgents.length} / {AGENT_IDS.length} エージェント
-              </span>
-            </div>
-
-            {/* Lock-In CTA */}
-            <div className="flex items-center gap-3">
-              {hud.myRole === 'player' ? (
-                <RpButton
-                  variant={
-                    hud.playerAgentLocked
-                      ? 'secondary'
-                      : isTakenByLockedTeammate
-                      ? 'danger'
-                      : 'mint'
-                  }
-                  size="lg"
-                  disabled={hud.playerAgentLocked || isTakenByLockedTeammate}
-                  onClick={handleLockIn}
-                  silent
-                  className="min-w-[230px]"
-                >
-                  {lockButtonText}
-                </RpButton>
-              ) : (
-                <span className="text-xs font-bold text-amber-300">観戦モード待機中</span>
-              )}
-            </div>
-          </div>
-
-          {/* Agent Roster Grid (compact, responsive, single-click preview) */}
-          <div className="grid max-h-[146px] grid-cols-6 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-10 md:grid-cols-12 lg:grid-cols-15">
-            {filteredAgents.map((ag) => {
-              const isSelected = previewAgentId === ag.id;
-              const takenInfo = takenByTeammates.get(ag.id);
-              const taken = Boolean(takenInfo);
-              const disabled = hud.myRole !== 'player' || hud.playerAgentLocked || taken;
-
-              return (
-                <RpCharacterCard
-                  key={ag.id}
-                  name={ag.nameJa}
-                  roleLabel={ag.roleJa}
-                  iconUrl={ag.iconUrl}
-                  selected={isSelected}
-                  taken={taken}
-                  takenLabel={
-                    takenInfo ? (takenInfo.locked ? '確定済' : '選択中') : undefined
-                  }
-                  disabled={disabled}
-                  onClick={() => {
-                    if (taken || hud.playerAgentLocked || hud.myRole !== 'player') return;
-                    setPreviewAgentId(ag.id);
-                    onSelectAgent(ag.id, false);
-                  }}
-                />
-              );
-            })}
-          </div>
-        </div>
-      </footer>
-
-      {/* =====================================================================
-          4. OPTIONAL TEAM CHAT DRAWER
-         ===================================================================== */}
-      {showChatPanel && (
-        <div className="rp-drawer-enter fixed bottom-48 right-5 z-30 flex w-80 flex-col border border-white/20 bg-[#0b141f]/96 shadow-2xl">
-          <div className="flex items-center justify-between border-b border-white/12 px-3 py-2 text-xs font-bold text-white">
-            <span>チームチャット</span>
-            <div className="flex items-center gap-2">
+      <div className="pointer-events-auto absolute bottom-3 left-4 z-30 w-[264px] sm:left-6 sm:w-[300px]">
+        {chatExpanded && (
+          <div className="mb-1.5 border border-white/20 bg-[#0d151e]/88 backdrop-blur-sm shadow-xl">
+            <div className="flex items-center justify-between border-b border-white/10 px-2.5 py-1 text-[10px] font-bold text-white/75">
+              <span>{channel === 'team' ? 'チームチャット' : '全体チャット'}</span>
               <button
                 type="button"
-                onClick={() => setChannel((c) => (c === 'team' ? 'all' : 'team'))}
-                className="cursor-pointer border border-white/20 bg-[#132232] px-2 py-0.5 font-mono text-[10px] font-bold text-[#18e6b8]"
-              >
-                {channel === 'team' ? 'TEAM' : 'ALL'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowChatPanel(false)}
-                className="cursor-pointer px-1 text-[#9fb2c5] hover:text-white"
+                onClick={() => setChatExpanded(false)}
+                className="cursor-pointer px-1 text-white/60 hover:text-white"
               >
                 ✕
               </button>
             </div>
+            <div className="max-h-32 space-y-1 overflow-y-auto px-2.5 py-2 text-[11px]">
+              {chatMessages.length === 0 ? (
+                <div className="text-white/50">ピックの相談ができます</div>
+              ) : (
+                chatMessages.slice(-20).map((m) => (
+                  <div key={m.id} className="leading-snug">
+                    <span className="mr-1 font-mono text-[9px] text-white/50">
+                      [{m.channel === 'team' ? 'TEAM' : 'ALL'}]
+                    </span>
+                    <span className="font-bold text-[#67ecd0]">{m.senderName}: </span>
+                    <span className="text-white/90">{m.text}</span>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
-          <div className="h-36 space-y-1 overflow-y-auto px-3 py-2 text-xs">
-            {chatMessages.length === 0 ? (
-              <div className="text-[#7f93a8]">ピックの相談ができます</div>
-            ) : (
-              chatMessages.slice(-24).map((m) => (
-                <div key={m.id}>
-                  <span className="mr-1 font-mono text-[10px] text-[#7f93a8]">
-                    [{m.channel === 'team' ? 'TEAM' : 'ALL'}]
-                  </span>
-                  <span className="font-bold text-[#18e6b8]">{m.senderName}: </span>
-                  <span className="text-[#ece8e1]">{m.text}</span>
-                </div>
-              ))
-            )}
-          </div>
-          <form onSubmit={handleChatSubmit} className="flex border-t border-white/12">
-            <input
-              type="text"
-              value={chatText}
-              onChange={(e) => setChatText(e.target.value)}
-              placeholder="メッセージを入力..."
-              className="w-full bg-transparent px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="cursor-pointer bg-white/15 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/25"
-            >
-              送信
-            </button>
-          </form>
-        </div>
-      )}
+        )}
+
+        <form
+          onSubmit={handleChatSubmit}
+          className="flex h-[28px] items-center border border-white/20 bg-[#12171e]/78 backdrop-blur-xs"
+        >
+          <button
+            type="button"
+            onClick={() => setChannel((c) => (c === 'team' ? 'all' : 'team'))}
+            className="h-full shrink-0 cursor-pointer px-2 text-[11px] font-semibold text-white/85 hover:text-[#67ecd0]"
+            title="クリックでチーム/全体切替"
+          >
+            {channel === 'team' ? 'チーム:' : '全体:'}
+          </button>
+          <input
+            type="text"
+            value={chatText}
+            onFocus={() => setChatExpanded(true)}
+            onChange={(e) => setChatText(e.target.value)}
+            placeholder=""
+            aria-label="チームチャット入力"
+            className="h-full min-w-0 flex-1 bg-transparent px-1 text-[11px] text-white focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => setChatExpanded((v) => !v)}
+            title="チャット履歴を開閉"
+            className="flex h-full w-7 shrink-0 cursor-pointer items-center justify-center border-l border-white/15 text-white/75 hover:bg-white/10 hover:text-white"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-3.5 w-3.5" aria-hidden="true">
+              <path d="M4 5h12v8H8l-4 3V5z" />
+            </svg>
+          </button>
+        </form>
+      </div>
+
+      {/* =====================================================================
+          BOTTOM-RIGHT ENEMY SELECTION STATUS
+         ===================================================================== */}
+      <div className="pointer-events-none absolute bottom-4 right-5 z-20 flex flex-col items-end gap-1.5 sm:right-8">
+        <span className="text-xs font-medium tracking-wider text-white/85 drop-shadow-[0_1px_3px_rgba(0,0,0,0.55)]">
+          {hud.playerAgentLocked ? '敵チーム選択完了' : '敵チーム選択中'}
+        </span>
+        <span
+          className={`h-2.5 w-2.5 rotate-45 ${
+            hud.playerAgentLocked ? 'bg-white/75' : 'bg-white/40'
+          }`}
+        />
+      </div>
     </div>
   );
 };

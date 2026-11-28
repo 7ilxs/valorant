@@ -10,14 +10,9 @@ import {
 } from '../game/careerStore';
 import { AGENT_IDS, AGENTS, WEAPONS } from '../game/constants';
 import { MAP_IDS, MAPS_DATA } from '../game/mapsData';
-import {
-  getRankInfoFromRr,
-  loadProgressionState,
-  PLAYER_CARDS,
-  PLAYER_TITLES,
-} from '../game/progressionStore';
+import { getRankInfoFromRr, loadProgressionState } from '../game/progressionStore';
 import type { AgentId, GameMode, MapId, WeaponId } from '../game/types';
-import { AgentPortraitSvg } from './ValorantArt';
+import { OfficialAgentImg } from './ValorantArt';
 
 const MatchResultOverlay = lazy(() =>
   import('./MatchResultOverlay').then((m) => ({ default: m.MatchResultOverlay }))
@@ -29,6 +24,65 @@ export interface CareerViewProps {
 
 type CareerTab = 'local' | 'online' | 'leaderboard';
 
+/** Faceted crystal rank crest matching the geometric VALORANT career emblem */
+const RankCrestSvg: React.FC<{
+  color: string;
+  accent: string;
+  size?: number;
+}> = ({ color, accent, size = 64 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 80 80"
+    fill="none"
+    aria-hidden="true"
+    className="shrink-0 drop-shadow-[0_6px_18px_rgba(0,0,0,0.45)]"
+  >
+    {/* Outer Metallic Octagon Shield */}
+    <polygon
+      points="40,4 66,18 72,48 56,72 24,72 8,48 14,18"
+      fill="#3a4c5e"
+      fillOpacity="0.88"
+      stroke="#94a9bf"
+      strokeOpacity="0.45"
+      strokeWidth="1.8"
+    />
+    <polygon
+      points="40,10 61,22 66,46 53,66 27,66 14,46 19,22"
+      fill="#263442"
+    />
+    {/* Faceted Inner Gem */}
+    <polygon
+      points="40,16 56,28 56,50 40,62 24,50 24,28"
+      fill={color}
+      stroke={accent}
+      strokeWidth="1.6"
+    />
+    <polygon
+      points="40,16 56,28 40,38 24,28"
+      fill={accent}
+      fillOpacity="0.55"
+    />
+    <polygon
+      points="40,25 49,33 49,45 40,53 31,45 31,33"
+      fill="#ffffff"
+      fillOpacity="0.45"
+    />
+    <polygon
+      points="40,30 45,39 40,48 35,39"
+      fill="#ffffff"
+      fillOpacity="0.72"
+    />
+  </svg>
+);
+
+const ExpandArrowsIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className={className} aria-hidden="true">
+    <path d="M12.5 4.5H15.5V7.5M15.5 4.5L11 9" />
+    <path d="M7.5 15.5H4.5V12.5M4.5 15.5L9 11" />
+  </svg>
+);
+
 export const CareerView: React.FC<CareerViewProps> = () => {
   const [tab, setTab] = useState<CareerTab>('local');
   const [localRecords, setLocalRecords] = useState<MatchHistoryRecord[]>([]);
@@ -37,8 +91,8 @@ export const CareerView: React.FC<CareerViewProps> = () => {
   const [leaderboardTotalMatches, setLeaderboardTotalMatches] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [showStatsSummary, setShowStatsSummary] = useState(false);
   const [detailModalRecord, setDetailModalRecord] = useState<MatchHistoryRecord | null>(null);
 
   // Filters
@@ -50,11 +104,6 @@ export const CareerView: React.FC<CareerViewProps> = () => {
 
   const prog = loadProgressionState();
   const rankInfo = getRankInfoFromRr(prog.totalRr);
-  const peakRankInfo = getRankInfoFromRr(prog.peakRr || prog.totalRr);
-  const equippedCard =
-    PLAYER_CARDS.find((c) => c.id === prog.equippedCardId) || PLAYER_CARDS[0];
-  const equippedTitle =
-    PLAYER_TITLES.find((t) => t.id === prog.equippedTitleId) || PLAYER_TITLES[0];
 
   const reload = useCallback(
     async (activeTab: CareerTab = tab) => {
@@ -65,24 +114,10 @@ export const CareerView: React.FC<CareerViewProps> = () => {
           const res = await loadMatchHistoryRecords();
           setLocalRecords(res.records);
           if (res.error) setError(res.error);
-          if (res.records.length > 0) {
-            setSelectedId((prev) =>
-              res.records.some((r) => r.matchId === prev) ? prev : res.records[0].matchId
-            );
-          } else {
-            setSelectedId(null);
-          }
         } else if (activeTab === 'online') {
           const res = await fetchOnlineMatchHistory({ limit: 120 });
           setOnlineRecords(res.records);
           if (res.error) setError(res.error);
-          if (res.records.length > 0) {
-            setSelectedId((prev) =>
-              res.records.some((r) => r.matchId === prev) ? prev : res.records[0].matchId
-            );
-          } else {
-            setSelectedId(null);
-          }
         } else {
           const res = await fetchOnlineLeaderboard();
           setLeaderboard(res.entries);
@@ -121,123 +156,45 @@ export const CareerView: React.FC<CareerViewProps> = () => {
   }, [rawRecords, modeFilter, mapFilter, agentFilter, resultFilter, periodFilter]);
 
   const summary = useMemo(() => computeAggregatedStats(filteredRecords), [filteredRecords]);
-  const selected =
-    filteredRecords.find((r) => r.matchId === selectedId) ?? filteredRecords[0] ?? null;
 
   const handleClearAll = async () => {
     await clearLocalCareerHistory();
     setConfirmClear(false);
-    setSelectedId(null);
     setLocalRecords([]);
   };
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-[1380px] flex-col gap-4 overflow-y-auto px-6 py-5 text-white rp-screen-enter">
-      {/* Player Profile, Current Rank & Peak Rank Card */}
-      <div className="grid grid-cols-1 gap-3 border border-white/15 bg-[#0e1723]/92 p-4 lg:grid-cols-12">
-        <div className="flex items-center gap-4 lg:col-span-5">
-          <div
-            className="flex h-16 w-16 shrink-0 items-center justify-center border border-white/25 font-valorant text-lg font-bold"
-            style={{
-              background: `linear-gradient(145deg, ${equippedCard.accentFrom}, ${equippedCard.accentTo})`,
-            }}
-          >
-            LV.{prog.level}
-          </div>
-          <div className="min-w-0">
-            <div className="font-mono text-[10px] font-bold tracking-[0.22em] text-[#18e6b8]">
-              PLAYER PROFILE · [{equippedTitle.text}]
-            </div>
-            <div className="truncate font-valorant text-2xl font-bold tracking-wider text-white">
-              {equippedCard.name} ({equippedCard.nameJa})
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#9fb2c5] tabular-nums">
-              <span>XP {prog.xp}/1,000</span>
-              <span>·</span>
-              <span>VP {prog.vp.toLocaleString()}</span>
-              <span>·</span>
-              <span>RP {prog.rp.toLocaleString()}</span>
-            </div>
-          </div>
-        </div>
+    <div
+      className="rp-screen-enter relative flex h-full w-full flex-col overflow-hidden text-white"
+      style={{
+        background:
+          'radial-gradient(ellipse 70% 52% at 50% 18%, rgba(25, 62, 92, 0.72) 0%, rgba(13, 30, 48, 0.96) 58%, rgba(8, 19, 32, 1) 100%)',
+      }}
+    >
+      {/* Subtle architectural angled background lines */}
+      <div
+        className="pointer-events-none absolute inset-0 opacity-18"
+        style={{
+          backgroundImage:
+            'linear-gradient(120deg, transparent 48%, rgba(120, 185, 225, 0.14) 49%, transparent 50%), linear-gradient(30deg, transparent 46%, rgba(120, 185, 225, 0.08) 47%, transparent 48%)',
+          backgroundSize: '420px 420px',
+        }}
+      />
 
-        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-3 lg:col-span-7 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0">
-          <div className="flex items-center gap-3.5">
-            <div
-              className="flex h-12 w-12 shrink-0 rotate-45 items-center justify-center border-2"
-              style={{
-                borderColor: rankInfo.tier.color,
-                backgroundColor: `${rankInfo.tier.color}22`,
-              }}
-            >
-              <span
-                className="-rotate-45 font-valorant text-sm font-bold"
-                style={{ color: rankInfo.tier.accent }}
-              >
-                {rankInfo.tier.name.split(' ')[0].slice(0, 4)}
-              </span>
-            </div>
-            <div>
-              <div className="font-mono text-[9px] font-bold tracking-[0.22em] text-white/55">
-                CURRENT RANK (ローカル暫定 RR)
-              </div>
-              <div
-                className="font-valorant text-2xl font-bold leading-none tracking-wider"
-                style={{ color: rankInfo.tier.accent }}
-              >
-                {rankInfo.tier.name}{' '}
-                <span className="text-sm text-white/70">({rankInfo.tier.nameJa})</span>
-              </div>
-              <div className="mt-0.5 font-mono text-[10px] text-amber-300">
-                PEAK RANK: {peakRankInfo.tier.name} ({peakRankInfo.tier.nameJa})
-              </div>
-            </div>
-          </div>
-
-          <div className="w-48 font-mono tabular-nums">
-            <div className="mb-1 flex justify-between text-[10px]">
-              <span className="text-[#9fb2c5]">RR PROGRESS</span>
-              <span className="font-bold text-white">{rankInfo.rrInTier} / 100 RR</span>
-            </div>
-            <div className="h-2 w-full bg-white/10">
-              <div
-                className="h-full"
-                style={{
-                  width: `${Math.min(100, rankInfo.rrInTier)}%`,
-                  backgroundColor: rankInfo.tier.color,
-                }}
-              />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Header & Tabs */}
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-3.5">
-        <div>
-          <div className="text-[11px] font-bold tracking-[0.28em] text-[#ff4655]">
-            CAREER / MATCH HISTORY &amp; LEADERBOARD (SCHEMA v2)
-          </div>
-          <h2 className="mt-1 text-3xl font-black tracking-tight">戦績・リーダーボード</h2>
-          <p className="mt-1 text-xs text-white/60">
-            {tab === 'local' &&
-              'このブラウザ内に保存されたローカル戦績（IndexedDB / localStorage）を表示します。任意の試合からフル詳細画面を開けます。'}
-            {tab === 'online' &&
-              'サーバーに永続化された全プレイヤーの公式・カスタム戦績ログを表示します。'}
-            {tab === 'leaderboard' &&
-              `集計ランキング（累計 ${leaderboardTotalMatches} 戦の実績・架空プレイヤー生成なし）。`}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex border border-white/15 bg-[#0a1119] p-0.5 text-xs font-bold">
-            {(
-              [
-                { id: 'local', label: 'ローカル戦績' },
-                { id: 'online', label: 'サーバー戦績' },
-                { id: 'leaderboard', label: 'リーダーボード' },
-              ] as const
-            ).map((item) => (
+      <div className="relative z-10 mx-auto flex min-h-0 w-full max-w-[960px] flex-1 flex-col px-4 pb-5 pt-3 sm:px-6">
+        {/* =====================================================================
+            CENTERED SUB-TABS WITH MINT ACTIVE UNDERLINE
+           ===================================================================== */}
+        <nav className="flex shrink-0 items-center justify-center border-b border-white/15">
+          {(
+            [
+              { id: 'local', label: '対戦履歴' },
+              { id: 'online', label: 'サーバー戦績' },
+              { id: 'leaderboard', label: 'リーダーボード' },
+            ] as const
+          ).map((item) => {
+            const active = tab === item.id;
+            return (
               <button
                 key={item.id}
                 type="button"
@@ -245,472 +202,500 @@ export const CareerView: React.FC<CareerViewProps> = () => {
                   setConfirmClear(false);
                   setTab(item.id);
                 }}
-                className={`cursor-pointer px-3 py-1.5 transition-colors ${
-                  tab === item.id
-                    ? 'bg-[#65e8cb] text-[#0f1923]'
-                    : 'text-[#9fb2c5] hover:text-white'
+                className={`relative cursor-pointer px-6 py-2.5 text-xs font-bold tracking-[0.14em] transition-colors sm:px-8 sm:text-sm ${
+                  active ? 'text-white' : 'text-white/55 hover:text-white/90'
                 }`}
               >
                 {item.label}
+                {active && (
+                  <span className="absolute inset-x-0 bottom-0 h-[3px] bg-[#4be6c5]" />
+                )}
               </button>
-            ))}
+            );
+          })}
+        </nav>
+
+        {error && (
+          <div className="mt-3 border border-rose-500/40 bg-rose-950/50 px-4 py-2 text-xs text-rose-200">
+            {error}
           </div>
+        )}
 
-          <button
-            type="button"
-            onClick={() => void reload(tab)}
-            className="cursor-pointer border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-bold tracking-wider hover:bg-white/10"
-          >
-            再読み込み
-          </button>
-
-          {tab === 'local' && localRecords.length > 0 && !confirmClear && (
-            <button
-              type="button"
-              onClick={() => setConfirmClear(true)}
-              className="cursor-pointer border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-bold tracking-wider text-rose-300 hover:bg-rose-500/20"
-            >
-              ローカル初期化
-            </button>
-          )}
-          {tab === 'local' && confirmClear && (
-            <div className="flex items-center gap-2 border border-rose-500/50 bg-rose-950/70 px-3 py-1.5 text-xs">
-              <span>全削除しますか？</span>
+        {/* =====================================================================
+            LEADERBOARD TAB
+           ===================================================================== */}
+        {tab === 'leaderboard' ? (
+          <div className="mt-5 flex min-h-0 flex-1 flex-col">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="text-xs text-white/65">
+                サーバー集計ランキング（累計 <strong className="text-white">{leaderboardTotalMatches}</strong> 戦）
+              </div>
               <button
                 type="button"
-                onClick={() => void handleClearAll()}
-                className="cursor-pointer bg-rose-600 px-2 py-0.5 font-bold text-white hover:bg-rose-500"
+                onClick={() => void reload('leaderboard')}
+                className="cursor-pointer border border-white/15 bg-[#162a3d]/80 px-3 py-1.5 text-xs font-bold text-white/85 hover:bg-[#1e3850]"
               >
-                実行
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmClear(false)}
-                className="cursor-pointer border border-white/20 px-2 py-0.5 text-white/80 hover:bg-white/10"
-              >
-                取消
+                再読み込み
               </button>
             </div>
-          )}
-        </div>
-      </div>
-
-      {error && (
-        <div className="border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-sm text-rose-200">
-          {error}
-        </div>
-      )}
-
-      {/* LEADERBOARD VIEW */}
-      {tab === 'leaderboard' ? (
-        loading ? (
-          <div className="flex flex-1 items-center justify-center text-sm text-white/60">
-            リーダーボードを集計中...
-          </div>
-        ) : leaderboard.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center border border-white/10 bg-[#0d1622]/60 p-10 text-center">
-            <div className="text-lg font-bold">サーバー戦績がまだ登録されていません</div>
-            <p className="mt-2 max-w-md text-xs text-white/60">
-              アンレート・デスマッチ・オンラインカスタム戦を完了すると、実データのみがランキングに反映されます（架空BOTは一切表示されません）。
-            </p>
+            {loading ? (
+              <div className="flex flex-1 items-center justify-center text-sm text-white/60">
+                リーダーボードを集計中...
+              </div>
+            ) : leaderboard.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center border border-white/10 bg-[#0d1c2b]/70 p-10 text-center">
+                <div className="text-base font-bold">サーバー戦績がまだ登録されていません</div>
+                <p className="mt-2 max-w-md text-xs text-white/60">
+                  アンレート・デスマッチ・オンラインカスタム戦を完了すると、実データのみがランキングに反映されます。
+                </p>
+              </div>
+            ) : (
+              <div className="min-h-0 flex-1 overflow-auto border border-white/12 bg-[#0d1c2b]/88">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="sticky top-0 border-b border-white/15 bg-[#091420] text-[10px] font-bold tracking-[0.18em] text-white/60">
+                    <tr>
+                      <th className="px-4 py-3">RANK</th>
+                      <th className="px-4 py-3">PLAYER</th>
+                      <th className="px-4 py-3">TOP AGENT</th>
+                      <th className="px-4 py-3 text-right">W / L</th>
+                      <th className="px-4 py-3 text-right">WIN %</th>
+                      <th className="px-4 py-3 text-right">K / D</th>
+                      <th className="px-4 py-3 text-right">K / D / A</th>
+                      <th className="px-4 py-3 text-right">HS %</th>
+                      <th className="px-4 py-3 text-right">AVG DMG</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5 font-mono tabular-nums">
+                    {leaderboard.map((row) => {
+                      const ag = AGENTS[row.topAgentId];
+                      const rankColor =
+                        row.rank === 1
+                          ? 'text-amber-300'
+                          : row.rank === 2
+                          ? 'text-slate-200'
+                          : row.rank === 3
+                          ? 'text-orange-300'
+                          : 'text-white/60';
+                      return (
+                        <tr key={row.playerKey} className="hover:bg-white/5">
+                          <td className={`px-4 py-2.5 text-sm font-black ${rankColor}`}>
+                            #{row.rank}
+                          </td>
+                          <td className="px-4 py-2.5 font-sans">
+                            <div className="font-bold text-white">{row.playerName}</div>
+                            {row.playerTag && (
+                              <div className="font-mono text-[10px] text-white/45">
+                                {row.playerTag}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 font-sans text-[#67ecd0]">
+                            {ag?.nameJa || row.topAgentId}
+                          </td>
+                          <td className="px-4 py-2.5 text-right text-white/85">
+                            {row.wins}W / {row.losses}L
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-bold text-[#4be6c5]">
+                            {row.winRatePct}%
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-bold text-white">
+                            {row.kdRatio.toFixed(2)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right text-white/70">
+                            {row.kills} / {row.deaths} / {row.assists}
+                          </td>
+                          <td className="px-4 py-2.5 text-right text-amber-200">
+                            {row.headshotPct}%
+                          </td>
+                          <td className="px-4 py-2.5 text-right text-white/80">
+                            {row.avgDamage.toLocaleString()}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         ) : (
-          <div className="min-h-0 flex-1 overflow-auto border border-white/10 bg-[#0d1622]/90">
-            <table className="w-full border-collapse text-left text-xs">
-              <thead className="sticky top-0 border-b border-white/15 bg-[#091019] text-[10px] font-bold tracking-[0.18em] text-white/60">
-                <tr>
-                  <th className="px-4 py-3">RANK</th>
-                  <th className="px-4 py-3">PLAYER</th>
-                  <th className="px-4 py-3">TOP AGENT</th>
-                  <th className="px-4 py-3 text-right">W / L (MATCHES)</th>
-                  <th className="px-4 py-3 text-right">WIN %</th>
-                  <th className="px-4 py-3 text-right">K / D</th>
-                  <th className="px-4 py-3 text-right">K / D / A</th>
-                  <th className="px-4 py-3 text-right">HS %</th>
-                  <th className="px-4 py-3 text-right">AVG DMG</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/5 font-mono tabular-nums">
-                {leaderboard.map((row) => {
-                  const ag = AGENTS[row.topAgentId];
-                  const rankColor =
-                    row.rank === 1
-                      ? 'text-amber-300'
-                      : row.rank === 2
-                      ? 'text-slate-200'
-                      : row.rank === 3
-                      ? 'text-orange-300'
-                      : 'text-white/60';
-                  return (
-                    <tr key={row.playerKey} className="hover:bg-white/5">
-                      <td className={`px-4 py-3 text-sm font-black ${rankColor}`}>#{row.rank}</td>
-                      <td className="px-4 py-3 font-sans">
-                        <div className="font-bold text-white">{row.playerName}</div>
-                        {row.playerTag && (
-                          <div className="font-mono text-[10px] text-white/45">{row.playerTag}</div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 font-sans text-cyan-300">
-                        {ag?.nameJa || row.topAgentId}
-                      </td>
-                      <td className="px-4 py-3 text-right text-white/85">
-                        {row.wins}W / {row.losses}L ({row.matches})
-                      </td>
-                      <td className="px-4 py-3 text-right font-bold text-emerald-300">
-                        {row.winRatePct}%
-                      </td>
-                      <td className="px-4 py-3 text-right font-bold text-white">
-                        {row.kdRatio.toFixed(2)}
-                      </td>
-                      <td className="px-4 py-3 text-right text-white/70">
-                        {row.kills} / {row.deaths} / {row.assists}
-                      </td>
-                      <td className="px-4 py-3 text-right text-amber-200">{row.headshotPct}%</td>
-                      <td className="px-4 py-3 text-right text-white/80">
-                        {row.avgDamage.toLocaleString()}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )
-      ) : (
-        <>
-          {/* Filter Bar: Mode, Map, Agent, Result, Period */}
-          <div className="flex flex-wrap items-center gap-2 border border-white/12 bg-[#0b131d] px-4 py-2.5 text-xs">
-            <span className="font-mono text-[10px] font-bold tracking-wider text-[#18e6b8]">
-              FILTER:
-            </span>
-            <select
-              value={modeFilter}
-              onChange={(e) => setModeFilter(e.target.value as typeof modeFilter)}
-              className="border border-white/20 bg-[#101c2a] px-2.5 py-1 text-xs text-white"
-            >
-              <option value="ALL">全モード</option>
-              <option value="tactical">アンレート / スイフト (5v5)</option>
-              <option value="deathmatch">デスマッチ</option>
-              <option value="custom">カスタムマッチ</option>
-            </select>
+          /* =====================================================================
+             MATCH HISTORY VIEW (Centered Rank Crest + Horizontal Match Banners)
+             ===================================================================== */
+          <div className="flex min-h-0 flex-1 flex-col">
+            {/* Centered Geometric Rank Hero */}
+            <section className="flex shrink-0 flex-col items-center pb-4 pt-4 sm:pt-5">
+              <RankCrestSvg
+                color={rankInfo.tier.color}
+                accent={rankInfo.tier.accent}
+                size={68}
+              />
+              <h2
+                className="mt-1.5 text-2xl font-black tracking-wide sm:text-3xl"
+                style={{ color: rankInfo.tier.accent }}
+              >
+                {rankInfo.tier.nameJa}
+              </h2>
 
-            <select
-              value={mapFilter}
-              onChange={(e) => setMapFilter(e.target.value as typeof mapFilter)}
-              className="border border-white/20 bg-[#101c2a] px-2.5 py-1 text-xs text-white"
-            >
-              <option value="ALL">全マップ</option>
-              {MAP_IDS.map((mId) => (
-                <option key={mId} value={mId}>
-                  {MAPS_DATA[mId].codename} ({MAPS_DATA[mId].nameJa})
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={agentFilter}
-              onChange={(e) => setAgentFilter(e.target.value as typeof agentFilter)}
-              className="border border-white/20 bg-[#101c2a] px-2.5 py-1 text-xs text-white"
-            >
-              <option value="ALL">全エージェント</option>
-              {AGENT_IDS.map((aId) => (
-                <option key={aId} value={aId}>
-                  {AGENTS[aId].nameJa} ({AGENTS[aId].codename})
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={resultFilter}
-              onChange={(e) => setResultFilter(e.target.value as typeof resultFilter)}
-              className="border border-white/20 bg-[#101c2a] px-2.5 py-1 text-xs text-white"
-            >
-              <option value="ALL">全勝敗</option>
-              <option value="victory">VICTORY (勝利)</option>
-              <option value="defeat">DEFEAT (敗北)</option>
-              <option value="draw">DRAW (引分)</option>
-            </select>
-
-            <select
-              value={periodFilter}
-              onChange={(e) => setPeriodFilter(e.target.value as typeof periodFilter)}
-              className="border border-white/20 bg-[#101c2a] px-2.5 py-1 text-xs text-white"
-            >
-              <option value="ALL">全期間</option>
-              <option value="7D">直近 7日間</option>
-              <option value="30D">直近 30日間</option>
-            </select>
-          </div>
-
-          {/* KPI Summary Bar */}
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
-            {[
-              {
-                label: 'MATCHES',
-                value: String(summary.totalMatches),
-                sub: `${summary.wins}W / ${summary.losses}L`,
-              },
-              { label: 'WIN RATE', value: `${summary.winRatePct}%`, sub: '勝率' },
-              {
-                label: 'AVG ACS',
-                value: String(summary.avgAcs),
-                sub: '平均戦闘スコア',
-              },
-              {
-                label: 'K / D',
-                value: summary.kdRatio.toFixed(2),
-                sub: `${summary.totalKills}K / ${summary.totalDeaths}D`,
-              },
-              { label: 'HEADSHOT %', value: `${summary.headshotPct}%`, sub: 'HS率' },
-              { label: 'ACCURACY', value: `${summary.accuracyPct}%`, sub: '命中率' },
-              {
-                label: 'TOTAL DMG',
-                value: summary.totalDamageDealt.toLocaleString(),
-                sub: `平均 ${summary.avgDamagePerMatch}`,
-              },
-              {
-                label: 'PLAY TIME',
-                value: `${Math.max(1, Math.round(summary.totalDurationSec / 60))}m`,
-                sub: `FK ${summary.totalFirstKills} / 設置 ${summary.totalSpikePlants}`,
-              },
-            ].map((kpi) => (
-              <div key={kpi.label} className="border border-white/10 bg-[#0d1622]/90 p-3">
-                <div className="text-[10px] font-bold tracking-[0.18em] text-white/50">
-                  {kpi.label}
+              {/* Centered Horizontal RR Bar */}
+              <div className="mt-2.5 w-[260px] sm:w-[300px]">
+                <div className="h-[4px] w-full overflow-hidden bg-white/15">
+                  <div
+                    className="h-full bg-[#4be6c5] transition-all"
+                    style={{ width: `${Math.max(2, Math.min(100, rankInfo.rrInTier))}%` }}
+                  />
                 </div>
-                <div className="mt-1 font-mono text-2xl font-black tabular-nums text-white">
-                  {kpi.value}
-                </div>
-                <div className="mt-0.5 truncate text-[10px] text-white/50">{kpi.sub}</div>
-              </div>
-            ))}
-          </div>
-
-          {loading ? (
-            <div className="flex flex-1 items-center justify-center text-sm text-white/60">
-              戦績を読み込み中...
-            </div>
-          ) : filteredRecords.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center border border-white/10 bg-[#0d1622]/60 p-10 text-center">
-              <div className="text-lg font-bold">条件に一致するマッチ履歴がありません</div>
-              <p className="mt-2 max-w-md text-xs text-white/60">
-                アンレート、スイフト、デスマッチ、またはカスタムマッチを完了すると、勝敗・ACS・K/D/A・命中部位・ラウンド推移がローカルおよびサーバーへ自動保存されます。
-              </p>
-            </div>
-          ) : (
-            <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
-              {/* Left: Match History List */}
-              <div className="flex min-h-0 flex-col border border-white/10 bg-[#0d1622]/85 lg:col-span-5">
-                <div className="border-b border-white/10 px-4 py-2.5 text-[11px] font-bold tracking-[0.2em] text-white/60">
-                  {tab === 'online' ? 'SERVER MATCHES' : 'MATCH HISTORY'} ({filteredRecords.length})
-                </div>
-                <div className="flex-1 divide-y divide-white/5 overflow-y-auto">
-                  {filteredRecords.map((rec, idx) => {
-                    const ag = AGENTS[rec.agentId];
-                    const mapInfo = MAPS_DATA[rec.mapId];
-                    const active = selected?.matchId === rec.matchId;
-                    const resultColor =
-                      rec.result === 'victory'
-                        ? 'border-l-emerald-400 text-emerald-300'
-                        : rec.result === 'defeat'
-                        ? 'border-l-rose-500 text-rose-400'
-                        : 'border-l-amber-400 text-amber-300';
-                    return (
-                      <button
-                        key={`${rec.matchId}_${rec.userId || idx}`}
-                        type="button"
-                        onClick={() => setSelectedId(rec.matchId)}
-                        className={`flex w-full cursor-pointer items-center justify-between border-l-4 px-4 py-3 text-left transition ${resultColor} ${
-                          active ? 'bg-white/10' : 'hover:bg-white/5'
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-3">
-                          <AgentPortraitSvg
-                            agentId={rec.agentId}
-                            className="h-10 w-10 shrink-0 border border-white/15"
-                          />
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-xs font-black tracking-wider">
-                                {rec.result.toUpperCase()}
-                              </span>
-                              <span className="text-xs text-white/80">
-                                {mapInfo?.nameJa || rec.mapId}
-                              </span>
-                              <span className="text-[10px] uppercase text-white/45">
-                                {rec.isCustom ? 'CUSTOM' : rec.mode}
-                              </span>
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-white/55">
-                              {ag?.nameJa || rec.agentId} ・{' '}
-                              {new Date(rec.timestamp).toLocaleString('ja-JP', {
-                                month: '2-digit',
-                                day: '2-digit',
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="text-right font-mono tabular-nums">
-                          <div className="text-sm font-black text-white">
-                            {rec.mode === 'deathmatch'
-                              ? `${rec.kills} KILLS`
-                              : `${rec.attackersScore} - ${rec.defendersScore}`}
-                          </div>
-                          <div className="text-[11px] text-white/60">
-                            {rec.kills}/{rec.deaths}/{rec.assists} · {rec.acs ?? 0} ACS
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
+                <div className="mt-1 flex items-center justify-between text-[10px]">
+                  <span className="text-white/55">ランクレーティング</span>
+                  <span className="font-mono font-semibold text-white/85 tabular-nums">
+                    {rankInfo.rrInTier}/100
+                  </span>
                 </div>
               </div>
+            </section>
 
-              {/* Right: Selected Match Detail + Full Overlay Launcher */}
-              <div className="flex min-h-0 flex-col gap-4 overflow-y-auto lg:col-span-7">
-                {selected && (
-                  <div className="border border-white/10 bg-[#0d1622]/90 p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
-                      <div>
-                        <div className="text-[10px] font-bold tracking-[0.22em] text-cyan-300">
-                          MATCH DETAIL
-                          {selected.roomId ? ` · ROOM ${selected.roomId}` : ''}
-                          {selected.playerName ? ` · ${selected.playerName}` : ''}
-                        </div>
-                        <div className="mt-0.5 text-xl font-black">
-                          {MAPS_DATA[selected.mapId]?.nameJa || selected.mapId} —{' '}
-                          {selected.result.toUpperCase()} ({selected.attackersScore} -{' '}
-                          {selected.defendersScore})
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <span className="font-mono text-xs tabular-nums text-white/75">
-                          {Math.floor(selected.durationSec / 60)}m {selected.durationSec % 60}s
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setDetailModalRecord(selected)}
-                          className="cursor-pointer bg-[#18e6b8] px-3.5 py-1.5 font-display text-xs font-black tracking-wider text-[#08121a] hover:bg-[#3bf2c9]"
-                        >
-                          試合詳細 (6タブ) を開く →
-                        </button>
-                      </div>
-                    </div>
+            {/* Compact Filter Row Above Match List */}
+            <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  value={modeFilter}
+                  onChange={(e) => setModeFilter(e.target.value as typeof modeFilter)}
+                  aria-label="モード絞り込み"
+                  className="cursor-pointer border border-white/15 bg-[#1b3146]/90 px-3 py-1.5 text-xs font-semibold text-white focus:border-[#4be6c5] focus:outline-none"
+                >
+                  <option value="ALL">全モード</option>
+                  <option value="tactical">コンペティティブ / アンレート</option>
+                  <option value="deathmatch">デスマッチ</option>
+                  <option value="custom">カスタムマッチ</option>
+                </select>
 
-                    <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono tabular-nums">
-                      <div className="bg-black/30 p-3">
-                        <div className="text-[10px] text-white/50">K / D / A</div>
-                        <div className="mt-0.5 text-lg font-bold">
-                          {selected.kills} / {selected.deaths} / {selected.assists}
-                        </div>
-                      </div>
-                      <div className="bg-black/30 p-3">
-                        <div className="text-[10px] text-white/50">ACS</div>
-                        <div className="mt-0.5 text-lg font-bold text-amber-300">
-                          {selected.acs ?? selected.kills * 220 + selected.assists * 40}
-                        </div>
-                      </div>
-                      <div className="bg-black/30 p-3">
-                        <div className="text-[10px] text-white/50">HEADSHOT %</div>
-                        <div className="mt-0.5 text-lg font-bold">
-                          {selected.shotsHit > 0
-                            ? `${Math.round((selected.headshots / selected.shotsHit) * 100)}%`
-                            : '0%'}
-                        </div>
-                      </div>
-                      <div className="bg-black/30 p-3">
-                        <div className="text-[10px] text-white/50">DAMAGE</div>
-                        <div className="mt-0.5 text-lg font-bold text-[#18e6b8]">
-                          {selected.damageDealt.toLocaleString()}
-                        </div>
-                      </div>
-                    </div>
+                <select
+                  value={mapFilter}
+                  onChange={(e) => setMapFilter(e.target.value as typeof mapFilter)}
+                  aria-label="マップ絞り込み"
+                  className="cursor-pointer border border-white/12 bg-[#142638]/80 px-2.5 py-1.5 text-xs text-white/85 focus:border-[#4be6c5] focus:outline-none"
+                >
+                  <option value="ALL">全マップ</option>
+                  {MAP_IDS.map((mId) => (
+                    <option key={mId} value={mId}>
+                      {MAPS_DATA[mId].nameJa}
+                    </option>
+                  ))}
+                </select>
 
-                    {/* Weapon kills breakdown */}
-                    <div className="mt-4">
-                      <div className="text-[10px] font-bold tracking-[0.2em] text-white/50">
-                        WEAPON KILLS
-                      </div>
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        {Object.entries(selected.weaponKills || {}).length === 0 ? (
-                          <span className="text-xs text-white/45">記録なし</span>
-                        ) : (
-                          Object.entries(selected.weaponKills || {}).map(([wKey, count]) => (
-                            <div
-                              key={wKey}
-                              className="border border-white/10 bg-white/5 px-3 py-1 font-mono text-xs tabular-nums"
-                            >
-                              <span className="text-white/75">
-                                {WEAPONS[wKey as WeaponId]?.name || wKey.toUpperCase()}
-                              </span>{' '}
-                              <strong className="text-cyan-300">{count}</strong>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    </div>
+                <select
+                  value={agentFilter}
+                  onChange={(e) => setAgentFilter(e.target.value as typeof agentFilter)}
+                  aria-label="エージェント絞り込み"
+                  className="cursor-pointer border border-white/12 bg-[#142638]/80 px-2.5 py-1.5 text-xs text-white/85 focus:border-[#4be6c5] focus:outline-none"
+                >
+                  <option value="ALL">全エージェント</option>
+                  {AGENT_IDS.map((aId) => (
+                    <option key={aId} value={aId}>
+                      {AGENTS[aId].nameJa}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={resultFilter}
+                  onChange={(e) => setResultFilter(e.target.value as typeof resultFilter)}
+                  aria-label="勝敗絞り込み"
+                  className="hidden cursor-pointer border border-white/12 bg-[#142638]/80 px-2.5 py-1.5 text-xs text-white/85 focus:border-[#4be6c5] focus:outline-none sm:inline-block"
+                >
+                  <option value="ALL">全勝敗</option>
+                  <option value="victory">VICTORY</option>
+                  <option value="defeat">DEFEAT</option>
+                  <option value="draw">DRAW</option>
+                </select>
+
+                <select
+                  value={periodFilter}
+                  onChange={(e) => setPeriodFilter(e.target.value as typeof periodFilter)}
+                  aria-label="期間絞り込み"
+                  className="hidden cursor-pointer border border-white/12 bg-[#142638]/80 px-2.5 py-1.5 text-xs text-white/85 focus:border-[#4be6c5] focus:outline-none md:inline-block"
+                >
+                  <option value="ALL">全期間</option>
+                  <option value="7D">直近7日</option>
+                  <option value="30D">直近30日</option>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowStatsSummary((v) => !v)}
+                  className={`cursor-pointer border px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                    showStatsSummary
+                      ? 'border-[#4be6c5] bg-[#4be6c5]/20 text-[#67ecd0]'
+                      : 'border-white/15 bg-[#142638]/80 text-white/80 hover:text-white'
+                  }`}
+                >
+                  集計サマリー
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void reload(tab)}
+                  className="cursor-pointer border border-white/15 bg-[#142638]/80 px-2.5 py-1.5 text-xs font-bold text-white/80 hover:text-white"
+                >
+                  更新
+                </button>
+                {tab === 'local' && localRecords.length > 0 && !confirmClear && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(true)}
+                    className="cursor-pointer border border-rose-500/35 bg-rose-950/35 px-2.5 py-1.5 text-xs font-bold text-rose-300 hover:bg-rose-900/45"
+                  >
+                    初期化
+                  </button>
+                )}
+                {tab === 'local' && confirmClear && (
+                  <div className="flex items-center gap-1.5 border border-rose-500/50 bg-rose-950/85 px-2.5 py-1 text-xs">
+                    <span>削除?</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleClearAll()}
+                      className="cursor-pointer bg-rose-600 px-2 py-0.5 font-bold text-white hover:bg-rose-500"
+                    >
+                      実行
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClear(false)}
+                      className="cursor-pointer border border-white/20 px-2 py-0.5 text-white/80"
+                    >
+                      取消
+                    </button>
                   </div>
                 )}
+              </div>
+            </div>
 
-                {/* Agent & Weapon Usage Aggregates */}
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div className="border border-white/10 bg-[#0d1622]/90 p-4">
-                    <div className="text-[10px] font-bold tracking-[0.2em] text-white/55">
-                      TOP AGENTS · エージェント別戦績
-                    </div>
-                    <div className="mt-2 space-y-2">
-                      {Object.entries(summary.agentBreakdown)
-                        .sort((a, b) => b[1].matches - a[1].matches)
-                        .slice(0, 5)
-                        .map(([aId, item]) => (
-                          <div
-                            key={aId}
-                            className="flex items-center justify-between font-mono text-xs tabular-nums"
-                          >
-                            <span className="font-sans font-bold text-white/90">
-                              {AGENTS[aId as AgentId]?.nameJa || aId}
-                            </span>
-                            <span className="text-white/65">
-                              {item.matches}戦 / {item.wins}勝 / {item.kills}K
-                            </span>
-                          </div>
-                        ))}
+            {/* Optional Collapsible Career KPI & Top Weapons/Agents Summary */}
+            {showStatsSummary && (
+              <div className="mb-2.5 shrink-0 border border-white/15 bg-[#0c1a29]/92 p-3">
+                <div className="grid grid-cols-3 gap-2 font-mono text-xs tabular-nums sm:grid-cols-6">
+                  <div className="bg-black/25 px-2.5 py-2">
+                    <div className="text-[9px] text-white/50">MATCHES</div>
+                    <div className="text-base font-black text-white">
+                      {summary.totalMatches}{' '}
+                      <span className="text-[10px] font-normal text-white/60">
+                        ({summary.wins}W-{summary.losses}L)
+                      </span>
                     </div>
                   </div>
-
-                  <div className="border border-white/10 bg-[#0d1622]/90 p-4">
-                    <div className="text-[10px] font-bold tracking-[0.2em] text-white/55">
-                      TOP WEAPONS · 武器別キル集計
+                  <div className="bg-black/25 px-2.5 py-2">
+                    <div className="text-[9px] text-white/50">WIN RATE</div>
+                    <div className="text-base font-black text-[#4be6c5]">{summary.winRatePct}%</div>
+                  </div>
+                  <div className="bg-black/25 px-2.5 py-2">
+                    <div className="text-[9px] text-white/50">AVG ACS</div>
+                    <div className="text-base font-black text-amber-300">{summary.avgAcs}</div>
+                  </div>
+                  <div className="bg-black/25 px-2.5 py-2">
+                    <div className="text-[9px] text-white/50">K / D</div>
+                    <div className="text-base font-black text-white">
+                      {summary.kdRatio.toFixed(2)}
                     </div>
-                    <div className="mt-2 space-y-2">
-                      {Object.entries(summary.weaponBreakdown).length === 0 ? (
-                        <div className="text-xs text-white/45">データなし</div>
-                      ) : (
-                        Object.entries(summary.weaponBreakdown)
-                          .sort((a, b) => b[1] - a[1])
-                          .slice(0, 5)
-                          .map(([wId, kills]) => (
-                            <div
-                              key={wId}
-                              className="flex items-center justify-between font-mono text-xs tabular-nums"
-                            >
-                              <span className="font-sans font-bold text-white/90">
-                                {WEAPONS[wId as WeaponId]?.name || wId.toUpperCase()}
-                              </span>
-                              <span className="text-cyan-300">{kills} KILLS</span>
-                            </div>
-                          ))
-                      )}
+                  </div>
+                  <div className="bg-black/25 px-2.5 py-2">
+                    <div className="text-[9px] text-white/50">HEADSHOT %</div>
+                    <div className="text-base font-black text-white">{summary.headshotPct}%</div>
+                  </div>
+                  <div className="bg-black/25 px-2.5 py-2">
+                    <div className="text-[9px] text-white/50">TOP WEAPON</div>
+                    <div className="truncate text-sm font-black text-[#67ecd0]">
+                      {(() => {
+                        const top = Object.entries(summary.weaponBreakdown).sort(
+                          (a, b) => b[1] - a[1]
+                        )[0];
+                        return top
+                          ? WEAPONS[top[0] as WeaponId]?.name || top[0].toUpperCase()
+                          : '—';
+                      })()}
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
-        </>
-      )}
+            )}
+
+            {/* =====================================================================
+                FULL-WIDTH HORIZONTAL MATCH HISTORY BANNERS (Matching Reference)
+               ===================================================================== */}
+            {loading ? (
+              <div className="flex flex-1 items-center justify-center text-sm text-white/60">
+                戦績を読み込み中...
+              </div>
+            ) : filteredRecords.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center border border-white/10 bg-[#0d1c2b]/70 p-10 text-center">
+                <div className="text-base font-bold">条件に一致するマッチ履歴がありません</div>
+                <p className="mt-2 max-w-md text-xs text-white/60">
+                  アンレート、スイフト、デスマッチ、またはカスタムマッチを完了すると、対戦履歴が自動的に記録されます。
+                </p>
+              </div>
+            ) : (
+              <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-2 [&::-webkit-scrollbar-thumb]:bg-white/90 [&::-webkit-scrollbar-track]:bg-white/10 [&::-webkit-scrollbar]:w-1.5">
+                {filteredRecords.map((rec, idx) => {
+                  const mapInfo = MAPS_DATA[rec.mapId] || MAPS_DATA.ascent;
+                  const isWin = rec.result === 'victory';
+                  const isDefeat = rec.result === 'defeat';
+                  const scoreVal = rec.acs ?? rec.kills * 220 + rec.assists * 40;
+                  const rrEstimate = isWin
+                    ? `+${Math.min(32, Math.max(16, Math.round(scoreVal / 14)))}`
+                    : isDefeat
+                    ? `-${Math.min(24, Math.max(10, 26 - Math.round(scoreVal / 30)))}`
+                    : '+0';
+
+                  const rowBg = isWin
+                    ? 'linear-gradient(90deg, #10454a 0%, #103b46 52%, #0d2a38 100%)'
+                    : isDefeat
+                    ? 'linear-gradient(90deg, #4b1d2c 0%, #3d1826 52%, #291421 100%)'
+                    : 'linear-gradient(90deg, #2e3844 0%, #232c38 52%, #18202b 100%)';
+
+                  const fadeEdgeColor = isWin ? '#103b46' : isDefeat ? '#3d1826' : '#232c38';
+                  const myScore =
+                    rec.playerTeam === 'attackers' ? rec.attackersScore : rec.defendersScore;
+                  const enemyScore =
+                    rec.playerTeam === 'attackers' ? rec.defendersScore : rec.attackersScore;
+
+                  return (
+                    <div
+                      key={`${rec.matchId}_${rec.userId || idx}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setDetailModalRecord(rec)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setDetailModalRecord(rec);
+                        }
+                      }}
+                      className="group relative flex h-[66px] w-full cursor-pointer items-stretch overflow-hidden border-y border-white/8 transition-all hover:brightness-110 sm:h-[72px]"
+                      style={{ background: rowBg }}
+                    >
+                      {/* 1. Flush-Left Square Agent Portrait */}
+                      <div className="relative h-full w-[66px] shrink-0 overflow-hidden bg-[#0b1824] sm:w-[72px]">
+                        <OfficialAgentImg
+                          agentId={rec.agentId}
+                          variant="display"
+                          alt={AGENTS[rec.agentId]?.nameJa || rec.agentId}
+                          className="h-full w-full object-cover object-top"
+                        />
+                      </div>
+
+                      {/* 2. Mini Rank Crest + RR Delta */}
+                      <div className="flex w-[54px] shrink-0 flex-col items-center justify-center sm:w-[62px]">
+                        <RankCrestSvg
+                          color={rankInfo.tier.color}
+                          accent={rankInfo.tier.accent}
+                          size={28}
+                        />
+                        <span
+                          className={`mt-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                            isWin
+                              ? 'text-[#4be6c5]'
+                              : isDefeat
+                              ? 'text-[#ff5966]'
+                              : 'text-white/70'
+                          }`}
+                        >
+                          {rec.isCustom ? 'CUST' : rec.mode === 'deathmatch' ? 'DM' : rrEstimate}
+                        </span>
+                      </div>
+
+                      {/* 3. Stacked KDA & SCORE */}
+                      <div className="flex w-[142px] shrink-0 flex-col justify-center pl-1 font-mono tabular-nums sm:w-[164px]">
+                        <div className="flex items-baseline gap-2">
+                          <span className="w-10 text-[10px] font-semibold tracking-wider text-white/55">
+                            KDA
+                          </span>
+                          <span className="text-sm font-bold text-white sm:text-[15px]">
+                            {rec.kills} / {rec.deaths} / {rec.assists}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex items-baseline gap-2">
+                          <span className="w-10 text-[10px] font-semibold tracking-wider text-white/55">
+                            SCORE
+                          </span>
+                          <span className="text-xs font-semibold text-white/85">
+                            {scoreVal.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* 4. MVP Distinction Label */}
+                      <div className="hidden w-[80px] shrink-0 items-center justify-center sm:flex">
+                        {rec.isMatchMvp ? (
+                          <span className="text-[11px] font-black tracking-wide text-[#f6e47c]">
+                            対戦MVP
+                          </span>
+                        ) : rec.isTeamMvp ? (
+                          <span className="text-[11px] font-bold tracking-wide text-[#d4e1ed]">
+                            チームMVP
+                          </span>
+                        ) : null}
+                      </div>
+
+                      {/* 5. Centered VICTORY / DEFEAT + Score */}
+                      <div className="z-10 flex flex-1 flex-col items-center justify-center px-2 text-center">
+                        <div
+                          className={`text-sm font-black tracking-[0.08em] sm:text-base ${
+                            isWin
+                              ? 'text-[#4ce8c8]'
+                              : isDefeat
+                              ? 'text-[#ff4b5b]'
+                              : 'text-amber-300'
+                          }`}
+                        >
+                          {rec.result.toUpperCase()}
+                        </div>
+                        <div className="font-mono text-sm font-bold leading-tight text-white tabular-nums sm:text-[15px]">
+                          {rec.mode === 'deathmatch'
+                            ? `${rec.kills} KILLS`
+                            : `${myScore} - ${enemyScore}`}
+                        </div>
+                      </div>
+
+                      {/* 6. Right-Fading Map Splash Thumbnail */}
+                      <div className="relative hidden w-[190px] shrink-0 overflow-hidden sm:block md:w-[238px]">
+                        <img
+                          src={mapInfo.listIconUrl || mapInfo.splashUrl}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            const img = e.currentTarget;
+                            if (img.dataset.fallbackApplied !== '1' && mapInfo.splashUrl && img.src !== mapInfo.splashUrl) {
+                              img.dataset.fallbackApplied = '1';
+                              img.src = mapInfo.splashUrl;
+                            } else {
+                              img.style.opacity = '0';
+                            }
+                          }}
+                          className="h-full w-full object-cover opacity-90 transition-transform duration-300 group-hover:scale-105"
+                        />
+                        <div
+                          className="pointer-events-none absolute inset-0"
+                          style={{
+                            background: `linear-gradient(90deg, ${fadeEdgeColor} 0%, ${fadeEdgeColor}cc 18%, transparent 62%)`,
+                          }}
+                        />
+                        <div className="pointer-events-none absolute bottom-1 right-2 font-mono text-[9px] font-bold tracking-widest text-white/75 drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
+                          {mapInfo.codename}
+                        </div>
+                      </div>
+
+                      {/* 7. Far-Right Expand Arrow Button */}
+                      <div className="flex w-[36px] shrink-0 items-center justify-center border-l border-white/10 bg-black/25 text-white/75 transition-colors group-hover:bg-white/15 group-hover:text-white">
+                        <ExpandArrowsIcon className="h-4 w-4" />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Full Stored-Match 6-Tab Detail Viewer Modal */}
       {detailModalRecord && (

@@ -82,6 +82,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   const [sortKey, setSortKey] = useState<ScoreboardSortKey>('acs');
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
   const [selectedRoundNum, setSelectedRoundNum] = useState<number>(1);
+  const [show3dMvpModal, setShow3dMvpModal] = useState<boolean>(false);
   const [showIntroCurtain, setShowIntroCurtain] = useState<boolean>(() => {
     if (isStoredReview || (initialTab && initialTab !== 'mvp')) return false;
     if (
@@ -209,6 +210,25 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   const matchMvp = acsRankOrdered[0] || myRow || null;
   const myTeamMvp = acsRankOrdered.find((p) => p.team === playerTeam) || myRow || null;
   const enemyTeamMvp = acsRankOrdered.find((p) => p.team !== playerTeam) || null;
+
+  // Build 5-agent standing showcase lineup with top team performer (MVP) centered at slot 2
+  const showcaseLineup = useMemo(() => {
+    const pool =
+      mode === 'deathmatch'
+        ? acsRankOrdered.slice(0, 5)
+        : acsRankOrdered.filter((p) => p.team === playerTeam).slice(0, 5);
+    const ranked = pool.length > 0 ? pool : acsRankOrdered.slice(0, 5);
+    const top = ranked[0] || null;
+    // Arrange symmetrically: [rank3, rank2, MVP(rank1 center), rank4, rank5]
+    const slots: Array<ScoreboardEntry | null> = [
+      ranked[2] || null,
+      ranked[1] || null,
+      top,
+      ranked[3] || null,
+      ranked[4] || null,
+    ];
+    return { slots, centerMvp: top };
+  }, [acsRankOrdered, mode, playerTeam]);
 
   const sortedBoard = useMemo(() => {
     const getVal = (p: ScoreboardEntry, key: ScoreboardSortKey): number => {
@@ -427,104 +447,110 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
         </button>
       )}
 
-      {/* Original Victory Arena Horizon Backdrop */}
+      {/* Atmospheric Victory Emerald / Defeat Crimson / Draw Slate Backdrop */}
       <img
         src={victoryBg}
         alt=""
-        className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-32"
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-18 mix-blend-luminosity"
       />
       <div
         className="pointer-events-none absolute inset-0"
         style={{
-          background:
-            'radial-gradient(ellipse at 50% 25%, rgba(16, 30, 44, 0.55) 0%, rgba(8, 14, 22, 0.94) 70%, rgba(6, 10, 16, 0.98) 100%)',
+          background: isVictory
+            ? 'radial-gradient(ellipse 80% 68% at 50% 28%, rgba(16, 118, 106, 0.88) 0%, rgba(7, 56, 58, 0.94) 52%, rgba(4, 18, 24, 0.99) 100%)'
+            : result === 'defeat'
+            ? 'radial-gradient(ellipse 80% 68% at 50% 28%, rgba(126, 26, 44, 0.86) 0%, rgba(56, 13, 24, 0.95) 52%, rgba(12, 8, 14, 0.99) 100%)'
+            : 'radial-gradient(ellipse 80% 68% at 50% 28%, rgba(52, 68, 86, 0.86) 0%, rgba(18, 28, 40, 0.95) 55%, rgba(7, 12, 18, 0.99) 100%)',
         }}
       />
 
-      {/* Top Match Result Ribbon & Navigation */}
-      <header className="relative z-10 flex flex-wrap items-center justify-between gap-4 border-b border-white/15 bg-[#0a121c]/92 px-6 py-3">
-        <div className="flex items-center gap-5">
-          <div>
-            <div className="font-mono text-[10px] font-bold tracking-[0.26em] text-[#9fb2c5]">
-              {mapDef.codename} ({mapDef.nameJa}) · {mode.toUpperCase()} ·{' '}
-              {new Date(matchTimestamp).toLocaleString('ja-JP')}
+      {/* Compact Top Result Navigation Strip */}
+      <header className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#061218]/65 px-4 py-2 backdrop-blur-sm sm:px-6">
+        <div className="flex items-center gap-3">
+          <div className="leading-tight">
+            <div className="font-mono text-[10px] font-bold tracking-[0.24em] text-white/80 uppercase">
+              {mapDef.codename}
             </div>
-            <div className="flex items-baseline gap-3">
-              <h1
-                className="font-valorant text-4xl font-bold leading-none tracking-[0.14em]"
+            <div className="font-mono text-[9px] tracking-[0.2em] text-white/55 uppercase">
+              {mode === 'deathmatch' ? 'DEATHMATCH' : 'SWIFTPLAY'} · {formatDuration(durationSec)}
+            </div>
+          </div>
+          {tab !== 'mvp' && (
+            <div className="ml-2 flex items-baseline gap-2 border-l border-white/15 pl-3">
+              <span
+                className="font-valorant text-2xl font-bold leading-none tracking-[0.12em]"
                 style={{ color: heroColor }}
               >
                 {heroTitle}
-              </h1>
-              <span className="font-valorant text-3xl font-bold leading-none text-white tabular-nums">
-                {mode === 'deathmatch'
-                  ? `${myRow?.kills ?? 0} KILLS`
-                  : `${myScore} - ${enemyScore}`}
               </span>
-              <span className="text-xs font-bold text-[#9fb2c5]">{heroJa}</span>
-              <span className="font-mono text-xs text-white/50">
-                ({formatDuration(durationSec)})
+              <span className="font-valorant text-xl font-bold leading-none text-white tabular-nums">
+                {mode === 'deathmatch' ? `${myRow?.kills ?? 0}K` : `${myScore} - ${enemyScore}`}
               </span>
             </div>
-          </div>
+          )}
         </div>
 
-        {/* 6 Post-Match Sub-Tabs (MVP -> Summary -> Scoreboard -> Timeline -> Performance -> Progression) */}
-        <nav className="flex flex-wrap items-center gap-1 border border-white/15 bg-[#0b131d] p-0.5">
+        {/* 6 Post-Match Sub-Tabs (Clean underline nav) */}
+        <nav className="flex flex-wrap items-center gap-1">
           {(
             [
-              { id: 'mvp', label: '1. MVP (3D)' },
-              { id: 'summary', label: '2. サマリー' },
-              { id: 'scoreboard', label: '3. スコアボード' },
-              { id: 'timeline', label: '4. タイムライン' },
-              { id: 'performance', label: '5. パフォーマンス' },
-              { id: 'progression', label: '6. 報酬・進行' },
+              { id: 'mvp', label: 'リザルト' },
+              { id: 'summary', label: 'サマリー' },
+              { id: 'scoreboard', label: 'スコアボード' },
+              { id: 'timeline', label: 'タイムライン' },
+              { id: 'performance', label: 'パフォーマンス' },
+              { id: 'progression', label: '報酬・進行' },
             ] as Array<{ id: ResultTab; label: string }>
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                audioEngine.playUiClick(false);
-                setTab(item.id);
-              }}
-              className={`cursor-pointer px-3.5 py-1.5 text-xs font-bold tracking-wider transition-colors ${
-                tab === item.id
-                  ? 'bg-[#ece8e1] text-[#0b121b]'
-                  : 'text-[#9fb2c5] hover:text-white'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+          ).map((item) => {
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  audioEngine.playUiClick(false);
+                  setTab(item.id);
+                }}
+                className={`relative cursor-pointer px-3 py-1.5 text-xs font-bold tracking-wider transition-colors ${
+                  active ? 'text-white' : 'text-white/60 hover:text-white'
+                }`}
+              >
+                {item.label}
+                {active && (
+                  <span
+                    className="absolute inset-x-1 bottom-0 h-[2px]"
+                    style={{ backgroundColor: heroColor }}
+                  />
+                )}
+              </button>
+            );
+          })}
         </nav>
 
         <div className="flex items-center gap-2">
-          {currentStepIdx > 0 && (
+          {tab === 'mvp' && matchMvp && (
+            <button
+              type="button"
+              onClick={() => setShow3dMvpModal(true)}
+              className="cursor-pointer border border-white/25 bg-white/8 px-3 py-1.5 text-[11px] font-bold tracking-wider text-white/90 hover:border-[#4be6c5] hover:text-[#4be6c5]"
+            >
+              3D MVP表示
+            </button>
+          )}
+          {tab !== 'mvp' && currentStepIdx > 0 && (
             <button
               type="button"
               onClick={handlePrevStep}
-              className="cursor-pointer border border-white/20 bg-white/5 px-3 py-2 text-xs font-bold text-[#9fb2c5] hover:border-white/40 hover:text-white"
+              className="cursor-pointer border border-white/20 bg-white/5 px-2.5 py-1.5 text-[11px] font-bold text-white/80 hover:border-white/45 hover:text-white"
             >
               ← 前へ
             </button>
           )}
-          <button
-            type="button"
-            onClick={handleNextStep}
-            className="rp-cta-primary cursor-pointer bg-[#18e6b8] px-4 py-2 font-display text-xs font-black tracking-[0.14em] text-[#08121a] uppercase hover:bg-[#3df2c9]"
-          >
-            {currentStepIdx < TAB_SEQUENCE.length - 1
-              ? '次へ →'
-              : isStoredReview
-              ? '詳細を閉じる'
-              : 'ロビーへ完了 →'}
-          </button>
           {onPlayAgain && !isStoredReview && (
             <button
               type="button"
               onClick={onPlayAgain}
-              className="cursor-pointer bg-[#ff4655] px-4 py-2 font-display text-xs font-bold tracking-[0.14em] text-white uppercase hover:bg-[#ff5f6d]"
+              className="cursor-pointer bg-[#ff4655] px-3.5 py-1.5 font-display text-[11px] font-bold tracking-[0.14em] text-white uppercase hover:bg-[#ff5f6d]"
             >
               再戦
             </button>
@@ -532,7 +558,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
           <button
             type="button"
             onClick={onReturnToLobby}
-            className="cursor-pointer border border-white/25 bg-white/8 px-3.5 py-2 font-display text-xs font-bold tracking-[0.12em] text-[#ece8e1] hover:border-[#18e6b8] hover:text-[#18e6b8]"
+            className="cursor-pointer border border-white/25 bg-white/8 px-3 py-1.5 font-display text-[11px] font-bold tracking-[0.1em] text-[#ece8e1] hover:border-[#18e6b8] hover:text-[#18e6b8]"
           >
             {isStoredReview ? '戦績へ戻る' : 'ロビーへ戻る'}
           </button>
@@ -540,190 +566,170 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
       </header>
 
       {/* Main Content */}
-      <main className="relative z-10 mx-auto flex min-h-0 w-full max-w-[1380px] flex-1 flex-col overflow-y-auto px-6 py-5">
-        {/* === TAB 1: DEDICATED 3D MVP SHOWCASE SCREEN === */}
-        {tab === 'mvp' && matchMvp && (
-          <div className="grid flex-1 grid-cols-1 gap-5 lg:grid-cols-12">
-            {/* Left 7 Cols: Large Interactive 3D Character Stage */}
+      <main
+        className={`relative z-10 flex min-h-0 w-full flex-1 flex-col ${
+          tab === 'mvp'
+            ? 'overflow-hidden'
+            : 'mx-auto max-w-[1380px] overflow-y-auto px-6 py-5'
+        }`}
+      >
+        {/* === TAB 1: FULL-BLEED 5-AGENT VICTORY/DEFEAT MVP LINEUP SHOWCASE === */}
+        {tab === 'mvp' && (
+          <div className="relative flex h-full w-full flex-col items-center justify-between overflow-hidden px-4 pb-6 pt-3 sm:px-8 sm:pb-8">
+            {/* Subtle Right-Edge Vertical Map Coordinate Stamp */}
+            <div className="pointer-events-none absolute right-3 top-1/3 hidden origin-center rotate-90 font-mono text-[9px] tracking-[0.28em] text-white/40 lg:block">
+              {mapDef.coordinates}
+            </div>
+
+            {/* Giant Background VICTORY / DEFEAT Typography + Flanking Scores */}
+            <div className="pointer-events-none absolute inset-x-0 top-1 z-0 flex items-start justify-center gap-4 px-6 sm:top-3 sm:gap-8">
+              <span className="mt-3 font-valorant text-5xl font-bold leading-none text-[#84f8de] tabular-nums drop-shadow-[0_4px_18px_rgba(0,0,0,0.45)] sm:text-6xl xl:text-7xl">
+                {mode === 'deathmatch' ? myRow?.kills ?? 0 : myScore}
+              </span>
+              <span
+                className="font-valorant select-none text-[17.5vw] font-black leading-[0.8] tracking-[0.03em] sm:text-[16.5vw] xl:text-[252px]"
+                style={{
+                  color: isVictory
+                    ? 'rgba(132, 248, 222, 0.86)'
+                    : result === 'defeat'
+                    ? 'rgba(255, 86, 100, 0.86)'
+                    : 'rgba(245, 209, 108, 0.84)',
+                }}
+              >
+                {heroTitle}
+              </span>
+              <span className="mt-3 font-valorant text-5xl font-bold leading-none text-[#ff4655] tabular-nums drop-shadow-[0_4px_18px_rgba(0,0,0,0.45)] sm:text-6xl xl:text-7xl">
+                {enemyScore}
+              </span>
+            </div>
+
+            {/* Dark Floor Shadow Vignette under Agents */}
             <div
-              className="relative flex flex-col justify-between overflow-hidden border p-4 lg:col-span-7"
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-[5] h-[34%]"
               style={{
-                borderColor:
-                  matchMvp.team === playerTeam
-                    ? 'rgba(24, 230, 184, 0.5)'
-                    : 'rgba(255, 70, 85, 0.5)',
                 background:
-                  matchMvp.team === playerTeam
-                    ? 'linear-gradient(155deg, rgba(16,42,48,0.88) 0%, rgba(10,18,28,0.95) 100%)'
-                    : 'linear-gradient(155deg, rgba(46,16,24,0.88) 0%, rgba(10,18,28,0.95) 100%)',
+                  'linear-gradient(180deg, rgba(4,16,22,0) 0%, rgba(4,16,22,0.52) 55%, rgba(3,10,16,0.92) 100%)',
               }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <span className="bg-amber-400 px-3 py-1 font-valorant text-sm font-black tracking-[0.2em] text-[#09111a]">
-                    ★ MATCH MVP
-                  </span>
-                  <span className="font-mono text-xs font-bold text-amber-300">
-                    全プレイヤー最高 ACS スコア選出
-                  </span>
-                </div>
-                <span className="font-mono text-xs font-bold text-white/70">
-                  FINAL SCORE: {myScore} - {enemyScore}
-                </span>
+            />
+
+            {/* 5-Agent Standing Full-Portrait Lineup + Overlapping 5-Column Stat Cards */}
+            <div className="relative z-10 mx-auto flex min-h-0 w-full max-w-[1260px] flex-1 flex-col justify-end">
+              {/* Layer A: 5 Towering Full-Body Standing Agent Portraits (Height-driven so square 2048x2048 PNGs aren't shrunk by column width) */}
+              <div className="pointer-events-none absolute inset-x-0 bottom-[2%] top-0 grid grid-cols-5 items-end">
+                {showcaseLineup.slots.map((entry, slotIdx) => {
+                  if (!entry) return <div key={`empty-art-${slotIdx}`} />;
+                  const ag = AGENTS[entry.agentId] || AGENTS.jett;
+                  const isCenter = slotIdx === 2;
+                  const isInner = slotIdx === 1 || slotIdx === 3;
+                  return (
+                    <div
+                      key={`art-${entry.id}`}
+                      className={`relative flex h-full items-end justify-center overflow-visible ${
+                        isCenter ? 'z-20' : isInner ? 'z-10' : 'z-0'
+                      }`}
+                    >
+                      <img
+                        src={ag.portraitUrl || ag.iconUrl}
+                        alt={ag.nameJa}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const target = e.currentTarget;
+                          if (target.src !== ag.iconUrl) target.src = ag.iconUrl;
+                        }}
+                        className={`w-auto max-w-none object-contain object-bottom drop-shadow-[0_18px_32px_rgba(0,0,0,0.72)] ${
+                          isCenter
+                            ? 'h-[82vh] translate-y-[2%]'
+                            : isInner
+                            ? 'h-[75vh] translate-y-[4%]'
+                            : 'h-[69vh] translate-y-[6%]'
+                        }`}
+                      />
+                    </div>
+                  );
+                })}
               </div>
 
-              <div className="my-2 h-80 w-full sm:h-96">
-                <Suspense fallback={<div className="flex h-full items-center justify-center font-mono text-xs text-slate-400">3D MVP LOADING...</div>}>
-                  <ModelPreview3D
-                    mode="agent"
-                    agentId={matchMvp.agentId}
-                    title={`${matchMvp.name} // ${(AGENTS[matchMvp.agentId] || AGENTS.jett).codename}`}
-                    subtitle="MATCH MVP 3D SHOWCASE · ドラッグで回転"
-                  />
-                </Suspense>
-              </div>
+              {/* Layer B: 5 Horizontal Combat Score Cards */}
+              <div className="relative z-20 mb-[10%] grid grid-cols-5 items-stretch gap-1.5 sm:mb-[9%] sm:gap-2.5">
+                {showcaseLineup.slots.map((entry, slotIdx) => {
+                  const isCenterMvp = slotIdx === 2;
+                  if (!entry) {
+                    return (
+                      <div
+                        key={`empty-card-${slotIdx}`}
+                        className="border-t border-white/15 bg-[#091822]/45 px-2 py-5 text-center opacity-40"
+                      >
+                        <div className="font-mono text-[10px] text-white/50">—</div>
+                      </div>
+                    );
+                  }
+                  const ag = AGENTS[entry.agentId] || AGENTS.jett;
+                  const acs = entry.acs ?? entry.kills * 220 + entry.assists * 40;
+                  return (
+                    <div
+                      key={`card-${entry.id}`}
+                      className={`relative flex flex-col items-center px-2 pb-4 pt-5 text-center shadow-[0_12px_30px_rgba(0,0,0,0.45)] sm:px-3 sm:pb-5 sm:pt-6 ${
+                        isCenterMvp
+                          ? 'border-t border-white/50'
+                          : 'border-t border-white/30 bg-[#091822]/78 backdrop-blur-[2px]'
+                      }`}
+                      style={
+                        isCenterMvp
+                          ? {
+                              background:
+                                'linear-gradient(180deg, rgba(16, 25, 35, 0.84) 0%, rgba(114, 24, 42, 0.9) 62%, rgba(255, 70, 85, 0.96) 100%)',
+                            }
+                          : undefined
+                      }
+                    >
+                      {/* Solid Off-White MVP Badge Straddling Top Border */}
+                      {isCenterMvp && (
+                        <div className="absolute -top-4 left-1/2 -translate-x-1/2 bg-[#ece8e1] px-5 py-0.5 font-valorant text-base font-black leading-tight tracking-[0.14em] text-[#0c141c] shadow-lg sm:-top-5 sm:px-7 sm:text-xl">
+                          MVP
+                        </div>
+                      )}
 
-              <div className="flex flex-wrap items-end justify-between gap-4 border-t border-white/15 pt-3">
-                <div>
-                  <div className="font-mono text-[10px] font-bold tracking-[0.26em] text-amber-300">
-                    {(AGENTS[matchMvp.agentId] || AGENTS.jett).role.toUpperCase()} ·{' '}
-                    {(AGENTS[matchMvp.agentId] || AGENTS.jett).nameJa}
-                  </div>
-                  <div className="font-valorant text-5xl font-bold leading-none tracking-wider text-white">
-                    {matchMvp.name}
-                    {matchMvp.isPlayer ? ' (YOU)' : ''}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setTab('summary')}
-                  className="cursor-pointer bg-[#18e6b8] px-6 py-2.5 font-display text-xs font-black tracking-[0.16em] text-[#08121a] uppercase hover:bg-[#3bf2c9]"
-                >
-                  試合結果サマリーへ進む →
-                </button>
+                      <div className="font-mono text-[9px] font-semibold tracking-[0.2em] text-white/65 uppercase sm:text-[10px]">
+                        {ag.codename}
+                      </div>
+                      <div
+                        className={`mt-0.5 max-w-full truncate font-valorant text-lg font-bold leading-tight tracking-wider uppercase sm:text-2xl xl:text-[26px] ${
+                          entry.isPlayer ? 'text-[#f7e783]' : 'text-white'
+                        }`}
+                      >
+                        {entry.name}
+                      </div>
+
+                      <div className="my-2.5 h-px w-[68%] bg-white/30" />
+
+                      <div className="font-sans text-lg font-bold leading-none text-white tabular-nums sm:text-2xl">
+                        {entry.kills} / {entry.deaths} / {entry.assists}
+                      </div>
+                      <div className="mt-1 font-mono text-[9px] tracking-[0.22em] text-white/65 sm:text-[10px]">
+                        KDA
+                      </div>
+
+                      <div className="mt-2.5 font-sans text-lg font-bold leading-none text-white tabular-nums sm:text-2xl">
+                        {acs}
+                      </div>
+                      <div className="mt-1 font-mono text-[9px] tracking-[0.18em] text-white/65 sm:text-[10px]">
+                        COMBAT SCORE
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Right 5 Cols: Match MVP Metrics + Team MVP Comparison */}
-            <div className="flex flex-col justify-between gap-4 lg:col-span-5">
-              <div className="border border-amber-400/45 bg-[#0e1824]/94 p-5">
-                <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2.5">
-                  <span className="font-valorant text-2xl font-bold tracking-wider text-amber-300">
-                    MATCH MVP COMBAT RECORD
-                  </span>
-                  <span
-                    className={`px-2.5 py-0.5 font-mono text-[10px] font-bold ${
-                      matchMvp.team === playerTeam
-                        ? 'bg-[#18e6b8]/20 text-[#18e6b8]'
-                        : 'bg-[#ff4655]/20 text-[#ff8b94]'
-                    }`}
-                  >
-                    {matchMvp.team === playerTeam ? 'ALLY TEAM' : 'OPPONENT TEAM'}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 font-mono tabular-nums">
-                  <div className="border border-white/10 bg-[#09111a] p-3.5">
-                    <div className="text-[10px] text-[#9fb2c5]">AVERAGE COMBAT SCORE (ACS)</div>
-                    <div className="mt-1 text-3xl font-black text-amber-300">
-                      {matchMvp.acs ?? matchMvp.kills * 220 + matchMvp.assists * 40}
-                    </div>
-                  </div>
-                  <div className="border border-white/10 bg-[#09111a] p-3.5">
-                    <div className="text-[10px] text-[#9fb2c5]">K / D / A</div>
-                    <div className="mt-1 text-3xl font-black text-white">
-                      {matchMvp.kills} / {matchMvp.deaths} / {matchMvp.assists}
-                    </div>
-                  </div>
-                  <div className="border border-white/10 bg-[#09111a] p-3.5">
-                    <div className="text-[10px] text-[#9fb2c5]">TOTAL DAMAGE</div>
-                    <div className="mt-1 text-2xl font-black text-[#18e6b8]">
-                      {(matchMvp.damageDealt ?? matchMvp.kills * 145).toLocaleString()}
-                    </div>
-                  </div>
-                  <div className="border border-white/10 bg-[#09111a] p-3.5">
-                    <div className="text-[10px] text-[#9fb2c5]">HEADSHOT RATE</div>
-                    <div className="mt-1 text-2xl font-black text-white">
-                      {matchMvp.isPlayer ? `${headshotPct}%` : '—'}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Team MVP vs Opponent Team MVP Distinction Cards */}
-              <div className="border border-white/15 bg-[#0e1824]/92 p-5">
-                <div className="mb-3 font-valorant text-xl font-bold tracking-wider text-white">
-                  TEAM MVP DISTINCTION · チーム別最優秀選手
-                </div>
-                <div className="space-y-3">
-                  {myTeamMvp && (
-                    <div className="flex items-center justify-between border border-[#18e6b8]/45 bg-[#0c2229] p-3">
-                      <div className="flex items-center gap-3">
-                        <OfficialAgentImg
-                          agentId={myTeamMvp.agentId}
-                          variant="display"
-                          alt={myTeamMvp.name}
-                          className="h-12 w-12 border border-[#18e6b8]/50 bg-[#09111a] object-contain object-bottom"
-                        />
-                        <div>
-                          <div className="font-mono text-[10px] font-bold text-[#18e6b8]">
-                            {myTeamMvp.id === matchMvp.id ? '★ MATCH MVP & ALLY MVP' : '★ ALLY TEAM MVP'}
-                          </div>
-                          <div className="font-bold text-white">
-                            {myTeamMvp.name}
-                            {myTeamMvp.isPlayer ? ' (YOU)' : ''}
-                          </div>
-                          <div className="text-[11px] text-[#9fb2c5]">
-                            {(AGENTS[myTeamMvp.agentId] || AGENTS.jett).nameJa}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="text-right font-mono tabular-nums">
-                        <div className="text-sm font-black text-amber-300">
-                          {myTeamMvp.acs ?? myTeamMvp.kills * 220 + myTeamMvp.assists * 40} ACS
-                        </div>
-                        <div className="text-xs text-white">
-                          {myTeamMvp.kills}/{myTeamMvp.deaths}/{myTeamMvp.assists}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {enemyTeamMvp && (
-                    <div className="flex items-center justify-between border border-[#ff4655]/45 bg-[#261219] p-3">
-                      <div className="flex items-center gap-3">
-                        <OfficialAgentImg
-                          agentId={enemyTeamMvp.agentId}
-                          variant="display"
-                          alt={enemyTeamMvp.name}
-                          className="h-12 w-12 border border-[#ff4655]/50 bg-[#09111a] object-contain object-bottom"
-                        />
-                        <div>
-                          <div className="font-mono text-[10px] font-bold text-[#ff8b94]">
-                            {enemyTeamMvp.id === matchMvp.id
-                              ? '★ MATCH MVP (OPPONENT)'
-                              : '★ OPPONENT TEAM MVP'}
-                          </div>
-                          <div className="font-bold text-white">{enemyTeamMvp.name}</div>
-                          <div className="text-[11px] text-[#9fb2c5]">
-                            {(AGENTS[enemyTeamMvp.agentId] || AGENTS.jett).nameJa}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="text-right font-mono tabular-nums">
-                        <div className="text-sm font-black text-amber-300">
-                          {enemyTeamMvp.acs ??
-                            enemyTeamMvp.kills * 220 + enemyTeamMvp.assists * 40}{' '}
-                          ACS
-                        </div>
-                        <div className="text-xs text-white">
-                          {enemyTeamMvp.kills}/{enemyTeamMvp.deaths}/{enemyTeamMvp.assists}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
+            {/* Bottom Center Off-White CONTINUE CTA Button */}
+            <div className="relative z-30 flex flex-col items-center">
+              <button
+                type="button"
+                onClick={handleNextStep}
+                className="cursor-pointer bg-[#d5d4ce] px-14 py-2.5 font-display text-xs font-extrabold tracking-[0.26em] text-[#0f1923] uppercase outline outline-1 outline-offset-4 outline-white/35 transition-colors hover:bg-white sm:px-16 sm:py-3 sm:text-sm"
+              >
+                CONTINUE
+              </button>
             </div>
           </div>
         )}
@@ -1602,6 +1608,47 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
           </div>
         )}
       </main>
+
+      {/* Optional Interactive 3D MVP Inspection Modal */}
+      {show3dMvpModal && matchMvp && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/78 p-4 backdrop-blur-sm">
+          <div className="flex w-full max-w-2xl flex-col border border-white/25 bg-[#0a1520] p-4 shadow-2xl">
+            <div className="mb-3 flex items-center justify-between border-b border-white/12 pb-2">
+              <div>
+                <div className="font-mono text-[10px] font-bold tracking-[0.24em] text-[#4be6c5]">
+                  MATCH MVP 3D VIEWER
+                </div>
+                <div className="font-valorant text-2xl font-bold tracking-wider text-white">
+                  {matchMvp.name} — {(AGENTS[matchMvp.agentId] || AGENTS.jett).nameJa}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShow3dMvpModal(false)}
+                className="cursor-pointer border border-white/25 px-3 py-1 text-xs font-bold text-white hover:bg-white/15"
+              >
+                ✕ 閉じる
+              </button>
+            </div>
+            <div className="h-[380px] w-full">
+              <Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center font-mono text-xs text-slate-400">
+                    3D MVP LOADING...
+                  </div>
+                }
+              >
+                <ModelPreview3D
+                  mode="agent"
+                  agentId={matchMvp.agentId}
+                  title={`${matchMvp.name} // ${(AGENTS[matchMvp.agentId] || AGENTS.jett).codename}`}
+                  subtitle="MATCH MVP 3D SHOWCASE · ドラッグで回転"
+                />
+              </Suspense>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -3327,17 +3327,34 @@ async function bootstrap() {
     });
   });
 
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
+  let viteInstance: { close: () => Promise<void> } | null = null;
   if (!isProd) {
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     let viteMiddleware: express.RequestHandler | null = null;
     const viteReady = import('vite')
       .then(({ createServer: createViteServer }) =>
         createViteServer({
-          server: { middlewareMode: true },
+          server: {
+            middlewareMode: true,
+            // Keep HMR disabled in middleware mode so Vite never binds a separate port 24678
+            // or conflicts with the Express server's custom WebSocket upgrade handlers.
+            hmr: false,
+            watch: disableHmr
+              ? null
+              : {
+                  ignored: ['**/public/**', '**/dist/**', '**/data/**', '**/.git/**'],
+                },
+          },
           appType: 'spa',
         })
       )
       .then((vite) => {
+        viteInstance = vite;
         viteMiddleware = vite.middlewares;
         return vite;
       })
@@ -3371,6 +3388,25 @@ async function bootstrap() {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`RADIANT POINT server listening on http://0.0.0.0:${PORT}`);
   });
+
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      wss.close();
+      socialWss.close();
+    } catch {
+      // ignore ws close errors
+    }
+    const closeVite = viteInstance ? viteInstance.close().catch(() => {}) : Promise.resolve();
+    server.close(() => {
+      void closeVite.finally(() => process.exit(0));
+    });
+    setTimeout(() => process.exit(0), 2500).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 bootstrap();
