@@ -2401,6 +2401,8 @@ export default function App() {
           }
           myUserId={identityRef.current.userId}
           partyMembers={socialState?.party?.members || []}
+          socialFriends={socialState?.friends || []}
+          socialOnlineUsers={socialState?.onlineUsers || []}
           matchmakingStatus={matchmakingStatus}
           onlineBackendMode={socialState?.backendMode || 'guest_offline'}
           socialOnlineCount={onlineFriends.length}

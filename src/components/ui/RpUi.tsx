@@ -460,8 +460,10 @@ export interface RpPlayerCardProps {
   bannerFrom?: string;
   bannerTo?: string;
   bannerImageUrl?: string;
+  agentPortraitUrl?: string;
   isLeader?: boolean;
   isReady?: boolean;
+  onToggleReady?: () => void;
   isBot?: boolean;
   isSelf?: boolean;
   connectionLabel?: string;
@@ -488,14 +490,16 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
   bannerFrom = '#192a3d',
   bannerTo = '#0b141f',
   bannerImageUrl,
+  agentPortraitUrl,
   isLeader = false,
   isReady = false,
+  onToggleReady,
   isBot = false,
   isSelf = false,
   connectionLabel,
   inviting = false,
   empty = false,
-  emptyHint = 'フレンド招待',
+  emptyHint = 'パーティーに招待',
   onInviteClick,
   onEditProfileClick,
   editableName = false,
@@ -503,62 +507,54 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
   featured = false,
   badgeText,
 }) => {
+  const [portraitFailed, setPortraitFailed] = React.useState(false);
+
   if (empty) {
     return (
       <button
         type="button"
+        title={emptyHint}
         onMouseEnter={() => audioEngine.playUiHover()}
         onClick={() => {
           audioEngine.playUiClick(true);
           onInviteClick?.();
         }}
-        className="group flex h-56 2xl:h-72 w-full cursor-pointer flex-col items-center justify-center border border-white/12 bg-[#0b141e]/65 px-3 text-center transition-colors hover:border-[#18e6b8]/65 hover:bg-[#10202e]/85"
+        className="group relative flex h-[300px] w-full cursor-pointer flex-col items-center justify-center border border-white/14 bg-[#071624]/18 px-3 text-center transition-colors hover:border-[#2ee6c4]/60 hover:bg-[#0c2235]/35 sm:h-[346px]"
       >
-        <div className="flex h-11 w-11 items-center justify-center border border-white/20 bg-white/[0.04] text-2xl font-light text-white/60 transition-colors group-hover:border-[#18e6b8] group-hover:text-[#18e6b8]">
+        <span className="text-2xl font-extralight leading-none text-white/45 transition-transform duration-150 group-hover:scale-110 group-hover:text-[#2ee6c4]">
           +
-        </div>
-        <div className="mt-3 text-xs font-bold tracking-wider text-[#cbd5e1] group-hover:text-white">
-          {inviting ? '招待送信中...' : 'フレンド招待'}
-        </div>
-        <div className="mt-1 text-[10px] text-[#7f93a8]">{emptyHint}</div>
+        </span>
+        <span className="mt-2 text-[10px] font-semibold tracking-wider text-[#9fb2c5] opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+          {inviting ? '招待送信中...' : emptyHint}
+        </span>
       </button>
     );
   }
 
-  return (
-    <div
-      className={`relative flex w-full flex-col justify-between border bg-[#121e2b] p-2 shadow-2xl transition-colors ${
-        featured
-          ? 'val-card-tip h-64 2xl:h-80 border-white/35'
-          : isReady
-          ? 'h-56 2xl:h-72 border-[#18e6b8]/60'
-          : 'h-56 2xl:h-72 border-white/18'
-      }`}
-    >
-      {/* Top Meta Strip (Leader / Level / BOT) */}
-      <div className="absolute left-3 right-3 top-3 z-20 flex items-center justify-between font-mono text-[10px] font-bold tabular-nums">
-        <span
-          className={
-            isLeader
-              ? 'bg-[#09111a]/90 px-1.5 py-0.5 text-amber-300'
-              : isBot
-              ? 'bg-[#09111a]/90 px-1.5 py-0.5 text-[#9fb2c5]'
-              : 'bg-[#09111a]/90 px-1.5 py-0.5 text-[#18e6b8]'
-          }
-        >
-          {isLeader ? '★ LEADER' : isBot ? 'AI BOT' : 'PARTY'}
-        </span>
-        {level !== undefined && (
-          <span className="bg-[#09111a]/90 px-1.5 py-0.5 text-[#ece8e1]">LV.{level}</span>
-        )}
-      </div>
+  const cardHeightClass = featured
+    ? 'h-[330px] sm:h-[372px]'
+    : 'h-[300px] sm:h-[346px]';
 
-      {/* Banner Surface */}
-      <div className="relative flex flex-1 flex-col items-center justify-center overflow-hidden border border-white/12 bg-[#0c1520]">
+  return (
+    <div className={`relative flex w-full select-none flex-col items-center ${cardHeightClass}`}>
+      {/* Top thin mint highlight rule matching VALORANT Lobby Card */}
+      <div
+        className={`h-[2px] w-full ${
+          featured || isReady ? 'bg-[#36ebc5]' : 'bg-white/30'
+        }`}
+      />
+
+      {/* Main Rectangular Player Card Artwork */}
+      <div
+        className={`relative mt-1.5 flex w-full flex-1 flex-col overflow-hidden border bg-[#0e1a27] shadow-[0_20px_50px_rgba(0,0,0,0.58)] ${
+          featured ? 'border-[#6b8399]/75' : 'border-white/20'
+        }`}
+      >
+        {/* Card Gradient & Atmospheric Art */}
         <div
           className="absolute inset-0"
           style={{
-            background: `linear-gradient(160deg, ${bannerFrom} 0%, ${bannerTo} 100%)`,
+            background: `linear-gradient(170deg, ${bannerFrom} 0%, ${bannerTo} 100%)`,
           }}
         />
         {bannerImageUrl && (
@@ -566,85 +562,158 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
             src={bannerImageUrl}
             alt=""
             referrerPolicy="no-referrer"
-            className="absolute inset-0 h-full w-full object-cover opacity-30 mix-blend-luminosity"
+            className="absolute inset-0 h-full w-full object-cover opacity-35"
           />
         )}
+        {agentPortraitUrl && !portraitFailed && (
+          <img
+            src={agentPortraitUrl}
+            alt=""
+            referrerPolicy="no-referrer"
+            onError={() => setPortraitFailed(true)}
+            className="pointer-events-none absolute inset-x-0 bottom-4 mx-auto h-[94%] w-full object-cover object-top opacity-92 transition-transform duration-300"
+          />
+        )}
+        {(!agentPortraitUrl || portraitFailed) && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-25">
+            <div className="h-24 w-24 rotate-45 border-2 border-[#e6e7b8]/50 bg-white/5" />
+          </div>
+        )}
+
+        {/* Warm cinematic rim vignette like VALORANT Lobby Banner */}
         <div
-          className="absolute inset-0"
+          className="pointer-events-none absolute inset-0"
           style={{
             background:
-              'linear-gradient(180deg, rgba(8,14,22,0.35) 0%, rgba(8,14,22,0.12) 45%, rgba(8,14,22,0.88) 100%)',
+              'linear-gradient(180deg, rgba(255,140,95,0.14) 0%, rgba(10,18,28,0.06) 42%, rgba(7,13,20,0.86) 94%)',
           }}
         />
-        <div className="relative z-10 mt-5 flex flex-col items-center px-2 text-center">
-          {rankImageUrl && (
-            <img
-              src={rankImageUrl}
-              alt={rankName || 'Rank'}
-              draggable={false}
-              className="mb-1.5 h-14 w-14 object-contain drop-shadow-[0_6px_16px_rgba(0,0,0,0.65)]"
+
+        {/* Subtle Top Metadata Overlay (hover-clean, no bulky boxes) */}
+        <div className="relative z-10 flex items-center justify-between px-2 pt-1.5 font-mono text-[9px] font-semibold tracking-wider text-white/75">
+          <span className="drop-shadow">
+            {isLeader ? '★ PARTY LEADER' : isBot ? 'AI BOT' : badgeText || ''}
+          </span>
+          {level !== undefined && <span className="drop-shadow">LV.{level}</span>}
+        </div>
+
+        {/* Ready Status Label positioned right above Nameplate */}
+        <div className="relative z-10 mt-auto flex flex-col items-center pb-1.5">
+          {onToggleReady ? (
+            <button
+              type="button"
+              onClick={() => {
+                audioEngine.playUiClick(true);
+                onToggleReady();
+              }}
+              className="cursor-pointer px-2 py-0.5 text-[11px] font-semibold tracking-wider text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)] transition-colors hover:text-[#36ebc5]"
+              title="準備状態を切り替え"
+            >
+              {isReady ? '準備完了' : '準備待機中'}
+            </button>
+          ) : (
+            <div className="text-[11px] font-semibold tracking-wider text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+              {isReady ? '準備完了' : connectionLabel || (isBot ? 'AI待機' : '待機中')}
+            </div>
+          )}
+        </div>
+
+        {/* Signature VALORANT Cream-Yellow Nameplate Bar */}
+        <div
+          className={`relative z-20 flex w-full items-center justify-center gap-1.5 px-2 py-[5px] ${
+            isSelf || featured
+              ? 'bg-[#e6e7b8] text-[#111923]'
+              : 'bg-[#d0d7df] text-[#0f1923]'
+          }`}
+        >
+          <span className="text-[9px] leading-none opacity-80">◆</span>
+          {editableName && onNameChange ? (
+            <input
+              type="text"
+              maxLength={16}
+              value={name}
+              onChange={(e) => onNameChange(e.target.value)}
+              aria-label="プレイヤー名"
+              className="w-full max-w-[140px] bg-transparent text-center text-[13px] font-bold leading-none tracking-wide text-[#111923] focus:outline-none"
             />
-          )}
-          {rankName && (
-            <div className="font-valorant text-2xl font-bold tracking-wider" style={{ color: rankColor }}>
-              {rankName}
-            </div>
-          )}
-          {rrText && (
-            <div className="font-mono text-[10px] font-semibold tracking-wider text-[#cbd5e1] tabular-nums">
-              {rrText}
-            </div>
-          )}
-          {badgeText && (
-            <div className="mt-2 border border-white/25 bg-[#0a131d]/90 px-2 py-0.5 font-mono text-[10px] font-bold tracking-widest text-[#ece8e1]">
-              {badgeText}
-            </div>
-          )}
-          {connectionLabel && (
-            <div className="mt-2 text-[10px] font-semibold text-[#9fb2c5]">{connectionLabel}</div>
+          ) : (
+            <span className="truncate text-[13px] font-bold leading-none tracking-wide">
+              {name}
+            </span>
           )}
         </div>
       </div>
 
-      {/* Title / Ready Bar */}
-      <div
-        className={`mt-1.5 py-1 text-center text-[10px] font-bold tracking-widest ${
-          isReady
-            ? 'bg-[#18e6b8] text-[#08121a]'
-            : isSelf
-            ? 'bg-[#e6e7b8] text-[#0f1923]'
-            : 'bg-white/10 text-[#cbd5e1]'
-        }`}
-      >
-        {isReady ? '準備完了 · READY' : titleText || (isBot ? 'AI メンバー' : '待機中')}
-      </div>
-
-      {/* Identity Footer */}
-      <div className={`flex flex-col items-center pt-1.5 text-center ${featured ? 'pb-3' : 'pb-1'}`}>
-        {editableName && onNameChange ? (
-          <input
-            type="text"
-            maxLength={16}
-            value={name}
-            onChange={(e) => onNameChange(e.target.value)}
-            aria-label="プレイヤー名"
-            className="w-full bg-transparent text-center text-xs font-bold tracking-wider text-[#ece8e1] focus:outline-none"
-          />
-        ) : (
-          <div className="w-full truncate px-1 text-xs font-bold text-[#ece8e1]">{name}</div>
-        )}
-        {tag &&
-          (onEditProfileClick ? (
+      {/* Lower Tapered V-Point Section + Title + Glowing Side Wings + Overlapping Rank Crest */}
+      <div className="relative flex h-[92px] w-full flex-col items-center">
+        {/* Tapered V background plate */}
+        <div
+          className="flex h-[74px] w-full flex-col items-center border-x border-[#566b80]/55 bg-gradient-to-b from-[#233242]/92 to-[#13202c]/95 pt-1.5"
+          style={{
+            clipPath: 'polygon(0 0, 100% 0, 100% 34%, 50% 100%, 0 34%)',
+          }}
+        >
+          {onEditProfileClick ? (
             <button
               type="button"
               onClick={onEditProfileClick}
-              className="mt-0.5 cursor-pointer font-mono text-[10px] text-[#18e6b8] hover:underline"
+              title={tag ? `${tag} · プロフィール編集` : 'プロフィール編集'}
+              className="cursor-pointer truncate px-3 text-[11px] font-medium tracking-wide text-[#cbd5e1] transition-colors hover:text-[#36ebc5]"
             >
-              {tag}
+              {titleText || tag || 'RECRUIT'}
             </button>
           ) : (
-            <div className="mt-0.5 truncate font-mono text-[10px] text-[#8ea3b8]">{tag}</div>
-          ))}
+            <div className="truncate px-3 text-[11px] font-medium tracking-wide text-[#cbd5e1]">
+              {titleText || tag || 'VANGUARD'}
+            </div>
+          )}
+        </div>
+
+        {/* Glowing Diagonal Pale-Gold Chevron Wings flanking the V-slope */}
+        <div
+          className="pointer-events-none absolute left-[10%] top-[43px] h-[6px] w-[26%] rotate-[34deg] bg-[#f7f2c9] shadow-[0_0_12px_rgba(247,242,201,0.75)]"
+          style={{ clipPath: 'polygon(0 0, 88% 0, 100% 100%, 12% 100%)' }}
+        />
+        <div
+          className="pointer-events-none absolute right-[10%] top-[43px] h-[6px] w-[26%] -rotate-[34deg] bg-[#f7f2c9] shadow-[0_0_12px_rgba(247,242,201,0.75)]"
+          style={{ clipPath: 'polygon(12% 0, 100% 0, 88% 100%, 0 100%)' }}
+        />
+
+        {/* Overlapping Rank Emblem Crest at the V Apex */}
+        <div className="relative z-20 -mt-[34px] flex flex-col items-center">
+          <button
+            type="button"
+            onClick={onEditProfileClick}
+            title={
+              rankName
+                ? `${rankName}${rrText ? ` (${rrText})` : ''}`
+                : tag || 'ランク・プロフィール'
+            }
+            className="flex h-10 w-10 cursor-pointer items-center justify-center border border-[#5f7489]/80 bg-[#0d1722]/95 shadow-[0_6px_18px_rgba(0,0,0,0.75)] transition-transform hover:scale-105"
+            style={{
+              clipPath: 'polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)',
+            }}
+          >
+            {rankImageUrl ? (
+              <img
+                src={rankImageUrl}
+                alt={rankName || 'Rank'}
+                draggable={false}
+                className="h-7 w-7 object-contain"
+              />
+            ) : (
+              <span
+                className="font-valorant text-xs font-bold"
+                style={{ color: rankColor }}
+              >
+                RP
+              </span>
+            )}
+          </button>
+          <span className="mt-1 text-[9px] text-white/45" aria-hidden="true">
+            🔇
+          </span>
+        </div>
       </div>
     </div>
   );
