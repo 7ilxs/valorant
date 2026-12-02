@@ -10,8 +10,8 @@ import {
 } from '../game/careerStore';
 import { AGENT_IDS, AGENTS, WEAPONS } from '../game/constants';
 import { MAP_IDS, MAPS_DATA } from '../game/mapsData';
-import { getRankInfoFromRr, loadProgressionState } from '../game/progressionStore';
-import type { AgentId, GameMode, MapId, WeaponId } from '../game/types';
+import { getRankInfoFromRr, loadProgressionState, ProgressionState } from '../game/progressionStore';
+import type { AgentId, MapId, MatchQueueType, WeaponId } from '../game/types';
 import { OfficialAgentImg } from './ValorantArt';
 
 const MatchResultOverlay = lazy(() =>
@@ -23,58 +23,6 @@ export interface CareerViewProps {
 }
 
 type CareerTab = 'local' | 'online' | 'leaderboard';
-
-/** Faceted crystal rank crest matching the geometric VALORANT career emblem */
-const RankCrestSvg: React.FC<{
-  color: string;
-  accent: string;
-  size?: number;
-}> = ({ color, accent, size = 64 }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 80 80"
-    fill="none"
-    aria-hidden="true"
-    className="shrink-0 drop-shadow-[0_6px_18px_rgba(0,0,0,0.45)]"
-  >
-    {/* Outer Metallic Octagon Shield */}
-    <polygon
-      points="40,4 66,18 72,48 56,72 24,72 8,48 14,18"
-      fill="#3a4c5e"
-      fillOpacity="0.88"
-      stroke="#94a9bf"
-      strokeOpacity="0.45"
-      strokeWidth="1.8"
-    />
-    <polygon
-      points="40,10 61,22 66,46 53,66 27,66 14,46 19,22"
-      fill="#263442"
-    />
-    {/* Faceted Inner Gem */}
-    <polygon
-      points="40,16 56,28 56,50 40,62 24,50 24,28"
-      fill={color}
-      stroke={accent}
-      strokeWidth="1.6"
-    />
-    <polygon
-      points="40,16 56,28 40,38 24,28"
-      fill={accent}
-      fillOpacity="0.55"
-    />
-    <polygon
-      points="40,25 49,33 49,45 40,53 31,45 31,33"
-      fill="#ffffff"
-      fillOpacity="0.45"
-    />
-    <polygon
-      points="40,30 45,39 40,48 35,39"
-      fill="#ffffff"
-      fillOpacity="0.72"
-    />
-  </svg>
-);
 
 const ExpandArrowsIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className={className} aria-hidden="true">
@@ -96,13 +44,13 @@ export const CareerView: React.FC<CareerViewProps> = () => {
   const [detailModalRecord, setDetailModalRecord] = useState<MatchHistoryRecord | null>(null);
 
   // Filters
-  const [modeFilter, setModeFilter] = useState<'ALL' | GameMode | 'custom'>('ALL');
+  const [modeFilter, setModeFilter] = useState<'ALL' | MatchQueueType>('ALL');
   const [mapFilter, setMapFilter] = useState<'ALL' | MapId>('ALL');
   const [agentFilter, setAgentFilter] = useState<'ALL' | AgentId>('ALL');
   const [resultFilter, setResultFilter] = useState<'ALL' | 'victory' | 'defeat' | 'draw'>('ALL');
   const [periodFilter, setPeriodFilter] = useState<'ALL' | '7D' | '30D'>('ALL');
 
-  const prog = loadProgressionState();
+  const [prog, setProg] = useState<ProgressionState>(() => loadProgressionState());
   const rankInfo = getRankInfoFromRr(prog.totalRr);
 
   const reload = useCallback(
@@ -110,6 +58,7 @@ export const CareerView: React.FC<CareerViewProps> = () => {
       setLoading(true);
       setError(null);
       try {
+        setProg(loadProgressionState());
         if (activeTab === 'local') {
           const res = await loadMatchHistoryRecords();
           setLocalRecords(res.records);
@@ -137,14 +86,39 @@ export const CareerView: React.FC<CareerViewProps> = () => {
     void reload(tab);
   }, [tab, reload]);
 
+  useEffect(() => {
+    const onProgressionUpdated = () => {
+      setProg(loadProgressionState());
+    };
+    const onCareerUpdated = () => {
+      setProg(loadProgressionState());
+      void reload(tab);
+    };
+    window.addEventListener('rp-progression-updated', onProgressionUpdated);
+    window.addEventListener('rp-career-updated', onCareerUpdated);
+    return () => {
+      window.removeEventListener('rp-progression-updated', onProgressionUpdated);
+      window.removeEventListener('rp-career-updated', onCareerUpdated);
+    };
+  }, [reload, tab]);
+
   const rawRecords = tab === 'online' ? onlineRecords : localRecords;
+
+  const resolveRecordQueue = useCallback((rec: MatchHistoryRecord): MatchQueueType => {
+    if (rec.queueType) return rec.queueType;
+    if (rec.isCustom) return 'custom';
+    if (rec.isCompetitive) return 'competitive';
+    if (rec.mode === 'deathmatch') return 'deathmatch';
+    if (rec.mode === 'practice') return 'practice';
+    if (Math.max(rec.attackersScore, rec.defendersScore) >= 13) return 'unrated';
+    return 'swiftplay';
+  }, []);
 
   const filteredRecords = useMemo(() => {
     const now = Date.now();
     return rawRecords.filter((rec) => {
       if (modeFilter !== 'ALL') {
-        if (modeFilter === 'custom' && !rec.isCustom) return false;
-        if (modeFilter !== 'custom' && (rec.isCustom || rec.mode !== modeFilter)) return false;
+        if (resolveRecordQueue(rec) !== modeFilter) return false;
       }
       if (mapFilter !== 'ALL' && rec.mapId !== mapFilter) return false;
       if (agentFilter !== 'ALL' && rec.agentId !== agentFilter) return false;
@@ -153,7 +127,7 @@ export const CareerView: React.FC<CareerViewProps> = () => {
       if (periodFilter === '30D' && now - rec.timestamp > 30 * 86400 * 1000) return false;
       return true;
     });
-  }, [rawRecords, modeFilter, mapFilter, agentFilter, resultFilter, periodFilter]);
+  }, [rawRecords, modeFilter, mapFilter, agentFilter, resultFilter, periodFilter, resolveRecordQueue]);
 
   const summary = useMemo(() => computeAggregatedStats(filteredRecords), [filteredRecords]);
 
@@ -246,7 +220,7 @@ export const CareerView: React.FC<CareerViewProps> = () => {
               <div className="flex flex-1 flex-col items-center justify-center border border-white/10 bg-[#0d1c2b]/70 p-10 text-center">
                 <div className="text-base font-bold">サーバー戦績がまだ登録されていません</div>
                 <p className="mt-2 max-w-md text-xs text-white/60">
-                  アンレート・デスマッチ・オンラインカスタム戦を完了すると、実データのみがランキングに反映されます。
+                  コンペティティブ・アンレート・スイフト・デスマッチ・オンラインカスタム戦を完了すると、実データのみがランキングに反映されます。
                 </p>
               </div>
             ) : (
@@ -323,12 +297,13 @@ export const CareerView: React.FC<CareerViewProps> = () => {
              MATCH HISTORY VIEW (Centered Rank Crest + Horizontal Match Banners)
              ===================================================================== */
           <div className="flex min-h-0 flex-1 flex-col">
-            {/* Centered Geometric Rank Hero */}
+            {/* Centered Rank Hero */}
             <section className="flex shrink-0 flex-col items-center pb-4 pt-4 sm:pt-5">
-              <RankCrestSvg
-                color={rankInfo.tier.color}
-                accent={rankInfo.tier.accent}
-                size={68}
+              <img
+                src={rankInfo.tier.imageUrl}
+                alt={rankInfo.tier.nameJa}
+                draggable={false}
+                className="h-[74px] w-[74px] shrink-0 object-contain drop-shadow-[0_6px_18px_rgba(0,0,0,0.5)]"
               />
               <h2
                 className="mt-1.5 text-2xl font-black tracking-wide sm:text-3xl"
@@ -364,7 +339,9 @@ export const CareerView: React.FC<CareerViewProps> = () => {
                   className="cursor-pointer border border-white/15 bg-[#1b3146]/90 px-3 py-1.5 text-xs font-semibold text-white focus:border-[#4be6c5] focus:outline-none"
                 >
                   <option value="ALL">全モード</option>
-                  <option value="tactical">コンペティティブ / アンレート</option>
+                  <option value="competitive">コンペティティブ (ランク戦)</option>
+                  <option value="unrated">アンレート</option>
+                  <option value="swiftplay">スイフトプレイ</option>
                   <option value="deathmatch">デスマッチ</option>
                   <option value="custom">カスタムマッチ</option>
                 </select>
@@ -530,7 +507,7 @@ export const CareerView: React.FC<CareerViewProps> = () => {
               <div className="flex flex-1 flex-col items-center justify-center border border-white/10 bg-[#0d1c2b]/70 p-10 text-center">
                 <div className="text-base font-bold">条件に一致するマッチ履歴がありません</div>
                 <p className="mt-2 max-w-md text-xs text-white/60">
-                  アンレート、スイフト、デスマッチ、またはカスタムマッチを完了すると、対戦履歴が自動的に記録されます。
+                  コンペティティブ、アンレート、スイフト、デスマッチ、またはカスタムマッチを完了すると、対戦履歴が自動的に記録されます。
                 </p>
               </div>
             ) : (
@@ -540,11 +517,28 @@ export const CareerView: React.FC<CareerViewProps> = () => {
                   const isWin = rec.result === 'victory';
                   const isDefeat = rec.result === 'defeat';
                   const scoreVal = rec.acs ?? rec.kills * 220 + rec.assists * 40;
-                  const rrEstimate = isWin
-                    ? `+${Math.min(32, Math.max(16, Math.round(scoreVal / 14)))}`
-                    : isDefeat
-                    ? `-${Math.min(24, Math.max(10, 26 - Math.round(scoreVal / 30)))}`
-                    : '+0';
+                  const recQueue = resolveRecordQueue(rec);
+                  const isCompRec = recQueue === 'competitive';
+                  const recRankInfo = getRankInfoFromRr(
+                    typeof rec.rankAfterRr === 'number' ? rec.rankAfterRr : prog.totalRr
+                  );
+                  const compRrDelta =
+                    typeof rec.rrDelta === 'number'
+                      ? rec.rrDelta
+                      : isWin
+                        ? Math.min(32, Math.max(16, Math.round(scoreVal / 14)))
+                        : isDefeat
+                          ? -Math.min(24, Math.max(10, 26 - Math.round(scoreVal / 30)))
+                          : 0;
+                  const rrLabel = isCompRec
+                    ? `${compRrDelta >= 0 ? '+' : ''}${compRrDelta} RR`
+                    : recQueue === 'custom'
+                      ? 'CUST'
+                      : recQueue === 'deathmatch'
+                        ? 'DM'
+                        : recQueue === 'unrated'
+                          ? 'UNRT'
+                          : 'SWFT';
 
                   const rowBg = isWin
                     ? 'linear-gradient(90deg, #10454a 0%, #103b46 52%, #0d2a38 100%)'
@@ -583,23 +577,28 @@ export const CareerView: React.FC<CareerViewProps> = () => {
                         />
                       </div>
 
-                      {/* 2. Mini Rank Crest + RR Delta */}
-                      <div className="flex w-[54px] shrink-0 flex-col items-center justify-center sm:w-[62px]">
-                        <RankCrestSvg
-                          color={rankInfo.tier.color}
-                          accent={rankInfo.tier.accent}
-                          size={28}
+                      {/* 2. Mini Rank Badge + RR Delta / Queue Tag */}
+                      <div className="flex w-[58px] shrink-0 flex-col items-center justify-center sm:w-[66px]">
+                        <img
+                          src={recRankInfo.tier.imageUrl}
+                          alt={recRankInfo.tier.nameJa}
+                          draggable={false}
+                          className={`h-7 w-7 shrink-0 object-contain drop-shadow-[0_2px_6px_rgba(0,0,0,0.45)] ${
+                            isCompRec ? '' : 'opacity-55'
+                          }`}
                         />
                         <span
                           className={`mt-0.5 font-mono text-[10px] font-bold tabular-nums ${
-                            isWin
-                              ? 'text-[#4be6c5]'
-                              : isDefeat
-                              ? 'text-[#ff5966]'
+                            isCompRec
+                              ? compRrDelta > 0
+                                ? 'text-[#4be6c5]'
+                                : compRrDelta < 0
+                                  ? 'text-[#ff5966]'
+                                  : 'text-[#f5d16c]'
                               : 'text-white/70'
                           }`}
                         >
-                          {rec.isCustom ? 'CUST' : rec.mode === 'deathmatch' ? 'DM' : rrEstimate}
+                          {rrLabel}
                         </span>
                       </div>
 

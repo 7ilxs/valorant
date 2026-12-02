@@ -211,7 +211,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
                   30 エージェント × 13 マップ、実戦展開中
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-[#cbd5e1]">
-                  アンレート (13勝先取)・スイフトプレイ (5勝先取)・デスマッチ・カスタム5v5・射撃練習場に対応。ロビーからパーティ編成やマップ選択を行い、そのままエージェント選択へ移行できます。
+                  コンペティティブ (ランク戦)・アンレート (13勝先取)・スイフトプレイ (5勝先取)・デスマッチ・カスタム5v5・射撃練習場に対応。ロビーからパーティ編成やマップ選択を行い、そのままエージェント選択へ移行できます。
                 </p>
                 <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-[#9fb2c5]">
                   <span>現在の設定: {selectedMode === 'deathmatch' ? 'デスマッチ' : 'タクティカル 5v5'}</span>
@@ -263,16 +263,24 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
                     <div className="mt-0.5 text-[11px] text-[#8ea3b8]">{equippedTitle.text}</div>
                   </div>
                 </div>
-                <div className="text-right">
-                  <div
-                    className="font-valorant text-2xl font-bold leading-none"
-                    style={{ color: rankInfo.tier.color }}
-                  >
-                    {rankInfo.tier.nameJa}
+                <div className="flex items-center gap-2.5 text-right">
+                  <div>
+                    <div
+                      className="font-valorant text-2xl font-bold leading-none"
+                      style={{ color: rankInfo.tier.color }}
+                    >
+                      {rankInfo.tier.nameJa}
+                    </div>
+                    <div className="mt-1 font-mono text-[11px] font-semibold text-[#cbd5e1] tabular-nums">
+                      {rankInfo.rrInTier} / 100 RR
+                    </div>
                   </div>
-                  <div className="mt-1 font-mono text-[11px] font-semibold text-[#cbd5e1] tabular-nums">
-                    {rankInfo.rrInTier} / 100 RR
-                  </div>
+                  <img
+                    src={rankInfo.tier.imageUrl}
+                    alt={rankInfo.tier.nameJa}
+                    draggable={false}
+                    className="h-12 w-12 shrink-0 object-contain drop-shadow-[0_4px_12px_rgba(0,0,0,0.5)]"
+                  />
                 </div>
               </div>
 

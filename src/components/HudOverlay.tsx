@@ -119,6 +119,31 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
   const mapDef = MAPS_DATA[hud.mapId] || MAPS_DATA.ascent;
   const agent = AGENTS[hud.playerAgent] || AGENTS.jett;
   const weapon = WEAPONS[hud.currentWeapon];
+  const resolvedQueue =
+    hud.queueType ||
+    (hud.customConfig
+      ? 'custom'
+      : hud.isCompetitive
+        ? 'competitive'
+        : hud.mode === 'deathmatch'
+          ? 'deathmatch'
+          : 'swiftplay');
+  const queueLabel =
+    resolvedQueue === 'competitive'
+      ? 'COMPETITIVE'
+      : resolvedQueue === 'unrated'
+        ? 'UNRATED'
+        : resolvedQueue === 'custom'
+          ? 'CUSTOM'
+          : resolvedQueue === 'deathmatch'
+            ? 'DEATHMATCH'
+            : 'SWIFTPLAY';
+  const isLongTactical =
+    resolvedQueue === 'competitive' ||
+    resolvedQueue === 'unrated' ||
+    (hud.customConfig?.maxRoundsToWin ?? 5) >= 13;
+  const halftimeSplitRound = isLongTactical ? 13 : 5;
+  const timelineSlotCount = Math.max(isLongTactical ? 24 : 9, hud.roundNumber);
 
   const myTeam = hud.myRole === 'spectator' ? 'attackers' : hud.playerTeam;
   const enemyTeam = myTeam === 'attackers' ? 'defenders' : 'attackers';
@@ -502,7 +527,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 </svg>
                 {hud.phase === 'buy' && (
                   <span className="-mt-1 font-mono text-[9px] font-bold tracking-[0.22em] text-[#ECE8A1] val-text-shadow">
-                    BUY PHASE
+                    {resolvedQueue === 'competitive' ? 'COMPETITIVE · BUY' : 'BUY PHASE'}
                   </span>
                 )}
               </div>
@@ -1737,15 +1762,17 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                     {leftScore}
                   </span>
                 </div>
-                <div className="flex flex-1 items-center gap-1.5">
-                  {Array.from({ length: Math.max(9, hud.roundNumber) }).map((_, idx) => {
+                <div className="flex flex-1 items-center gap-1">
+                  {Array.from({ length: timelineSlotCount }).map((_, idx) => {
                     const rNum = idx + 1;
                     const entry = (hud.roundHistory || []).find((r) => r.round === rNum);
                     const won = entry?.winner === myTeam;
                     return (
                       <React.Fragment key={rNum}>
-                        {rNum === 5 && <div className="mx-1 h-4 w-px bg-white/30" />}
-                        <div className="flex h-4 w-4 items-center justify-center">
+                        {rNum === halftimeSplitRound && (
+                          <div className="mx-1 h-4 w-px bg-white/30" />
+                        )}
+                        <div className="flex h-4 w-3.5 items-center justify-center">
                           {won ? (
                             <span className="text-[11px] font-black text-[#18E6B8]">
                               {entry?.reason === 'defuse'
@@ -1762,8 +1789,12 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                     );
                   })}
                 </div>
-                <span className="text-[9px] text-white/55 tracking-widest uppercase">
-                  {mapDef.codename}
+                <span
+                  className={`text-[9px] font-bold tracking-widest uppercase ${
+                    resolvedQueue === 'competitive' ? 'text-[#f5d16c]' : 'text-white/55'
+                  }`}
+                >
+                  {queueLabel} · {mapDef.codename}
                 </span>
               </div>
 
@@ -1776,15 +1807,17 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                     {rightScore}
                   </span>
                 </div>
-                <div className="flex flex-1 items-center gap-1.5">
-                  {Array.from({ length: Math.max(9, hud.roundNumber) }).map((_, idx) => {
+                <div className="flex flex-1 items-center gap-1">
+                  {Array.from({ length: timelineSlotCount }).map((_, idx) => {
                     const rNum = idx + 1;
                     const entry = (hud.roundHistory || []).find((r) => r.round === rNum);
                     const won = entry?.winner === enemyTeam;
                     return (
                       <React.Fragment key={rNum}>
-                        {rNum === 5 && <div className="mx-1 h-4 w-px bg-white/30" />}
-                        <div className="flex h-4 w-4 items-center justify-center">
+                        {rNum === halftimeSplitRound && (
+                          <div className="mx-1 h-4 w-px bg-white/30" />
+                        )}
+                        <div className="flex h-4 w-3.5 items-center justify-center">
                           {won ? (
                             <span className="text-[11px] font-black text-[#FF4655]">
                               {entry?.reason === 'defuse'

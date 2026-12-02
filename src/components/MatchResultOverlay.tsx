@@ -7,6 +7,7 @@ import { MAPS_DATA } from '../game/mapsData';
 import {
   BATTLE_PASS_TIERS,
   getAgentContractTierInfo,
+  getRankImageByTierName,
   getRankInfoFromRr,
   loadProgressionState,
   MatchProgressionRewardSummary,
@@ -18,6 +19,7 @@ import type {
   CombatReportEntry,
   HudSnapshot,
   MapId,
+  MatchQueueType,
   ScoreboardEntry,
   Team,
   WeaponId,
@@ -112,6 +114,29 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   const mapId: MapId = hud?.mapId || storedMatch?.mapId || 'ascent';
   const mapDef = MAPS_DATA[mapId] || MAPS_DATA.ascent;
   const mode = hud?.mode || storedMatch?.mode || 'tactical';
+  const resolvedQueueType: MatchQueueType =
+    hud?.queueType ||
+    storedMatch?.queueType ||
+    (storedMatch?.isCustom || hud?.customConfig
+      ? 'custom'
+      : hud?.isCompetitive || storedMatch?.isCompetitive
+        ? 'competitive'
+        : mode === 'deathmatch'
+          ? 'deathmatch'
+          : 'swiftplay');
+  const isCompetitiveMatch =
+    (resolvedQueueType === 'competitive' || Boolean(hud?.isCompetitive ?? storedMatch?.isCompetitive)) &&
+    resolvedQueueType !== 'custom';
+  const queueHeaderLabel =
+    resolvedQueueType === 'competitive'
+      ? 'COMPETITIVE'
+      : resolvedQueueType === 'unrated'
+        ? 'UNRATED'
+        : resolvedQueueType === 'custom'
+          ? 'CUSTOM MATCH'
+          : resolvedQueueType === 'deathmatch'
+            ? 'DEATHMATCH'
+            : 'SWIFTPLAY';
   const playerTeam: Team = hud?.playerTeam || storedMatch?.playerTeam || 'attackers';
   const playerAgent: AgentId = hud?.playerAgent || storedMatch?.agentId || 'jett';
   const attackersScore = hud?.attackersScore ?? storedMatch?.attackersScore ?? 0;
@@ -292,13 +317,23 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
       damageDealt: Math.max(myRow?.damageDealt ?? 0, totalDealt),
       roundsPlayed: Math.max(1, hud.roundNumber),
       agentId: hud.playerAgent,
+      queueType: resolvedQueueType,
+      isCompetitive: isCompetitiveMatch,
     });
     setReward(summary);
-  }, [hud, isStoredReview, myRow, previewMode, previewReward, result]);
+  }, [hud, isCompetitiveMatch, isStoredReview, myRow, previewMode, previewReward, resolvedQueueType, result]);
 
   const prog = useMemo(() => loadProgressionState(), [reward]);
-  const rankInfo = getRankInfoFromRr(reward?.nextTotalRr ?? prog.totalRr);
+  const effectiveRrDelta =
+    reward?.rrDelta ?? (isStoredReview && isCompetitiveMatch ? storedMatch?.rrDelta ?? 0 : 0);
+  const displayTotalRr =
+    reward?.nextTotalRr ??
+    (isStoredReview && typeof storedMatch?.rankAfterRr === 'number'
+      ? storedMatch.rankAfterRr
+      : prog.totalRr);
+  const rankInfo = getRankInfoFromRr(displayTotalRr);
   const peakRankInfo = getRankInfoFromRr(prog.peakRr || prog.totalRr);
+  const showCompetitiveRr = reward ? Boolean(reward.isCompetitive ?? isCompetitiveMatch) : isCompetitiveMatch;
   const contractAgentId = reward?.contractAgentId || prog.activeContractAgentId || playerAgent;
   const contractXp = prog.agentContractXp[contractAgentId] || 0;
   const contractInfo = getAgentContractTierInfo(contractXp);
@@ -425,7 +460,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
         >
           <div className="rp-match-end-reveal flex flex-col items-center px-8">
             <div className="font-mono text-xs font-bold tracking-[0.42em] text-white/65 uppercase">
-              {mapDef.codename} · {mode.toUpperCase()} · FINAL SCORE
+              {mapDef.codename} · {queueHeaderLabel} · FINAL SCORE
             </div>
             <div className="mt-2 border-y-2 px-16 py-4" style={{ borderColor: heroColor }}>
               <div
@@ -472,7 +507,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
               {mapDef.codename}
             </div>
             <div className="font-mono text-[9px] tracking-[0.2em] text-white/55 uppercase">
-              {mode === 'deathmatch' ? 'DEATHMATCH' : 'SWIFTPLAY'} · {formatDuration(durationSec)}
+              {queueHeaderLabel} · {formatDuration(durationSec)}
             </div>
           </div>
           {tab !== 'mvp' && (
@@ -940,16 +975,24 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                 <div className="mb-2 font-mono text-[10px] font-bold tracking-[0.22em] text-[#18e6b8]">
                   RANK &amp; REWARDS SNAPSHOT
                 </div>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div
-                      className="font-valorant text-2xl font-bold"
-                      style={{ color: rankInfo.tier.accent }}
-                    >
-                      {rankInfo.tier.name} ({rankInfo.tier.nameJa})
-                    </div>
-                    <div className="font-mono text-xs text-[#9fb2c5] tabular-nums">
-                      {rankInfo.rrInTier} / 100 RR
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <img
+                      src={rankInfo.tier.imageUrl}
+                      alt={rankInfo.tier.nameJa}
+                      draggable={false}
+                      className="h-12 w-12 shrink-0 object-contain drop-shadow-[0_4px_12px_rgba(0,0,0,0.45)]"
+                    />
+                    <div>
+                      <div
+                        className="font-valorant text-2xl font-bold"
+                        style={{ color: rankInfo.tier.accent }}
+                      >
+                        {rankInfo.tier.name} ({rankInfo.tier.nameJa})
+                      </div>
+                      <div className="font-mono text-xs text-[#9fb2c5] tabular-nums">
+                        {rankInfo.rrInTier} / 100 RR
+                      </div>
                     </div>
                   </div>
                   <button
@@ -1428,63 +1471,89 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
             <div className="flex flex-col gap-4 lg:col-span-5">
               <div className="border border-white/15 bg-[#0e1824]/94 p-5 text-center">
                 <div className="font-mono text-[10px] font-bold tracking-[0.26em] text-[#9fb2c5]">
-                  COMPETITIVE RATING · ローカル暫定ランク進行
+                  {showCompetitiveRr
+                    ? 'COMPETITIVE RATING · ランク変動'
+                    : `${queueHeaderLabel} · アンランク (RR変動なし)`}
                 </div>
 
-                {reward?.rankChange && (
+                {showCompetitiveRr && reward?.rankChange && (
                   <div
-                    className={`rp-rankup-enter mt-2 border px-3 py-1.5 font-valorant text-lg font-bold tracking-[0.18em] ${
+                    className={`rp-rankup-enter mt-2 flex items-center justify-center gap-2 border px-3 py-1.5 font-valorant text-lg font-bold tracking-[0.18em] ${
                       reward.rankChange.direction === 'up'
                         ? 'border-[#18e6b8] bg-[#18e6b8]/18 text-[#18e6b8]'
                         : 'border-[#ff4655] bg-[#ff4655]/18 text-[#ff8b94]'
                     }`}
                   >
-                    {reward.rankChange.direction === 'up'
-                      ? `RANK UP! ${reward.rankChange.fromTier} → ${reward.rankChange.toTier}`
-                      : `RANK DOWN · ${reward.rankChange.fromTier} → ${reward.rankChange.toTier}`}
+                    <img
+                      src={getRankImageByTierName(reward.rankChange.fromTier)}
+                      alt={reward.rankChange.fromTier}
+                      draggable={false}
+                      className="h-6 w-6 object-contain"
+                    />
+                    <span>
+                      {reward.rankChange.direction === 'up'
+                        ? `RANK UP! ${reward.rankChange.fromTier} → ${reward.rankChange.toTier}`
+                        : `RANK DOWN · ${reward.rankChange.fromTier} → ${reward.rankChange.toTier}`}
+                    </span>
+                    <img
+                      src={getRankImageByTierName(reward.rankChange.toTier)}
+                      alt={reward.rankChange.toTier}
+                      draggable={false}
+                      className="h-6 w-6 object-contain"
+                    />
                   </div>
                 )}
 
                 <div className="my-5 flex flex-col items-center">
+                  <img
+                    src={rankInfo.tier.imageUrl}
+                    alt={rankInfo.tier.nameJa}
+                    draggable={false}
+                    className={`h-24 w-24 object-contain drop-shadow-[0_10px_24px_rgba(0,0,0,0.55)] ${
+                      showCompetitiveRr ? '' : 'opacity-75'
+                    }`}
+                  />
                   <div
-                    className="flex h-24 w-24 rotate-45 items-center justify-center border-2 shadow-xl"
-                    style={{
-                      borderColor: rankInfo.tier.color,
-                      background: `radial-gradient(circle, ${rankInfo.tier.color}33 0%, #0a121b 72%)`,
-                    }}
-                  >
-                    <span
-                      className="-rotate-45 font-valorant text-2xl font-bold tracking-wider"
-                      style={{ color: rankInfo.tier.accent }}
-                    >
-                      {rankInfo.tier.name.split(' ')[0].slice(0, 4)}
-                    </span>
-                  </div>
-                  <div
-                    className="mt-4 font-valorant text-3xl font-bold tracking-[0.14em]"
+                    className="mt-3 font-valorant text-3xl font-bold tracking-[0.14em]"
                     style={{ color: rankInfo.tier.accent }}
                   >
                     {rankInfo.tier.name} ({rankInfo.tier.nameJa})
                   </div>
-                  <div className="mt-1 font-mono text-xs text-[#9fb2c5]">
-                    シーズン最高ランク:{' '}
+                  <div className="mt-1 flex items-center justify-center gap-1.5 font-mono text-xs text-[#9fb2c5]">
+                    <span>シーズン最高ランク:</span>
+                    <img
+                      src={peakRankInfo.tier.imageUrl}
+                      alt={peakRankInfo.tier.nameJa}
+                      draggable={false}
+                      className="h-5 w-5 object-contain"
+                    />
                     <strong className="text-white">{peakRankInfo.tier.name}</strong>
                   </div>
                 </div>
+
+                {!showCompetitiveRr && (
+                  <div className="mb-3 border border-white/12 bg-white/5 px-3 py-1.5 font-mono text-[11px] text-[#9fb2c5]">
+                    コンペティティブ戦のみでランクレーティング (RR) が変動します
+                  </div>
+                )}
 
                 <div className="font-mono tabular-nums">
                   <div className="mb-1 flex items-center justify-between text-xs">
                     <span className="text-[#9fb2c5]">RANK RATING</span>
                     <span className="font-bold text-white">
                       {rankInfo.rrInTier} / 100 RR{' '}
-                      <span
-                        className={
-                          (reward?.rrDelta ?? 0) >= 0 ? 'text-[#18e6b8]' : 'text-[#ff4655]'
-                        }
-                      >
-                        ({(reward?.rrDelta ?? 0) >= 0 ? '+' : ''}
-                        {reward?.rrDelta ?? 0} RR)
-                      </span>
+                      {showCompetitiveRr ? (
+                        <span
+                          className={
+                            effectiveRrDelta >= 0 ? 'text-[#18e6b8]' : 'text-[#ff4655]'
+                          }
+                        >
+                          ({effectiveRrDelta >= 0 ? '+' : ''}
+                          {effectiveRrDelta} RR)
+                        </span>
+                      ) : (
+                        <span className="text-white/55">(±0 · 変動対象外)</span>
+                      )}
                     </span>
                   </div>
                   <div className="h-2.5 w-full overflow-hidden bg-white/10">

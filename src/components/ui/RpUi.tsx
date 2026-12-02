@@ -454,6 +454,7 @@ export interface RpPlayerCardProps {
   level?: number;
   rankName?: string;
   rankColor?: string;
+  rankImageUrl?: string;
   rrText?: string;
   titleText?: string;
   bannerFrom?: string;
@@ -481,6 +482,7 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
   level,
   rankName,
   rankColor = '#18e6b8',
+  rankImageUrl,
   rrText,
   titleText,
   bannerFrom = '#192a3d',
@@ -575,6 +577,14 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
           }}
         />
         <div className="relative z-10 mt-5 flex flex-col items-center px-2 text-center">
+          {rankImageUrl && (
+            <img
+              src={rankImageUrl}
+              alt={rankName || 'Rank'}
+              draggable={false}
+              className="mb-1.5 h-14 w-14 object-contain drop-shadow-[0_6px_16px_rgba(0,0,0,0.65)]"
+            />
+          )}
           {rankName && (
             <div className="font-valorant text-2xl font-bold tracking-wider" style={{ color: rankColor }}>
               {rankName}

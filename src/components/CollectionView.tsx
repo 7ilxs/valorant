@@ -292,7 +292,12 @@ export const CollectionView: React.FC<CollectionViewProps> = ({ previewAgentId =
               background: `linear-gradient(135deg, ${equippedCard.accentFrom} 0%, ${equippedCard.accentTo} 100%)`,
             }}
           >
-            <div className="h-3.5 w-3.5 rotate-45 border border-white/60 bg-white/15" />
+            <img
+              src={rankInfo.tier.imageUrl}
+              alt={rankInfo.tier.nameJa}
+              draggable={false}
+              className="h-8 w-8 shrink-0 object-contain drop-shadow-[0_2px_8px_rgba(0,0,0,0.45)]"
+            />
             <div>
               <div className="font-mono text-[10px] font-bold tracking-wider text-white">
                 PLAYER // LV.{prog.level} · {rankInfo.tier.name}

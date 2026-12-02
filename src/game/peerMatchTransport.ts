@@ -36,6 +36,7 @@ import type {
   KillFeedEntry,
   MapId,
   MapPreference,
+  MatchQueueType,
   RoundPhase,
   SiteId,
   TacticalPing,
@@ -68,6 +69,8 @@ export interface PeerJoinOptions {
   team: TeamPreference;
   agentId: AgentId;
   mode: GameMode;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
   fillBots: boolean;
   mapPref?: MapPreference;
   visibility?: CustomRoomVisibility;
@@ -163,6 +166,8 @@ interface HostRoomState {
   mapId: MapId;
   mapPref: MapPreference;
   mode: GameMode;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
   fillBots: boolean;
   visibility: CustomRoomVisibility;
   phase: RoundPhase | 'lobby';
@@ -197,6 +202,8 @@ interface SerializedHostRoomState {
   mapId: MapId;
   mapPref: MapPreference;
   mode: GameMode;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
   fillBots: boolean;
   visibility: CustomRoomVisibility;
   phase: RoundPhase | 'lobby';
@@ -304,14 +311,22 @@ function defaultCustomConfig(
   mode: GameMode,
   fillBots: boolean,
   mapPref: MapPreference,
-  visibility: CustomRoomVisibility = 'open'
+  visibility: CustomRoomVisibility = 'open',
+  queueType?: MatchQueueType
 ): CustomMatchConfig {
   const isDm = mode === 'deathmatch';
+  const resolvedQueue: MatchQueueType =
+    queueType || (isDm ? 'deathmatch' : 'swiftplay');
+  const isComp = resolvedQueue === 'competitive';
+  const isUnrated = resolvedQueue === 'unrated';
+  const isLong = isComp || isUnrated;
   return {
     mapPref,
     mode: isDm ? 'deathmatch' : 'tactical',
-    modePreset: isDm ? 'deathmatch' : 'swiftplay',
-    maxRoundsToWin: isDm ? 1 : 5,
+    modePreset: isDm ? 'deathmatch' : isLong ? 'standard' : 'swiftplay',
+    queueType: resolvedQueue,
+    isCompetitive: isComp,
+    maxRoundsToWin: isDm ? 1 : isLong ? 13 : 5,
     teamSize: 5,
     botCount: fillBots ? 9 : 0,
     botDifficulty: 'normal',
@@ -323,11 +338,11 @@ function defaultCustomConfig(
     infiniteCredits: false,
     invulnerable: false,
     allowCheats: false,
-    overtimeWinByTwo: true,
+    overtimeWinByTwo: isDm ? false : isComp ? true : isUnrated ? false : true,
     autoBalance: fillBots,
     roomVisibility: visibility,
-    roundTimeSec: 95,
-    buyTimeSec: 12,
+    roundTimeSec: isLong ? 100 : 95,
+    buyTimeSec: isLong ? 25 : 12,
     deathmatchTarget: 40,
   };
 }
@@ -988,6 +1003,8 @@ export class PeerMatchTransport {
       team: opts.team,
       agentId: opts.agentId,
       mode: opts.mode,
+      queueType: opts.queueType,
+      isCompetitive: opts.isCompetitive,
       fillBots: opts.fillBots,
       mapPref: opts.mapPref,
       visibility: opts.visibility,
@@ -1065,9 +1082,21 @@ export class PeerMatchTransport {
     const visibility: CustomRoomVisibility =
       opts.visibility || opts.customConfig?.roomVisibility || 'open';
 
+    const initialQueue: MatchQueueType =
+      opts.queueType ||
+      (opts.isCompetitive
+        ? 'competitive'
+        : opts.mode === 'deathmatch'
+        ? 'deathmatch'
+        : opts.customConfig?.queueType ||
+          (opts.customConfig ? 'custom' : 'swiftplay'));
+    const initialCompetitive = initialQueue === 'competitive';
+
     let customConfig: CustomMatchConfig = {
-      ...defaultCustomConfig(opts.mode, opts.fillBots, mapPref, visibility),
+      ...defaultCustomConfig(opts.mode, opts.fillBots, mapPref, visibility, initialQueue),
       ...(opts.customConfig || {}),
+      queueType: opts.customConfig?.queueType || initialQueue,
+      isCompetitive: opts.customConfig?.isCompetitive ?? initialCompetitive,
       mapPref,
       roomVisibility: visibility,
     };
@@ -1079,6 +1108,8 @@ export class PeerMatchTransport {
       customConfig = {
         ...applied.config,
         ...(opts.customConfig || {}),
+        queueType: opts.customConfig?.queueType || initialQueue,
+        isCompetitive: opts.customConfig?.isCompetitive ?? initialCompetitive,
         mapPref,
         roomVisibility: visibility,
       };
@@ -1093,6 +1124,8 @@ export class PeerMatchTransport {
       mapId,
       mapPref,
       mode: resolvedMode,
+      queueType: customConfig.queueType || initialQueue,
+      isCompetitive: Boolean(customConfig.isCompetitive ?? initialCompetitive),
       fillBots,
       visibility,
       phase: 'lobby',
@@ -1129,6 +1162,8 @@ export class PeerMatchTransport {
       team: opts.team,
       agentId: opts.agentId,
       mode: resolvedMode,
+      queueType: room.queueType,
+      isCompetitive: room.isCompetitive,
       fillBots,
       mapPref,
       visibility,
@@ -1227,6 +1262,8 @@ export class PeerMatchTransport {
       mapId: r.mapId,
       mapPref: r.mapPref,
       mode: r.mode,
+      queueType: r.queueType,
+      isCompetitive: r.isCompetitive,
       fillBots: r.fillBots,
       visibility: r.visibility,
       phase: r.phase,
@@ -1329,6 +1366,8 @@ export class PeerMatchTransport {
       mapId: r.mapId,
       mapPref: r.mapPref,
       mode: r.mode,
+      queueType: r.queueType,
+      isCompetitive: r.isCompetitive,
       fillBots: r.fillBots,
       visibility: r.visibility,
       phase: r.phase,
@@ -2173,6 +2212,14 @@ export class PeerMatchTransport {
       case 'room:updateConfig': {
         if (senderId !== r.hostId || r.phase !== 'lobby') return;
         if (msg.mode) r.mode = msg.mode;
+        if (msg.queueType) {
+          r.queueType = msg.queueType;
+          r.customConfig.queueType = msg.queueType;
+        }
+        if (typeof msg.isCompetitive === 'boolean') {
+          r.isCompetitive = msg.isCompetitive;
+          r.customConfig.isCompetitive = msg.isCompetitive;
+        }
         if (typeof msg.fillBots === 'boolean') {
           r.fillBots = msg.fillBots;
           r.customConfig.autoBalance = msg.fillBots;

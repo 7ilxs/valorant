@@ -109,6 +109,7 @@ interface MenuOverlayProps {
   fillBots: boolean;
   selectedMode: GameMode;
   tacticalRoundsToWin?: 5 | 13;
+  tacticalQueueType?: 'competitive' | 'unrated' | 'swiftplay';
   selectedTeam: TeamPreference;
   selectedMap: MapPreference;
   settings: GameSettings;
@@ -118,6 +119,7 @@ interface MenuOverlayProps {
   onChangeRoomId: (id: string) => void;
   onChangeFillBots: (fill: boolean) => void;
   onSelectMode: (mode: GameMode) => void;
+  onSelectTacticalQueueType?: (queue: 'competitive' | 'unrated' | 'swiftplay') => void;
   onSelectTacticalRoundsToWin?: (rounds: 5 | 13) => void;
   onSelectTeam: (team: TeamPreference) => void;
   onSelectMap: (map: MapPreference) => void;
@@ -226,6 +228,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
   fillBots,
   selectedMode,
   tacticalRoundsToWin = 5,
+  tacticalQueueType,
   selectedTeam,
   selectedMap,
   settings,
@@ -235,6 +238,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
   onChangeRoomId,
   onChangeFillBots,
   onSelectMode,
+  onSelectTacticalQueueType,
   onSelectTacticalRoundsToWin,
   onSelectTeam,
   onSelectMap,
@@ -291,6 +295,19 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
   const equippedTitle =
     PLAYER_TITLES.find((t) => t.id === progression.equippedTitleId) || PLAYER_TITLES[0];
   const rankInfo = getRankInfoFromRr(progression.totalRr);
+  const effectiveTacticalQueue: 'competitive' | 'unrated' | 'swiftplay' =
+    tacticalQueueType ?? (tacticalRoundsToWin === 13 ? 'unrated' : 'swiftplay');
+  const selectTacticalQueue = (q: 'competitive' | 'unrated' | 'swiftplay') => {
+    onSelectMode('tactical');
+    if (onSelectTacticalQueueType) {
+      onSelectTacticalQueueType(q);
+    } else {
+      onSelectTacticalRoundsToWin?.(q === 'swiftplay' ? 5 : 13);
+    }
+    if (q === 'competitive') {
+      onSelectTeam('random');
+    }
+  };
   const currentBpTier = BATTLE_PASS_TIERS.filter(
     (t) => progression.battlePassXp >= t.xpRequired
   ).length;
@@ -870,38 +887,50 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
       {/* PLAY TAB (Party Lobby, Mode Select & Map Select Screen) */}
       {navTab === 'play' && (
         <div className="rp-screen-enter relative z-10 flex flex-1 flex-col justify-between px-4 pb-5 pt-3 sm:px-6">
-          {/* SECTION 7: Real Game Mode Selector (Only Existing Real Modes) */}
-          <div className="mx-auto grid w-full max-w-6xl grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          {/* SECTION 7: Real Game Mode Selector (Competitive, Unrated, Swift, Deathmatch, Online, Custom, Practice) */}
+          <div className="mx-auto grid w-full max-w-6xl grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
             {(
               [
+                {
+                  id: 'competitive',
+                  title: 'コンペティティブ',
+                  format: '5v5 · ランク戦',
+                  desc: '13勝先取・2本差OT・RR変動',
+                  active:
+                    playCategory === 'solo' &&
+                    selectedMode === 'tactical' &&
+                    effectiveTacticalQueue === 'competitive',
+                  onSelect: () => {
+                    onSelectPlayCategory('solo');
+                    selectTacticalQueue('competitive');
+                  },
+                },
                 {
                   id: 'unrated',
                   title: 'アンレート',
                   format: '5v5 · 13勝先取',
-                  desc: '標準ルール・12R攻守交代',
+                  desc: '標準ルール・12R交代・RR変動なし',
                   active:
                     playCategory === 'solo' &&
                     selectedMode === 'tactical' &&
-                    tacticalRoundsToWin === 13,
+                    effectiveTacticalQueue === 'unrated',
                   onSelect: () => {
                     onSelectPlayCategory('solo');
-                    onSelectMode('tactical');
-                    onSelectTacticalRoundsToWin?.(13);
+                    selectTacticalQueue('unrated');
                   },
                 },
                 {
                   id: 'swift',
                   title: 'スイフト',
                   format: '5v5 · 5勝先取',
-                  desc: '短時間戦・4R攻守交代',
+                  desc: '短時間戦・4R交代・RR変動なし',
                   active:
                     playCategory === 'solo' &&
                     selectedMode === 'tactical' &&
-                    tacticalRoundsToWin === 5,
+                    effectiveTacticalQueue === 'swiftplay',
                   onSelect: () => {
                     onSelectPlayCategory('solo');
-                    onSelectMode('tactical');
-                    onSelectTacticalRoundsToWin?.(5);
+                    selectTacticalQueue('swiftplay');
                   },
                 },
                 {
@@ -953,20 +982,24 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                 }}
                 className={`group flex cursor-pointer flex-col justify-between border px-3 py-2 text-left transition-colors ${
                   modeCard.active
-                    ? modeCard.id === 'online'
-                      ? 'border-[#ff4655] bg-[#2a1219]/90 text-white'
-                      : 'border-[#18e6b8] bg-[#10262f]/92 text-white'
+                    ? modeCard.id === 'competitive'
+                      ? 'border-[#f5d16c] bg-[#29210e]/92 text-white'
+                      : modeCard.id === 'online'
+                        ? 'border-[#ff4655] bg-[#2a1219]/90 text-white'
+                        : 'border-[#18e6b8] bg-[#10262f]/92 text-white'
                     : 'border-white/12 bg-[#0d1723]/86 text-[#cbd5e1] hover:border-white/35 hover:bg-[#132131]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-bold tracking-wider">{modeCard.title}</span>
+                  <span className="truncate text-xs font-bold tracking-wider">{modeCard.title}</span>
                   <span
-                    className={`font-mono text-[10px] font-bold ${
+                    className={`shrink-0 font-mono text-[9px] font-bold ${
                       modeCard.active
-                        ? modeCard.id === 'online'
-                          ? 'text-[#ff7582]'
-                          : 'text-[#18e6b8]'
+                        ? modeCard.id === 'competitive'
+                          ? 'text-[#f5d16c]'
+                          : modeCard.id === 'online'
+                            ? 'text-[#ff7582]'
+                            : 'text-[#18e6b8]'
                         : 'text-[#8ea3b8]'
                     }`}
                   >
@@ -1062,7 +1095,24 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
 
                 {/* Attack / Defense / Random Side Preference & Ready Toggle */}
                 <div className="flex flex-wrap items-center gap-2.5">
-                  {selectedMode === 'tactical' && (
+                  {selectedMode === 'tactical' && effectiveTacticalQueue === 'competitive' && (
+                    <div className="flex items-center gap-2 border border-[#f5d16c]/45 bg-[#29210e]/85 px-2.5 py-1 text-[11px]">
+                      <img
+                        src={rankInfo.tier.imageUrl}
+                        alt={rankInfo.tier.nameJa}
+                        draggable={false}
+                        className="h-5 w-5 object-contain"
+                      />
+                      <span className="font-bold text-[#f5d16c]">{rankInfo.tier.nameJa}</span>
+                      <span className="font-mono text-[10px] font-bold text-white tabular-nums">
+                        {rankInfo.rrInTier} RR
+                      </span>
+                      <span className="hidden text-[10px] text-[#e6d5a3] sm:inline">
+                        · 陣営ランダム
+                      </span>
+                    </div>
+                  )}
+                  {selectedMode === 'tactical' && effectiveTacticalQueue !== 'competitive' && (
                     <div className="inline-flex border border-white/15 bg-[#080f18] p-0.5 text-[11px] font-bold">
                       <button
                         type="button"
@@ -1174,6 +1224,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                         level={progression.level}
                         rankName={rankInfo.tier.nameJa}
                         rankColor={rankInfo.tier.color}
+                        rankImageUrl={rankInfo.tier.imageUrl}
                         rrText={`${rankInfo.rrInTier} RR`}
                         titleText={equippedTitle.text}
                         bannerFrom={equippedCard.accentFrom}
@@ -1242,14 +1293,32 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
           ) : (
             /* Online Multiplayer & Custom Room Stage (Supabase + PeerJS WebRTC) */
             <div className="mx-auto my-3 w-full max-w-5xl space-y-3">
-              {/* Auto Matchmaking Banner (Unrated / Deathmatch via Supabase + PeerJS) */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border border-[#FF4655]/55 bg-[#0f1923]/95 px-5 py-3.5">
+              {/* Auto Matchmaking Banner (Competitive / Unrated / Swiftplay / Deathmatch via Supabase + PeerJS) */}
+              <div
+                className={`flex flex-wrap items-center justify-between gap-3 border bg-[#0f1923]/95 px-5 py-3.5 ${
+                  selectedMode === 'tactical' && effectiveTacticalQueue === 'competitive'
+                    ? 'border-[#f5d16c]/65'
+                    : 'border-[#FF4655]/55'
+                }`}
+              >
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
+                    {selectedMode === 'tactical' && effectiveTacticalQueue === 'competitive' && (
+                      <img
+                        src={rankInfo.tier.imageUrl}
+                        alt={rankInfo.tier.nameJa}
+                        draggable={false}
+                        className="h-7 w-7 object-contain"
+                      />
+                    )}
                     <span className="font-valorant text-2xl font-bold tracking-wider text-white">
                       {selectedMode === 'deathmatch'
                         ? 'DEATHMATCH · デスマッチ自動マッチング'
-                        : 'UNRATED · アンレート自動マッチング'}
+                        : effectiveTacticalQueue === 'competitive'
+                          ? 'COMPETITIVE · ランク戦自動マッチング'
+                          : effectiveTacticalQueue === 'unrated'
+                            ? 'UNRATED · アンレート自動マッチング'
+                            : 'SWIFTPLAY · スイフト自動マッチング'}
                     </span>
                     <button
                       type="button"
@@ -1264,8 +1333,61 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                         : 'ローカルゲスト / P2P'}
                     </span>
                   </div>
-                  <div className="mt-0.5 text-xs text-[#9fb2c5]">
-                    Supabase キューを監視し対戦相手が揃い次第自動でエージェント選択へ遷移。不足枠はAIボット自動補充で即開始します（パーティー {partyMembers.length || 1}名）。
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        {
+                          key: 'comp',
+                          label: 'コンペティティブ (ランク戦)',
+                          active:
+                            selectedMode === 'tactical' &&
+                            effectiveTacticalQueue === 'competitive',
+                          onClick: () => selectTacticalQueue('competitive'),
+                        },
+                        {
+                          key: 'unrated',
+                          label: 'アンレート (13勝)',
+                          active:
+                            selectedMode === 'tactical' &&
+                            effectiveTacticalQueue === 'unrated',
+                          onClick: () => selectTacticalQueue('unrated'),
+                        },
+                        {
+                          key: 'swift',
+                          label: 'スイフト (5勝)',
+                          active:
+                            selectedMode === 'tactical' &&
+                            effectiveTacticalQueue === 'swiftplay',
+                          onClick: () => selectTacticalQueue('swiftplay'),
+                        },
+                        {
+                          key: 'dm',
+                          label: 'デスマッチ',
+                          active: selectedMode === 'deathmatch',
+                          onClick: () => onSelectMode('deathmatch'),
+                        },
+                      ] as const
+                    ).map((qBtn) => (
+                      <button
+                        key={qBtn.key}
+                        type="button"
+                        onClick={qBtn.onClick}
+                        className={`cursor-pointer border px-2.5 py-0.5 text-[11px] font-bold transition-colors ${
+                          qBtn.active
+                            ? qBtn.key === 'comp'
+                              ? 'border-[#f5d16c] bg-[#f5d16c]/20 text-[#f5d16c]'
+                              : 'border-[#18e6b8] bg-[#18e6b8]/18 text-[#18e6b8]'
+                            : 'border-white/15 bg-white/5 text-[#9fb2c5] hover:text-white'
+                        }`}
+                      >
+                        {qBtn.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-1 text-xs text-[#9fb2c5]">
+                    {selectedMode === 'tactical' && effectiveTacticalQueue === 'competitive'
+                      ? `現在ランク: ${rankInfo.tier.nameJa} (${rankInfo.rrInTier} RR) · 13勝先取・2本差オーバータイム・試合結果でRRが変動（パーティー ${partyMembers.length || 1}名）`
+                      : `キューを監視し対戦相手が揃い次第自動でエージェント選択へ遷移。不足枠はAIボット補充可能（パーティー ${partyMembers.length || 1}名）。`}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1576,8 +1698,14 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
 
             <p className="mb-2.5 text-center text-[11px] text-[#b4c4d4]">
               {selectedMode === 'tactical'
-                ? `${tacticalRoundsToWin === 13 ? 'アンレート (13勝先取 · 12R交代)' : 'スイフトプレイ (5勝先取 · 4R交代)'} · 選択マップ: ${mapBadgeLabel} · 開始後にエージェント選択へ進みます`
-                : `デスマッチ (40キル先取 · 即時リスポーン) · マップ: ${mapBadgeLabel}`}
+                ? `${
+                    effectiveTacticalQueue === 'competitive'
+                      ? 'コンペティティブ / ランク戦 (13勝先取 · 12R交代 · 2本差OT · RR変動あり)'
+                      : effectiveTacticalQueue === 'unrated'
+                        ? 'アンレート (13勝先取 · 12R交代 · RR変動なし)'
+                        : 'スイフトプレイ (5勝先取 · 4R交代 · RR変動なし)'
+                  } · 選択マップ: ${mapBadgeLabel} · 開始後にエージェント選択へ進みます`
+                : `デスマッチ (40キル先取 · 即時リスポーン · RR変動なし) · マップ: ${mapBadgeLabel}`}
             </p>
 
             <div className="flex w-full max-w-3xl flex-wrap items-center justify-center gap-3">
@@ -3497,9 +3625,11 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
               ? 'デスマッチ'
               : selectedMode === 'practice'
                 ? '射撃練習場'
-                : tacticalRoundsToWin === 13
-                  ? 'アンレート (13勝)'
-                  : 'スイフトプレイ (5勝)'
+                : effectiveTacticalQueue === 'competitive'
+                  ? 'コンペティティブ (ランク戦)'
+                  : effectiveTacticalQueue === 'unrated'
+                    ? 'アンレート (13勝)'
+                    : 'スイフトプレイ (5勝)'
           }
           mapLabel={mapBadgeLabel}
           backendMode={onlineBackendMode}

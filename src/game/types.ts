@@ -188,6 +188,13 @@ export type MapPreference = MapId | 'random';
 export type SiteId = 'A' | 'B' | 'C';
 
 export type GameMode = 'tactical' | 'deathmatch' | 'practice';
+export type MatchQueueType =
+  | 'competitive'
+  | 'unrated'
+  | 'swiftplay'
+  | 'deathmatch'
+  | 'custom'
+  | 'practice';
 export type Team = 'attackers' | 'defenders';
 export type TeamPreference = Team | 'random';
 export type RoundPhase = 'agentSelect' | 'buy' | 'combat' | 'planted' | 'roundEnd' | 'matchEnd';
@@ -354,6 +361,8 @@ export interface CustomMatchConfig {
   mapPref: MapPreference;
   mode: 'tactical' | 'deathmatch';
   modePreset?: CustomModePreset;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
   maxRoundsToWin: number; // 1..13 (Standard=13, Swiftplay=5)
   teamSize: number; // 1..5
   botCount: number; // 0..9
@@ -612,6 +621,8 @@ export interface HudSnapshot {
 
   mapId: MapId;
   mode: GameMode;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
   phase: RoundPhase | 'lobby';
   roundNumber: number;
   maxRoundsToWin: number;

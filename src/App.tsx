@@ -100,6 +100,7 @@ import {
   HudSnapshot,
   MapId,
   MapPreference,
+  MatchQueueType,
   PingType,
   PracticeConfig,
   TeamPreference,
@@ -167,7 +168,8 @@ export default function App() {
   const matchIntroTimerRef = useRef<number | null>(null);
   const prevHudPhaseRef = useRef<HudSnapshot['phase'] | null>(null);
   const [menuNavTab, setMenuNavTab] = useState<string>('home');
-  const [tacticalRoundsToWin, setTacticalRoundsToWin] = useState<5 | 13>(5);
+  const [tacticalQueueType, setTacticalQueueType] = useState<'competitive' | 'unrated' | 'swiftplay'>('swiftplay');
+  const tacticalRoundsToWin: 5 | 13 = tacticalQueueType === 'swiftplay' ? 5 : 13;
   const wasPointerLockedRef = useRef(false);
 
   const triggerMatchFound = useCallback((onComplete: () => void) => {
@@ -954,6 +956,15 @@ export default function App() {
   const handleLaunchSolo = (overrideMap?: MapPreference) => {
     const targetMap = overrideMap ?? selectedMap;
     if (overrideMap) setSelectedMap(overrideMap);
+    const resolvedQueue: MatchQueueType =
+      selectedMode === 'deathmatch'
+        ? 'deathmatch'
+        : selectedMode === 'practice'
+          ? 'practice'
+          : tacticalQueueType;
+    const isLongMatch = resolvedQueue === 'competitive' || resolvedQueue === 'unrated';
+    const effectiveTeam: TeamPreference =
+      resolvedQueue === 'competitive' ? 'random' : selectedTeam;
     triggerMatchFound(() => {
       setPlayCategory('solo');
       setRoomSnapshot(null);
@@ -968,41 +979,15 @@ export default function App() {
       setTacticalMapOpen(false);
       setPingWheelOpen(false);
       setHasStarted(true);
-      if (selectedMode === 'tactical' && tacticalRoundsToWin === 13) {
-        void ensureEngine().then((engine) => {
-          engine?.startCustomMatch(
-            {
-              mapPref: targetMap,
-              mode: 'tactical',
-              modePreset: 'standard',
-              maxRoundsToWin: 13,
-              teamSize: 5,
-              botCount: 9,
-              botDifficulty: settings.botDifficulty ?? 'normal',
-              startCredits: 800,
-              unrestrictedBuy: false,
-              friendlyFire: false,
-              infiniteAmmo: false,
-              infiniteAbilities: false,
-              infiniteCredits: false,
-              invulnerable: false,
-              allowCheats: false,
-              overtimeWinByTwo: true,
-              autoBalance: true,
-              roomVisibility: 'closed',
-              roundTimeSec: 100,
-              buyTimeSec: 25,
-              deathmatchTarget: 40,
-            },
-            'jett',
-            selectedTeam
-          );
+      void ensureEngine().then((engine) => {
+        engine?.startSoloMatch(selectedMode, 'jett', effectiveTeam, targetMap, {
+          queueType: resolvedQueue,
+          maxRoundsToWin: selectedMode === 'deathmatch' ? 1 : isLongMatch ? 13 : 5,
+          overtimeWinByTwo: resolvedQueue === 'competitive',
+          roundTimeSec: isLongMatch ? 100 : 85,
+          buyTimeSec: isLongMatch ? 25 : 12,
         });
-      } else {
-        void ensureEngine().then((engine) => {
-          engine?.startSoloMatch(selectedMode, 'jett', selectedTeam, targetMap);
-        });
-      }
+      });
     });
   };
 
@@ -1055,6 +1040,8 @@ export default function App() {
       mapId?: MapId;
       mapPref?: MapPreference;
       mode?: GameMode;
+      queueType?: MatchQueueType;
+      isCompetitive?: boolean;
       autoStartAgentSelect?: boolean;
       preferHost?: boolean;
       role?: ParticipantRole;
@@ -1065,6 +1052,17 @@ export default function App() {
       const cleanRoom = (params.roomCode || roomId || 'VAL-A01').trim().toUpperCase() || 'VAL-A01';
       const cleanName = playerName.trim() || 'AGENT';
       const resolvedMode = params.mode ?? selectedMode;
+      const resolvedQueueType: MatchQueueType =
+        params.queueType ??
+        (params.isCompetitive
+          ? 'competitive'
+          : params.customConfig
+            ? 'custom'
+            : resolvedMode === 'deathmatch'
+              ? 'deathmatch'
+              : tacticalQueueType);
+      const resolvedIsCompetitive =
+        params.isCompetitive ?? resolvedQueueType === 'competitive';
       const resolvedMapPref: MapPreference = params.mapId ?? params.mapPref ?? selectedMap;
       const resolvedFillBots = params.fillBots ?? fillBots;
 
@@ -1102,9 +1100,11 @@ export default function App() {
           userId: identityRef.current.userId,
           displayTag,
           role: params.role ?? 'player',
-          team: selectedTeam,
+          team: resolvedIsCompetitive ? 'random' : selectedTeam,
           agentId: 'jett',
           mode: resolvedMode,
+          queueType: resolvedQueueType,
+          isCompetitive: resolvedIsCompetitive,
           fillBots: resolvedFillBots,
           mapPref: resolvedMapPref,
           visibility: params.visibility ?? params.customConfig?.roomVisibility,
@@ -1128,6 +1128,7 @@ export default function App() {
       selectedTeam,
       socialState?.me?.displayTag,
       socialState?.party?.partyId,
+      tacticalQueueType,
     ]
   );
 
@@ -1312,6 +1313,9 @@ export default function App() {
     const peerId = socialClientRef.current?.getPeerId() || `valp-${identityRef.current.userId.slice(-8)}`;
     const party = socialClientRef.current?.getPartyState();
     const hasPartyMates = (party?.members.length || 1) > 1;
+    const resolvedQueueType: MatchQueueType =
+      selectedMode === 'deathmatch' ? 'deathmatch' : tacticalQueueType;
+    const resolvedIsCompetitive = resolvedQueueType === 'competitive';
 
     void mm.startQueue({
       userId: identityRef.current.userId,
@@ -1319,10 +1323,15 @@ export default function App() {
       peerId,
       partyId: party?.partyId,
       mode: selectedMode,
+      queueType: resolvedQueueType,
+      isCompetitive: resolvedIsCompetitive,
       mapPref: selectedMap,
       botBackfillTimeoutSec: 14,
       onStatus: (st) => setMatchmakingStatus(st),
       onMatched: (res) => {
+        const finalQueueType: MatchQueueType = res.queueType ?? resolvedQueueType;
+        const finalIsCompetitive = res.isCompetitive ?? finalQueueType === 'competitive';
+        const isLongMatch = finalQueueType === 'competitive' || finalQueueType === 'unrated';
         if (res.isHost && hasPartyMates) {
           socialClientRef.current?.broadcastPartyLaunch({
             roomCode: res.roomCode,
@@ -1346,7 +1355,19 @@ export default function App() {
             setSoundManagerOpen(false);
             setHasStarted(true);
             void ensureEngine().then((engine) => {
-              engine?.startSoloMatch(res.mode, 'jett', selectedTeam, res.mapId);
+              engine?.startSoloMatch(
+                res.mode,
+                'jett',
+                finalIsCompetitive ? 'random' : selectedTeam,
+                res.mapId,
+                {
+                  queueType: finalQueueType,
+                  maxRoundsToWin: res.mode === 'deathmatch' ? 1 : isLongMatch ? 13 : 5,
+                  overtimeWinByTwo: finalIsCompetitive,
+                  roundTimeSec: isLongMatch ? 100 : 85,
+                  buyTimeSec: isLongMatch ? 25 : 12,
+                }
+              );
             });
             return;
           }
@@ -1356,6 +1377,8 @@ export default function App() {
             hostPeerId: res.hostPeerId,
             mapId: res.mapId,
             mode: res.mode,
+            queueType: finalQueueType,
+            isCompetitive: finalIsCompetitive,
             fillBots: res.fillBots,
             preferHost: res.isHost,
             autoStartAgentSelect: res.autoStartAgentSelect,
@@ -1371,6 +1394,7 @@ export default function App() {
     selectedMode,
     selectedTeam,
     socialState?.me?.displayTag,
+    tacticalQueueType,
     triggerMatchFound,
   ]);
 
@@ -2388,6 +2412,7 @@ export default function App() {
           fillBots={fillBots}
           selectedMode={selectedMode}
           tacticalRoundsToWin={tacticalRoundsToWin}
+          tacticalQueueType={tacticalQueueType}
           selectedTeam={selectedTeam}
           selectedMap={selectedMap}
           settings={settings}
@@ -2397,7 +2422,11 @@ export default function App() {
           onChangeRoomId={setRoomId}
           onChangeFillBots={setFillBots}
           onSelectMode={setSelectedMode}
-          onSelectTacticalRoundsToWin={setTacticalRoundsToWin}
+          onSelectTacticalQueueType={(q) => {
+            setTacticalQueueType(q);
+            if (q === 'competitive') setSelectedTeam('random');
+          }}
+          onSelectTacticalRoundsToWin={(r) => setTacticalQueueType(r === 13 ? 'unrated' : 'swiftplay')}
           onSelectTeam={setSelectedTeam}
           onSelectMap={setSelectedMap}
           onUpdateSettings={handleUpdateSettings}
@@ -2512,9 +2541,11 @@ export default function App() {
               ? 'DEATHMATCH'
               : selectedMode === 'practice'
                 ? 'PRACTICE RANGE'
-                : tacticalRoundsToWin === 13
-                  ? 'UNRATED · FIRST TO 13'
-                  : 'SWIFTPLAY · FIRST TO 5'
+                : tacticalQueueType === 'competitive'
+                  ? 'COMPETITIVE · RANKED (FIRST TO 13)'
+                  : tacticalQueueType === 'unrated'
+                    ? 'UNRATED · FIRST TO 13'
+                    : 'SWIFTPLAY · FIRST TO 5'
           }
           mapLabel={
             selectedMap === 'random'

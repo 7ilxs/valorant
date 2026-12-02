@@ -250,5 +250,86 @@ describe('Backend REST APIs (Rooms, Matchmaking, Social Profile Guard, Career & 
       entries: Array<{ playerName: string; kills: number }>;
     };
     assert.ok(lbData.entries.some((e) => e.playerName === 'QATester' && e.kills >= 24));
+
+    // Extended Competitive career record fields must be preserved
+    const compId = `srv_comp_${Date.now()}`;
+    const compSave = await fetch(`${BASE_URL}/api/career/matches`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...payload,
+        matchId: compId,
+        queueType: 'competitive',
+        isCompetitive: true,
+        rrDelta: 24,
+        rankAfterRr: 424,
+        acs: 310,
+        firstKills: 4,
+        firstDeaths: 1,
+        spikePlants: 2,
+        spikeDefuses: 1,
+        isMatchMvp: true,
+      }),
+    });
+    assert.equal(compSave.status, 200);
+
+    const historyRes = await fetch(`${BASE_URL}/api/career/matches?limit=20`);
+    assert.equal(historyRes.status, 200);
+    const historyData = (await historyRes.json()) as {
+      records: Array<{
+        matchId: string;
+        queueType?: string;
+        isCompetitive?: boolean;
+        rrDelta?: number;
+        acs?: number;
+        isMatchMvp?: boolean;
+      }>;
+    };
+    const savedComp = historyData.records.find((r) => r.matchId === compId);
+    assert.ok(savedComp);
+    assert.equal(savedComp!.queueType, 'competitive');
+    assert.equal(savedComp!.isCompetitive, true);
+    assert.equal(savedComp!.rrDelta, 24);
+    assert.equal(savedComp!.acs, 310);
+    assert.equal(savedComp!.isMatchMvp, true);
+
+    // Quick matchmaking must separate Competitive and Swiftplay rooms
+    const mmComp = await fetch(`${BASE_URL}/api/matchmaking/quick`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'tactical',
+        queueType: 'competitive',
+        isCompetitive: true,
+        fillBots: true,
+      }),
+    });
+    assert.equal(mmComp.status, 200);
+    const mmCompData = (await mmComp.json()) as {
+      room: {
+        roomId: string;
+        queueType?: string;
+        isCompetitive?: boolean;
+        customConfig: { maxRoundsToWin: number; overtimeWinByTwo: boolean };
+      };
+    };
+    assert.equal(mmCompData.room.queueType, 'competitive');
+    assert.equal(mmCompData.room.isCompetitive, true);
+    assert.equal(mmCompData.room.customConfig.maxRoundsToWin, 13);
+    assert.equal(mmCompData.room.customConfig.overtimeWinByTwo, true);
+
+    const mmSwift = await fetch(`${BASE_URL}/api/matchmaking/quick`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'tactical', queueType: 'swiftplay', fillBots: true }),
+    });
+    assert.equal(mmSwift.status, 200);
+    const mmSwiftData = (await mmSwift.json()) as {
+      room: { roomId: string; queueType?: string; isCompetitive?: boolean };
+    };
+    assert.notEqual(mmSwiftData.room.roomId, mmCompData.room.roomId);
+    assert.equal(mmSwiftData.room.queueType, 'swiftplay');
+    assert.equal(mmSwiftData.room.isCompetitive, false);
   });
 });
+

@@ -1,4 +1,4 @@
-import type { AbilityKey, AgentId, CombatReportEntry, GameMode, MapId, Team, WeaponId } from './types';
+import type { AbilityKey, AgentId, CombatReportEntry, GameMode, MapId, MatchQueueType, Team, WeaponId } from './types';
 
 export const CAREER_SCHEMA_VERSION = 2;
 const DB_NAME = 'radiant_point_career_db';
@@ -54,6 +54,10 @@ export interface MatchHistoryRecord {
   timestamp: number;
   mapId: MapId;
   mode: GameMode;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
+  rrDelta?: number;
+  rankAfterRr?: number;
   isCustom?: boolean;
   isMultiplayer?: boolean;
   localOnly?: boolean;
@@ -258,6 +262,13 @@ export async function saveMatchHistoryRecord(
   fallback.unshift(full);
   writeLocalFallback(fallback);
 
+  const emitCareerUpdated = () => {
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('rp-career-updated'));
+    }
+  };
+  emitCareerUpdated();
+
   const db = await openCareerDb();
   if (!db) {
     return { saved: true };
@@ -270,16 +281,16 @@ export async function saveMatchHistoryRecord(
       store.put(full);
       tx.oncomplete = () => {
         db.close();
-        window.dispatchEvent(new CustomEvent('rp-career-updated'));
+        emitCareerUpdated();
         resolve({ saved: true });
       };
       tx.onerror = () => {
         db.close();
-        resolve({ saved: false, error: 'ローカルDBへの保存に失敗しました' });
+        resolve({ saved: true });
       };
     } catch {
       db.close();
-      resolve({ saved: false, error: '戦績保存中に例外が発生しました' });
+      resolve({ saved: true });
     }
   });
 }
@@ -586,6 +597,10 @@ export async function uploadMatchHistoryRecord(
     if (!res.ok) {
       return { ok: false, error: `HTTP ${res.status}` };
     }
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) {
+      return { ok: false, error: 'サーバーAPIが利用できません' };
+    }
     const data = (await res.json()) as { ok?: boolean; saved?: boolean };
     return { ok: Boolean(data.ok), saved: Boolean(data.saved) };
   } catch {
@@ -605,6 +620,10 @@ export async function fetchOnlineMatchHistory(params?: {
     const res = await fetch(url);
     if (!res.ok) {
       return { records: [], error: `オンライン戦績の取得に失敗しました (HTTP ${res.status})` };
+    }
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) {
+      return { records: [], error: '静的ホスティング環境のためサーバー戦績は利用できません' };
     }
     const data = (await res.json()) as { records?: MatchHistoryRecord[] };
     return {
@@ -629,6 +648,14 @@ export async function fetchOnlineLeaderboard(): Promise<{
         entries: [],
         totalMatches: 0,
         error: `リーダーボードの取得に失敗しました (HTTP ${res.status})`,
+      };
+    }
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) {
+      return {
+        entries: [],
+        totalMatches: 0,
+        error: '静的ホスティング環境のためリーダーボードAPIは利用できません',
       };
     }
     const data = (await res.json()) as {

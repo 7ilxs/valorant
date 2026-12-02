@@ -87,6 +87,7 @@ import type {
   SpectatorCameraMode,
 } from './netTypes';
 import { PerformanceAndAutoQualityController } from './perfMonitor';
+import { recordMatchProgression } from './progressionStore';
 import { PRACTICE_DIFFICULTY_PRESETS, PracticeRangeController } from './practiceRange';
 import { RecordedRoundReplay, RoundReplayRecorder } from './replayRecorder';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
@@ -106,6 +107,7 @@ import {
   KillFeedEntry,
   MapId,
   MapPreference,
+  MatchQueueType,
   MinimapAbilityZone,
   MinimapEntity,
   MinimapSmoke,
@@ -738,6 +740,18 @@ export class TacticalGameEngine {
   private customAbilities: CustomAbilityManager | null = null;
   private practiceController = new PracticeRangeController();
   private customMatchConfig: CustomMatchConfig | null = null;
+  private queueType: MatchQueueType = 'swiftplay';
+  private soloMatchRules: {
+    maxRoundsToWin: number;
+    overtimeWinByTwo: boolean;
+    roundTimeSec: number;
+    buyTimeSec: number;
+  } = {
+    maxRoundsToWin: ECONOMY.standardMaxRoundsToWin,
+    overtimeWinByTwo: false,
+    roundTimeSec: 100,
+    buyTimeSec: MATCH_RULE_CONSTANTS.BUY_PHASE_DURATION_SEC,
+  };
 
   // Tactical Pings (3D Beacons + Minimap)
   private pings: TacticalPing[] = [];
@@ -1961,11 +1975,37 @@ export class TacticalGameEngine {
     mode: GameMode,
     agent: AgentId,
     team: TeamPreference,
-    mapPref: MapPreference = 'random'
+    mapPref: MapPreference = 'random',
+    options?: {
+      queueType?: MatchQueueType;
+      maxRoundsToWin?: number;
+      overtimeWinByTwo?: boolean;
+      roundTimeSec?: number;
+      buyTimeSec?: number;
+    }
   ) {
     this.disconnectMultiplayer();
     this.isMultiplayer = false;
     this.customMatchConfig = null;
+    const inferredQueue: MatchQueueType =
+      options?.queueType ||
+      (mode === 'deathmatch'
+        ? 'deathmatch'
+        : options?.maxRoundsToWin === 13
+        ? options?.overtimeWinByTwo
+          ? 'competitive'
+          : 'unrated'
+        : 'swiftplay');
+    this.queueType = inferredQueue;
+    const isLongMatch = inferredQueue === 'competitive' || inferredQueue === 'unrated';
+    this.soloMatchRules = {
+      maxRoundsToWin: options?.maxRoundsToWin ?? (isLongMatch ? 13 : ECONOMY.standardMaxRoundsToWin),
+      overtimeWinByTwo: options?.overtimeWinByTwo ?? inferredQueue === 'competitive',
+      roundTimeSec: options?.roundTimeSec ?? (isLongMatch ? 100 : 85),
+      buyTimeSec:
+        options?.buyTimeSec ??
+        (isLongMatch ? 25 : MATCH_RULE_CONSTANTS.BUY_PHASE_DURATION_SEC),
+    };
     this.practiceController.stop();
     this.myRole = 'player';
     this.running = true;
@@ -1978,7 +2018,8 @@ export class TacticalGameEngine {
     audioEngine.setMatchAudioSuppressed(false);
     audioEngine.unlock();
     this.unlockPointer();
-    this.setupSoloMatch(mode, agent, team, false);
+    const effectiveTeam: TeamPreference = inferredQueue === 'competitive' ? 'random' : team;
+    this.setupSoloMatch(mode, agent, effectiveTeam, false);
     this.ensureLoopRunning();
   }
 
@@ -1991,7 +2032,8 @@ export class TacticalGameEngine {
     this.disconnectMultiplayer();
     this.isMultiplayer = false;
     this.practiceController.stop();
-    this.customMatchConfig = { ...config };
+    this.queueType = 'custom';
+    this.customMatchConfig = { ...config, queueType: 'custom', isCompetitive: false };
     this.myRole = 'player';
     this.running = true;
     this.lastTime = performance.now();
@@ -2241,6 +2283,8 @@ export class TacticalGameEngine {
     team: TeamPreference;
     agentId: AgentId;
     mode: GameMode;
+    queueType?: MatchQueueType;
+    isCompetitive?: boolean;
     fillBots: boolean;
     mapPref?: MapPreference;
     visibility?: CustomRoomVisibility;
@@ -2257,6 +2301,14 @@ export class TacticalGameEngine {
     this.playerAgent = params.agentId;
     this.playerTeam = params.team === 'random' ? 'attackers' : params.team;
     this.mode = params.mode;
+    this.queueType =
+      params.queueType ||
+      (params.isCompetitive
+        ? 'competitive'
+        : params.mode === 'deathmatch'
+        ? 'deathmatch'
+        : params.customConfig?.queueType ||
+          (params.customConfig ? 'custom' : 'swiftplay'));
     this.roomId = params.roomId;
     this.lastRoomRound = 0;
     this.lastRoomPhase = 'lobby';
@@ -2434,6 +2486,7 @@ export class TacticalGameEngine {
     this.roomId = null;
     this.hostId = null;
     this.customMatchConfig = null;
+    this.queueType = 'swiftplay';
     this.clearAllPingMeshes();
   }
 
@@ -2835,6 +2888,16 @@ export class TacticalGameEngine {
     this.roundNumber = snap.roundNumber;
     this.maxRoundsToWin = snap.maxRoundsToWin;
     this.customMatchConfig = snap.customConfig ? { ...snap.customConfig } : null;
+    this.queueType =
+      snap.queueType ||
+      snap.customConfig?.queueType ||
+      (snap.isCompetitive || snap.customConfig?.isCompetitive
+        ? 'competitive'
+        : snap.mode === 'deathmatch'
+        ? 'deathmatch'
+        : snap.customConfig
+        ? 'custom'
+        : 'swiftplay');
     this.deathmatchTarget = snap.customConfig?.deathmatchTarget ?? 20;
     const prevSpikeState = this.spikeState;
     this.attackersScore = snap.attackersScore;
@@ -2900,6 +2963,7 @@ export class TacticalGameEngine {
       this.matchAbilityUsage = { C: 0, Q: 0, E: 0, X: 0 };
       this.matchWeaponKills = {};
       this.matchRoundResults = [];
+      this.hudRoundHistory = [];
     }
 
     const isNewRound =
@@ -2919,11 +2983,33 @@ export class TacticalGameEngine {
       (snap.roundBanner.tone === 'attackers' || snap.roundBanner.tone === 'defenders')
     ) {
       if (!this.matchRoundResults.some((r) => r.round === snap.roundNumber)) {
+        const roundDetail = snap.roundBanner.subtitle || snap.roundBanner.title;
         this.matchRoundResults.push({
           round: snap.roundNumber,
           winner: snap.roundBanner.tone,
-          reason: snap.roundBanner.subtitle || snap.roundBanner.title,
+          reason: roundDetail,
+          playerSide: this.playerTeam,
+          attackersScore: snap.attackersScore,
+          defendersScore: snap.defendersScore,
         });
+        const hudReason: HudRoundHistoryEntry['reason'] = roundDetail.includes('解除')
+          ? 'defuse'
+          : roundDetail.includes('起爆')
+          ? 'spike'
+          : roundDetail.includes('時間')
+          ? 'time'
+          : 'elim';
+        if (!this.hudRoundHistory.some((r) => r.round === snap.roundNumber)) {
+          this.hudRoundHistory.push({
+            round: snap.roundNumber,
+            winner: snap.roundBanner.tone,
+            reason: hudReason,
+            reasonDetail: roundDetail,
+            playerSide: this.playerTeam,
+            attackersScore: snap.attackersScore,
+            defendersScore: snap.defendersScore,
+          });
+        }
       }
     }
 
@@ -3042,6 +3128,7 @@ export class TacticalGameEngine {
       actor.credits = np.credits;
       actor.kills = np.kills;
       actor.deaths = np.deaths;
+      actor.assists = np.assists;
       actor.weaponId = np.weaponId;
       actor.model.setWeapon?.(np.weaponId);
       actor.crouching = np.crouching;
@@ -3654,7 +3741,7 @@ export class TacticalGameEngine {
     this.roundNumber = 1;
     this.maxRoundsToWin = this.customMatchConfig
       ? this.customMatchConfig.maxRoundsToWin
-      : ECONOMY.standardMaxRoundsToWin;
+      : this.soloMatchRules.maxRoundsToWin;
     this.deathmatchTarget = this.customMatchConfig ? this.customMatchConfig.deathmatchTarget : 20;
     this.attackersScore = 0;
     this.defendersScore = 0;
@@ -4099,10 +4186,11 @@ export class TacticalGameEngine {
       });
     }
 
+    const otEnabled = this.isOvertimeWinByTwoEnabled();
     const otThreshold = Math.max(1, this.maxRoundsToWin - 1);
     const isOvertimeWinByTwo =
       this.mode === 'tactical' &&
-      Boolean(this.customMatchConfig?.overtimeWinByTwo) &&
+      otEnabled &&
       this.attackersScore >= otThreshold &&
       this.defendersScore >= otThreshold;
 
@@ -4129,7 +4217,7 @@ export class TacticalGameEngine {
 
     const isSuddenDeath =
       this.mode === 'tactical' &&
-      !this.customMatchConfig?.overtimeWinByTwo &&
+      !otEnabled &&
       this.attackersScore === this.maxRoundsToWin - 1 &&
       this.defendersScore === this.maxRoundsToWin - 1;
 
@@ -4154,7 +4242,7 @@ export class TacticalGameEngine {
       this.phase = 'buy';
       this.phaseTimer = this.customMatchConfig
         ? this.customMatchConfig.buyTimeSec
-        : MATCH_RULE_CONSTANTS.BUY_PHASE_DURATION_SEC;
+        : this.soloMatchRules.buyTimeSec;
       this.setBarriersVisible(true);
       const isMatchPointRound =
         this.attackersScore === this.maxRoundsToWin - 1 ||
@@ -7809,9 +7897,10 @@ export class TacticalGameEngine {
       events: roundEventsSnapshot,
     });
 
+    const otEnabled = this.isOvertimeWinByTwoEnabled();
     const reachedTarget =
       this.attackersScore >= this.maxRoundsToWin || this.defendersScore >= this.maxRoundsToWin;
-    const soloMatchDecided = this.customMatchConfig?.overtimeWinByTwo
+    const soloMatchDecided = otEnabled
       ? reachedTarget && Math.abs(this.attackersScore - this.defendersScore) >= 2
       : reachedTarget;
 
@@ -7824,17 +7913,18 @@ export class TacticalGameEngine {
     const halftimeAfter = this.getEffectiveHalftimeRounds();
     const enteringHalftime = nextRound === halftimeAfter + 1;
     const enteringOvertime =
-      Boolean(this.customMatchConfig?.overtimeWinByTwo) &&
+      otEnabled &&
       this.attackersScore >= this.maxRoundsToWin - 1 &&
       this.defendersScore >= this.maxRoundsToWin - 1;
     const enteringSuddenDeath =
-      !this.customMatchConfig?.overtimeWinByTwo &&
+      !otEnabled &&
       this.attackersScore === this.maxRoundsToWin - 1 &&
       this.defendersScore === this.maxRoundsToWin - 1;
 
     // Authentic VALORANT standard 5v5 economy (+3000 win, 1900 / 2400 / 2900 loss streak bonus)
     const applyStandardEconomy = (current: number, team: Team) => {
       if (enteringHalftime) return ECONOMY.startCredits;
+      if (enteringOvertime) return ECONOMY.suddenDeathCredits;
       if (enteringSuddenDeath) {
         return Math.min(ECONOMY.maxCredits, Math.max(ECONOMY.suddenDeathCredits, current));
       }
@@ -7971,12 +8061,32 @@ export class TacticalGameEngine {
     const isMatchMvp = sortedAll[0]?.isPlayer === true;
     const isTeamMvp = sortedTeam[0]?.isPlayer === true;
 
+    const isCustom = this.queueType === 'custom';
+    const isCompetitive = this.queueType === 'competitive' && !isCustom;
+    const rewardSummary = recordMatchProgression({
+      matchKey: this.matchId,
+      result,
+      kills: this.playerKills,
+      deaths: this.playerDeaths,
+      assists: this.playerAssists,
+      headshots: this.matchHeadshots,
+      damageDealt: this.matchDamageDealt,
+      roundsPlayed,
+      agentId: this.playerAgent,
+      queueType: this.queueType,
+      isCompetitive,
+    });
+
     const recordPayload = {
       matchId: this.matchId,
       timestamp: Date.now(),
       mapId: this.currentMapId,
       mode: this.mode,
-      isCustom: Boolean(this.customMatchConfig),
+      queueType: this.queueType,
+      isCompetitive,
+      rrDelta: rewardSummary.rrDelta,
+      rankAfterRr: rewardSummary.nextTotalRr,
+      isCustom,
       isMultiplayer: this.isMultiplayer,
       roomId: this.roomId || undefined,
       userId: this.playerProfileIdentity.userId,
@@ -8012,6 +8122,12 @@ export class TacticalGameEngine {
     void saveMatchHistoryRecord(recordPayload);
     // Upload completed match results to server career & leaderboard API
     void uploadMatchHistoryRecord(recordPayload);
+  }
+
+  private isOvertimeWinByTwoEnabled(): boolean {
+    return this.customMatchConfig
+      ? Boolean(this.customMatchConfig.overtimeWinByTwo)
+      : Boolean(this.soloMatchRules.overtimeWinByTwo);
   }
 
   private canPlayerPlant(): boolean {
@@ -8280,7 +8396,16 @@ export class TacticalGameEngine {
       return;
     }
 
-    // Solo round timers
+    // Solo round & deathmatch timers
+    if (!this.isMultiplayer && this.mode === 'deathmatch' && this.phase === 'combat') {
+      this.phaseTimer -= dt;
+      if (this.phaseTimer <= 0) {
+        const topActor = [...this.actors].sort((a, b) => b.kills - a.kills)[0];
+        const winnerTeam: Team =
+          !topActor || this.deathmatchKills >= topActor.kills ? this.playerTeam : topActor.team;
+        this.finishSoloMatch(winnerTeam);
+      }
+    }
     if (!this.isMultiplayer && this.mode === 'tactical') {
       if (this.phase === 'buy') {
         this.tryAutoFulfillPlayerWeaponRequest(dt);
@@ -8292,7 +8417,9 @@ export class TacticalGameEngine {
           this.teamBlackboards.defenders.roundCombatStartSec = combatNowSec;
           this.roundPurchases = { primary: null, secondary: null, shield: null, abilities: {} };
           this.weaponRequests = [];
-          this.phaseTimer = this.customMatchConfig ? this.customMatchConfig.roundTimeSec : 100;
+          this.phaseTimer = this.customMatchConfig
+            ? this.customMatchConfig.roundTimeSec
+            : this.soloMatchRules.roundTimeSec;
           this.setBarriersVisible(false);
           this.roundBanner = {
             eventId: this.bannerEventSeq++,
@@ -12846,6 +12973,8 @@ export class TacticalGameEngine {
 
       mapId: this.currentMapId,
       mode: this.mode,
+      queueType: this.queueType,
+      isCompetitive: this.queueType === 'competitive',
       phase: this.phase,
       roundNumber: this.roundNumber,
       maxRoundsToWin: this.maxRoundsToWin,

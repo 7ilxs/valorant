@@ -1,4 +1,4 @@
-import type { AgentId, WeaponId } from './types';
+import type { AgentId, MatchQueueType, WeaponId } from './types';
 import { unlockSkin } from './weaponSkinsData';
 
 const PROGRESSION_STORAGE_KEY = 'radiant_point_progression_v2';
@@ -11,29 +11,35 @@ export interface RankTierInfo {
   maxRr: number;
   color: string;
   accent: string;
+  imageUrl: string;
 }
 
 export const RANK_TIERS: RankTierInfo[] = [
-  { id: 'iron_1', name: 'IRON I', nameJa: 'アイアン 1', minRr: 0, maxRr: 99, color: '#6b7280', accent: '#9ca3af' },
-  { id: 'iron_2', name: 'IRON II', nameJa: 'アイアン 2', minRr: 100, maxRr: 199, color: '#6b7280', accent: '#cbd5e1' },
-  { id: 'iron_3', name: 'IRON III', nameJa: 'アイアン 3', minRr: 200, maxRr: 299, color: '#78716c', accent: '#d6d3d1' },
-  { id: 'bronze_1', name: 'BRONZE I', nameJa: 'ブロンズ 1', minRr: 300, maxRr: 399, color: '#a16207', accent: '#f59e0b' },
-  { id: 'bronze_2', name: 'BRONZE II', nameJa: 'ブロンズ 2', minRr: 400, maxRr: 499, color: '#b45309', accent: '#fbbf24' },
-  { id: 'bronze_3', name: 'BRONZE III', nameJa: 'ブロンズ 3', minRr: 500, maxRr: 599, color: '#c2410c', accent: '#fdba74' },
-  { id: 'silver_1', name: 'SILVER I', nameJa: 'シルバー 1', minRr: 600, maxRr: 699, color: '#94a3b8', accent: '#e2e8f0' },
-  { id: 'silver_2', name: 'SILVER II', nameJa: 'シルバー 2', minRr: 700, maxRr: 799, color: '#cbd5e1', accent: '#f8fafc' },
-  { id: 'silver_3', name: 'SILVER III', nameJa: 'シルバー 3', minRr: 800, maxRr: 899, color: '#e2e8f0', accent: '#ffffff' },
-  { id: 'gold_1', name: 'GOLD I', nameJa: 'ゴールド 1', minRr: 900, maxRr: 999, color: '#eab308', accent: '#fef08a' },
-  { id: 'gold_2', name: 'GOLD II', nameJa: 'ゴールド 2', minRr: 1000, maxRr: 1099, color: '#f59e0b', accent: '#fde047' },
-  { id: 'gold_3', name: 'GOLD III', nameJa: 'ゴールド 3', minRr: 1100, maxRr: 1199, color: '#fbbf24', accent: '#fef9c3' },
-  { id: 'platinum_1', name: 'PLATINUM I', nameJa: 'プラチナ 1', minRr: 1200, maxRr: 1299, color: '#06b6d4', accent: '#67e8f9' },
-  { id: 'platinum_2', name: 'PLATINUM II', nameJa: 'プラチナ 2', minRr: 1300, maxRr: 1399, color: '#0891b2', accent: '#a5f3fc' },
-  { id: 'platinum_3', name: 'PLATINUM III', nameJa: 'プラチナ 3', minRr: 1400, maxRr: 1499, color: '#22d3ee', accent: '#cffafe' },
-  { id: 'diamond_1', name: 'DIAMOND I', nameJa: 'ダイヤモンド 1', minRr: 1500, maxRr: 1599, color: '#a855f7', accent: '#d8b4fe' },
-  { id: 'diamond_2', name: 'DIAMOND II', nameJa: 'ダイヤモンド 2', minRr: 1600, maxRr: 1699, color: '#c084fc', accent: '#e9d5ff' },
-  { id: 'ascendant_1', name: 'ASCENDANT', nameJa: 'アセンダント', minRr: 1700, maxRr: 1899, color: '#10b981', accent: '#6ee7b7' },
-  { id: 'immortal_1', name: 'IMMORTAL', nameJa: 'イモータル', minRr: 1900, maxRr: 2199, color: '#ff4655', accent: '#fda4af' },
-  { id: 'radiant', name: 'RADIANT', nameJa: 'レディアント', minRr: 2200, maxRr: 9999, color: '#fef08a', accent: '#ffffff' },
+  { id: 'iron_1', name: 'IRON I', nameJa: 'アイアン 1', minRr: 0, maxRr: 99, color: '#6b7280', accent: '#9ca3af', imageUrl: '/assets/aistudio/Iron_1_Rank_e5fdf4f3.png' },
+  { id: 'iron_2', name: 'IRON II', nameJa: 'アイアン 2', minRr: 100, maxRr: 199, color: '#6b7280', accent: '#cbd5e1', imageUrl: '/assets/aistudio/Iron_2_Rank_84a4a08e.png' },
+  { id: 'iron_3', name: 'IRON III', nameJa: 'アイアン 3', minRr: 200, maxRr: 299, color: '#78716c', accent: '#d6d3d1', imageUrl: '/assets/aistudio/Iron_3_Rank_4fd91fd2.png' },
+  { id: 'bronze_1', name: 'BRONZE I', nameJa: 'ブロンズ 1', minRr: 300, maxRr: 399, color: '#a16207', accent: '#f59e0b', imageUrl: '/assets/aistudio/Bronze_1_Rank_a7dcdab3.png' },
+  { id: 'bronze_2', name: 'BRONZE II', nameJa: 'ブロンズ 2', minRr: 400, maxRr: 499, color: '#b45309', accent: '#fbbf24', imageUrl: '/assets/aistudio/Bronze_2_Rank_565f5509.png' },
+  { id: 'bronze_3', name: 'BRONZE III', nameJa: 'ブロンズ 3', minRr: 500, maxRr: 599, color: '#c2410c', accent: '#fdba74', imageUrl: '/assets/aistudio/Bronze_3_Rank_d661bc9a.png' },
+  { id: 'silver_1', name: 'SILVER I', nameJa: 'シルバー 1', minRr: 600, maxRr: 699, color: '#94a3b8', accent: '#e2e8f0', imageUrl: '/assets/aistudio/Silver_1_Rank_f6ba78a2.png' },
+  { id: 'silver_2', name: 'SILVER II', nameJa: 'シルバー 2', minRr: 700, maxRr: 799, color: '#cbd5e1', accent: '#f8fafc', imageUrl: '/assets/aistudio/Silver_2_Rank_1689049c.png' },
+  { id: 'silver_3', name: 'SILVER III', nameJa: 'シルバー 3', minRr: 800, maxRr: 899, color: '#e2e8f0', accent: '#ffffff', imageUrl: '/assets/aistudio/Silver_3_Rank_771dad77.png' },
+  { id: 'gold_1', name: 'GOLD I', nameJa: 'ゴールド 1', minRr: 900, maxRr: 999, color: '#eab308', accent: '#fef08a', imageUrl: '/assets/aistudio/Gold_1_Rank_abf89f45.png' },
+  { id: 'gold_2', name: 'GOLD II', nameJa: 'ゴールド 2', minRr: 1000, maxRr: 1099, color: '#f59e0b', accent: '#fde047', imageUrl: '/assets/aistudio/Gold_2_Rank_393da94c.png' },
+  { id: 'gold_3', name: 'GOLD III', nameJa: 'ゴールド 3', minRr: 1100, maxRr: 1199, color: '#fbbf24', accent: '#fef9c3', imageUrl: '/assets/aistudio/Gold_3_Rank_9bcf3a0a.png' },
+  { id: 'platinum_1', name: 'PLATINUM I', nameJa: 'プラチナ 1', minRr: 1200, maxRr: 1299, color: '#06b6d4', accent: '#67e8f9', imageUrl: '/assets/aistudio/Platinum_1_Rank_f07deac7.png' },
+  { id: 'platinum_2', name: 'PLATINUM II', nameJa: 'プラチナ 2', minRr: 1300, maxRr: 1399, color: '#0891b2', accent: '#a5f3fc', imageUrl: '/assets/aistudio/Platinum_2_Rank_d56cb1c5.png' },
+  { id: 'platinum_3', name: 'PLATINUM III', nameJa: 'プラチナ 3', minRr: 1400, maxRr: 1499, color: '#22d3ee', accent: '#cffafe', imageUrl: '/assets/aistudio/Platinum_3_Rank_5f08ca77.png' },
+  { id: 'diamond_1', name: 'DIAMOND I', nameJa: 'ダイヤモンド 1', minRr: 1500, maxRr: 1599, color: '#a855f7', accent: '#d8b4fe', imageUrl: '/assets/aistudio/Diamond_1_Rank_e984aa76.png' },
+  { id: 'diamond_2', name: 'DIAMOND II', nameJa: 'ダイヤモンド 2', minRr: 1600, maxRr: 1699, color: '#c084fc', accent: '#e9d5ff', imageUrl: '/assets/aistudio/Diamond_2_Rank_3c0a0631.png' },
+  { id: 'diamond_3', name: 'DIAMOND III', nameJa: 'ダイヤモンド 3', minRr: 1700, maxRr: 1799, color: '#d946ef', accent: '#f5d0fe', imageUrl: '/assets/aistudio/Diamond_3_Rank_2f95f628.png' },
+  { id: 'ascendant_1', name: 'ASCENDANT I', nameJa: 'アセンダント 1', minRr: 1800, maxRr: 1899, color: '#10b981', accent: '#6ee7b7', imageUrl: '/assets/aistudio/Ascendant_1_Rank_552d7416.png' },
+  { id: 'ascendant_2', name: 'ASCENDANT II', nameJa: 'アセンダント 2', minRr: 1900, maxRr: 1999, color: '#059669', accent: '#a7f3d0', imageUrl: '/assets/aistudio/Ascendant_2_Rank_86cd9143.png' },
+  { id: 'ascendant_3', name: 'ASCENDANT III', nameJa: 'アセンダント 3', minRr: 2000, maxRr: 2099, color: '#34d399', accent: '#d1fae5', imageUrl: '/assets/aistudio/Ascendant_3_Rank_b0c5dfe2.png' },
+  { id: 'immortal_1', name: 'IMMORTAL I', nameJa: 'イモータル 1', minRr: 2100, maxRr: 2199, color: '#ff4655', accent: '#fda4af', imageUrl: '/assets/aistudio/Immortal_1_Rank_ccbeb17f.png' },
+  { id: 'immortal_2', name: 'IMMORTAL II', nameJa: 'イモータル 2', minRr: 2200, maxRr: 2299, color: '#e11d48', accent: '#fecdd3', imageUrl: '/assets/aistudio/Immortal_2_Rank_569d81e0.png' },
+  { id: 'immortal_3', name: 'IMMORTAL III', nameJa: 'イモータル 3', minRr: 2300, maxRr: 2399, color: '#f43f5e', accent: '#ffe4e6', imageUrl: '/assets/aistudio/Immortal_3_Rank_484df362.png' },
+  { id: 'radiant', name: 'RADIANT', nameJa: 'レディアント', minRr: 2400, maxRr: 9999, color: '#fef08a', accent: '#ffffff', imageUrl: '/assets/aistudio/Radiant_Rank_f1629f24.png' },
 ];
 
 export function getRankInfoFromRr(totalRr: number): {
@@ -57,6 +63,17 @@ export function getRankInfoFromRr(totalRr: number): {
 
 export function getTierForRr(totalRr: number): RankTierInfo {
   return getRankInfoFromRr(totalRr).tier;
+}
+
+export function getRankImageByTierName(tierName?: string): string {
+  if (!tierName) return RANK_TIERS[0].imageUrl;
+  const normalized = tierName.trim().toUpperCase();
+  const exact = RANK_TIERS.find(
+    (t) => t.name.toUpperCase() === normalized || t.nameJa === tierName.trim()
+  );
+  if (exact) return exact.imageUrl;
+  const prefix = RANK_TIERS.find((t) => normalized.startsWith(t.name.split(' ')[0]));
+  return prefix ? prefix.imageUrl : RANK_TIERS[0].imageUrl;
 }
 
 export interface SkinChromaDef {
@@ -280,6 +297,8 @@ export interface MatchProgressionRewardSummary {
   contractTierBefore?: number;
   contractTierAfter?: number;
   completedMissionTitles?: string[];
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
 }
 
 export interface ProgressionState {
@@ -328,6 +347,8 @@ export interface ProgressionState {
   practiceBest: PracticePersonalBest;
   // Last match reward summary
   lastMatchRewardSummary?: MatchProgressionRewardSummary | null;
+  // Persisted match keys to prevent duplicate rewards across sessions
+  recentRewardedMatchKeys?: string[];
 }
 
 function getTodayKey(): string {
@@ -590,6 +611,7 @@ function createInitialProgression(): ProgressionState {
       byMode: {},
     },
     lastMatchRewardSummary: null,
+    recentRewardedMatchKeys: [],
   };
 }
 
@@ -639,6 +661,9 @@ export function loadProgressionState(): ProgressionState {
           ? parsed.purchaseHistory
           : base.purchaseHistory,
         practiceBest: { ...base.practiceBest, ...(parsed.practiceBest || {}) },
+        recentRewardedMatchKeys: Array.isArray(parsed.recentRewardedMatchKeys)
+          ? parsed.recentRewardedMatchKeys.slice(-50)
+          : base.recentRewardedMatchKeys,
       };
       return merged;
     }
@@ -651,7 +676,9 @@ export function loadProgressionState(): ProgressionState {
 export function saveProgressionState(next: ProgressionState): boolean {
   try {
     localStorage.setItem(PROGRESSION_STORAGE_KEY, JSON.stringify(next));
-    window.dispatchEvent(new CustomEvent('rp-progression-updated'));
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('rp-progression-updated'));
+    }
     return true;
   } catch {
     return false;
@@ -944,19 +971,30 @@ export function recordMatchProgression(params: {
   damageDealt: number;
   roundsPlayed: number;
   agentId: AgentId;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
 }): MatchProgressionRewardSummary {
   const st = loadProgressionState();
-  if (rewardedMatchKeys.has(params.matchKey)) {
+  const isCompetitive =
+    params.isCompetitive ??
+    (params.queueType ? params.queueType === 'competitive' : true);
+  const storedKeys = Array.isArray(st.recentRewardedMatchKeys)
+    ? st.recentRewardedMatchKeys
+    : [];
+  if (rewardedMatchKeys.has(params.matchKey) || storedKeys.includes(params.matchKey)) {
+    rewardedMatchKeys.add(params.matchKey);
     if (st.lastMatchRewardSummary) return st.lastMatchRewardSummary;
     return {
       xpGained: 0,
       vpGained: 0,
-      rrDelta: st.lastRrDelta,
-      prevTotalRr: st.totalRr - st.lastRrDelta,
+      rrDelta: 0,
+      prevTotalRr: st.totalRr,
       nextTotalRr: st.totalRr,
-      rankChange: st.lastRankUp ?? null,
+      rankChange: null,
       levelBefore: st.level,
       levelAfter: st.level,
+      queueType: params.queueType,
+      isCompetitive,
     };
   }
   rewardedMatchKeys.add(params.matchKey);
@@ -976,36 +1014,40 @@ export function recordMatchProgression(params: {
     (params.result === 'victory' ? 300 : 120);
   const vpGained = params.result === 'victory' ? 180 : 90;
 
-  // Performance-weighted RR delta
-  const perfBonus = Math.min(10, Math.floor((params.kills - params.deaths) * 1.2));
-  const rrDelta =
-    params.result === 'victory'
-      ? Math.max(14, Math.min(32, 20 + perfBonus))
-      : params.result === 'defeat'
-      ? -Math.max(10, Math.min(24, 17 - Math.floor(perfBonus * 0.5)))
-      : Math.max(0, perfBonus);
+  let rrDelta = 0;
+  let rankChange: { fromTier: string; toTier: string; direction: 'up' | 'down' } | null = null;
+  if (isCompetitive) {
+    // Performance-weighted RR delta (only applied in Competitive)
+    const perfBonus = Math.min(10, Math.floor((params.kills - params.deaths) * 1.2));
+    rrDelta =
+      params.result === 'victory'
+        ? Math.max(14, Math.min(32, 20 + perfBonus))
+        : params.result === 'defeat'
+        ? -Math.max(10, Math.min(24, 17 - Math.floor(perfBonus * 0.5)))
+        : Math.max(0, perfBonus);
 
-  st.totalRr = Math.max(0, st.totalRr + rrDelta);
-  st.peakRr = Math.max(st.peakRr || 0, st.totalRr);
+    st.totalRr = Math.max(0, st.totalRr + rrDelta);
+    st.peakRr = Math.max(st.peakRr || 0, st.totalRr);
+    st.lastRrDelta = rrDelta;
+
+    const nextRank = getRankInfoFromRr(st.totalRr);
+    if (nextRank.tierIndex > prevRank.tierIndex) {
+      rankChange = { fromTier: prevRank.tier.name, toTier: nextRank.tier.name, direction: 'up' };
+    } else if (nextRank.tierIndex < prevRank.tierIndex) {
+      rankChange = { fromTier: prevRank.tier.name, toTier: nextRank.tier.name, direction: 'down' };
+    }
+    st.lastRankUp = rankChange;
+  }
+
   st.seasonMatches = (st.seasonMatches || 0) + 1;
   if (params.result === 'victory') {
     st.seasonWins = (st.seasonWins || 0) + 1;
   }
-  st.lastRrDelta = rrDelta;
   st.vp += vpGained;
   const rpLevelUpBonus = addXpToState(st, xpGained);
 
   const contractXpAfter = st.agentContractXp[contractAgentId] || 0;
   const contractTierAfter = getAgentContractTierInfo(contractXpAfter).currentTier;
-
-  const nextRank = getRankInfoFromRr(st.totalRr);
-  let rankChange: { fromTier: string; toTier: string; direction: 'up' | 'down' } | null = null;
-  if (nextRank.tierIndex > prevRank.tierIndex) {
-    rankChange = { fromTier: prevRank.tier.name, toTier: nextRank.tier.name, direction: 'up' };
-  } else if (nextRank.tierIndex < prevRank.tierIndex) {
-    rankChange = { fromTier: prevRank.tier.name, toTier: nextRank.tier.name, direction: 'down' };
-  }
-  st.lastRankUp = rankChange;
 
   const completedMissionTitles: string[] = [];
   st.missions = st.missions.map((m) => {
@@ -1041,8 +1083,11 @@ export function recordMatchProgression(params: {
     contractTierBefore,
     contractTierAfter,
     completedMissionTitles,
+    queueType: params.queueType,
+    isCompetitive,
   };
 
+  st.recentRewardedMatchKeys = [...storedKeys.filter((k) => k !== params.matchKey), params.matchKey].slice(-50);
   st.lastMatchRewardSummary = summary;
   saveProgressionState(st);
 

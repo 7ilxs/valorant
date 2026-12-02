@@ -1,4 +1,4 @@
-import { AbilityEffect, AgentId, CustomMatchConfig, GameMode, KillFeedEntry, MapId, MapPreference, PingType, RoundPhase, SiteId, TacticalPing, Team, TeamPreference, WeaponId } from './types';
+import { AbilityEffect, AgentId, CustomMatchConfig, GameMode, KillFeedEntry, MapId, MapPreference, MatchQueueType, PingType, RoundPhase, SiteId, TacticalPing, Team, TeamPreference, WeaponId } from './types';
 
 export type ParticipantRole = 'player' | 'spectator';
 
@@ -9,6 +9,8 @@ export interface RoomSummary {
   mapId: MapId;
   mapPref: MapPreference;
   mode: GameMode;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
   phase: RoundPhase | 'lobby';
   playerCount: number;
   spectatorCount: number;
@@ -70,6 +72,8 @@ export interface RoomSnapshot {
   mapId: MapId;
   mapPref: MapPreference;
   mode: GameMode;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
   fillBots: boolean;
   phase: RoundPhase | 'lobby';
   roundNumber: number;
@@ -105,6 +109,8 @@ export type ClientToServerMessage =
       team: TeamPreference;
       agentId: AgentId;
       mode: GameMode;
+      queueType?: MatchQueueType;
+      isCompetitive?: boolean;
       fillBots: boolean;
       mapPref?: MapPreference;
       customConfig?: Partial<CustomMatchConfig>;
@@ -114,6 +120,8 @@ export type ClientToServerMessage =
   | {
       type: 'room:updateConfig';
       mode?: GameMode;
+      queueType?: MatchQueueType;
+      isCompetitive?: boolean;
       fillBots?: boolean;
       mapPref?: MapPreference;
       visibility?: 'open' | 'closed';
@@ -311,6 +319,8 @@ export interface PartyState {
 export interface MatchmakingStatus {
   active: boolean;
   mode: GameMode;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
   mapPref: MapPreference;
   elapsedSec: number;
   botBackfillInSec: number;

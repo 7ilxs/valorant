@@ -28,6 +28,7 @@ import type {
   KillFeedEntry,
   MapId,
   MapPreference,
+  MatchQueueType,
   PingType,
   RoundPhase,
   SiteId,
@@ -521,6 +522,8 @@ interface RoomState {
   mapId: MapId;
   mapPref: MapPreference;
   mode: GameMode;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
   fillBots: boolean;
   customConfig: CustomMatchConfig;
   phase: RoundPhase | 'lobby';
@@ -624,6 +627,15 @@ function sanitizeCustomConfig(
     roundTimeSec: clampInt(partial?.roundTimeSec, 30, 180, fallback.roundTimeSec),
     buyTimeSec: clampInt(partial?.buyTimeSec, 5, 45, fallback.buyTimeSec),
     deathmatchTarget: clampInt(partial?.deathmatchTarget, 5, 40, fallback.deathmatchTarget),
+    queueType: partial?.queueType ?? fallback.queueType,
+    isCompetitive:
+      typeof partial?.isCompetitive === 'boolean'
+        ? partial.isCompetitive
+        : fallback.isCompetitive,
+    overtimeWinByTwo:
+      typeof partial?.overtimeWinByTwo === 'boolean'
+        ? partial.overtimeWinByTwo
+        : fallback.overtimeWinByTwo,
   };
 }
 
@@ -707,6 +719,8 @@ function summarizeRoom(r: RoomState): RoomSummary {
     mapId: r.mapId,
     mapPref: r.mapPref,
     mode: r.mode,
+    queueType: r.queueType,
+    isCompetitive: r.isCompetitive,
     phase: r.phase,
     playerCount: vals.filter((p) => p.role === 'player' && !p.isBot).length,
     spectatorCount: vals.filter((p) => p.role === 'spectator').length,
@@ -724,6 +738,8 @@ function buildSnapshot(room: RoomState): RoomSnapshot {
     mapId: room.mapId,
     mapPref: room.mapPref,
     mode: room.mode,
+    queueType: room.queueType,
+    isCompetitive: room.isCompetitive,
     fillBots: room.fillBots,
     phase: room.phase,
     roundNumber: room.roundNumber,
@@ -761,7 +777,9 @@ function createRoom(
   mode: GameMode,
   fillBots: boolean,
   mapPref: MapPreference = 'random',
-  customConfigPartial?: Partial<CustomMatchConfig>
+  customConfigPartial?: Partial<CustomMatchConfig>,
+  queueType?: MatchQueueType,
+  isCompetitive?: boolean
 ): RoomState {
   const safePref = resolveMapPref(customConfigPartial?.mapPref ?? mapPref);
   const resolvedMode: GameMode =
@@ -770,9 +788,38 @@ function createRoom(
       : customConfigPartial?.mode === 'tactical'
       ? 'tactical'
       : mode;
+  const resolvedQueue: MatchQueueType =
+    queueType ||
+    customConfigPartial?.queueType ||
+    (isCompetitive || customConfigPartial?.isCompetitive
+      ? 'competitive'
+      : resolvedMode === 'deathmatch'
+      ? 'deathmatch'
+      : customConfigPartial
+      ? 'custom'
+      : 'swiftplay');
+  const resolvedComp = Boolean(isCompetitive ?? (resolvedQueue === 'competitive'));
+  const baseCfg = buildDefaultCustomConfig(resolvedMode, safePref);
+  if (resolvedQueue === 'competitive') {
+    baseCfg.maxRoundsToWin = 13;
+    baseCfg.overtimeWinByTwo = true;
+    baseCfg.roundTimeSec = 100;
+    baseCfg.buyTimeSec = 25;
+  } else if (resolvedQueue === 'unrated') {
+    baseCfg.maxRoundsToWin = 13;
+    baseCfg.overtimeWinByTwo = false;
+    baseCfg.roundTimeSec = 100;
+    baseCfg.buyTimeSec = 25;
+  }
   const customConfig = sanitizeCustomConfig(
-    { ...customConfigPartial, mapPref: safePref, mode: resolvedMode === 'deathmatch' ? 'deathmatch' : 'tactical' },
-    buildDefaultCustomConfig(resolvedMode, safePref)
+    {
+      ...customConfigPartial,
+      mapPref: safePref,
+      mode: resolvedMode === 'deathmatch' ? 'deathmatch' : 'tactical',
+      queueType: resolvedQueue,
+      isCompetitive: resolvedComp,
+    },
+    baseCfg
   );
   const initialMapId = pickMapForPref(customConfig.mapPref);
   const room: RoomState = {
@@ -781,6 +828,8 @@ function createRoom(
     mapId: initialMapId,
     mapPref: customConfig.mapPref,
     mode: customConfig.mode,
+    queueType: resolvedQueue,
+    isCompetitive: resolvedComp,
     fillBots,
     customConfig,
     phase: 'lobby',
@@ -2012,6 +2061,8 @@ async function bootstrap() {
     const body = (req.body || {}) as {
       roomId?: string;
       mode?: GameMode;
+      queueType?: MatchQueueType;
+      isCompetitive?: boolean;
       fillBots?: boolean;
       mapPref?: MapPreference;
       customConfig?: Partial<CustomMatchConfig>;
@@ -2031,11 +2082,15 @@ async function bootstrap() {
         body.mode === 'deathmatch' ? 'deathmatch' : 'tactical',
         body.fillBots !== false,
         resolveMapPref(body.mapPref),
-        body.customConfig
+        body.customConfig,
+        body.queueType,
+        body.isCompetitive
       );
     } else if (room.phase === 'lobby' && body.customConfig) {
       room.customConfig = sanitizeCustomConfig(body.customConfig, room.customConfig);
       room.mode = room.customConfig.mode;
+      room.queueType = body.queueType ?? room.customConfig.queueType ?? room.queueType;
+      room.isCompetitive = Boolean(body.isCompetitive ?? room.customConfig.isCompetitive ?? (room.queueType === 'competitive'));
       room.mapPref = room.customConfig.mapPref;
       room.mapId = pickMapForPref(room.mapPref);
       room.maxRoundsToWin = room.customConfig.maxRoundsToWin;
@@ -2048,15 +2103,26 @@ async function bootstrap() {
   app.post('/api/matchmaking/quick', (req, res) => {
     const body = (req.body || {}) as {
       mode?: GameMode;
+      queueType?: MatchQueueType;
+      isCompetitive?: boolean;
       fillBots?: boolean;
       mapPref?: MapPreference;
     };
     const targetMode: GameMode = body.mode === 'deathmatch' ? 'deathmatch' : 'tactical';
+    const targetQueue: MatchQueueType =
+      body.queueType ||
+      (body.isCompetitive
+        ? 'competitive'
+        : targetMode === 'deathmatch'
+        ? 'deathmatch'
+        : 'swiftplay');
+    const targetComp = targetQueue === 'competitive';
     const targetPref = resolveMapPref(body.mapPref);
     const fillBotsVal = body.fillBots !== false;
 
     const candidates = Array.from(rooms.values()).filter((r) => {
       if (r.mode !== targetMode) return false;
+      if ((r.queueType || 'swiftplay') !== targetQueue) return false;
       if (r.phase === 'matchEnd') return false;
       const humans = Array.from(r.players.values()).filter(
         (p) => p.role === 'player' && !p.isBot
@@ -2082,7 +2148,16 @@ async function bootstrap() {
     }
 
     const roomId = generateUniqueRoomId();
-    const room = createRoom(roomId, '__pending__', targetMode, fillBotsVal, targetPref);
+    const room = createRoom(
+      roomId,
+      '__pending__',
+      targetMode,
+      fillBotsVal,
+      targetPref,
+      undefined,
+      targetQueue,
+      targetComp
+    );
     res.json({ room: summarizeRoom(room), matchedExisting: false });
   });
 
@@ -2155,12 +2230,34 @@ async function bootstrap() {
         ? raw.result
         : 'draw';
 
+    const allowedQueues = new Set<MatchQueueType>([
+      'competitive',
+      'unrated',
+      'swiftplay',
+      'deathmatch',
+      'custom',
+      'practice',
+    ]);
+    const safeQueue: MatchQueueType | undefined =
+      typeof raw.queueType === 'string' && allowedQueues.has(raw.queueType as MatchQueueType)
+        ? (raw.queueType as MatchQueueType)
+        : raw.isCompetitive
+        ? 'competitive'
+        : undefined;
+
     const record: MatchHistoryRecord = {
-      schemaVersion: typeof raw.schemaVersion === 'number' ? raw.schemaVersion : 1,
+      schemaVersion: typeof raw.schemaVersion === 'number' ? raw.schemaVersion : 2,
       matchId: raw.matchId.trim().slice(0, 80),
       timestamp: typeof raw.timestamp === 'number' && Number.isFinite(raw.timestamp) ? raw.timestamp : Date.now(),
       mapId: safeMap,
       mode: raw.mode === 'deathmatch' ? 'deathmatch' : 'tactical',
+      queueType: safeQueue,
+      isCompetitive: Boolean(raw.isCompetitive ?? safeQueue === 'competitive'),
+      rrDelta: typeof raw.rrDelta === 'number' && Number.isFinite(raw.rrDelta) ? Math.round(raw.rrDelta) : undefined,
+      rankAfterRr:
+        typeof raw.rankAfterRr === 'number' && Number.isFinite(raw.rankAfterRr)
+          ? Math.max(0, Math.round(raw.rankAfterRr))
+          : undefined,
       isCustom: Boolean(raw.isCustom),
       isMultiplayer: Boolean(raw.isMultiplayer),
       localOnly: false,
@@ -2187,13 +2284,50 @@ async function bootstrap() {
       durationSec: cleanNum(raw.durationSec, 1, 86400),
       attackersScore: cleanNum(raw.attackersScore, 0, 50),
       defendersScore: cleanNum(raw.defendersScore, 0, 50),
+      acs: typeof raw.acs === 'number' && Number.isFinite(raw.acs) ? cleanNum(raw.acs, 0, 5000) : undefined,
+      firstKills: typeof raw.firstKills === 'number' ? cleanNum(raw.firstKills, 0, 200) : undefined,
+      firstDeaths: typeof raw.firstDeaths === 'number' ? cleanNum(raw.firstDeaths, 0, 200) : undefined,
+      spikePlants: typeof raw.spikePlants === 'number' ? cleanNum(raw.spikePlants, 0, 200) : undefined,
+      spikeDefuses: typeof raw.spikeDefuses === 'number' ? cleanNum(raw.spikeDefuses, 0, 200) : undefined,
+      isMatchMvp: typeof raw.isMatchMvp === 'boolean' ? raw.isMatchMvp : undefined,
+      isTeamMvp: typeof raw.isTeamMvp === 'boolean' ? raw.isTeamMvp : undefined,
+      hitZones:
+        raw.hitZones && typeof raw.hitZones === 'object'
+          ? {
+              head: cleanNum(raw.hitZones.head, 0, 100000),
+              body: cleanNum(raw.hitZones.body, 0, 100000),
+              leg: cleanNum(raw.hitZones.leg, 0, 100000),
+            }
+          : undefined,
+      abilityUsage:
+        raw.abilityUsage && typeof raw.abilityUsage === 'object'
+          ? { ...raw.abilityUsage }
+          : undefined,
+      participants: Array.isArray(raw.participants)
+        ? raw.participants.slice(0, 16)
+        : undefined,
+      combatReport: Array.isArray(raw.combatReport)
+        ? raw.combatReport.slice(0, 20)
+        : undefined,
       weaponKills:
         raw.weaponKills && typeof raw.weaponKills === 'object' ? { ...raw.weaponKills } : {},
       roundResults: Array.isArray(raw.roundResults)
-        ? raw.roundResults.slice(0, 40).map((rr) => ({
+        ? raw.roundResults.slice(0, 60).map((rr) => ({
             round: cleanNum(rr?.round, 1, 99),
             winner: rr?.winner === 'defenders' ? 'defenders' : 'attackers',
-            reason: String(rr?.reason || '').slice(0, 80),
+            reason: String(rr?.reason || '').slice(0, 120),
+            playerSide: rr?.playerSide === 'defenders' ? 'defenders' : rr?.playerSide === 'attackers' ? 'attackers' : undefined,
+            attackersScore: typeof rr?.attackersScore === 'number' ? cleanNum(rr.attackersScore, 0, 50) : undefined,
+            defendersScore: typeof rr?.defendersScore === 'number' ? cleanNum(rr.defendersScore, 0, 50) : undefined,
+            playerKills: typeof rr?.playerKills === 'number' ? cleanNum(rr.playerKills, 0, 10) : undefined,
+            playerDeaths: typeof rr?.playerDeaths === 'number' ? cleanNum(rr.playerDeaths, 0, 5) : undefined,
+            playerDamage: typeof rr?.playerDamage === 'number' ? cleanNum(rr.playerDamage, 0, 5000) : undefined,
+            spikePlanted: typeof rr?.spikePlanted === 'boolean' ? rr.spikePlanted : undefined,
+            spikeDefused: typeof rr?.spikeDefused === 'boolean' ? rr.spikeDefused : undefined,
+            isAce: typeof rr?.isAce === 'boolean' ? rr.isAce : undefined,
+            isClutch: typeof rr?.isClutch === 'boolean' ? rr.isClutch : undefined,
+            isFlawless: typeof rr?.isFlawless === 'boolean' ? rr.isFlawless : undefined,
+            events: Array.isArray(rr?.events) ? rr.events.slice(0, 30) : undefined,
           }))
         : [],
     };
@@ -2903,10 +3037,14 @@ async function bootstrap() {
             msg.mode,
             msg.fillBots,
             msg.mapPref || 'random',
-            msg.customConfig
+            msg.customConfig,
+            msg.queueType,
+            msg.isCompetitive
           );
         } else if (room.hostId === '__pending__') {
           room.hostId = client.id;
+          if (msg.queueType) room.queueType = msg.queueType;
+          if (typeof msg.isCompetitive === 'boolean') room.isCompetitive = msg.isCompetitive;
           if (msg.customConfig && room.phase === 'lobby') {
             room.customConfig = sanitizeCustomConfig(msg.customConfig, room.customConfig);
             room.mode = room.customConfig.mode;
@@ -3021,6 +3159,14 @@ async function bootstrap() {
       if (!me) return;
 
       if (msg.type === 'room:updateConfig' && room.hostId === client.id && room.phase === 'lobby') {
+        if (msg.queueType) {
+          room.queueType = msg.queueType;
+          room.customConfig.queueType = msg.queueType;
+        }
+        if (typeof msg.isCompetitive === 'boolean') {
+          room.isCompetitive = msg.isCompetitive;
+          room.customConfig.isCompetitive = msg.isCompetitive;
+        }
         if (msg.customConfig) {
           room.customConfig = sanitizeCustomConfig(msg.customConfig, room.customConfig);
         }

@@ -34,10 +34,14 @@ function createMemoryStorage() {
 }
 
 const memStorage = createMemoryStorage();
+const dispatchedEvents: string[] = [];
 (globalThis as unknown as Record<string, unknown>).localStorage = memStorage;
 (globalThis as unknown as Record<string, unknown>).window = {
   localStorage: memStorage,
-  dispatchEvent: () => true,
+  dispatchEvent: (ev: { type?: string }) => {
+    if (ev?.type) dispatchedEvents.push(ev.type);
+    return true;
+  },
   CustomEvent: class CustomEventPolyfill {
     public type: string;
     public detail: unknown;
@@ -179,6 +183,47 @@ describe('Career Store v2 Persistence & Aggregation', () => {
     assert.equal(agg.favoriteAgent, 'sova');
     assert.equal(agg.favoriteWeapon, 'vandal');
   });
+
+  it('persists Competitive queue metadata, RR fields, and dispatches rp-career-updated event', async () => {
+    dispatchedEvents.length = 0;
+    const saved = await careerStore.saveMatchHistoryRecord({
+      matchId: 'comp_match_001',
+      timestamp: Date.now(),
+      mapId: 'bind',
+      mode: 'tactical',
+      queueType: 'competitive',
+      isCompetitive: true,
+      rrDelta: 25,
+      rankAfterRr: 425,
+      isCustom: false,
+      agentId: 'reyna',
+      playerTeam: 'attackers',
+      result: 'victory',
+      kills: 26,
+      deaths: 11,
+      assists: 5,
+      shotsFired: 140,
+      shotsHit: 62,
+      headshots: 24,
+      damageDealt: 4100,
+      durationSec: 1850,
+      attackersScore: 13,
+      defendersScore: 9,
+      acs: 312,
+      weaponKills: { vandal: 22, ghost: 4 },
+      roundResults: [{ round: 1, winner: 'attackers', reason: 'elimination' }],
+    });
+    assert.equal(saved.saved, true);
+    assert.ok(dispatchedEvents.includes('rp-career-updated'));
+
+    const loaded = await careerStore.loadMatchHistoryRecords();
+    const rec = loaded.records.find((r) => r.matchId === 'comp_match_001');
+    assert.ok(rec);
+    assert.equal(rec!.queueType, 'competitive');
+    assert.equal(rec!.isCompetitive, true);
+    assert.equal(rec!.rrDelta, 25);
+    assert.equal(rec!.rankAfterRr, 425);
+  });
 });
 
 describe('Progression Store Transactions, Missions & Duplicate Match Guard', () => {
@@ -269,6 +314,66 @@ describe('Progression Store Transactions, Missions & Duplicate Match Guard', () 
     assert.equal(best2.bestAccuracyPct, 75);
     assert.equal(best2.bestReactionMs, 280);
     assert.equal(best2.totalSessions, 2);
+  });
+
+  it('updates RR only on Competitive matches and leaves totalRr unchanged on Unrated/Swiftplay/Custom', () => {
+    const init = progressionStore.loadProgressionState();
+    const unrated = progressionStore.recordMatchProgression({
+      matchKey: 'unrated_only_01',
+      result: 'victory',
+      kills: 20,
+      deaths: 10,
+      assists: 6,
+      headshots: 8,
+      damageDealt: 2800,
+      roundsPlayed: 18,
+      agentId: 'jett',
+      queueType: 'unrated',
+      isCompetitive: false,
+    });
+    const afterUnrated = progressionStore.loadProgressionState();
+    assert.equal(unrated.isCompetitive, false);
+    assert.equal(unrated.rrDelta, 0);
+    assert.ok(unrated.xpGained > 0);
+    assert.equal(afterUnrated.totalRr, init.totalRr);
+    assert.equal(afterUnrated.peakRr, init.peakRr);
+    assert.equal(afterUnrated.seasonMatches, init.seasonMatches + 1);
+
+    const custom = progressionStore.recordMatchProgression({
+      matchKey: 'custom_only_01',
+      result: 'defeat',
+      kills: 15,
+      deaths: 15,
+      assists: 2,
+      headshots: 5,
+      damageDealt: 1900,
+      roundsPlayed: 13,
+      agentId: 'sova',
+      queueType: 'custom',
+      isCompetitive: false,
+    });
+    const afterCustom = progressionStore.loadProgressionState();
+    assert.equal(custom.rrDelta, 0);
+    assert.equal(afterCustom.totalRr, init.totalRr);
+
+    const comp = progressionStore.recordMatchProgression({
+      matchKey: 'comp_only_01',
+      result: 'victory',
+      kills: 24,
+      deaths: 10,
+      assists: 5,
+      headshots: 10,
+      damageDealt: 3600,
+      roundsPlayed: 22,
+      agentId: 'reyna',
+      queueType: 'competitive',
+      isCompetitive: true,
+    });
+    const afterComp = progressionStore.loadProgressionState();
+    assert.equal(comp.isCompetitive, true);
+    assert.ok(comp.rrDelta > 0);
+    assert.equal(afterComp.totalRr, init.totalRr + comp.rrDelta);
+    assert.ok(afterComp.recentRewardedMatchKeys?.includes('comp_only_01'));
   });
 });
 

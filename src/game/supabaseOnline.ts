@@ -23,6 +23,7 @@ import type {
   GameMode,
   MapId,
   MapPreference,
+  MatchQueueType,
 } from './types';
 
 export interface SupabaseMatchResult {
@@ -31,6 +32,8 @@ export interface SupabaseMatchResult {
   isHost: boolean;
   mapId: MapId;
   mode: GameMode;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
   fillBots: boolean;
   autoStartAgentSelect: boolean;
   fallbackToLocalSolo: boolean;
@@ -1894,6 +1897,7 @@ interface RealtimeQueueEntry {
   peerId: string;
   partyId?: string;
   mode: GameMode;
+  queueType?: MatchQueueType;
   mapPref: MapPreference;
   joinedAt: number;
 }
@@ -1903,6 +1907,8 @@ export interface OpenMatchRoomListing {
   hostUserId: string;
   hostPeerId: string;
   mode: GameMode;
+  queueType?: MatchQueueType;
+  isCompetitive?: boolean;
   mapId: MapId;
   partyId?: string;
   createdAt: number;
@@ -1918,7 +1924,8 @@ export async function publishOpenMatchRoom(listing: OpenMatchRoomListing): Promi
   unpublishOpenMatchRoom();
   const sb = getSupabaseClient();
   if (!sb || !isSupabaseActive()) return;
-  const ch = sb.channel(`val-mm-open-${listing.mode}`, {
+  const queueKey = listing.queueType || (listing.isCompetitive ? 'competitive' : listing.mode);
+  const ch = sb.channel(`val-mm-open-${queueKey}`, {
     config: { presence: { key: listing.roomCode } },
   });
   activeOpenRoomChannel = ch;
@@ -1956,6 +1963,8 @@ export class SupabaseMatchmaker {
   private cancelled = false;
   private matched = false;
   private activeMode: GameMode = 'tactical';
+  private activeQueueType: MatchQueueType = 'swiftplay';
+  private activeIsCompetitive = false;
   private activeMapPref: MapPreference = 'random';
   private onMatchedCb: ((res: SupabaseMatchResult) => void) | null = null;
   private onStatusCb: ((st: MatchmakingStatus | null) => void) | null = null;
@@ -1969,6 +1978,8 @@ export class SupabaseMatchmaker {
     peerId: string;
     partyId?: string;
     mode: GameMode;
+    queueType?: MatchQueueType;
+    isCompetitive?: boolean;
     mapPref: MapPreference;
     botBackfillTimeoutSec?: number;
     onStatus: (st: MatchmakingStatus | null) => void;
@@ -1977,7 +1988,17 @@ export class SupabaseMatchmaker {
     this.cancel();
     this.cancelled = false;
     this.matched = false;
+    const resolvedQueueType: MatchQueueType =
+      params.queueType ||
+      (params.isCompetitive
+        ? 'competitive'
+        : params.mode === 'deathmatch'
+        ? 'deathmatch'
+        : 'swiftplay');
+    const isComp = resolvedQueueType === 'competitive';
     this.activeMode = params.mode;
+    this.activeQueueType = resolvedQueueType;
+    this.activeIsCompetitive = isComp;
     this.activeMapPref = params.mapPref;
     this.activeUserId = params.userId;
     this.onMatchedCb = params.onMatched;
@@ -1995,6 +2016,8 @@ export class SupabaseMatchmaker {
       this.onStatusCb?.({
         active: true,
         mode: params.mode,
+        queueType: resolvedQueueType,
+        isCompetitive: isComp,
         mapPref: params.mapPref,
         elapsedSec,
         botBackfillInSec: 0,
@@ -2012,8 +2035,8 @@ export class SupabaseMatchmaker {
     );
 
     if (useSupabase && sb) {
-      // 1. Primary Realtime Presence + Broadcast Matchmaking Queue (waits until full or explicit "BOTで埋める")
-      const mmCh = sb.channel(`val-mm-live-${params.mode}`, {
+      // 1. Primary Realtime Presence + Broadcast Matchmaking Queue (separated by queueType so Competitive never mixes with Unrated/Swiftplay)
+      const mmCh = sb.channel(`val-mm-live-${resolvedQueueType}`, {
         config: { presence: { key: params.userId }, broadcast: { self: false } },
       });
 
@@ -2048,6 +2071,8 @@ export class SupabaseMatchmaker {
               hostUserId: params.userId,
               mapId,
               mode: params.mode,
+              queueType: resolvedQueueType,
+              isCompetitive: isComp,
               fillBots: false,
               matchedUserIds,
             },
@@ -2058,6 +2083,8 @@ export class SupabaseMatchmaker {
             isHost: true,
             mapId,
             mode: params.mode,
+            queueType: resolvedQueueType,
+            isCompetitive: isComp,
             fillBots: false,
             autoStartAgentSelect: true,
             fallbackToLocalSolo: false,
@@ -2074,12 +2101,15 @@ export class SupabaseMatchmaker {
           if (this.cancelled || this.matched || !payload) return;
           const targets = Array.isArray(payload.matchedUserIds) ? payload.matchedUserIds : [];
           if (!targets.includes(params.userId)) return;
+          const matchedQueue = (payload.queueType as MatchQueueType) || resolvedQueueType;
           this.completeMatch({
             roomCode: String(payload.roomCode),
             hostPeerId: String(payload.hostPeerId),
             isHost: payload.hostUserId === params.userId,
             mapId: (payload.mapId as MapId) || pickRandomMap(params.mapPref),
             mode: params.mode,
+            queueType: matchedQueue,
+            isCompetitive: Boolean(payload.isCompetitive ?? matchedQueue === 'competitive'),
             fillBots: payload.fillBots !== false,
             autoStartAgentSelect: true,
             fallbackToLocalSolo: false,
@@ -2093,6 +2123,7 @@ export class SupabaseMatchmaker {
               peerId: params.peerId,
               partyId: params.partyId,
               mode: params.mode,
+              queueType: resolvedQueueType,
               mapPref: params.mapPref,
               joinedAt,
             });
@@ -2141,169 +2172,177 @@ export class SupabaseMatchmaker {
                 .maybeSingle();
 
               if (myRow && myRow.status === 'matched' && myRow.room_code && myRow.host_peer_id) {
-                this.completeMatch({
-                  roomCode: String(myRow.room_code),
-                  hostPeerId: String(myRow.host_peer_id),
-                  isHost: false,
-                  mapId: (myRow.matched_map_id as MapId) || pickRandomMap(params.mapPref),
-                  mode: params.mode,
-                  fillBots: true,
-                  autoStartAgentSelect: true,
-                  fallbackToLocalSolo: false,
-                });
-                return;
-              }
-
-              const cutoff = new Date(Date.now() - 120_000).toISOString();
-              const { data: waitingRows } = await sb
-                .from('matchmaking_queue')
-                .select('*')
-                .eq('mode', params.mode)
-                .eq('status', 'waiting')
-                .gte('created_at', cutoff)
-                .order('created_at', { ascending: true })
-                .limit(neededPlayers);
-
-              if (waitingRows && waitingRows.length > 0) {
-                foundPlayers = Math.max(foundPlayers, waitingRows.length);
-              }
-
-              if (waitingRows && waitingRows.length >= neededPlayers) {
-                if (waitingRows[0]?.id === this.queueRowId) {
-                  const roomCode = generateRoomCode('MM');
-                  const hostPeerId = makeDeterministicRoomPeerId(roomCode);
-                  const mapId = pickRandomMap(params.mapPref);
-                  const rowIds = waitingRows.map((row) => String(row.id));
-                  await sb
-                    .from('matchmaking_queue')
-                    .update({
-                      status: 'matched',
-                      room_code: roomCode,
-                      host_peer_id: hostPeerId,
-                      matched_map_id: mapId,
-                    })
-                    .in('id', rowIds);
                   this.completeMatch({
-                    roomCode,
-                    hostPeerId,
-                    isHost: true,
-                    mapId,
+                    roomCode: String(myRow.room_code),
+                    hostPeerId: String(myRow.host_peer_id),
+                    isHost: false,
+                    mapId: (myRow.matched_map_id as MapId) || pickRandomMap(params.mapPref),
                     mode: params.mode,
-                    fillBots: false,
+                    queueType: resolvedQueueType,
+                    isCompetitive: isComp,
+                    fillBots: true,
                     autoStartAgentSelect: true,
                     fallbackToLocalSolo: false,
                   });
+                  return;
                 }
-              }
-            };
-            this.dbChannel = sb
-              .channel(`val-mm-db-${this.queueRowId}`)
-              .on(
-                'postgres_changes',
-                { event: '*', schema: 'public', table: 'matchmaking_queue' },
-                () => {
-                  void checkDbQueue();
-                }
-              )
-              .subscribe();
 
-            this.pollTimer = window.setInterval(() => {
-              void checkDbQueue();
-              evaluateRealtimeQueue();
-            }, 2200);
+                const cutoff = new Date(Date.now() - 120_000).toISOString();
+                const { data: waitingRows } = await sb
+                  .from('matchmaking_queue')
+                  .select('*')
+                  .eq('mode', params.mode)
+                  .eq('status', 'waiting')
+                  .gte('created_at', cutoff)
+                  .order('created_at', { ascending: true })
+                  .limit(neededPlayers);
+
+                if (waitingRows && waitingRows.length > 0) {
+                  foundPlayers = Math.max(foundPlayers, waitingRows.length);
+                }
+
+                if (waitingRows && waitingRows.length >= neededPlayers) {
+                  if (waitingRows[0]?.id === this.queueRowId) {
+                    const roomCode = generateRoomCode('MM');
+                    const hostPeerId = makeDeterministicRoomPeerId(roomCode);
+                    const mapId = pickRandomMap(params.mapPref);
+                    const rowIds = waitingRows.map((row) => String(row.id));
+                    await sb
+                      .from('matchmaking_queue')
+                      .update({
+                        status: 'matched',
+                        room_code: roomCode,
+                        host_peer_id: hostPeerId,
+                        matched_map_id: mapId,
+                      })
+                      .in('id', rowIds);
+                    this.completeMatch({
+                      roomCode,
+                      hostPeerId,
+                      isHost: true,
+                      mapId,
+                      mode: params.mode,
+                      queueType: resolvedQueueType,
+                      isCompetitive: isComp,
+                      fillBots: false,
+                      autoStartAgentSelect: true,
+                      fallbackToLocalSolo: false,
+                    });
+                  }
+                }
+              };
+              this.dbChannel = sb
+                .channel(`val-mm-db-${this.queueRowId}`)
+                .on(
+                  'postgres_changes',
+                  { event: '*', schema: 'public', table: 'matchmaking_queue' },
+                  () => {
+                    void checkDbQueue();
+                  }
+                )
+                .subscribe();
+
+              this.pollTimer = window.setInterval(() => {
+                void checkDbQueue();
+                evaluateRealtimeQueue();
+              }, 2200);
+            }
+          } catch {
+            // Realtime queue already handles matchmaking cleanly
           }
-        } catch {
-          // Realtime queue already handles matchmaking cleanly
+        }
+
+        if (this.pollTimer === null) {
+          this.pollTimer = window.setInterval(() => {
+            evaluateRealtimeQueue();
+          }, 2000);
         }
       }
 
-      if (this.pollTimer === null) {
-        this.pollTimer = window.setInterval(() => {
-          evaluateRealtimeQueue();
-        }, 2000);
-      }
+      // Never auto-backfill on timeout — wait until full player count OR explicit "BOTで埋める" click!
+      this.tickTimer = window.setInterval(() => {
+        if (this.cancelled || this.matched) return;
+        elapsedSec += 1;
+        pushStatus(
+          useSupabase
+            ? `全員揃うまで待機中（${foundPlayers} / ${neededPlayers}名）—「BOTで埋める」で空き枠をAI補充して開始できます`
+            : `オフライン待機中（1 / ${neededPlayers}名）—「BOTで埋める」で空き枠をAI補充して開始できます`
+        );
+      }, 1000);
     }
 
-    // Never auto-backfill on timeout — wait until full player count OR explicit "BOTで埋める" click!
-    this.tickTimer = window.setInterval(() => {
+    public forceStartWithBots(): void {
       if (this.cancelled || this.matched) return;
-      elapsedSec += 1;
-      pushStatus(
-        useSupabase
-          ? `全員揃うまで待機中（${foundPlayers} / ${neededPlayers}名）—「BOTで埋める」で空き枠をAI補充して開始できます`
-          : `オフライン待機中（1 / ${neededPlayers}名）—「BOTで埋める」で空き枠をAI補充して開始できます`
-      );
-    }, 1000);
-  }
+      const useOnlineHost = isSupabaseActive();
+      const roomCode = generateRoomCode('MM');
+      const hostPeerId = makeDeterministicRoomPeerId(roomCode);
+      const mapId = pickRandomMap(this.activeMapPref);
 
-  public forceStartWithBots(): void {
-    if (this.cancelled || this.matched) return;
-    const useOnlineHost = isSupabaseActive();
-    const roomCode = generateRoomCode('MM');
-    const hostPeerId = makeDeterministicRoomPeerId(roomCode);
-    const mapId = pickRandomMap(this.activeMapPref);
-
-    // Gather all currently queued human players so everyone waiting enters the room together,
-    // and only the remaining empty slots are filled with bots!
-    const matchedUserIds: string[] = [];
-    if (this.channel) {
-      const state = this.channel.presenceState<RealtimeQueueEntry>();
-      const entries: RealtimeQueueEntry[] = [];
-      Object.values(state).forEach((list) => {
-        const latest = list[list.length - 1];
-        if (latest && latest.userId) entries.push(latest);
-      });
-      entries.sort((a, b) => a.joinedAt - b.joinedAt || a.userId.localeCompare(b.userId));
-      for (const e of entries.slice(0, this.activeNeededPlayers)) {
-        if (!matchedUserIds.includes(e.userId)) matchedUserIds.push(e.userId);
-      }
-      if (this.activeUserId && !matchedUserIds.includes(this.activeUserId)) {
-        matchedUserIds.push(this.activeUserId);
-      }
-      if (matchedUserIds.length > 1) {
-        void this.channel.send({
-          type: 'broadcast',
-          event: 'mm:matched',
-          payload: {
-            roomCode,
-            hostPeerId,
-            hostUserId: this.activeUserId,
-            mapId,
-            mode: this.activeMode,
-            fillBots: true,
-            matchedUserIds,
-          },
+      // Gather all currently queued human players so everyone waiting enters the room together,
+      // and only the remaining empty slots are filled with bots!
+      const matchedUserIds: string[] = [];
+      if (this.channel) {
+        const state = this.channel.presenceState<RealtimeQueueEntry>();
+        const entries: RealtimeQueueEntry[] = [];
+        Object.values(state).forEach((list) => {
+          const latest = list[list.length - 1];
+          if (latest && latest.userId) entries.push(latest);
         });
+        entries.sort((a, b) => a.joinedAt - b.joinedAt || a.userId.localeCompare(b.userId));
+        for (const e of entries.slice(0, this.activeNeededPlayers)) {
+          if (!matchedUserIds.includes(e.userId)) matchedUserIds.push(e.userId);
+        }
+        if (this.activeUserId && !matchedUserIds.includes(this.activeUserId)) {
+          matchedUserIds.push(this.activeUserId);
+        }
+        if (matchedUserIds.length > 1) {
+          void this.channel.send({
+            type: 'broadcast',
+            event: 'mm:matched',
+            payload: {
+              roomCode,
+              hostPeerId,
+              hostUserId: this.activeUserId,
+              mapId,
+              mode: this.activeMode,
+              queueType: this.activeQueueType,
+              isCompetitive: this.activeIsCompetitive,
+              fillBots: true,
+              matchedUserIds,
+            },
+          });
+        }
       }
-    }
 
-    const sb = getSupabaseClient();
-    if (useOnlineHost && sb && isSupabaseDbTablesAvailable() && matchedUserIds.length > 1) {
-      void sb
-        .from('matchmaking_queue')
-        .update({
-          status: 'matched',
-          room_code: roomCode,
-          host_peer_id: hostPeerId,
-          matched_map_id: mapId,
-        })
-        .eq('mode', this.activeMode)
-        .eq('status', 'waiting')
-        .in('user_id', matchedUserIds);
-    }
+      const sb = getSupabaseClient();
+      if (useOnlineHost && sb && isSupabaseDbTablesAvailable() && matchedUserIds.length > 1) {
+        void sb
+          .from('matchmaking_queue')
+          .update({
+            status: 'matched',
+            room_code: roomCode,
+            host_peer_id: hostPeerId,
+            matched_map_id: mapId,
+          })
+          .eq('mode', this.activeMode)
+          .eq('status', 'waiting')
+          .in('user_id', matchedUserIds);
+      }
 
-    const hasOtherHumans = matchedUserIds.length > 1;
-    this.completeMatch({
-      roomCode,
-      hostPeerId,
-      isHost: true,
-      mapId,
-      mode: this.activeMode,
-      fillBots: true,
-      autoStartAgentSelect: true,
-      fallbackToLocalSolo: !useOnlineHost && !hasOtherHumans,
-    });
-  }
+      const hasOtherHumans = matchedUserIds.length > 1;
+      this.completeMatch({
+        roomCode,
+        hostPeerId,
+        isHost: true,
+        mapId,
+        mode: this.activeMode,
+        queueType: this.activeQueueType,
+        isCompetitive: this.activeIsCompetitive,
+        fillBots: true,
+        autoStartAgentSelect: true,
+        fallbackToLocalSolo: !useOnlineHost && !hasOtherHumans,
+      });
+    }
 
   private completeMatch(res: SupabaseMatchResult): void {
     if (this.matched) return;
