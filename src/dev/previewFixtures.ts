@@ -58,8 +58,12 @@ export const MOCK_CHAT_MESSAGES: ChatMessage[] = [
 export const MOCK_PROGRESSION: ProgressionState = {
   vp: 4850,
   rp: 75,
+  kc: 2375,
   level: 28,
   xp: 28450,
+  dailyCheckpoints: 2,
+  dailyCheckpointProgress: 450,
+  equippedSprayWheel: ['spray_gg', 'spray_ace', 'spray_hs', 'spray_vanguard'],
   totalRr: 1465,
   peakRr: 1510,
   seasonWins: 42,

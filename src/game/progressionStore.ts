@@ -264,12 +264,43 @@ export interface StoreOfferItem {
 export interface PurchaseTransactionRecord {
   id: string;
   timestamp: string;
-  itemType: 'daily_offer' | 'night_market' | 'bundle' | 'card' | 'chroma' | 'premium_pass';
+  itemType: 'daily_offer' | 'night_market' | 'bundle' | 'card' | 'chroma' | 'premium_pass' | 'accessory';
   itemId: string;
   itemNameJa: string;
-  currency: 'VP' | 'RP';
+  currency: 'VP' | 'RP' | 'KC';
   cost: number;
   balanceAfter: number;
+}
+
+export interface KcAccessoryOffer {
+  id: string;
+  kind: 'card' | 'title' | 'spray' | 'buddy';
+  itemId: string;
+  name: string;
+  nameJa: string;
+  kcCost: number;
+  subtitle: string;
+}
+
+export const ACCESSORIES_KC_OFFERS: KcAccessoryOffer[] = [
+  { id: 'kc_card_crimson', kind: 'card', itemId: 'card_crimson', name: 'SCARLET VANGUARD CARD', nameJa: 'スカーレット・ヴァンガード カード', kcCost: 2000, subtitle: 'PLAYER CARD' },
+  { id: 'kc_card_eclipse', kind: 'card', itemId: 'card_eclipse', name: 'MIDNIGHT ECLIPSE CARD', nameJa: 'ミッドナイト・エクリプス カード', kcCost: 2250, subtitle: 'PLAYER CARD' },
+  { id: 'kc_spray_ace', kind: 'spray', itemId: 'spray_ace', name: 'ACE CROWN SPRAY', nameJa: 'エース・クラウン スプレー', kcCost: 1500, subtitle: 'EXPRESSION' },
+  { id: 'kc_spray_spike', kind: 'spray', itemId: 'spray_spike', name: 'DEFUSE THIS SPRAY', nameJa: '解除してみろ スプレー', kcCost: 1500, subtitle: 'EXPRESSION' },
+  { id: 'kc_buddy_obsidian', kind: 'buddy', itemId: 'buddy_obsidian', name: 'VOID CUBE BUDDY', nameJa: 'ヴォイド・キューブ バディ', kcCost: 2500, subtitle: 'GUN BUDDY' },
+  { id: 'kc_title_phantom', kind: 'title', itemId: 'title_phantom', name: 'SILENT STRIKER TITLE', nameJa: '称号: SILENT STRIKER', kcCost: 1000, subtitle: 'TITLE' },
+];
+
+export interface PremierTeamState {
+  enrolled: boolean;
+  name: string;
+  tag: string;
+  zone: string;
+  crestPrimary: string;
+  crestSecondary: string;
+  crestIcon: 'chevron' | 'blade' | 'crown' | 'phoenix';
+  division: string;
+  premierScore: number;
 }
 
 export interface PracticePersonalBest {
@@ -304,8 +335,11 @@ export interface MatchProgressionRewardSummary {
 export interface ProgressionState {
   vp: number; // Virtual Point (local-only, zero real-money billing)
   rp: number; // Radianite Point (for chromas)
+  kc: number; // Kingdom Credits (for accessories & agent unlocks)
   level: number;
   xp: number;
+  dailyCheckpoints: number; // 0..4 daily diamond checkpoints
+  dailyCheckpointProgress: number; // 0..1000 progress toward next checkpoint
   totalRr: number; // Local provisional competitive RR
   peakRr: number; // Season peak RR
   seasonWins: number;
@@ -324,6 +358,7 @@ export interface ProgressionState {
   unlockedTitleIds: string[];
   favoriteTitleIds: string[];
   equippedSprayId: string;
+  equippedSprayWheel: string[];
   unlockedSprayIds: string[];
   favoriteSprayIds: string[];
   equippedBuddyByWeapon: Record<string, string>;
@@ -349,6 +384,8 @@ export interface ProgressionState {
   lastMatchRewardSummary?: MatchProgressionRewardSummary | null;
   // Persisted match keys to prevent duplicate rewards across sessions
   recentRewardedMatchKeys?: string[];
+  // Premier Stage team
+  premierTeam?: PremierTeamState;
 }
 
 function getTodayKey(): string {
@@ -565,9 +602,12 @@ function buildNightMarketOffers(): StoreOfferItem[] {
 function createInitialProgression(): ProgressionState {
   return {
     vp: 4200,
-    rp: 60,
-    level: 12,
+    rp: 100,
+    kc: 2375,
+    level: 17,
     xp: 420,
+    dailyCheckpoints: 0,
+    dailyCheckpointProgress: 0,
     totalRr: 945, // Gold I 45 RR provisional local start
     peakRr: 945,
     seasonWins: 0,
@@ -585,6 +625,7 @@ function createInitialProgression(): ProgressionState {
     unlockedTitleIds: ['title_recruit', 'title_vanguard', 'title_clutch'],
     favoriteTitleIds: ['title_vanguard'],
     equippedSprayId: 'spray_gg',
+    equippedSprayWheel: ['spray_gg', 'spray_hs', 'spray_vanguard', 'spray_ace'],
     unlockedSprayIds: ['spray_gg', 'spray_hs', 'spray_vanguard'],
     favoriteSprayIds: ['spray_gg'],
     equippedBuddyByWeapon: { '*': 'buddy_rp' },
@@ -612,6 +653,17 @@ function createInitialProgression(): ProgressionState {
     },
     lastMatchRewardSummary: null,
     recentRewardedMatchKeys: [],
+    premierTeam: {
+      enrolled: false,
+      name: '',
+      tag: '',
+      zone: 'TOKYO // APAC',
+      crestPrimary: '#c89b54',
+      crestSecondary: '#16202a',
+      crestIcon: 'chevron',
+      division: 'OPEN 1',
+      premierScore: 0,
+    },
   };
 }
 
@@ -660,6 +712,21 @@ export function loadProgressionState(): ProgressionState {
         purchaseHistory: Array.isArray(parsed.purchaseHistory)
           ? parsed.purchaseHistory
           : base.purchaseHistory,
+        kc: typeof parsed.kc === 'number' ? parsed.kc : base.kc,
+        dailyCheckpoints:
+          typeof parsed.dailyCheckpoints === 'number' ? parsed.dailyCheckpoints : base.dailyCheckpoints,
+        dailyCheckpointProgress:
+          typeof parsed.dailyCheckpointProgress === 'number'
+            ? parsed.dailyCheckpointProgress
+            : base.dailyCheckpointProgress,
+        equippedSprayWheel:
+          Array.isArray(parsed.equippedSprayWheel) && parsed.equippedSprayWheel.length === 4
+            ? parsed.equippedSprayWheel
+            : base.equippedSprayWheel,
+        premierTeam: {
+          ...base.premierTeam!,
+          ...(parsed.premierTeam || {}),
+        },
         practiceBest: { ...base.practiceBest, ...(parsed.practiceBest || {}) },
         recentRewardedMatchKeys: Array.isArray(parsed.recentRewardedMatchKeys)
           ? parsed.recentRewardedMatchKeys.slice(-50)
@@ -1046,6 +1113,22 @@ export function recordMatchProgression(params: {
   st.vp += vpGained;
   const rpLevelUpBonus = addXpToState(st, xpGained);
 
+  // Advance VALORANT 4-diamond daily checkpoints (+1,000 XP & +150 KC each checkpoint)
+  const prevCheckpoints = st.dailyCheckpoints ?? 0;
+  if (prevCheckpoints < 4) {
+    let cpProg = (st.dailyCheckpointProgress ?? 0) + xpGained;
+    let cpCount = prevCheckpoints;
+    while (cpProg >= 1000 && cpCount < 4) {
+      cpProg -= 1000;
+      cpCount += 1;
+      st.kc = Math.min(10000, (st.kc ?? 2375) + 150);
+    }
+    st.dailyCheckpoints = cpCount;
+    st.dailyCheckpointProgress = cpCount >= 4 ? 1000 : cpProg;
+  } else {
+    st.kc = Math.min(10000, (st.kc ?? 2375) + 75);
+  }
+
   const contractXpAfter = st.agentContractXp[contractAgentId] || 0;
   const contractTierAfter = getAgentContractTierInfo(contractXpAfter).currentTier;
 
@@ -1128,4 +1211,70 @@ export function recordPracticeSessionBest(stats: {
   st.practiceBest = next;
   saveProgressionState(st);
   return next;
+}
+
+export function purchaseAccessoryWithKc(offerId: string): {
+  ok: boolean;
+  state: ProgressionState;
+  error?: string;
+} {
+  const st = loadProgressionState();
+  const offer = ACCESSORIES_KC_OFFERS.find((o) => o.id === offerId);
+  if (!offer) return { ok: false, state: st, error: 'アクセサリーが見つかりません' };
+  const owned =
+    (offer.kind === 'card' && st.unlockedCardIds.includes(offer.itemId)) ||
+    (offer.kind === 'title' && st.unlockedTitleIds.includes(offer.itemId)) ||
+    (offer.kind === 'spray' && st.unlockedSprayIds.includes(offer.itemId)) ||
+    (offer.kind === 'buddy' && st.unlockedBuddyIds.includes(offer.itemId));
+  if (owned) return { ok: false, state: st, error: 'すでに所有しています' };
+  if ((st.kc ?? 0) < offer.kcCost) {
+    return { ok: false, state: st, error: `キングダムクレジット不足 (必要: ${offer.kcCost.toLocaleString()} KC)` };
+  }
+  st.kc = (st.kc ?? 0) - offer.kcCost;
+  if (offer.kind === 'card') st.unlockedCardIds = [...st.unlockedCardIds, offer.itemId];
+  else if (offer.kind === 'title') st.unlockedTitleIds = [...st.unlockedTitleIds, offer.itemId];
+  else if (offer.kind === 'spray') st.unlockedSprayIds = [...st.unlockedSprayIds, offer.itemId];
+  else if (offer.kind === 'buddy') st.unlockedBuddyIds = [...st.unlockedBuddyIds, offer.itemId];
+  appendTransaction(st, {
+    itemType: 'accessory',
+    itemId: offer.id,
+    itemNameJa: offer.nameJa,
+    currency: 'KC',
+    cost: offer.kcCost,
+    balanceAfter: st.kc,
+  });
+  saveProgressionState(st);
+  return { ok: true, state: st };
+}
+
+export function setSprayWheelSlot(slotIndex: number, sprayId: string): ProgressionState {
+  const st = loadProgressionState();
+  const wheel = Array.isArray(st.equippedSprayWheel) && st.equippedSprayWheel.length === 4
+    ? [...st.equippedSprayWheel]
+    : ['spray_gg', 'spray_hs', 'spray_vanguard', 'spray_ace'];
+  if (slotIndex >= 0 && slotIndex < 4) {
+    wheel[slotIndex] = sprayId;
+    st.equippedSprayWheel = wheel;
+    if (slotIndex === 0) st.equippedSprayId = sprayId;
+    saveProgressionState(st);
+  }
+  return st;
+}
+
+export function updatePremierTeam(partial: Partial<PremierTeamState>): ProgressionState {
+  const st = loadProgressionState();
+  const cur: PremierTeamState = st.premierTeam || {
+    enrolled: false,
+    name: '',
+    tag: '',
+    zone: 'TOKYO // APAC',
+    crestPrimary: '#c89b54',
+    crestSecondary: '#16202a',
+    crestIcon: 'chevron',
+    division: 'OPEN 1',
+    premierScore: 0,
+  };
+  st.premierTeam = { ...cur, ...partial };
+  saveProgressionState(st);
+  return st;
 }

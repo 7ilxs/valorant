@@ -76,6 +76,74 @@
   clip-path: polygon(0 0, 100% 0, 82% 100%, 18% 100%);
 }
 
+.val-slanted-play {
+  clip-path: polygon(0 0, 100% 0, calc(100% - 14px) 100%, 0 100%);
+}
+
+.val-slanted-tab {
+  clip-path: polygon(12px 0, 100% 0, calc(100% - 12px) 100%, 0 100%);
+}
+
+.val-banner-pointed {
+  clip-path: polygon(0 0, 100% 0, 100% 80%, 50% 100%, 0 80%);
+}
+
+.val-hex-badge {
+  clip-path: polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%);
+}
+
+.val-settings-backdrop {
+  background:
+    radial-gradient(ellipse at 50% 28%, rgba(44, 65, 84, 0.28) 0%, rgba(12, 20, 30, 0.96) 62%, #09111a 100%),
+    linear-gradient(135deg, #0d1722 0%, #101c2a 50%, #091119 100%);
+}
+
+.val-premier-backdrop {
+  background:
+    radial-gradient(circle at 50% 44%, rgba(176, 134, 72, 0.24) 0%, rgba(58, 44, 24, 0.26) 42%, rgba(12, 16, 22, 0.97) 82%),
+    linear-gradient(180deg, #1b1610 0%, #121214 55%, #0c1016 100%);
+}
+
+/* Custom Diamond-Thumb Slider matching VALORANT Settings UI */
+input[type="range"].val-range-diamond {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  background: rgba(236, 232, 225, 0.28);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].val-range-diamond::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  background: #0f1923;
+  border: 2px solid #ece8e1;
+  transform: rotate(45deg);
+  cursor: pointer;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.75);
+  transition: transform 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+input[type="range"].val-range-diamond::-webkit-slider-thumb:hover {
+  background: #ece8e1;
+  border-color: #18e6b8;
+  transform: rotate(45deg) scale(1.12);
+}
+
+input[type="range"].val-range-diamond::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  background: #0f1923;
+  border: 2px solid #ece8e1;
+  border-radius: 0;
+  transform: rotate(45deg);
+  cursor: pointer;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.75);
+}
+
 @keyframes valKillFeedSlideIn {
   0% {
     opacity: 0;

@@ -174,7 +174,7 @@ export default function App() {
   const [matchIntroActive, setMatchIntroActive] = useState(false);
   const matchIntroTimerRef = useRef<number | null>(null);
   const prevHudPhaseRef = useRef<HudSnapshot['phase'] | null>(null);
-  const [menuNavTab, setMenuNavTab] = useState<string>('home');
+  const [menuNavTab, setMenuNavTab] = useState<string>('play');
   const [tacticalQueueType, setTacticalQueueType] = useState<'competitive' | 'unrated' | 'swiftplay'>('swiftplay');
   const tacticalRoundsToWin: 5 | 13 = tacticalQueueType === 'swiftplay' ? 5 : 13;
   const wasPointerLockedRef = useRef(false);
@@ -2587,6 +2587,7 @@ export default function App() {
           customRoomError={roomConnectionError}
           onClearCustomRoomError={() => setRoomConnectionError(null)}
           onOpenSocial={() => setSocialOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
           onOpenSoundManager={() => setSoundManagerOpen(true)}
           onLeaveRoom={handleLeaveRoom}
           onResume={handleResume}

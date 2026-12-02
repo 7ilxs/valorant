@@ -134,9 +134,6 @@ const PRO_CROSSHAIR_PRESETS: Array<{
   },
 ];
 
-/**
- * Encodes a CrosshairSettings object into a shareable deterministic VALORANT-style code string.
- */
 export function encodeCrosshairCode(ch: CrosshairSettings): string {
   const hex = (ch.color || '#00F5D4').replace('#', '').toUpperCase();
   const parts = [
@@ -163,9 +160,6 @@ export function encodeCrosshairCode(ch: CrosshairSettings): string {
   return parts.join(';');
 }
 
-/**
- * Strictly validates and decodes a crosshair code string. Returns null on invalid input.
- */
 export function decodeCrosshairCode(raw: string): CrosshairSettings | null {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -173,14 +167,11 @@ export function decodeCrosshairCode(raw: string): CrosshairSettings | null {
   if (tokens.length !== 19 || tokens[0] !== 'RP-CH1') return null;
   const hex = tokens[1];
   if (!/^[0-9A-Fa-f]{6}$/.test(hex)) return null;
-
   const nums = tokens.slice(2).map((t) => Number(t));
   if (nums.some((n) => !Number.isFinite(n))) return null;
-
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
   const moveErr = nums[15] === 1;
   const fireErr = nums[16] === 1;
-
   return {
     color: `#${hex.toUpperCase()}`,
     size: clamp(Math.round(nums[0]), 0, 20),
@@ -203,6 +194,112 @@ export function decodeCrosshairCode(raw: string): CrosshairSettings | null {
     dynamic: Boolean(moveErr || fireErr),
   };
 }
+
+const SectionHeading: React.FC<{ title: string; subtitle?: string }> = ({ title, subtitle }) => (
+  <div className="mb-1.5 mt-4 flex items-baseline justify-between border-b border-white/10 pb-1.5 first:mt-0">
+    <span className="text-xs font-bold tracking-wider text-[#cbd5e1]">{title}</span>
+    {subtitle && <span className="text-[10px] text-[#7f93a8]">{subtitle}</span>}
+  </div>
+);
+
+const SettingRow: React.FC<{
+  label: string;
+  hint?: string;
+  indented?: boolean;
+  children: React.ReactNode;
+}> = ({ label, hint, indented, children }) => (
+  <div
+    className={`flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] bg-[#16212d]/55 px-4 py-2.5 transition-colors hover:bg-[#1b2836]/75 ${
+      indented ? 'pl-8' : ''
+    }`}
+  >
+    <div className="flex min-w-0 flex-1 items-center gap-2">
+      {indented && <span className="text-xs text-white/35">—</span>}
+      <span className="text-xs font-medium text-[#dce5ee]">{label}</span>
+      {hint && (
+        <span
+          title={hint}
+          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-white/30 text-[9px] text-white/65"
+        >
+          i
+        </span>
+      )}
+    </div>
+    <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-[370px]">{children}</div>
+  </div>
+);
+
+const SegmentedBool: React.FC<{
+  value: boolean;
+  trueLabel?: string;
+  falseLabel?: string;
+  onChange: (next: boolean) => void;
+}> = ({ value, trueLabel = 'オン', falseLabel = 'オフ', onChange }) => (
+  <div className="grid w-full grid-cols-2 gap-1">
+    <button
+      type="button"
+      onClick={() => onChange(true)}
+      className={`h-8 cursor-pointer border text-xs font-semibold transition-colors ${
+        value
+          ? 'border-white/55 bg-[#4a5968] text-white'
+          : 'border-white/10 bg-[#25313e] text-[#9fb2c5] hover:text-white'
+      }`}
+    >
+      {trueLabel}
+    </button>
+    <button
+      type="button"
+      onClick={() => onChange(false)}
+      className={`h-8 cursor-pointer border text-xs font-semibold transition-colors ${
+        !value
+          ? 'border-white/55 bg-[#4a5968] text-white'
+          : 'border-white/10 bg-[#25313e] text-[#9fb2c5] hover:text-white'
+      }`}
+    >
+      {falseLabel}
+    </button>
+  </div>
+);
+
+const DiamondSliderRow: React.FC<{
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  displayValue?: string | number;
+  onChange: (val: number) => void;
+  editable?: boolean;
+}> = ({ value, min, max, step, displayValue, onChange, editable }) => (
+  <div className="flex w-full items-center gap-3">
+    <input
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={Math.min(max, Math.max(min, value))}
+      onChange={(e) => onChange(parseFloat(e.target.value))}
+      className="val-range-diamond flex-1"
+    />
+    {editable ? (
+      <input
+        type="number"
+        min={min}
+        max={max * 2.5}
+        step={step}
+        value={displayValue ?? value}
+        onChange={(e) => {
+          const parsed = parseFloat(e.target.value);
+          if (!Number.isNaN(parsed)) onChange(parsed);
+        }}
+        className="h-8 w-28 border border-white/15 bg-[#25313e] px-2 text-center font-mono text-xs font-semibold text-white tabular-nums focus:border-[#18e6b8] focus:outline-none"
+      />
+    ) : (
+      <div className="flex h-8 w-28 items-center justify-center border border-white/15 bg-[#25313e] font-mono text-xs font-semibold text-white tabular-nums">
+        {displayValue ?? value}
+      </div>
+    )}
+  </div>
+);
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
@@ -250,7 +347,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       navigator.clipboard.writeText(code).catch(() => {});
     }
-    setCodeStatus({ ok: true, msg: 'クロスヘアコードを生成しクリップボードにコピーしました' });
+    setCodeStatus({ ok: true, msg: 'クロスヘアコードを生成しコピーしました' });
   };
 
   const handleImportCrosshairCode = () => {
@@ -258,7 +355,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!decoded) {
       setCodeStatus({
         ok: false,
-        msg: '無効なクロスヘアコードです（RP-CH1;... 形式を確認してください）',
+        msg: '無効なクロスヘアコードです（RP-CH1;... 形式）',
       });
       return;
     }
@@ -274,9 +371,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       code: encodeCrosshairCode(ch),
       config: { ...ch },
     };
-    onUpdateSettings({
-      savedCrosshairProfiles: [...profiles, nextProfile],
-    });
+    onUpdateSettings({ savedCrosshairProfiles: [...profiles, nextProfile] });
     setNewProfileName('');
   };
 
@@ -287,15 +382,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       code: prof.code || encodeCrosshairCode(prof.config),
       config: { ...prof.config },
     };
-    onUpdateSettings({
-      savedCrosshairProfiles: [...profiles, dup],
-    });
+    onUpdateSettings({ savedCrosshairProfiles: [...profiles, dup] });
   };
 
   const handleDeleteProfile = (id: string) => {
-    onUpdateSettings({
-      savedCrosshairProfiles: profiles.filter((p) => p.id !== id),
-    });
+    onUpdateSettings({ savedCrosshairProfiles: profiles.filter((p) => p.id !== id) });
   };
 
   const applyGraphicsPreset = (presetId: GraphicsPresetId) => {
@@ -344,7 +435,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         drawDistance: 'medium',
       });
     } else if (presetId === 'competitive') {
-      // competitive: Reduces non-essential post-FX/shadows for maximum framerate & clarity without hiding geometry
       onUpdateSettings({
         graphicsPreset: 'competitive',
         graphicsQuality: 'very_low',
@@ -392,423 +482,294 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const resScale = settings.resolutionScale ?? 1.0;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 select-none"
-      style={{ backgroundColor: 'rgba(8, 14, 21, 0.90)' }}
-    >
-      <div className="val-hud-panel flex h-[min(720px,93vh)] w-full max-w-[1060px] flex-col overflow-hidden text-[#ECE8E1] shadow-2xl">
-        {/* Top VALORANT 8-Category Settings Tab Bar */}
-        <div className="flex flex-wrap items-center justify-between border-b border-[#ECE8E1]/20 bg-[#0b131c]/95 px-4">
-          <div className="flex items-stretch gap-0.5 overflow-x-auto">
-            <div className="flex flex-col justify-center pr-3">
-              <span className="font-valorant text-2xl font-bold leading-none tracking-[0.16em] text-[#FF4655]">
-                SETTINGS
-              </span>
-              {accountDisplayTag && (
-                <span className="font-mono text-[10px] font-semibold tracking-wider text-[#00F5D4]/85">
-                  {accountDisplayTag}
-                </span>
-              )}
-            </div>
-            {(
-              [
-                { id: 'general', label: '一般', sub: 'GENERAL' },
-                { id: 'keybinds', label: '操作', sub: 'CONTROLS' },
-                { id: 'crosshair', label: 'クロスヘア', sub: 'CROSSHAIR' },
-                { id: 'video', label: 'グラフィック', sub: 'VIDEO' },
-                { id: 'audio', label: 'オーディオ', sub: 'AUDIO' },
-                { id: 'network', label: '通信', sub: 'NETWORK' },
-                { id: 'minimap_hud', label: 'HUD', sub: 'HUD / MAP' },
-                { id: 'accessibility', label: 'アクセシビリティ', sub: 'ACCESS' },
-              ] as const
-            ).map((t) => {
-              const active = tab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setTab(t.id)}
-                  className={`cursor-pointer border-b-2 px-3 py-2.5 text-left transition-colors ${
-                    active
-                      ? 'border-[#FF4655] bg-white/[0.07] text-[#ECE8E1]'
-                      : 'border-transparent text-[#ECE8E1]/55 hover:text-[#ECE8E1]'
-                  }`}
-                >
-                  <div className="text-[11px] font-bold tracking-wider whitespace-nowrap">
-                    {t.label}
-                  </div>
-                  <div className="font-valorant text-[10px] tracking-[0.14em] text-[#00F5D4]/80 leading-none">
-                    {t.sub}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+    <div className="val-settings-backdrop fixed inset-0 z-[80] flex flex-col text-[#ece8e1] select-none">
+      {/* Top Bar: Left `← | 設定` · Centered Tabs · Right Account/Lobby */}
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 bg-[#0b131d]/75 px-4 sm:px-6">
+        <button
+          type="button"
+          onClick={() => {
+            audioEngine.playUiBack();
+            onClose();
+          }}
+          className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#cbd5e1] transition-colors hover:text-white"
+        >
+          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#0f1923] font-black">
+            ←
+          </span>
+          <span className="text-white/35">|</span>
+          <span className="text-sm font-bold text-[#ece8e1]">設定</span>
+        </button>
 
-          <div className="flex items-center gap-2 py-1.5">
-            <button
-              type="button"
-              onClick={onOpenMainMenu}
-              className="cursor-pointer border border-[#ECE8E1]/20 bg-white/5 px-3 py-1.5 text-[11px] font-bold tracking-wider text-[#ECE8E1]/85 hover:border-[#FF4655] hover:text-[#FF4655]"
-            >
-              ロビーへ戻る
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="cursor-pointer bg-[#FF4655] px-4 py-1.5 text-[11px] font-bold tracking-wider text-white hover:bg-[#e53a49]"
-            >
-              閉じる [ESC]
-            </button>
-          </div>
+        <nav className="flex h-full items-stretch gap-2 overflow-x-auto sm:gap-5">
+          {(
+            [
+              { id: 'general', label: '一般' },
+              { id: 'keybinds', label: '操作' },
+              { id: 'crosshair', label: 'クロスヘア' },
+              { id: 'video', label: 'グラフィック' },
+              { id: 'audio', label: 'オーディオ' },
+              { id: 'network', label: '通信' },
+              { id: 'minimap_hud', label: 'HUD' },
+              { id: 'accessibility', label: 'アクセシビリティ' },
+            ] as const
+          ).map((t) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  audioEngine.playUiClick(false);
+                  setTab(t.id);
+                }}
+                className={`relative flex h-full cursor-pointer items-center px-2 text-xs font-semibold tracking-wider transition-colors whitespace-nowrap sm:text-[13px] ${
+                  active ? 'text-white' : 'text-[#8ea3b8] hover:text-white'
+                }`}
+              >
+                {t.label}
+                {active && (
+                  <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#ece8e1]" />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="hidden items-center gap-3 sm:flex">
+          {accountDisplayTag && (
+            <span className="font-mono text-[11px] font-semibold text-[#18e6b8]">
+              {accountDisplayTag} (DB保存)
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onOpenMainMenu}
+            className="cursor-pointer border border-white/15 bg-white/5 px-3 py-1 text-[11px] font-semibold text-[#cbd5e1] hover:border-white/40 hover:text-white"
+          >
+            ロビーへ戻る
+          </button>
         </div>
+      </header>
 
-        {/* Body Content */}
-        <div className="flex-1 overflow-y-auto p-6">
-          {/* === 1. GENERAL TAB (一般・マウス感度) === */}
+      {/* Scrollable Centered Settings Body (Matches Screenshot 2) */}
+      <div className="flex-1 overflow-y-auto px-4 py-6">
+        <div className="mx-auto w-full max-w-[920px] pr-2">
+          {/* === 1. 一般 === */}
           {tab === 'general' && (
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-              <div className="space-y-4">
-                <div className="border-b border-[#ECE8E1]/20 pb-1.5">
-                  <div className="font-valorant text-2xl font-bold tracking-[0.14em] text-[#ECE8E1]">
-                    MOUSE &amp; AIM SENSITIVITY
-                  </div>
-                  <div className="text-[11px] text-[#ECE8E1]/60">
-                    VALORANT準拠の照準回転係数 (移動px × 感度 × 0.07) · 即時反映・自動保存
-                  </div>
+            <div className="space-y-1">
+              <SectionHeading title="アカウント" subtitle="設定変更時にアカウントDBへ自動保存" />
+              <SettingRow label="接続アカウント" hint="現在ログイン中のRiot ID / プレイヤー識別子">
+                <div className="flex h-8 w-full items-center justify-between border border-white/12 bg-[#25313e] px-3 font-mono text-xs text-[#18e6b8]">
+                  <span>✓ 認証済み · {accountDisplayTag || 'LOCAL PLAYER'}</span>
+                  <span className="text-[10px] text-white/60">DB同期中</span>
                 </div>
+              </SettingRow>
 
-                {/* Aim Sensitivity */}
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-bold text-[#ECE8E1]">
-                        マウス感度 (AIM SENSITIVITY)
-                      </div>
-                      <div className="text-[10px] text-[#ECE8E1]/55">
-                        小数点第3位まで精密指定可能（標準: 0.300）
-                      </div>
-                    </div>
-                    <input
-                      type="number"
-                      min={0.01}
-                      max={5.0}
-                      step={0.005}
-                      value={Number(sensVal.toFixed(3))}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value);
-                        if (!Number.isNaN(v)) {
-                          onUpdateSettings({ sensitivity: Math.min(5, Math.max(0.01, v)) });
-                        }
-                      }}
-                      className="w-24 border border-[#00F5D4]/50 bg-[#081018] px-2 py-1 text-right font-mono text-sm font-bold text-[#00F5D4] focus:border-[#FF4655] focus:outline-none"
-                    />
-                  </div>
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={2.0}
-                    step={0.005}
-                    value={Math.min(2.0, Math.max(0.05, sensVal))}
-                    onChange={(e) => onUpdateSettings({ sensitivity: parseFloat(e.target.value) })}
-                    className="mt-2.5 w-full accent-[#FF4655]"
-                  />
-                  <div className="mt-1 flex justify-between font-mono text-[10px] text-[#ECE8E1]/45">
-                    <span>0.050 (ローセンシ)</span>
-                    <span>eDPI (800DPI換算): {Math.round(sensVal * 800)}</span>
-                    <span>2.000 (ハイセンシ)</span>
-                  </div>
-                </div>
-
-                {/* ADS Sensitivity Multiplier */}
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-bold text-[#ECE8E1]">
-                        ADS感度倍率 (ADS SENSITIVITY MULTIPLIER)
-                      </div>
-                      <div className="text-[10px] text-[#ECE8E1]/55">
-                        ライフル・SMG等の右クリック覗き込み時の感度倍率
-                      </div>
-                    </div>
-                    <input
-                      type="number"
-                      min={0.1}
-                      max={3.0}
-                      step={0.005}
-                      value={Number(adsMultVal.toFixed(3))}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value);
-                        if (!Number.isNaN(v)) {
-                          onUpdateSettings({
-                            adsSensitivityMultiplier: Math.min(3, Math.max(0.1, v)),
-                          });
-                        }
-                      }}
-                      className="w-24 border border-[#00F5D4]/50 bg-[#081018] px-2 py-1 text-right font-mono text-sm font-bold text-[#00F5D4]"
-                    />
-                  </div>
-                  <input
-                    type="range"
-                    min={0.2}
-                    max={2.0}
-                    step={0.005}
-                    value={Math.min(2.0, Math.max(0.2, adsMultVal))}
-                    onChange={(e) =>
-                      onUpdateSettings({ adsSensitivityMultiplier: parseFloat(e.target.value) })
-                    }
-                    className="mt-2 w-full accent-[#00F5D4]"
-                  />
-                </div>
-
-                {/* Scope Sensitivity Multiplier */}
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-bold text-[#ECE8E1]">
-                        スナイパースコープ感度倍率 (SCOPE MULTIPLIER)
-                      </div>
-                      <div className="text-[10px] text-[#ECE8E1]/55">
-                        オペレーター・マーシャル・アウトローのスコープ時感度倍率
-                      </div>
-                    </div>
-                    <input
-                      type="number"
-                      min={0.1}
-                      max={3.0}
-                      step={0.005}
-                      value={Number(scopeMultVal.toFixed(3))}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value);
-                        if (!Number.isNaN(v)) {
-                          onUpdateSettings({
-                            scopeSensitivityMultiplier: Math.min(3, Math.max(0.1, v)),
-                          });
-                        }
-                      }}
-                      className="w-24 border border-[#00F5D4]/50 bg-[#081018] px-2 py-1 text-right font-mono text-sm font-bold text-[#00F5D4]"
-                    />
-                  </div>
-                  <input
-                    type="range"
-                    min={0.2}
-                    max={2.0}
-                    step={0.005}
-                    value={Math.min(2.0, Math.max(0.2, scopeMultVal))}
-                    onChange={(e) =>
-                      onUpdateSettings({ scopeSensitivityMultiplier: parseFloat(e.target.value) })
-                    }
-                    className="mt-2 w-full accent-[#00F5D4]"
-                  />
-                </div>
-
-                {/* Invert Y-Axis & Raw Input Buffer */}
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3">
-                    <div>
-                      <div className="text-xs font-bold text-[#ECE8E1]">上下視点反転 (INVERT Y)</div>
-                      <div className="text-[10px] text-[#ECE8E1]/55">マウス上下移動のピッチ反転</div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(settings.invertY)}
-                      onChange={(e) => onUpdateSettings({ invertY: e.target.checked })}
-                      className="h-4 w-4 accent-[#00F5D4]"
-                    />
-                  </label>
-                  <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3">
-                    <div>
-                      <div className="text-xs font-bold text-[#ECE8E1]">RAW INPUT BUFFER</div>
-                      <div className="text-[10px] text-[#ECE8E1]/55">
-                        unadjustedMovement要求（※OS/ブラウザ制限あり）
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={settings.rawInput !== false}
-                      onChange={(e) => onUpdateSettings({ rawInput: e.target.checked })}
-                      className="h-4 w-4 accent-[#00F5D4]"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              {/* Right Column: Language, Gameplay Preferences, Bot Difficulty & Reset */}
-              <div className="space-y-4">
-                <div className="border-b border-[#ECE8E1]/20 pb-1.5">
-                  <div className="font-valorant text-2xl font-bold tracking-[0.14em] text-[#ECE8E1]">
-                    GAMEPLAY &amp; SYSTEM PREFERENCES
-                  </div>
-                  <div className="text-[11px] text-[#ECE8E1]/60">
-                    言語・通知・BOT難易度・初期化
-                  </div>
-                </div>
-
-                {/* Language Selection */}
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div className="mb-2 flex items-center justify-between text-xs font-bold">
-                    <span>表示言語 (LANGUAGE)</span>
-                    <span className="font-mono text-[10px] text-[#00F5D4]">
-                      {(settings.language ?? 'ja') === 'ja' ? '日本語 (JA)' : 'ENGLISH (EN)'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
+              <SectionHeading title="アクセシビリティ" />
+              <SettingRow label="テキスト言語">
+                <select
+                  value={settings.language ?? 'ja'}
+                  onChange={(e) => onUpdateSettings({ language: e.target.value as 'ja' | 'en' })}
+                  className="h-8 w-full cursor-pointer border border-white/15 bg-[#25313e] px-3 text-xs font-medium text-white focus:border-[#18e6b8] focus:outline-none"
+                >
+                  <option value="ja">日本語 (日本)</option>
+                  <option value="en">English (US)</option>
+                </select>
+              </SettingRow>
+              <SettingRow
+                label="敵のハイライトカラー"
+                hint="色覚サポート用の敵キャラクター輪郭カラー"
+              >
+                <select
+                  value={settings.enemyHighlightColor || 'red'}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      enemyHighlightColor: e.target.value as GameSettings['enemyHighlightColor'],
+                    })
+                  }
+                  className="h-8 w-full cursor-pointer border border-white/15 bg-[#25313e] px-3 text-xs font-medium text-white focus:border-[#18e6b8] focus:outline-none"
+                >
+                  {ENEMY_HIGHLIGHT_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.labelJa}
+                    </option>
+                  ))}
+                </select>
+              </SettingRow>
+              <SettingRow label="AI BOT難易度">
+                <div className="grid w-full grid-cols-4 gap-1">
+                  {(['easy', 'normal', 'hard', 'radiant'] as BotDifficulty[]).map((b) => (
                     <button
+                      key={b}
                       type="button"
-                      onClick={() => onUpdateSettings({ language: 'ja' })}
-                      className={`cursor-pointer border py-2 text-xs font-bold ${
-                        (settings.language ?? 'ja') === 'ja'
-                          ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]'
-                          : 'border-[#ECE8E1]/15 bg-[#121d29] text-[#ECE8E1]/70'
+                      onClick={() => onUpdateSettings({ botDifficulty: b })}
+                      className={`h-8 cursor-pointer border text-[11px] font-bold uppercase ${
+                        (settings.botDifficulty ?? 'normal') === b
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5] hover:text-white'
                       }`}
                     >
-                      日本語 (JAPANESE)
+                      {b}
+                    </button>
+                  ))}
+                </div>
+              </SettingRow>
+
+              <SectionHeading
+                title="マウス"
+                subtitle={`eDPI (800DPI換算): ${Math.round(sensVal * 800)}`}
+              />
+              <SettingRow label="感度: 照準">
+                <DiamondSliderRow
+                  min={0.05}
+                  max={2.0}
+                  step={0.005}
+                  value={sensVal}
+                  displayValue={Number(sensVal.toFixed(3))}
+                  editable
+                  onChange={(v) =>
+                    onUpdateSettings({ sensitivity: Math.min(5, Math.max(0.01, v)) })
+                  }
+                />
+              </SettingRow>
+              <SettingRow label="スコープ感度倍率">
+                <DiamondSliderRow
+                  min={0.2}
+                  max={2.0}
+                  step={0.005}
+                  value={scopeMultVal}
+                  displayValue={Number(scopeMultVal.toFixed(3))}
+                  editable
+                  onChange={(v) =>
+                    onUpdateSettings({
+                      scopeSensitivityMultiplier: Math.min(3, Math.max(0.1, v)),
+                    })
+                  }
+                />
+              </SettingRow>
+              <SettingRow label="ADS感度マルチプライヤー">
+                <DiamondSliderRow
+                  min={0.2}
+                  max={2.0}
+                  step={0.005}
+                  value={adsMultVal}
+                  displayValue={Number(adsMultVal.toFixed(3))}
+                  editable
+                  onChange={(v) =>
+                    onUpdateSettings({
+                      adsSensitivityMultiplier: Math.min(3, Math.max(0.1, v)),
+                    })
+                  }
+                />
+              </SettingRow>
+              <SettingRow label="マウス反転">
+                <SegmentedBool
+                  value={Boolean(settings.invertY)}
+                  onChange={(v) => onUpdateSettings({ invertY: v })}
+                />
+              </SettingRow>
+              <SettingRow
+                label="Raw Input Buffer"
+                hint="OSポインタ加速を経由しない直接入力要求"
+              >
+                <SegmentedBool
+                  value={settings.rawInput !== false}
+                  onChange={(v) => onUpdateSettings({ rawInput: v })}
+                />
+              </SettingRow>
+
+              <SectionHeading title="マップ" />
+              <SettingRow label="回転" hint="プレイヤーの視点方向に応じてミニマップを回転">
+                <SegmentedBool
+                  value={Boolean(settings.minimapRotate)}
+                  trueLabel="回転"
+                  falseLabel="固定"
+                  onChange={(v) => onUpdateSettings({ minimapRotate: v })}
+                />
+              </SettingRow>
+              <SettingRow label="プレイヤーを中心固定" indented>
+                <SegmentedBool
+                  value={settings.minimapKeepCentered !== false}
+                  trueLabel="常に中心"
+                  falseLabel="マップ固定"
+                  onChange={(v) => onUpdateSettings({ minimapKeepCentered: v })}
+                />
+              </SettingRow>
+              <SettingRow label="ミニマップサイズ">
+                <DiamondSliderRow
+                  min={160}
+                  max={250}
+                  step={2}
+                  value={settings.minimapSize ?? 212}
+                  displayValue={`${(((settings.minimapSize ?? 212) / 180)).toFixed(2)}`}
+                  onChange={(v) => onUpdateSettings({ minimapSize: Math.round(v) })}
+                />
+              </SettingRow>
+              <SettingRow label="ミニマップズーム">
+                <DiamondSliderRow
+                  min={0.85}
+                  max={1.45}
+                  step={0.05}
+                  value={settings.minimapZoom ?? 1.0}
+                  displayValue={(settings.minimapZoom ?? 1.0).toFixed(2)}
+                  onChange={(v) => onUpdateSettings({ minimapZoom: v })}
+                />
+              </SettingRow>
+
+              <SectionHeading title="その他・リセット" />
+              <SettingRow label="マウスホイールで武器・ナイフ切替">
+                <SegmentedBool
+                  value={settings.mouseWheelWeaponSwitch !== false}
+                  onChange={(v) => onUpdateSettings({ mouseWheelWeaponSwitch: v })}
+                />
+              </SettingRow>
+              <SettingRow label="チュートリアルヒント表示">
+                <SegmentedBool
+                  value={settings.showTutorialHints !== false}
+                  onChange={(v) => onUpdateSettings({ showTutorialHints: v })}
+                />
+              </SettingRow>
+              <SettingRow label="システム・パーティー通知表示">
+                <SegmentedBool
+                  value={settings.showNotifications !== false}
+                  onChange={(v) => onUpdateSettings({ showNotifications: v })}
+                />
+              </SettingRow>
+              <SettingRow label="全設定を初期状態に戻す">
+                {!confirmResetAll ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetAll(true)}
+                    className="h-8 w-full cursor-pointer border border-[#ff4655]/50 bg-[#ff4655]/15 text-xs font-bold text-[#ff8a93] hover:bg-[#ff4655] hover:text-white"
+                  >
+                    初期値にリセット
+                  </button>
+                ) : (
+                  <div className="grid w-full grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateSettings({ ...DEFAULT_SETTINGS });
+                        setConfirmResetAll(false);
+                      }}
+                      className="h-8 cursor-pointer bg-[#ff4655] text-xs font-black text-white"
+                    >
+                      確定リセット
                     </button>
                     <button
                       type="button"
-                      onClick={() => onUpdateSettings({ language: 'en' })}
-                      className={`cursor-pointer border py-2 text-xs font-bold ${
-                        settings.language === 'en'
-                          ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]'
-                          : 'border-[#ECE8E1]/15 bg-[#121d29] text-[#ECE8E1]/70'
-                      }`}
+                      onClick={() => setConfirmResetAll(false)}
+                      className="h-8 cursor-pointer border border-white/20 bg-[#25313e] text-xs text-white"
                     >
-                      ENGLISH (UI LABELS)
+                      キャンセル
                     </button>
                   </div>
-                </div>
-
-                {/* AI Bot Tactical Difficulty */}
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div className="mb-2 flex items-center justify-between text-xs font-bold">
-                    <span>試合AI BOT難易度 (BOT DIFFICULTY)</span>
-                    <span className="font-mono text-[10px] text-[#00F5D4]">
-                      {(settings.botDifficulty ?? 'normal').toUpperCase()}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {(
-                      [
-                        { id: 'easy', label: 'EASY' },
-                        { id: 'normal', label: 'NORMAL' },
-                        { id: 'hard', label: 'HARD' },
-                        { id: 'radiant', label: 'RADIANT' },
-                      ] as Array<{ id: BotDifficulty; label: string }>
-                    ).map((b) => (
-                      <button
-                        key={b.id}
-                        type="button"
-                        onClick={() => onUpdateSettings({ botDifficulty: b.id })}
-                        className={`cursor-pointer border py-2 text-[11px] font-bold ${
-                          (settings.botDifficulty ?? 'normal') === b.id
-                            ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]'
-                            : 'border-[#ECE8E1]/15 bg-[#121d29] text-[#ECE8E1]/70'
-                        }`}
-                      >
-                        {b.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="mt-1.5 text-[10px] text-[#ECE8E1]/55">
-                    ※BOTは壁越し透視を行わず、視線判定・足音・反応遅延に基づいて公平に交戦します。
-                  </div>
-                </div>
-
-                {/* Hints, Notifications, Mouse Wheel */}
-                <div className="space-y-2">
-                  <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3">
-                    <div>
-                      <div className="text-xs font-bold">マウスホイールで武器・ナイフ切替</div>
-                      <div className="text-[10px] text-[#ECE8E1]/55">
-                        スクロール上下でメイン・サブ・近接武器を循環切替
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={settings.mouseWheelWeaponSwitch !== false}
-                      onChange={(e) =>
-                        onUpdateSettings({ mouseWheelWeaponSwitch: e.target.checked })
-                      }
-                      className="h-4 w-4 accent-[#00F5D4]"
-                    />
-                  </label>
-
-                  <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3">
-                    <div>
-                      <div className="text-xs font-bold">チュートリアルヒント表示</div>
-                      <div className="text-[10px] text-[#ECE8E1]/55">
-                        購入フェーズやスパイク設置・解除時の操作ガイドを表示
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={settings.showTutorialHints !== false}
-                      onChange={(e) => onUpdateSettings({ showTutorialHints: e.target.checked })}
-                      className="h-4 w-4 accent-[#00F5D4]"
-                    />
-                  </label>
-
-                  <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3">
-                    <div>
-                      <div className="text-xs font-bold">システム・パーティー通知表示</div>
-                      <div className="text-[10px] text-[#ECE8E1]/55">
-                        フレンド招待やマッチ成立バナー通知を表示
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={settings.showNotifications !== false}
-                      onChange={(e) => onUpdateSettings({ showNotifications: e.target.checked })}
-                      className="h-4 w-4 accent-[#00F5D4]"
-                    />
-                  </label>
-                </div>
-
-                {/* Reset All Settings to Default */}
-                <div className="border border-[#FF4655]/35 bg-[#FF4655]/10 p-3.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-bold text-white">全設定を初期状態に戻す</div>
-                      <div className="text-[10px] text-[#ECE8E1]/65">
-                        感度・キー設定・クロスヘア・オーディオ・HUDを初期値へリセットします
-                      </div>
-                    </div>
-                    {!confirmResetAll ? (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmResetAll(true)}
-                        className="cursor-pointer border border-[#FF4655] bg-[#FF4655]/20 px-3 py-1.5 text-[11px] font-bold text-[#FF4655] hover:bg-[#FF4655] hover:text-white whitespace-nowrap"
-                      >
-                        初期値に戻す
-                      </button>
-                    ) : (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onUpdateSettings({ ...DEFAULT_SETTINGS });
-                            setConfirmResetAll(false);
-                          }}
-                          className="cursor-pointer bg-[#FF4655] px-3 py-1.5 text-[11px] font-black text-white"
-                        >
-                          確定リセット
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmResetAll(false)}
-                          className="cursor-pointer border border-white/25 px-2.5 py-1.5 text-[11px] text-white/80"
-                        >
-                          取消
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
+                )}
+              </SettingRow>
             </div>
           )}
 
-          {/* === 2. KEYBINDS TAB (キーバインド設定) === */}
+          {/* === 2. 操作 (KEYBINDS) === */}
           {tab === 'keybinds' && (
             <KeybindsEditor
               keybinds={settings.keybinds}
@@ -816,1431 +777,875 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           )}
 
-          {/* === 3. CROSSHAIR TAB (クロスヘア設定) === */}
+          {/* === 3. クロスヘア === */}
           {tab === 'crosshair' && (
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-              {/* Left: Live Preview, Scope Mode Tabs, Profiles & Code Import/Export */}
-              <div className="flex flex-col gap-3 lg:col-span-5">
-                <div className="flex items-center justify-between">
-                  <span className="font-valorant text-2xl font-bold tracking-[0.14em] text-[#ECE8E1]">
-                    LIVE PREVIEW
-                  </span>
-                  <div className="flex gap-1">
-                    {(
-                      [
-                        { id: 'sand', label: '明背景' },
-                        { id: 'dark', label: '暗背景' },
-                        { id: 'sky', label: '青空' },
-                      ] as const
-                    ).map((bg) => (
-                      <button
-                        key={bg.id}
-                        type="button"
-                        onClick={() => setPreviewBg(bg.id)}
-                        className={`cursor-pointer border px-2 py-0.5 text-[10px] font-bold ${
-                          previewBg === bg.id
-                            ? 'border-[#00F5D4] bg-[#00F5D4]/20 text-[#00F5D4]'
-                            : 'border-[#ECE8E1]/20 text-[#ECE8E1]/65'
-                        }`}
-                      >
-                        {bg.label}
-                      </button>
-                    ))}
+            <div className="space-y-4">
+              {/* Top Live Preview + Scope Tabs + Presets + Code Import/Export */}
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                <div className="space-y-2.5 lg:col-span-6">
+                  <div className="flex items-center justify-between">
+                    <div className="grid grid-cols-3 gap-1 text-[11px] font-bold">
+                      {(
+                        [
+                          { id: 'primary', label: 'メイン' },
+                          { id: 'ads', label: 'ADS照準' },
+                          { id: 'sniper', label: 'スナイパー' },
+                        ] as const
+                      ).map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setCrosshairScopeTab(st.id)}
+                          className={`cursor-pointer border px-3 py-1 ${
+                            crosshairScopeTab === st.id
+                              ? 'border-white/55 bg-[#4a5968] text-white'
+                              : 'border-white/12 bg-[#25313e] text-[#9fb2c5]'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex gap-1">
+                      {(
+                        [
+                          { id: 'sand', label: '明背景' },
+                          { id: 'dark', label: '暗背景' },
+                          { id: 'sky', label: '青空' },
+                        ] as const
+                      ).map((bg) => (
+                        <button
+                          key={bg.id}
+                          type="button"
+                          onClick={() => setPreviewBg(bg.id)}
+                          className={`cursor-pointer border px-2 py-0.5 text-[10px] font-bold ${
+                            previewBg === bg.id
+                              ? 'border-[#18e6b8] bg-[#18e6b8]/20 text-[#18e6b8]'
+                              : 'border-white/15 text-white/60'
+                          }`}
+                        >
+                          {bg.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
 
-                {/* Primary / ADS / Sniper Crosshair Sub-tab */}
-                <div className="grid grid-cols-3 gap-1">
-                  {(
-                    [
-                      { id: 'primary', label: 'メイン (PRIMARY)' },
-                      { id: 'ads', label: 'ADS照準' },
-                      { id: 'sniper', label: 'スナイパースコープ' },
-                    ] as const
-                  ).map((st) => (
+                  <div
+                    className="relative flex h-44 w-full items-center justify-center border border-white/20"
+                    style={{
+                      background:
+                        previewBg === 'sand'
+                          ? 'linear-gradient(180deg, #b8c8d8 0%, #c8b89d 58%, #8f7e67 100%)'
+                          : previewBg === 'sky'
+                          ? 'linear-gradient(180deg, #3b82f6 0%, #93c5fd 65%, #475569 100%)'
+                          : 'linear-gradient(180deg, #16212e 0%, #0d151f 100%)',
+                    }}
+                  >
+                    <div className="pointer-events-none h-10 w-10 rounded-full border border-white/25 bg-black/20" />
+                    {crosshairScopeTab === 'sniper' ? (
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                        <div className="h-[1px] w-full bg-black/70" />
+                        <div className="absolute h-full w-[1px] bg-black/70" />
+                        <div
+                          className="absolute rounded-full"
+                          style={{
+                            width: Math.max(4, (ch.centerDotSize ?? 2) * 2),
+                            height: Math.max(4, (ch.centerDotSize ?? 2) * 2),
+                            backgroundColor: '#FF4655',
+                            boxShadow: '0 0 6px #FF4655',
+                          }}
+                        />
+                      </div>
+                    ) : (
+                      <div className="absolute left-1/2 top-1/2">
+                        <ValorantCrosshairRenderer
+                          crosshair={ch}
+                          movementErrorPx={simMoving ? 12 : 0}
+                          firingErrorPx={simFiring ? 9 : 0}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
                     <button
-                      key={st.id}
                       type="button"
-                      onClick={() => setCrosshairScopeTab(st.id)}
-                      className={`cursor-pointer border py-1.5 text-[10px] font-bold ${
-                        crosshairScopeTab === st.id
-                          ? 'border-[#FF4655] bg-[#FF4655]/25 text-white'
-                          : 'border-white/15 bg-[#0b131c] text-white/60'
+                      onClick={() => setSimMoving((v) => !v)}
+                      className={`h-8 cursor-pointer border text-[11px] font-bold ${
+                        simMoving
+                          ? 'border-[#ff4655] bg-[#ff4655]/25 text-white'
+                          : 'border-white/15 bg-[#1b2735] text-[#cbd5e1]'
                       }`}
                     >
-                      {st.label}
+                      {simMoving ? '移動エラー試写: ON' : '移動エラー試写'}
                     </button>
-                  ))}
-                </div>
-
-                {/* Preview Viewport */}
-                <div
-                  className="relative flex h-52 w-full items-center justify-center border border-[#ECE8E1]/25"
-                  style={{
-                    background:
-                      previewBg === 'sand'
-                        ? 'linear-gradient(180deg, #b8c8d8 0%, #c8b89d 58%, #8f7e67 100%)'
-                        : previewBg === 'sky'
-                        ? 'linear-gradient(180deg, #3b82f6 0%, #93c5fd 65%, #475569 100%)'
-                        : 'linear-gradient(180deg, #16212e 0%, #0d151f 100%)',
-                  }}
-                >
-                  <div className="pointer-events-none h-10 w-10 rounded-full border border-white/25 bg-black/20" />
-                  {crosshairScopeTab === 'sniper' ? (
-                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                      <div className="h-[1px] w-full bg-black/70" />
-                      <div className="absolute h-full w-[1px] bg-black/70" />
-                      <div
-                        className="absolute rounded-full"
-                        style={{
-                          width: Math.max(4, (ch.centerDotSize ?? 2) * 2),
-                          height: Math.max(4, (ch.centerDotSize ?? 2) * 2),
-                          backgroundColor: '#FF4655',
-                          boxShadow: '0 0 6px #FF4655',
-                        }}
-                      />
-                    </div>
-                  ) : (
-                    <div className="absolute left-1/2 top-1/2">
-                      <ValorantCrosshairRenderer
-                        crosshair={ch}
-                        movementErrorPx={simMoving ? 12 : 0}
-                        firingErrorPx={simFiring ? 9 : 0}
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* Movement / Firing Error Simulators */}
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSimMoving((v) => !v)}
-                    className={`cursor-pointer border py-1.5 text-[11px] font-bold transition-colors ${
-                      simMoving
-                        ? 'border-[#FF4655] bg-[#FF4655]/25 text-white'
-                        : 'border-[#ECE8E1]/20 bg-[#0b131c]/70 text-[#ECE8E1]/75'
-                    }`}
-                  >
-                    {simMoving ? '移動エラー試写: ON' : '移動エラーを試写'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSimFiring((v) => !v)}
-                    className={`cursor-pointer border py-1.5 text-[11px] font-bold transition-colors ${
-                      simFiring
-                        ? 'border-[#FF4655] bg-[#FF4655]/25 text-white'
-                        : 'border-[#ECE8E1]/20 bg-[#0b131c]/70 text-[#ECE8E1]/75'
-                    }`}
-                  >
-                    {simFiring ? '射撃エラー試写: ON' : '射撃エラーを試写'}
-                  </button>
-                </div>
-
-                {/* Pro Crosshair Presets */}
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3">
-                  <div className="mb-2 text-[10px] font-bold tracking-[0.18em] text-[#00F5D4]">
-                    PRO PRESETS
+                    <button
+                      type="button"
+                      onClick={() => setSimFiring((v) => !v)}
+                      className={`h-8 cursor-pointer border text-[11px] font-bold ${
+                        simFiring
+                          ? 'border-[#ff4655] bg-[#ff4655]/25 text-white'
+                          : 'border-white/15 bg-[#1b2735] text-[#cbd5e1]'
+                      }`}
+                    >
+                      {simFiring ? '射撃エラー試写: ON' : '射撃エラー試写'}
+                    </button>
                   </div>
+                </div>
+
+                {/* Pro Presets, Crosshair Code & Saved Profiles */}
+                <div className="space-y-2.5 lg:col-span-6">
                   <div className="grid grid-cols-2 gap-1.5">
                     {PRO_CROSSHAIR_PRESETS.map((preset) => (
                       <button
                         key={preset.name}
                         type="button"
                         onClick={() => updateCrosshair(preset.config)}
-                        className="cursor-pointer border border-[#ECE8E1]/15 bg-[#121f2c] px-2.5 py-1.5 text-left hover:border-[#00F5D4]"
+                        className="cursor-pointer border border-white/15 bg-[#182330] px-3 py-2 text-left hover:border-[#18e6b8]"
                       >
-                        <div className="font-valorant text-sm font-bold leading-none text-[#ECE8E1]">
+                        <div className="font-valorant text-base font-bold leading-none text-white">
                           {preset.name}
                         </div>
-                        <div className="mt-0.5 text-[9px] text-[#ECE8E1]/60">{preset.desc}</div>
+                        <div className="mt-0.5 text-[10px] text-[#9fb2c5]">{preset.desc}</div>
                       </button>
                     ))}
                   </div>
-                </div>
 
-                {/* Crosshair Code Export / Import */}
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold tracking-[0.18em] text-[#00F5D4]">
-                      CROSSHAIR CODE (インポート / エクスポート)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleExportCrosshairCode}
-                      className="cursor-pointer border border-[#00F5D4]/60 bg-[#00F5D4]/15 px-2 py-0.5 text-[10px] font-bold text-[#00F5D4] hover:bg-[#00F5D4]/25"
-                    >
-                      現在値をコード書き出し
-                    </button>
+                  <div className="border border-white/12 bg-[#16212d]/70 p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-bold text-[#18e6b8]">
+                      <span>CROSSHAIR CODE</span>
+                      <button
+                        type="button"
+                        onClick={handleExportCrosshairCode}
+                        className="cursor-pointer underline hover:text-white"
+                      >
+                        コード書き出し
+                      </button>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={codeInput}
+                        onChange={(e) => setCodeInput(e.target.value)}
+                        placeholder="RP-CH1;00F5D4;4;2;2;100;..."
+                        className="flex-1 border border-white/15 bg-[#0c141d] px-2 py-1 font-mono text-[11px] text-white focus:border-[#18e6b8] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleImportCrosshairCode}
+                        className="cursor-pointer bg-[#ff4655] px-3 py-1 text-[10px] font-bold text-white"
+                      >
+                        読込
+                      </button>
+                    </div>
+                    {codeStatus && (
+                      <div className={`text-[10px] ${codeStatus.ok ? 'text-[#18e6b8]' : 'text-rose-400'}`}>
+                        {codeStatus.msg}
+                      </div>
+                    )}
                   </div>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      value={codeInput}
-                      onChange={(e) => setCodeInput(e.target.value)}
-                      placeholder="RP-CH1;00F5D4;4;2;2;100;0;2;100;..."
-                      className="flex-1 border border-white/20 bg-[#070e15] px-2 py-1 font-mono text-[11px] text-white focus:border-[#00F5D4] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleImportCrosshairCode}
-                      className="cursor-pointer bg-[#FF4655] px-3 py-1 text-[10px] font-bold text-white hover:bg-[#ff5d6b]"
-                    >
-                      読み込み
-                    </button>
+
+                  <div className="border border-white/12 bg-[#16212d]/70 p-2.5 space-y-1.5">
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={newProfileName}
+                        onChange={(e) => setNewProfileName(e.target.value)}
+                        placeholder="新規プロファイル名"
+                        className="flex-1 border border-white/15 bg-[#0c141d] px-2 py-1 text-[11px] text-white focus:border-[#18e6b8] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveProfile}
+                        className="cursor-pointer border border-[#18e6b8] bg-[#18e6b8]/15 px-2.5 py-1 text-[10px] font-bold text-[#18e6b8]"
+                      >
+                        プロファイル保存
+                      </button>
+                    </div>
+                    {profiles.length > 0 && (
+                      <div className="max-h-20 space-y-1 overflow-y-auto">
+                        {profiles.map((prof) => (
+                          <div
+                            key={prof.id}
+                            className="flex items-center justify-between border border-white/10 bg-[#0b131c] px-2 py-1 text-[10px]"
+                          >
+                            <span className="truncate font-bold text-white">{prof.name}</span>
+                            <div className="flex gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onUpdateSettings({ crosshair: { ...prof.config } })}
+                                className="cursor-pointer text-[#18e6b8]"
+                              >
+                                適用
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDuplicateProfile(prof)}
+                                className="cursor-pointer text-white/70"
+                              >
+                                複製
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteProfile(prof.id)}
+                                className="cursor-pointer text-[#ff4655]"
+                              >
+                                削除
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  {codeStatus && (
-                    <div
-                      className={`text-[10px] ${
-                        codeStatus.ok ? 'text-emerald-300' : 'text-rose-400'
+                </div>
+              </div>
+
+              {/* Clean VALORANT-Row Sliders */}
+              <SectionHeading title="クロスヘア全般" />
+              <SettingRow label="クロスヘアカラー">
+                <div className="flex w-full flex-wrap justify-end gap-1.5">
+                  {CROSSHAIR_COLOR_PRESETS.map((c) => (
+                    <button
+                      key={c.hex}
+                      type="button"
+                      onClick={() => updateCrosshair({ color: c.hex })}
+                      className={`flex h-8 cursor-pointer items-center gap-1.5 border px-2.5 text-[11px] font-bold ${
+                        ch.color.toUpperCase() === c.hex.toUpperCase()
+                          ? 'border-white bg-[#4a5968] text-white'
+                          : 'border-white/12 bg-[#25313e] text-[#9fb2c5]'
                       }`}
                     >
-                      {codeStatus.msg}
-                    </div>
-                  )}
-                </div>
-
-                {/* Saved Crosshair Profiles */}
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3 space-y-2">
-                  <div className="text-[10px] font-bold tracking-[0.18em] text-[#00F5D4]">
-                    SAVED PROFILES (保存・複製・削除)
-                  </div>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      value={newProfileName}
-                      onChange={(e) => setNewProfileName(e.target.value)}
-                      placeholder="新規プロファイル名"
-                      className="flex-1 border border-white/20 bg-[#070e15] px-2 py-1 text-[11px] text-white focus:border-[#00F5D4] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleSaveProfile}
-                      className="cursor-pointer border border-[#00F5D4] bg-[#00F5D4]/20 px-2.5 py-1 text-[10px] font-bold text-[#00F5D4]"
-                    >
-                      新規保存
+                      <span className="h-3 w-3 border border-black/40" style={{ backgroundColor: c.hex }} />
+                      {c.name}
                     </button>
-                  </div>
-                  {profiles.length > 0 && (
-                    <div className="max-h-28 space-y-1 overflow-y-auto pr-1">
-                      {profiles.map((prof) => (
-                        <div
-                          key={prof.id}
-                          className="flex items-center justify-between border border-white/10 bg-[#081018] px-2 py-1 text-[11px]"
-                        >
-                          <span className="truncate font-bold text-white/90">{prof.name}</span>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => onUpdateSettings({ crosshair: { ...prof.config } })}
-                              className="cursor-pointer border border-[#00F5D4]/50 px-1.5 py-0.5 text-[10px] text-[#00F5D4]"
-                            >
-                              適用
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDuplicateProfile(prof)}
-                              className="cursor-pointer border border-white/20 px-1.5 py-0.5 text-[10px] text-white/75"
-                            >
-                              複製
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteProfile(prof.id)}
-                              className="cursor-pointer border border-[#FF4655]/50 px-1.5 py-0.5 text-[10px] text-[#FF4655]"
-                            >
-                              削除
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  ))}
                 </div>
-              </div>
+              </SettingRow>
+              <SettingRow label="輪郭 (アウトライン)">
+                <SegmentedBool
+                  value={ch.outlines ?? true}
+                  onChange={(v) => updateCrosshair({ outlines: v })}
+                />
+              </SettingRow>
+              <SettingRow label="輪郭の不透明度" indented>
+                <DiamondSliderRow
+                  min={10}
+                  max={100}
+                  step={5}
+                  value={Math.round((ch.outlineOpacity ?? 0.75) * 100)}
+                  displayValue={`${Math.round((ch.outlineOpacity ?? 0.75) * 100)}%`}
+                  onChange={(v) => updateCrosshair({ outlineOpacity: v / 100 })}
+                />
+              </SettingRow>
+              <SettingRow label="輪郭の太さ" indented>
+                <DiamondSliderRow
+                  min={1}
+                  max={4}
+                  step={1}
+                  value={ch.outlineThickness ?? 1}
+                  onChange={(v) => updateCrosshair({ outlineThickness: Math.round(v) })}
+                />
+              </SettingRow>
+              <SettingRow label="センタードット">
+                <SegmentedBool
+                  value={Boolean(ch.centerDot)}
+                  onChange={(v) => updateCrosshair({ centerDot: v })}
+                />
+              </SettingRow>
+              <SettingRow label="センタードットの太さ" indented>
+                <DiamondSliderRow
+                  min={1}
+                  max={6}
+                  step={1}
+                  value={ch.centerDotSize ?? 2}
+                  onChange={(v) => updateCrosshair({ centerDotSize: Math.round(v) })}
+                />
+              </SettingRow>
+              <SettingRow label="センタードットの不透明度" indented>
+                <DiamondSliderRow
+                  min={10}
+                  max={100}
+                  step={5}
+                  value={Math.round((ch.centerDotOpacity ?? 1) * 100)}
+                  displayValue={`${Math.round((ch.centerDotOpacity ?? 1) * 100)}%`}
+                  onChange={(v) => updateCrosshair({ centerDotOpacity: v / 100 })}
+                />
+              </SettingRow>
 
-              {/* Right: Detailed VALORANT Crosshair Sliders (Color, Outlines, Dot, Inner Lines, Outer Lines, Errors) */}
-              <div className="space-y-3 lg:col-span-7">
-                {/* Color Swatches */}
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3">
-                  <div className="mb-2 text-xs font-bold">クロスヘアカラー (COLOR)</div>
-                  <div className="flex flex-wrap gap-2">
-                    {CROSSHAIR_COLOR_PRESETS.map((c) => (
-                      <button
-                        key={c.hex}
-                        type="button"
-                        onClick={() => updateCrosshair({ color: c.hex })}
-                        className={`flex cursor-pointer items-center gap-1.5 border px-2.5 py-1 text-[11px] font-bold ${
-                          ch.color.toUpperCase() === c.hex.toUpperCase()
-                            ? 'border-[#ECE8E1] bg-white/15 text-white'
-                            : 'border-[#ECE8E1]/15 bg-[#101a25] text-[#ECE8E1]/70'
-                        }`}
-                      >
-                        <span
-                          className="h-3 w-3 border border-black/40"
-                          style={{ backgroundColor: c.hex }}
-                        />
-                        {c.name}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+              <SectionHeading title="インナーライン" />
+              <SettingRow label="インナーラインの不透明度">
+                <DiamondSliderRow
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round((ch.innerOpacity ?? 1) * 100)}
+                  displayValue={`${Math.round((ch.innerOpacity ?? 1) * 100)}%`}
+                  onChange={(v) => updateCrosshair({ innerOpacity: v / 100 })}
+                />
+              </SettingRow>
+              <SettingRow label="インナーラインの長さ">
+                <DiamondSliderRow
+                  min={0}
+                  max={16}
+                  step={1}
+                  value={ch.size}
+                  onChange={(v) => updateCrosshair({ size: Math.round(v) })}
+                />
+              </SettingRow>
+              <SettingRow label="インナーラインの太さ">
+                <DiamondSliderRow
+                  min={1}
+                  max={6}
+                  step={1}
+                  value={ch.thickness}
+                  onChange={(v) => updateCrosshair({ thickness: Math.round(v) })}
+                />
+              </SettingRow>
+              <SettingRow label="インナーラインのオフセット">
+                <DiamondSliderRow
+                  min={0}
+                  max={14}
+                  step={1}
+                  value={ch.gap}
+                  onChange={(v) => updateCrosshair({ gap: Math.round(v) })}
+                />
+              </SettingRow>
+              <SettingRow label="移動エラー">
+                <SegmentedBool
+                  value={ch.movementError ?? ch.dynamic}
+                  onChange={(v) => updateCrosshair({ movementError: v })}
+                />
+              </SettingRow>
+              <SettingRow label="射撃エラー">
+                <SegmentedBool
+                  value={ch.firingError ?? ch.dynamic}
+                  onChange={(v) => updateCrosshair({ firingError: v })}
+                />
+              </SettingRow>
 
-                {/* Center Dot & Outlines */}
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3 space-y-2">
-                    <label className="flex cursor-pointer items-center justify-between text-xs font-bold">
-                      <span>センタードット (CENTER DOT)</span>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(ch.centerDot)}
-                        onChange={(e) => updateCrosshair({ centerDot: e.target.checked })}
-                        className="h-4 w-4 accent-[#00F5D4]"
-                      />
-                    </label>
-                    <div>
-                      <div className="flex justify-between text-[10px] text-[#ECE8E1]/70">
-                        <span>ドット太さ (SIZE)</span>
-                        <span className="font-mono">{ch.centerDotSize ?? 2}px</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={1}
-                        max={6}
-                        step={1}
-                        value={ch.centerDotSize ?? 2}
-                        onChange={(e) =>
-                          updateCrosshair({ centerDotSize: parseInt(e.target.value, 10) })
-                        }
-                        className="w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[10px] text-[#ECE8E1]/70">
-                        <span>ドット不透明度 (OPACITY)</span>
-                        <span className="font-mono">
-                          {Math.round((ch.centerDotOpacity ?? 1) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={10}
-                        max={100}
-                        step={5}
-                        value={Math.round((ch.centerDotOpacity ?? 1) * 100)}
-                        onChange={(e) =>
-                          updateCrosshair({
-                            centerDotOpacity: parseInt(e.target.value, 10) / 100,
-                          })
-                        }
-                        className="w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3 space-y-2">
-                    <label className="flex cursor-pointer items-center justify-between text-xs font-bold">
-                      <span>アウトライン (OUTLINES)</span>
-                      <input
-                        type="checkbox"
-                        checked={ch.outlines ?? true}
-                        onChange={(e) => updateCrosshair({ outlines: e.target.checked })}
-                        className="h-4 w-4 accent-[#00F5D4]"
-                      />
-                    </label>
-                    <div>
-                      <div className="flex justify-between text-[10px] text-[#ECE8E1]/70">
-                        <span>アウトライン太さ (THICKNESS)</span>
-                        <span className="font-mono">{ch.outlineThickness ?? 1}px</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={1}
-                        max={4}
-                        step={1}
-                        value={ch.outlineThickness ?? 1}
-                        onChange={(e) =>
-                          updateCrosshair({ outlineThickness: parseInt(e.target.value, 10) })
-                        }
-                        className="w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[10px] text-[#ECE8E1]/70">
-                        <span>アウトライン不透明度 (OPACITY)</span>
-                        <span className="font-mono">
-                          {Math.round((ch.outlineOpacity ?? 0.75) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={10}
-                        max={100}
-                        step={5}
-                        value={Math.round((ch.outlineOpacity ?? 0.75) * 100)}
-                        onChange={(e) =>
-                          updateCrosshair({
-                            outlineOpacity: parseInt(e.target.value, 10) / 100,
-                          })
-                        }
-                        className="w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Inner Lines */}
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3 space-y-2">
-                  <div className="text-[11px] font-bold tracking-wider text-[#00F5D4]">
-                    インナーライン (INNER LINES)
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#ECE8E1]/75">長さ (LENGTH)</span>
-                        <span className="font-mono font-bold">{ch.size}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={16}
-                        step={1}
-                        value={ch.size}
-                        onChange={(e) => updateCrosshair({ size: parseInt(e.target.value, 10) })}
-                        className="w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#ECE8E1]/75">太さ (THICKNESS)</span>
-                        <span className="font-mono font-bold">{ch.thickness}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={1}
-                        max={6}
-                        step={1}
-                        value={ch.thickness}
-                        onChange={(e) =>
-                          updateCrosshair({ thickness: parseInt(e.target.value, 10) })
-                        }
-                        className="w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#ECE8E1]/75">オフセット (OFFSET)</span>
-                        <span className="font-mono font-bold">{ch.gap}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={14}
-                        step={1}
-                        value={ch.gap}
-                        onChange={(e) => updateCrosshair({ gap: parseInt(e.target.value, 10) })}
-                        className="w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#ECE8E1]/75">不透明度 (OPACITY)</span>
-                        <span className="font-mono font-bold">
-                          {Math.round((ch.innerOpacity ?? 1) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={5}
-                        value={Math.round((ch.innerOpacity ?? 1) * 100)}
-                        onChange={(e) =>
-                          updateCrosshair({ innerOpacity: parseInt(e.target.value, 10) / 100 })
-                        }
-                        className="w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Outer Lines */}
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3 space-y-2">
-                  <label className="flex cursor-pointer items-center justify-between">
-                    <span className="text-[11px] font-bold tracking-wider text-[#00F5D4]">
-                      アウターライン (OUTER LINES)
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(ch.outerLines)}
-                      onChange={(e) => updateCrosshair({ outerLines: e.target.checked })}
-                      className="h-4 w-4 accent-[#00F5D4]"
-                    />
-                  </label>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#ECE8E1]/75">アウター長さ (LENGTH)</span>
-                        <span className="font-mono font-bold">{ch.outerLength ?? 2}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={12}
-                        step={1}
-                        value={ch.outerLength ?? 2}
-                        onChange={(e) =>
-                          updateCrosshair({ outerLength: parseInt(e.target.value, 10) })
-                        }
-                        className="w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#ECE8E1]/75">アウター太さ (THICKNESS)</span>
-                        <span className="font-mono font-bold">{ch.outerThickness ?? 2}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={1}
-                        max={6}
-                        step={1}
-                        value={ch.outerThickness ?? 2}
-                        onChange={(e) =>
-                          updateCrosshair({ outerThickness: parseInt(e.target.value, 10) })
-                        }
-                        className="w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#ECE8E1]/75">アウターオフセット (OFFSET)</span>
-                        <span className="font-mono font-bold">{ch.outerOffset ?? 10}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={2}
-                        max={24}
-                        step={1}
-                        value={ch.outerOffset ?? 10}
-                        onChange={(e) =>
-                          updateCrosshair({ outerOffset: parseInt(e.target.value, 10) })
-                        }
-                        className="w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#ECE8E1]/75">アウター不透明度 (OPACITY)</span>
-                        <span className="font-mono font-bold">
-                          {Math.round((ch.outerOpacity ?? 0.35) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={5}
-                        value={Math.round((ch.outerOpacity ?? 0.35) * 100)}
-                        onChange={(e) =>
-                          updateCrosshair({ outerOpacity: parseInt(e.target.value, 10) / 100 })
-                        }
-                        className="w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Movement & Firing Error Toggles */}
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3">
-                    <div>
-                      <div className="text-xs font-bold">移動エラー (MOVEMENT ERROR)</div>
-                      <div className="text-[10px] text-[#ECE8E1]/55">
-                        27.5%超で拡大・停止で即収束
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={ch.movementError ?? ch.dynamic}
-                      onChange={(e) => updateCrosshair({ movementError: e.target.checked })}
-                      className="h-4 w-4 accent-[#FF4655]"
-                    />
-                  </label>
-                  <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3">
-                    <div>
-                      <div className="text-xs font-bold">射撃エラー (FIRING ERROR)</div>
-                      <div className="text-[10px] text-[#ECE8E1]/55">リコイル蓄積に連動して拡大</div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={ch.firingError ?? ch.dynamic}
-                      onChange={(e) => updateCrosshair({ firingError: e.target.checked })}
-                      className="h-4 w-4 accent-[#FF4655]"
-                    />
-                  </label>
-                </div>
-              </div>
+              <SectionHeading title="アウターライン" />
+              <SettingRow label="アウターラインを表示">
+                <SegmentedBool
+                  value={Boolean(ch.outerLines)}
+                  onChange={(v) => updateCrosshair({ outerLines: v })}
+                />
+              </SettingRow>
+              <SettingRow label="アウターラインの長さ" indented>
+                <DiamondSliderRow
+                  min={0}
+                  max={12}
+                  step={1}
+                  value={ch.outerLength ?? 2}
+                  onChange={(v) => updateCrosshair({ outerLength: Math.round(v) })}
+                />
+              </SettingRow>
+              <SettingRow label="アウターラインの太さ" indented>
+                <DiamondSliderRow
+                  min={1}
+                  max={6}
+                  step={1}
+                  value={ch.outerThickness ?? 2}
+                  onChange={(v) => updateCrosshair({ outerThickness: Math.round(v) })}
+                />
+              </SettingRow>
+              <SettingRow label="アウターラインのオフセット" indented>
+                <DiamondSliderRow
+                  min={2}
+                  max={24}
+                  step={1}
+                  value={ch.outerOffset ?? 10}
+                  onChange={(v) => updateCrosshair({ outerOffset: Math.round(v) })}
+                />
+              </SettingRow>
+              <SettingRow label="アウターラインの不透明度" indented>
+                <DiamondSliderRow
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round((ch.outerOpacity ?? 0.35) * 100)}
+                  displayValue={`${Math.round((ch.outerOpacity ?? 0.35) * 100)}%`}
+                  onChange={(v) => updateCrosshair({ outerOpacity: v / 100 })}
+                />
+              </SettingRow>
             </div>
           )}
 
-          {/* === 4. VIDEO / GRAPHICS TAB (グラフィック設定) === */}
+          {/* === 4. グラフィック === */}
           {tab === 'video' && (
-            <div className="mx-auto max-w-4xl space-y-5">
-              <div className="border-b border-[#ECE8E1]/20 pb-1.5">
-                <div className="font-valorant text-2xl font-bold tracking-[0.14em] text-[#ECE8E1]">
-                  VIDEO &amp; GRAPHICS SETTINGS
+            <div className="space-y-1">
+              <SectionHeading title="一般・ディスプレイ" />
+              <SettingRow label="画面解像度 / 実効解像度">
+                <div className="flex h-8 w-full items-center justify-center border border-white/15 bg-[#25313e] font-mono text-xs text-white">
+                  {Math.round(screenW * resScale)} × {Math.round(screenH * resScale)} ({Math.round(resScale * 100)}%)
                 </div>
-                <div className="text-[11px] text-[#ECE8E1]/60">
-                  表示設定・レンダリング解像度・品質プリセット（WebGLレンダラーと直接連動）
+              </SettingRow>
+              <SettingRow label="フルスクリーン表示">
+                <button
+                  type="button"
+                  onClick={handleToggleFullscreen}
+                  className="h-8 w-full cursor-pointer border border-white/20 bg-[#25313e] text-xs font-semibold text-white hover:border-[#18e6b8]"
+                >
+                  フルスクリーン切替
+                </button>
+              </SettingRow>
+              <SettingRow label="FPS上限">
+                <div className="grid w-full grid-cols-5 gap-1">
+                  {[
+                    { value: 0, label: '無制限' },
+                    { value: 60, label: '60' },
+                    { value: 120, label: '120' },
+                    { value: 144, label: '144' },
+                    { value: 240, label: '240' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onUpdateSettings({ fpsLimit: opt.value })}
+                      className={`h-8 cursor-pointer border font-mono text-xs font-bold ${
+                        (settings.fpsLimit ?? 0) === opt.value
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
-              </div>
+              </SettingRow>
 
-              {/* Display Info & Fullscreen */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div className="text-[10px] text-[#ECE8E1]/55">表示解像度 (DISPLAY)</div>
-                  <div className="mt-1 font-mono text-base font-bold text-white">
-                    {screenW} × {screenH} (16:9基準)
-                  </div>
+              <SectionHeading
+                title="グラフィック品質"
+                subtitle={`実効: ${GRAPHICS_QUALITY_LABELS_JA[effectiveGraphicsQuality || 'high']}${
+                  typeof currentFps === 'number' && currentFps > 0 ? ` (${currentFps} FPS)` : ''
+                }`}
+              />
+              <SettingRow label="品質プリセット">
+                <select
+                  value={
+                    (settings.graphicsQuality || 'auto') === 'auto'
+                      ? 'auto'
+                      : settings.graphicsPreset || 'high'
+                  }
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === 'auto') onUpdateSettings({ graphicsQuality: 'auto' });
+                    else applyGraphicsPreset(v as GraphicsPresetId);
+                  }}
+                  className="h-8 w-full cursor-pointer border border-white/15 bg-[#25313e] px-3 text-xs font-medium text-white"
+                >
+                  <option value="auto">オート (目標60FPS自動調整)</option>
+                  <option value="ultra">ULTRA (最高)</option>
+                  <option value="high">HIGH (高)</option>
+                  <option value="medium">MEDIUM (中)</option>
+                  <option value="low">LOW (低)</option>
+                  <option value="competitive">COMPETITIVE (競技向け最大FPS)</option>
+                  <option value="custom">CUSTOM (カスタム)</option>
+                </select>
+              </SettingRow>
+              <SettingRow label="解像度スケール">
+                <DiamondSliderRow
+                  min={50}
+                  max={100}
+                  step={5}
+                  value={Math.round(resScale * 100)}
+                  displayValue={`${Math.round(resScale * 100)}%`}
+                  onChange={(v) =>
+                    onUpdateSettings({ graphicsPreset: 'custom', resolutionScale: v / 100 })
+                  }
+                />
+              </SettingRow>
+              <SettingRow label="影品質">
+                <div className="grid w-full grid-cols-4 gap-1">
+                  {(['off', 'low', 'medium', 'high'] as const).map((sq) => (
+                    <button
+                      key={sq}
+                      type="button"
+                      onClick={() => onUpdateSettings({ graphicsPreset: 'custom', shadowQuality: sq })}
+                      className={`h-8 cursor-pointer border text-[11px] font-bold uppercase ${
+                        (settings.shadowQuality ?? 'high') === sq
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5]'
+                      }`}
+                    >
+                      {sq}
+                    </button>
+                  ))}
                 </div>
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div className="text-[10px] text-[#ECE8E1]/55">実効レンダリング解像度</div>
-                  <div className="mt-1 font-mono text-base font-bold text-[#00F5D4]">
-                    {Math.round(screenW * resScale)} × {Math.round(screenH * resScale)} ({Math.round(resScale * 100)}%)
-                  </div>
+              </SettingRow>
+              <SettingRow label="パーティクル品質">
+                <div className="grid w-full grid-cols-3 gap-1">
+                  {(['low', 'medium', 'high'] as const).map((pq) => (
+                    <button
+                      key={pq}
+                      type="button"
+                      onClick={() => onUpdateSettings({ graphicsPreset: 'custom', particleQuality: pq })}
+                      className={`h-8 cursor-pointer border text-[11px] font-bold uppercase ${
+                        (settings.particleQuality ?? 'high') === pq
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5]'
+                      }`}
+                    >
+                      {pq}
+                    </button>
+                  ))}
                 </div>
-                <div className="flex items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div>
-                    <div className="text-xs font-bold">フルスクリーン表示</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">ブラウザ全画面API切替</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleToggleFullscreen}
-                    className="cursor-pointer border border-[#00F5D4] bg-[#00F5D4]/15 px-3 py-1.5 text-[11px] font-bold text-[#00F5D4] hover:bg-[#00F5D4]/25"
-                  >
-                    切替
-                  </button>
+              </SettingRow>
+              <SettingRow label="描画距離">
+                <div className="grid w-full grid-cols-3 gap-1">
+                  {(['near', 'medium', 'far'] as const).map((dd) => (
+                    <button
+                      key={dd}
+                      type="button"
+                      onClick={() => onUpdateSettings({ graphicsPreset: 'custom', drawDistance: dd })}
+                      className={`h-8 cursor-pointer border text-[11px] font-bold uppercase ${
+                        (settings.drawDistance ?? 'far') === dd
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5]'
+                      }`}
+                    >
+                      {dd}
+                    </button>
+                  ))}
                 </div>
-              </div>
+              </SettingRow>
+              <SettingRow label="ブルーム (Bloom)">
+                <SegmentedBool
+                  value={settings.bloomEnabled !== false}
+                  onChange={(v) => onUpdateSettings({ graphicsPreset: 'custom', bloomEnabled: v })}
+                />
+              </SettingRow>
+              <SettingRow label="アンチエイリアス">
+                <SegmentedBool
+                  value={settings.antialiasEnabled !== false}
+                  onChange={(v) => onUpdateSettings({ graphicsPreset: 'custom', antialiasEnabled: v })}
+                />
+              </SettingRow>
 
-              {/* Presets: AUTO, LOW, MEDIUM, HIGH, ULTRA, COMPETITIVE, CUSTOM */}
-              <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                <div className="mb-2 flex items-center justify-between text-xs font-bold">
-                  <span>品質プリセット (QUALITY PRESETS)</span>
-                  <span className="font-mono text-[11px] text-[#00F5D4] tabular-nums">
-                    実効品質: {GRAPHICS_QUALITY_LABELS_JA[effectiveGraphicsQuality || 'high']}
-                    {typeof currentFps === 'number' && currentFps > 0 ? ` (${currentFps} FPS)` : ''}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-7">
-                  <button
-                    type="button"
-                    onClick={() => onUpdateSettings({ graphicsQuality: 'auto' })}
-                    className={`cursor-pointer border py-2 text-xs font-bold ${
-                      (settings.graphicsQuality || 'auto') === 'auto'
-                        ? 'border-[#00F5D4] bg-[#00F5D4]/20 text-[#00F5D4]'
-                        : 'border-[#ECE8E1]/15 bg-[#121d29] text-[#ECE8E1]/70'
-                    }`}
-                  >
-                    AUTO (60FPS)
-                  </button>
+              <SectionHeading title="ステータス表示 [F3]" />
+              <SettingRow label="クライアントFPS / GPUパフォーマンス表示">
+                <div className="grid w-full grid-cols-3 gap-1">
                   {(
                     [
-                      { id: 'low', q: 'low', label: 'LOW' },
-                      { id: 'medium', q: 'medium', label: 'MEDIUM' },
-                      { id: 'high', q: 'high', label: 'HIGH' },
-                      { id: 'ultra', q: 'ultra', label: 'ULTRA' },
-                      { id: 'competitive', q: 'very_low', label: 'COMPETITIVE' },
-                      { id: 'custom', q: null, label: 'CUSTOM' },
-                    ] as Array<{ id: GraphicsPresetId; q: GraphicsQuality | null; label: string }>
-                  ).map((p) => {
-                    const active =
-                      settings.graphicsPreset === p.id ||
-                      (p.q && settings.graphicsQuality === p.q && settings.graphicsPreset !== 'custom');
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => applyGraphicsPreset(p.id)}
-                        className={`cursor-pointer border py-2 text-[11px] font-bold ${
-                          active
-                            ? 'border-[#FF4655] bg-[#FF4655]/25 text-white'
-                            : 'border-[#ECE8E1]/15 bg-[#121d29] text-[#ECE8E1]/70 hover:border-[#ECE8E1]/40'
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="mt-2 text-[10px] text-[#ECE8E1]/55">
-                  ※COMPETITIVE（競技設定）はポストエフェクト・影・パーティクルを抑えて視認性とFPSを最大化します。遮蔽物や当たり判定は変化しません。
-                </div>
-              </div>
-
-              {/* Render Resolution Scale & FPS Limit */}
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span>解像度スケール (50%〜100%)</span>
-                    <span className="font-mono text-base font-bold text-[#00F5D4]">
-                      {Math.round(resScale * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={50}
-                    max={100}
-                    step={5}
-                    value={Math.round(resScale * 100)}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        graphicsPreset: 'custom',
-                        resolutionScale: parseInt(e.target.value, 10) / 100,
-                      })
-                    }
-                    className="mt-2.5 w-full accent-[#00F5D4]"
-                  />
-                </div>
-
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                  <div className="mb-2 flex items-center justify-between text-xs font-bold">
-                    <span>FPS上限 (FPS LIMIT)</span>
-                    <span className="font-mono text-xs text-[#00F5D4]">
-                      {(settings.fpsLimit ?? 0) === 0 ? '無制限 (VSync)' : `${settings.fpsLimit} FPS`}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-5 gap-1.5">
-                    {[
-                      { value: 0, label: '無制限' },
-                      { value: 60, label: '60' },
-                      { value: 120, label: '120' },
-                      { value: 144, label: '144' },
-                      { value: 240, label: '240' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => onUpdateSettings({ fpsLimit: opt.value })}
-                        className={`cursor-pointer border py-1.5 font-mono text-xs font-bold ${
-                          (settings.fpsLimit ?? 0) === opt.value
-                            ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]'
-                            : 'border-[#ECE8E1]/15 bg-[#121d29] text-[#ECE8E1]/70'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Renderer-Backed Individual Graphics Controls */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div className="mb-1.5 text-xs font-bold">影品質 (SHADOW QUALITY)</div>
-                  <div className="grid grid-cols-4 gap-1">
-                    {(['off', 'low', 'medium', 'high'] as const).map((sq) => (
-                      <button
-                        key={sq}
-                        type="button"
-                        onClick={() =>
-                          onUpdateSettings({ graphicsPreset: 'custom', shadowQuality: sq })
-                        }
-                        className={`cursor-pointer border py-1 text-[10px] font-bold uppercase ${
-                          (settings.shadowQuality ?? 'high') === sq
-                            ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]'
-                            : 'border-white/10 bg-[#121d29] text-white/60'
-                        }`}
-                      >
-                        {sq}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div className="mb-1.5 text-xs font-bold">パーティクル・エフェクト品質</div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(['low', 'medium', 'high'] as const).map((pq) => (
-                      <button
-                        key={pq}
-                        type="button"
-                        onClick={() =>
-                          onUpdateSettings({ graphicsPreset: 'custom', particleQuality: pq })
-                        }
-                        className={`cursor-pointer border py-1 text-[10px] font-bold uppercase ${
-                          (settings.particleQuality ?? 'high') === pq
-                            ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]'
-                            : 'border-white/10 bg-[#121d29] text-white/60'
-                        }`}
-                      >
-                        {pq}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div className="mb-1.5 text-xs font-bold">描画距離 (DRAW DISTANCE)</div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(['near', 'medium', 'far'] as const).map((dd) => (
-                      <button
-                        key={dd}
-                        type="button"
-                        onClick={() =>
-                          onUpdateSettings({ graphicsPreset: 'custom', drawDistance: dd })
-                        }
-                        className={`cursor-pointer border py-1 text-[10px] font-bold uppercase ${
-                          (settings.drawDistance ?? 'far') === dd
-                            ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]'
-                            : 'border-white/10 bg-[#121d29] text-white/60'
-                        }`}
-                      >
-                        {dd}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div>
-                    <div className="text-xs font-bold">ブルーム・ポストエフェクト (BLOOM)</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      アビリティ発光・マズルフラッシュの光彩表現
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.bloomEnabled !== false}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        graphicsPreset: 'custom',
-                        bloomEnabled: e.target.checked,
-                      })
-                    }
-                    className="h-4 w-4 accent-[#00F5D4]"
-                  />
-                </label>
-
-                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div>
-                    <div className="text-xs font-bold">アンチエイリアス (ANTIALIAS)</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      ジャギー軽減（WebGLコンテキスト再初期化時に完全適用）
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.antialiasEnabled !== false}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        graphicsPreset: 'custom',
-                        antialiasEnabled: e.target.checked,
-                      })
-                    }
-                    className="h-4 w-4 accent-[#00F5D4]"
-                  />
-                </label>
-              </div>
-
-              {/* Performance Overlay Mode */}
-              <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                <div className="mb-2 flex items-center justify-between text-xs font-bold">
-                  <span>パフォーマンスモニター表示 [F3]</span>
-                  <span className="font-mono text-[10px] text-[#ECE8E1]/55">
-                    実測FPS / Frame Timeグラフ / 1% Low / Draw Calls / RTT
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: 'off', label: 'OFF (非表示)' },
-                      { id: 'simple', label: 'SIMPLE (簡易)' },
-                      { id: 'detailed', label: 'DETAILED (グラフ+詳細)' },
+                      { id: 'off', label: '非表示' },
+                      { id: 'simple', label: '簡易' },
+                      { id: 'detailed', label: '詳細' },
                     ] as Array<{ id: PerfMonitorMode; label: string }>
                   ).map((pm) => (
                     <button
                       key={pm.id}
                       type="button"
                       onClick={() => onUpdateSettings({ perfMonitorMode: pm.id })}
-                      className={`cursor-pointer border py-2 font-mono text-[11px] font-bold ${
+                      className={`h-8 cursor-pointer border text-xs font-semibold ${
                         (settings.perfMonitorMode || 'off') === pm.id
-                          ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]'
-                          : 'border-[#ECE8E1]/15 bg-[#121d29] text-[#ECE8E1]/70'
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5]'
                       }`}
                     >
                       {pm.label}
                     </button>
                   ))}
                 </div>
-              </div>
+              </SettingRow>
             </div>
           )}
 
-          {/* === 5. AUDIO TAB (オーディオ設定) === */}
+          {/* === 5. オーディオ === */}
           {tab === 'audio' && (
-            <div className="mx-auto max-w-3xl space-y-4">
-              <div className="flex items-center justify-between border-b border-[#ECE8E1]/20 pb-1.5">
-                <div>
-                  <div className="font-valorant text-2xl font-bold tracking-[0.14em] text-[#ECE8E1]">
-                    AUDIO CHANNELS &amp; SPATIAL SOUND
-                  </div>
-                  <div className="text-[11px] text-[#ECE8E1]/60">
-                    各チャンネル音量はリアルタイムにWeb Audio APIエンジンへ反映されます
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  <label className="flex cursor-pointer items-center gap-2 border border-white/15 bg-[#0b131c] px-3 py-1.5 text-xs font-bold">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(settings.masterMuted)}
-                      onChange={(e) => onUpdateSettings({ masterMuted: e.target.checked })}
-                      className="h-4 w-4 accent-[#FF4655]"
-                    />
-                    <span>全体ミュート</span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2 border border-white/15 bg-[#0b131c] px-3 py-1.5 text-xs font-bold">
-                    <input
-                      type="checkbox"
-                      checked={settings.spatialAudioEnabled !== false}
-                      onChange={(e) => onUpdateSettings({ spatialAudioEnabled: e.target.checked })}
-                      className="h-4 w-4 accent-[#00F5D4]"
-                    />
-                    <span>3D空間定位 (Stereo Pan)</span>
-                  </label>
-                </div>
-              </div>
+            <div className="space-y-1">
+              <SectionHeading title="サウンド全般" />
+              <SettingRow label="全体ミュート">
+                <SegmentedBool
+                  value={Boolean(settings.masterMuted)}
+                  onChange={(v) => onUpdateSettings({ masterMuted: v })}
+                />
+              </SettingRow>
+              <SettingRow label="HRTF / 3D空間定位オーディオ">
+                <SegmentedBool
+                  value={settings.spatialAudioEnabled !== false}
+                  onChange={(v) => onUpdateSettings({ spatialAudioEnabled: v })}
+                />
+              </SettingRow>
 
-              {/* Channel Volume Sliders Grid */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {(
-                  [
-                    { key: 'volume', label: 'マスター音量 (MASTER)', def: 0.7 },
-                    { key: 'weaponVolume', label: '銃声・リロード音量 (WEAPON SFX)', def: 0.85 },
-                    { key: 'footstepVolume', label: '足音・着地音量 (FOOTSTEPS)', def: 0.9 },
-                    { key: 'abilityVolume', label: 'アビリティ効果音 (ABILITIES)', def: 0.85 },
-                    { key: 'killSoundVolume', label: 'キルバナー・ACE効果音 (KILL CHIME)', def: 0.9 },
-                    { key: 'announcerVolume', label: '勝敗演出・ファンファーレ (ANNOUNCER)', def: 0.85 },
-                    { key: 'uiVolume', label: 'メニュー・UI操作音 (UI SFX)', def: 0.75 },
-                    { key: 'bgmVolume', label: 'BGM音量 (MUSIC)', def: 0.6 },
-                    { key: 'ambientVolume', label: '環境音 (AMBIENT)', def: 0.65 },
-                    { key: 'voiceVolume', label: 'ボイスチャット出力音量', def: 0.8 },
-                  ] as const
-                ).map((chItem) => {
-                  const rawVal = (settings[chItem.key] as number | undefined) ?? chItem.def;
-                  return (
-                    <div
-                      key={chItem.key}
-                      className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3"
-                    >
-                      <div className="flex items-center justify-between text-xs font-bold">
-                        <span>{chItem.label}</span>
-                        <span className="font-mono text-[#00F5D4] tabular-nums">
-                          {Math.round(rawVal * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={1}
-                        value={Math.round(rawVal * 100)}
-                        onChange={(e) =>
-                          onUpdateSettings({
-                            [chItem.key]: parseInt(e.target.value, 10) / 100,
-                          } as Partial<GameSettings>)
-                        }
-                        className="mt-2 w-full accent-[#00F5D4]"
-                      />
-                    </div>
-                  );
-                })}
-              </div>
+              <SectionHeading title="チャンネル別音量" />
+              {(
+                [
+                  { key: 'volume', label: 'マスター音量', def: 0.7 },
+                  { key: 'weaponVolume', label: '効果音（銃声・リロード）', def: 0.85 },
+                  { key: 'footstepVolume', label: '足音・着地音量', def: 0.9 },
+                  { key: 'abilityVolume', label: 'アビリティ効果音', def: 0.85 },
+                  { key: 'killSoundVolume', label: 'キルバナー音', def: 0.9 },
+                  { key: 'announcerVolume', label: 'エージェント / アナウンサーボイス', def: 0.85 },
+                  { key: 'uiVolume', label: 'UI・メニュー操作音', def: 0.75 },
+                  { key: 'bgmVolume', label: 'BGM音量', def: 0.6 },
+                  { key: 'ambientVolume', label: '環境音', def: 0.65 },
+                  { key: 'voiceVolume', label: 'ボイスチャット出力音量', def: 0.8 },
+                ] as const
+              ).map((chItem) => {
+                const rawVal = (settings[chItem.key] as number | undefined) ?? chItem.def;
+                return (
+                  <SettingRow key={chItem.key} label={chItem.label}>
+                    <DiamondSliderRow
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={Math.round(rawVal * 100)}
+                      displayValue={`${Math.round(rawVal * 100)}%`}
+                      onChange={(v) =>
+                        onUpdateSettings({ [chItem.key]: v / 100 } as Partial<GameSettings>)
+                      }
+                    />
+                  </SettingRow>
+                );
+              })}
 
-              {/* Quick Sound Test */}
-              <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                <div className="mb-2 text-[11px] font-bold tracking-wider text-[#00F5D4]">
-                  チャンネル別クイック試聴
-                </div>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              <SectionHeading title="試聴・外部サウンド管理" />
+              <SettingRow label="サウンド試聴">
+                <div className="grid w-full grid-cols-3 gap-1">
                   <button
                     type="button"
                     onClick={() => audioEngine.playGunshot('vandal', 0, 0, false)}
-                    className="cursor-pointer border border-[#ECE8E1]/20 bg-[#14202d] py-1.5 text-xs font-bold hover:border-[#FF4655]"
+                    className="h-8 cursor-pointer border border-white/15 bg-[#25313e] text-[11px] font-semibold text-white hover:border-[#18e6b8]"
                   >
-                    銃声 (Vandal)
+                    銃声
                   </button>
                   <button
                     type="button"
                     onClick={() => audioEngine.playFootstep('concrete', 3, -0.45, true)}
-                    className="cursor-pointer border border-[#ECE8E1]/20 bg-[#14202d] py-1.5 text-xs font-bold hover:border-[#00F5D4]"
+                    className="h-8 cursor-pointer border border-white/15 bg-[#25313e] text-[11px] font-semibold text-white hover:border-[#18e6b8]"
                   >
-                    足音 (左3D定位)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => audioEngine.playAbility('recon')}
-                    className="cursor-pointer border border-[#ECE8E1]/20 bg-[#14202d] py-1.5 text-xs font-bold hover:border-[#00F5D4]"
-                  >
-                    アビリティ音
+                    足音 (左3D)
                   </button>
                   <button
                     type="button"
                     onClick={() => audioEngine.playKillChime(5, true, true)}
-                    className="cursor-pointer border border-amber-400/50 bg-amber-400/10 py-1.5 text-xs font-bold text-amber-300"
+                    className="h-8 cursor-pointer border border-white/15 bg-[#25313e] text-[11px] font-semibold text-amber-300 hover:border-amber-300"
                   >
-                    キル音 (ACE)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => audioEngine.playRoundResult(true)}
-                    className="cursor-pointer border border-[#ECE8E1]/20 bg-[#14202d] py-1.5 text-xs font-bold hover:border-[#00F5D4]"
-                  >
-                    勝敗ファンファーレ
+                    ACE音
                   </button>
                 </div>
-              </div>
-
-              {/* Launch Full Sound Manager */}
-              <div className="flex flex-wrap items-center justify-between gap-4 border border-[#00F5D4]/45 bg-[#00F5D4]/10 p-3.5">
-                <div>
-                  <div className="text-xs font-bold text-[#ECE8E1]">
-                    カスタムサウンドマネージャー（外部音源インポート＆IndexedDB保存）
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#ECE8E1]/70">
-                    武器発砲音・リロード音・1st〜5thキル音を個別または一括インポートできます。
-                  </div>
-                </div>
+              </SettingRow>
+              <SettingRow label="カスタムサウンドマネージャー">
                 <button
                   type="button"
                   onClick={onOpenSoundManager}
-                  className="cursor-pointer bg-[#00F5D4] px-4 py-1.5 text-xs font-bold text-[#0f1923] hover:bg-[#7BF1A8]"
+                  className="h-8 w-full cursor-pointer border border-[#18e6b8]/50 bg-[#18e6b8]/15 text-xs font-bold text-[#18e6b8] hover:bg-[#18e6b8] hover:text-[#0f1923]"
                 >
-                  サウンドマネージャーを開く
+                  サウンドマネージャーを開く (IndexedDB保存)
                 </button>
-              </div>
+              </SettingRow>
             </div>
           )}
 
-          {/* === 6. NETWORK & COMMUNICATION TAB (通信・チャット設定) === */}
+          {/* === 6. 通信 === */}
           {tab === 'network' && (
-            <div className="mx-auto max-w-3xl space-y-4">
-              <div className="border-b border-[#ECE8E1]/20 pb-1.5">
-                <div className="font-valorant text-2xl font-bold tracking-[0.14em] text-[#ECE8E1]">
-                  NETWORK, SYNC &amp; COMMUNICATION
+            <div className="space-y-1">
+              <SectionHeading title="ネットワークバッファ・同期" />
+              <SettingRow label="ネットワークバッファリング">
+                <DiamondSliderRow
+                  min={20}
+                  max={100}
+                  step={5}
+                  value={settings.networkInterpDelayMs ?? 45}
+                  displayValue={`${settings.networkInterpDelayMs ?? 45} ms`}
+                  onChange={(v) => onUpdateSettings({ networkInterpDelayMs: Math.round(v) })}
+                />
+              </SettingRow>
+              <SettingRow label="同期パケットレート">
+                <div className="grid w-full grid-cols-3 gap-1">
+                  {([20, 30, 60] as const).map((hz) => (
+                    <button
+                      key={hz}
+                      type="button"
+                      onClick={() => onUpdateSettings({ packetRateHz: hz })}
+                      className={`h-8 cursor-pointer border font-mono text-xs font-bold ${
+                        (settings.packetRateHz ?? 30) === hz
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5]'
+                      }`}
+                    >
+                      {hz} Hz
+                    </button>
+                  ))}
                 </div>
-                <div className="text-[11px] text-[#ECE8E1]/60">
-                  オンライン同期補間・パケット送信レート・テキスト/ボイスチャット制御
-                </div>
-              </div>
+              </SettingRow>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span>エンティティ補間バッファ (INTERPOLATION)</span>
-                    <span className="font-mono text-[#00F5D4]">
-                      {settings.networkInterpDelayMs ?? 45} ms
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={20}
-                    max={100}
-                    step={5}
-                    value={settings.networkInterpDelayMs ?? 45}
-                    onChange={(e) =>
-                      onUpdateSettings({ networkInterpDelayMs: parseInt(e.target.value, 10) })
-                    }
-                    className="mt-2.5 w-full accent-[#00F5D4]"
-                  />
-                  <div className="mt-1 text-[10px] text-[#ECE8E1]/55">
-                    低くすると応答性が向上し、高くすると高ジッター回線での他プレイヤー移動が滑らかになります。
-                  </div>
-                </div>
-
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                  <div className="mb-2 flex items-center justify-between text-xs font-bold">
-                    <span>目標同期チックレート (PACKET RATE)</span>
-                    <span className="font-mono text-[#00F5D4]">
-                      {settings.packetRateHz ?? 30} Hz
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {([20, 30, 60] as const).map((hz) => (
-                      <button
-                        key={hz}
-                        type="button"
-                        onClick={() => onUpdateSettings({ packetRateHz: hz })}
-                        className={`cursor-pointer border py-2 font-mono text-xs font-bold ${
-                          (settings.packetRateHz ?? 30) === hz
-                            ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]'
-                            : 'border-white/15 bg-[#121d29] text-white/70'
-                        }`}
-                      >
-                        {hz} Hz
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Text Chat & Voice Chat Settings */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div>
-                    <div className="text-xs font-bold">チームテキストチャット表示</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      味方チームのチャットメッセージと作戦ピン履歴を表示
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.textChatTeamEnabled !== false}
-                    onChange={(e) => onUpdateSettings({ textChatTeamEnabled: e.target.checked })}
-                    className="h-4 w-4 accent-[#00F5D4]"
-                  />
-                </label>
-
-                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div>
-                    <div className="text-xs font-bold">全体テキストチャット (ALL CHAT)</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      相手チームを含む全体チャットメッセージを表示
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.textChatAllEnabled !== false}
-                    onChange={(e) => onUpdateSettings({ textChatAllEnabled: e.target.checked })}
-                    className="h-4 w-4 accent-[#00F5D4]"
-                  />
-                </label>
-              </div>
-
-              {/* Microphone Permission Verification (Explicit User Action Only) */}
-              <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-bold text-[#ECE8E1]">
-                      ボイスチャット入力・マイク権限確認
-                    </div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      ※ブラウザ規約に従い、下のボタンを押した時のみマイク権限 (`getUserMedia`) を要求します。
-                    </div>
-                  </div>
+              <SectionHeading title="テキスト / ボイスチャット" />
+              <SettingRow label="チームチャット表示">
+                <SegmentedBool
+                  value={settings.textChatTeamEnabled !== false}
+                  onChange={(v) => onUpdateSettings({ textChatTeamEnabled: v })}
+                />
+              </SettingRow>
+              <SettingRow label="全体チャット (ALL) 表示">
+                <SegmentedBool
+                  value={settings.textChatAllEnabled !== false}
+                  onChange={(v) => onUpdateSettings({ textChatAllEnabled: v })}
+                />
+              </SettingRow>
+              <SettingRow label="マイク権限テスト">
+                <div className="flex w-full items-center gap-2">
                   <button
                     type="button"
                     onClick={handleRequestMicPermission}
-                    className="cursor-pointer border border-[#00F5D4] bg-[#00F5D4]/15 px-3 py-1.5 text-xs font-bold text-[#00F5D4] hover:bg-[#00F5D4]/25"
+                    className="h-8 flex-1 cursor-pointer border border-[#18e6b8]/50 bg-[#18e6b8]/15 text-xs font-bold text-[#18e6b8]"
                   >
-                    マイク接続テストを実行
+                    テスト実行
                   </button>
+                  <span className="font-mono text-[11px] text-[#cbd5e1]">
+                    {micPermissionState === 'idle'
+                      ? '未確認'
+                      : micPermissionState === 'granted'
+                      ? '利用可能 ✓'
+                      : micPermissionState === 'denied'
+                      ? '拒否/未接続'
+                      : '非対応'}
+                  </span>
                 </div>
-                <div className="font-mono text-[11px]">
-                  ステータス:{' '}
-                  {micPermissionState === 'idle' && (
-                    <span className="text-white/60">未確認（ボタン押下で権限確認）</span>
-                  )}
-                  {micPermissionState === 'granted' && (
-                    <span className="text-emerald-300">マイク利用可能 (権限許可済み)</span>
-                  )}
-                  {micPermissionState === 'denied' && (
-                    <span className="text-rose-400">
-                      マイク権限が拒否またはデバイス未接続です（テキストチャット・ピンは利用可能）
-                    </span>
-                  )}
-                  {micPermissionState === 'unsupported' && (
-                    <span className="text-amber-300">このブラウザ環境では音声入力API非対応です</span>
-                  )}
-                </div>
-              </div>
-
-              {/* Architecture & Security Transparency Note (Section 18) */}
-              <div className="border border-white/10 bg-[#081018] p-3.5 text-[11px] leading-relaxed text-[#ECE8E1]/70">
-                <div className="mb-1 font-mono text-[10px] font-bold tracking-wider text-cyan-300">
-                  ONLINE TRANSPORT &amp; HOST-AUTHORITATIVE SPECIFICATION
-                </div>
-                ・オンライン対戦は PeerJS (WebRTC DataChannel) + 同一オリジン BroadcastChannel によるホスト権威（Host-Authoritative）方式で動作します。
-                <br />
-                ・ホストは受信パケットの座標（NaN/無限大）・移動速度・射撃クールダウン・ダメージ値・クレジットを検証し、不正パケットを破棄します。
-                <br />
-                ・専用クラウドゲームサーバーを持たないブラウザP2P構成のため、ホスト切断時はローカルBOTまたはロビー復帰へ安全にフォールバックします。
-              </div>
+              </SettingRow>
             </div>
           )}
 
-          {/* === 7. MINIMAP & HUD TAB (HUD設定) === */}
+          {/* === 7. HUD === */}
           {tab === 'minimap_hud' && (
-            <div className="mx-auto max-w-3xl space-y-4">
-              <div className="border-b border-[#ECE8E1]/20 pb-1.5">
-                <div className="font-valorant text-2xl font-bold tracking-[0.14em] text-[#ECE8E1]">
-                  MINIMAP &amp; HUD SETTINGS
-                </div>
-                <div className="text-[11px] text-[#ECE8E1]/60">
-                  ミニマップ回転・中心固定・サイズ・ズーム・視界コーン・HUDスケール
-                </div>
-              </div>
+            <div className="space-y-1">
+              <SectionHeading title="ミニマップ設定" />
+              <SettingRow label="回転">
+                <SegmentedBool
+                  value={Boolean(settings.minimapRotate)}
+                  trueLabel="回転"
+                  falseLabel="固定"
+                  onChange={(v) => onUpdateSettings({ minimapRotate: v })}
+                />
+              </SettingRow>
+              <SettingRow label="プレイヤーを中心固定" indented>
+                <SegmentedBool
+                  value={settings.minimapKeepCentered !== false}
+                  onChange={(v) => onUpdateSettings({ minimapKeepCentered: v })}
+                />
+              </SettingRow>
+              <SettingRow label="ミニマップサイズ">
+                <DiamondSliderRow
+                  min={160}
+                  max={250}
+                  step={6}
+                  value={settings.minimapSize ?? 212}
+                  displayValue={`${settings.minimapSize ?? 212} px`}
+                  onChange={(v) => onUpdateSettings({ minimapSize: Math.round(v) })}
+                />
+              </SettingRow>
+              <SettingRow label="ミニマップズーム">
+                <DiamondSliderRow
+                  min={85}
+                  max={145}
+                  step={5}
+                  value={Math.round((settings.minimapZoom ?? 1) * 100)}
+                  displayValue={`${(settings.minimapZoom ?? 1).toFixed(2)}x`}
+                  onChange={(v) => onUpdateSettings({ minimapZoom: v / 100 })}
+                />
+              </SettingRow>
+              <SettingRow label="味方視界コーン表示">
+                <SegmentedBool
+                  value={settings.minimapVisionCones !== false}
+                  onChange={(v) => onUpdateSettings({ minimapVisionCones: v })}
+                />
+              </SettingRow>
+              <SettingRow label="エリアコールアウト名表示">
+                <SegmentedBool
+                  value={settings.minimapShowCallouts !== false}
+                  onChange={(v) => onUpdateSettings({ minimapShowCallouts: v })}
+                />
+              </SettingRow>
 
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span>ミニマップサイズ</span>
-                    <span className="font-mono text-[#00F5D4] tabular-nums">
-                      {settings.minimapSize ?? 212} px
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={160}
-                    max={250}
-                    step={6}
-                    value={settings.minimapSize ?? 212}
-                    onChange={(e) =>
-                      onUpdateSettings({ minimapSize: parseInt(e.target.value, 10) })
-                    }
-                    className="mt-2.5 w-full accent-[#00F5D4]"
-                  />
-                </div>
-
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span>ミニマップズーム</span>
-                    <span className="font-mono text-[#00F5D4] tabular-nums">
-                      {(settings.minimapZoom ?? 1).toFixed(2)}x
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={85}
-                    max={145}
-                    step={5}
-                    value={Math.round((settings.minimapZoom ?? 1) * 100)}
-                    onChange={(e) =>
-                      onUpdateSettings({ minimapZoom: parseInt(e.target.value, 10) / 100 })
-                    }
-                    className="mt-2.5 w-full accent-[#00F5D4]"
-                  />
-                </div>
-
-                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                  <div>
-                    <div className="text-xs font-bold">ミニマップ回転 (ROTATE)</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      ON: プレイヤー視点方向に追従回転 / OFF: 北固定
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(settings.minimapRotate)}
-                    onChange={(e) => onUpdateSettings({ minimapRotate: e.target.checked })}
-                    className="h-4 w-4 accent-[#00F5D4]"
-                  />
-                </label>
-
-                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                  <div>
-                    <div className="text-xs font-bold">プレイヤーを中心固定 (KEEP CENTERED)</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      自機位置を常にミニマップ中央に維持
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.minimapKeepCentered !== false}
-                    onChange={(e) => onUpdateSettings({ minimapKeepCentered: e.target.checked })}
-                    className="h-4 w-4 accent-[#00F5D4]"
-                  />
-                </label>
-
-                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                  <div>
-                    <div className="text-xs font-bold">味方視界コーン表示 (VISION CONES)</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      ミニマップ上に味方の視線方向コーンを表示
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.minimapVisionCones !== false}
-                    onChange={(e) => onUpdateSettings({ minimapVisionCones: e.target.checked })}
-                    className="h-4 w-4 accent-[#00F5D4]"
-                  />
-                </label>
-
-                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                  <div>
-                    <div className="text-xs font-bold">エリア名称表示 (REGION CALLOUTS)</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      A SITE / MID / B MAIN 等のエリア名を表示
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.minimapShowCallouts !== false}
-                    onChange={(e) => onUpdateSettings({ minimapShowCallouts: e.target.checked })}
-                    className="h-4 w-4 accent-[#00F5D4]"
-                  />
-                </label>
-
-                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                  <div>
-                    <div className="text-xs font-bold">コンバットレポート表示</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      デス時・ラウンド終了時に部位別ダメージ詳細を表示
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.showCombatReport !== false}
-                    onChange={(e) => onUpdateSettings({ showCombatReport: e.target.checked })}
-                    className="h-4 w-4 accent-[#00F5D4]"
-                  />
-                </label>
-
-                <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4 space-y-2">
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span>HUD 不透明度 / スケール</span>
-                    <span className="font-mono text-[#00F5D4]">
-                      {Math.round((settings.hudOpacity ?? 1) * 100)}% /{' '}
-                      {Math.round((settings.hudScale ?? 1) * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={75}
-                    max={100}
-                    step={5}
-                    value={Math.round((settings.hudOpacity ?? 1) * 100)}
-                    onChange={(e) =>
-                      onUpdateSettings({ hudOpacity: parseInt(e.target.value, 10) / 100 })
-                    }
-                    className="w-full accent-[#00F5D4]"
-                  />
-                  <input
-                    type="range"
-                    min={85}
-                    max={115}
-                    step={5}
-                    value={Math.round((settings.hudScale ?? 1) * 100)}
-                    onChange={(e) =>
-                      onUpdateSettings({ hudScale: parseInt(e.target.value, 10) / 100 })
-                    }
-                    className="w-full accent-[#00F5D4]"
-                  />
-                </div>
-              </div>
+              <SectionHeading title="HUD表示" />
+              <SettingRow label="コンバットレポート表示">
+                <SegmentedBool
+                  value={settings.showCombatReport !== false}
+                  onChange={(v) => onUpdateSettings({ showCombatReport: v })}
+                />
+              </SettingRow>
+              <SettingRow label="HUD不透明度">
+                <DiamondSliderRow
+                  min={75}
+                  max={100}
+                  step={5}
+                  value={Math.round((settings.hudOpacity ?? 1) * 100)}
+                  displayValue={`${Math.round((settings.hudOpacity ?? 1) * 100)}%`}
+                  onChange={(v) => onUpdateSettings({ hudOpacity: v / 100 })}
+                />
+              </SettingRow>
+              <SettingRow label="HUDスケール">
+                <DiamondSliderRow
+                  min={85}
+                  max={115}
+                  step={5}
+                  value={Math.round((settings.hudScale ?? 1) * 100)}
+                  displayValue={`${Math.round((settings.hudScale ?? 1) * 100)}%`}
+                  onChange={(v) => onUpdateSettings({ hudScale: v / 100 })}
+                />
+              </SettingRow>
             </div>
           )}
 
-          {/* === 8. ACCESSIBILITY TAB (アクセシビリティ設定) === */}
+          {/* === 8. アクセシビリティ === */}
           {tab === 'accessibility' && (
-            <div className="mx-auto max-w-3xl space-y-5">
-              <div className="border-b border-[#ECE8E1]/20 pb-1.5">
-                <div className="font-valorant text-2xl font-bold tracking-[0.14em] text-[#ECE8E1]">
-                  ACCESSIBILITY &amp; COLORBLIND OPTIONS
-                </div>
-                <div className="text-[11px] text-[#ECE8E1]/60">
-                  敵ハイライト色覚サポート・高コントラストUI・視覚軽減設定
-                </div>
-              </div>
+            <div className="space-y-1">
+              <SectionHeading title="色覚サポート・敵ハイライト" />
+              <SettingRow label="敵のハイライトカラー">
+                <select
+                  value={settings.enemyHighlightColor || 'red'}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      enemyHighlightColor: e.target.value as GameSettings['enemyHighlightColor'],
+                    })
+                  }
+                  className="h-8 w-full cursor-pointer border border-white/15 bg-[#25313e] px-3 text-xs font-medium text-white"
+                >
+                  {ENEMY_HIGHLIGHT_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.labelJa} ({opt.subLabelJa})
+                    </option>
+                  ))}
+                </select>
+              </SettingRow>
 
-              {/* Enemy Highlight Color (4 Colorblind Presets) */}
-              <div className="border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-4">
-                <div className="mb-2.5 flex items-center justify-between">
-                  <div>
-                    <div className="text-xs font-bold text-[#ECE8E1]">
-                      敵のハイライトカラー (ENEMY HIGHLIGHT COLOR)
-                    </div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      色覚特性に合わせて敵シルエット輪郭の発光色を変更します
-                    </div>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {ENEMY_HIGHLIGHT_OPTIONS.map((opt) => {
-                    const active = (settings.enemyHighlightColor || 'red') === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => onUpdateSettings({ enemyHighlightColor: opt.id })}
-                        className={`flex cursor-pointer items-center gap-3 border px-3 py-2.5 text-left transition-colors ${
-                          active
-                            ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#ECE8E1]'
-                            : 'border-[#ECE8E1]/15 bg-[#121e2b] text-[#ECE8E1]/70 hover:border-[#ECE8E1]/40'
-                        }`}
-                      >
-                        <span
-                          className="h-5 w-5 shrink-0 border border-white/40"
-                          style={{ backgroundColor: opt.hex }}
-                        />
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-bold">{opt.labelJa}</div>
-                          <div className="truncate font-mono text-[10px] opacity-70">
-                            {opt.subLabelJa}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div>
-                    <div className="text-xs font-bold">高コントラストUI</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      HUDパネルと文字境界のコントラストを強調
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(settings.highContrastHud)}
-                    onChange={(e) => onUpdateSettings({ highContrastHud: e.target.checked })}
-                    className="h-4 w-4 accent-[#00F5D4]"
-                  />
-                </label>
-
-                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div>
-                    <div className="text-xs font-bold">視差・揺れ軽減 (REDUCED MOTION)</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      画面遷移および被弾カメラ揺れを軽減
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(settings.reducedMotion)}
-                    onChange={(e) => onUpdateSettings({ reducedMotion: e.target.checked })}
-                    className="h-4 w-4 accent-[#00F5D4]"
-                  />
-                </label>
-
-                <label className="flex cursor-pointer items-center justify-between border border-[#ECE8E1]/15 bg-[#0b131c]/70 p-3.5">
-                  <div>
-                    <div className="text-xs font-bold">音響字幕・視覚インジケーター</div>
-                    <div className="text-[10px] text-[#ECE8E1]/55">
-                      スパイク警告やアルティメット発動のテキスト通知
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.audioVisualIndicators !== false}
-                    onChange={(e) => onUpdateSettings({ audioVisualIndicators: e.target.checked })}
-                    className="h-4 w-4 accent-[#00F5D4]"
-                  />
-                </label>
-              </div>
+              <SectionHeading title="視覚・快適性オプション" />
+              <SettingRow label="高コントラストHUD">
+                <SegmentedBool
+                  value={Boolean(settings.highContrastHud)}
+                  onChange={(v) => onUpdateSettings({ highContrastHud: v })}
+                />
+              </SettingRow>
+              <SettingRow label="視覚エフェクト・画面揺れ軽減">
+                <SegmentedBool
+                  value={Boolean(settings.reducedMotion)}
+                  onChange={(v) => onUpdateSettings({ reducedMotion: v })}
+                />
+              </SettingRow>
+              <SettingRow label="全体テキストチャットを表示">
+                <SegmentedBool
+                  value={settings.textChatAllEnabled !== false}
+                  onChange={(v) => onUpdateSettings({ textChatAllEnabled: v })}
+                />
+              </SettingRow>
             </div>
           )}
         </div>
       </div>
+
+      {/* Bottom Center Cream Close Button (Matching Screenshot 2) */}
+      <footer className="flex shrink-0 items-center justify-center border-t border-white/10 bg-[#0b131d]/85 py-3">
+        <button
+          type="button"
+          onClick={() => {
+            audioEngine.playUiConfirm();
+            onClose();
+          }}
+          className="cursor-pointer border border-white/50 bg-[#ece8e1] px-10 py-2 text-xs font-bold tracking-[0.12em] text-[#0f1923] shadow-lg ring-1 ring-white/40 ring-offset-2 ring-offset-[#0b131d] transition-colors hover:bg-white"
+        >
+          設定を閉じる
+        </button>
+      </footer>
     </div>
   );
 };
