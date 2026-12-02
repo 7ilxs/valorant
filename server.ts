@@ -37,6 +37,12 @@ import type {
   WeaponId,
 } from './src/game/types.ts';
 import type { LeaderboardEntry, MatchHistoryRecord } from './src/game/careerStore.ts';
+import {
+  type AccountSettingsRecord,
+  normalizeAccountDisplayTag,
+  sanitizeAccountUserId,
+  sanitizeGameSettings,
+} from './src/game/settingsSanitizer.ts';
 import { MAP_IDS, MAPS_DATA, pickRandomMapId } from './src/game/mapsData.ts';
 import {
   SKETCHFAB_AGENTS,
@@ -2713,6 +2719,10 @@ async function bootstrap() {
       if (r.fromUserId === uid) r.fromDisplayTag = newDisplay;
       if (r.toUserId === uid) r.toDisplayTag = newDisplay;
     }
+    if (accountSettingsStore[uid]) {
+      accountSettingsStore[uid].displayTag = newDisplay;
+      writeAccountSettingsDisk();
+    }
     scheduleSaveSocialStore();
     broadcastAllOnlineSocialStates();
 
@@ -2726,6 +2736,139 @@ async function bootstrap() {
       },
     });
   });
+
+  // =========================================================================
+  // Persistent Per-Account Settings Store (.data/account_settings.json)
+  // Stores crosshair, graphics, sensitivity, keybinds, audio, HUD per userId
+  // =========================================================================
+  const ACCOUNT_SETTINGS_DIR = path.join(__dirname, '.data');
+  const ACCOUNT_SETTINGS_FILE = path.join(ACCOUNT_SETTINGS_DIR, 'account_settings.json');
+  const accountSettingsStore: Record<string, AccountSettingsRecord> = Object.create(null);
+
+  try {
+    if (fs.existsSync(ACCOUNT_SETTINGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(ACCOUNT_SETTINGS_FILE, 'utf-8')) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [rawKey, rawVal] of Object.entries(parsed as Record<string, unknown>)) {
+          const cleanId = sanitizeAccountUserId(rawKey);
+          if (!cleanId || !rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue;
+          const rec = rawVal as Partial<AccountSettingsRecord>;
+          if (!rec.settings || typeof rec.settings !== 'object') continue;
+          accountSettingsStore[cleanId] = {
+            userId: cleanId,
+            displayTag: normalizeAccountDisplayTag(rec.displayTag),
+            settings: sanitizeGameSettings(rec.settings),
+            updatedAt:
+              typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt)
+                ? rec.updatedAt
+                : Date.now(),
+          };
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[account-settings] failed to load persisted settings, starting clean:', err);
+  }
+
+  function writeAccountSettingsDisk(): void {
+    try {
+      fs.mkdirSync(ACCOUNT_SETTINGS_DIR, { recursive: true });
+      const tmpFile = `${ACCOUNT_SETTINGS_FILE}.tmp`;
+      fs.writeFileSync(tmpFile, JSON.stringify(accountSettingsStore, null, 2), 'utf-8');
+      fs.renameSync(tmpFile, ACCOUNT_SETTINGS_FILE);
+    } catch (err) {
+      console.warn('[account-settings] failed to write account_settings.json:', err);
+    }
+  }
+
+  app.get('/api/account/settings', (req, res) => {
+    const cleanUserId = sanitizeAccountUserId(req.query.userId);
+    const cleanDisplayTag = normalizeAccountDisplayTag(req.query.displayTag);
+
+    if (!cleanUserId && !cleanDisplayTag) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_USER_ID',
+        message: '有効なユーザー識別子が必要です',
+      });
+      return;
+    }
+
+    let record: AccountSettingsRecord | null = cleanUserId
+      ? accountSettingsStore[cleanUserId] ?? null
+      : null;
+
+    if (!record && cleanDisplayTag) {
+      const targetLower = cleanDisplayTag.toLowerCase();
+      let bestMatch: AccountSettingsRecord | null = null;
+      for (const candidate of Object.values(accountSettingsStore)) {
+        if (candidate.displayTag && candidate.displayTag.toLowerCase() === targetLower) {
+          if (!bestMatch || candidate.updatedAt > bestMatch.updatedAt) {
+            bestMatch = candidate;
+          }
+        }
+      }
+      record = bestMatch;
+    }
+
+    res.json({
+      ok: true,
+      found: Boolean(record),
+      record,
+    });
+  });
+
+  const handleUpsertAccountSettings = (req: express.Request, res: express.Response) => {
+    const body = (req.body || {}) as {
+      userId?: unknown;
+      name?: unknown;
+      tag?: unknown;
+      displayTag?: unknown;
+      settings?: unknown;
+    };
+    const cleanUserId = sanitizeAccountUserId(body.userId);
+    if (!cleanUserId) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_USER_ID',
+        message: '有効なユーザー識別子が必要です',
+      });
+      return;
+    }
+    if (!body.settings || typeof body.settings !== 'object' || Array.isArray(body.settings)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_SETTINGS',
+        message: '設定データの形式が不正です',
+      });
+      return;
+    }
+
+    const socialUser = socialStore.users[cleanUserId];
+    const resolvedDisplayTag =
+      normalizeAccountDisplayTag(body.displayTag, body.name, body.tag) ||
+      (socialUser ? formatDisplayTag(socialUser) : '') ||
+      accountSettingsStore[cleanUserId]?.displayTag ||
+      '';
+
+    const record: AccountSettingsRecord = {
+      userId: cleanUserId,
+      displayTag: resolvedDisplayTag,
+      settings: sanitizeGameSettings(body.settings),
+      updatedAt: Date.now(),
+    };
+
+    accountSettingsStore[cleanUserId] = record;
+    writeAccountSettingsDisk();
+
+    res.json({
+      ok: true,
+      record,
+    });
+  };
+
+  app.put('/api/account/settings', handleUpsertAccountSettings);
+  app.post('/api/account/settings', handleUpsertAccountSettings);
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });

@@ -58,6 +58,7 @@ const dispatchedEvents: string[] = [];
 const careerStore = await import('../src/game/careerStore.ts');
 const progressionStore = await import('../src/game/progressionStore.ts');
 const practiceRange = await import('../src/game/practiceRange.ts');
+const accountSettingsStore = await import('../src/game/accountSettingsStore.ts');
 
 describe('Career Store v2 Persistence & Aggregation', () => {
   beforeEach(async () => {
@@ -425,5 +426,55 @@ describe('Practice Range Controller Modes, Presets & Metrics', () => {
     ctrl.resetStats();
     assert.equal(ctrl.getStats().shotsFired, 0);
     assert.equal(ctrl.getStats().kills, 0);
+  });
+});
+
+describe('Per-Account Settings Store Isolation & Legacy Migration', () => {
+  beforeEach(() => {
+    memStorage.setFailWrite(false);
+    memStorage.clear();
+  });
+
+  it('migrates legacy global settings once to the first account without leaking to secondary accounts', () => {
+    memStorage.setItem(
+      'rp_ui_settings_v1',
+      JSON.stringify({ sensitivity: 0.72, crosshair: { color: '#FF4655', size: 8 } })
+    );
+    memStorage.setItem(
+      'rp_graphics_settings_v2',
+      JSON.stringify({ graphicsQuality: 'low', perfMonitorMode: 'simple' })
+    );
+
+    const accA = accountSettingsStore.loadInitialSettingsForAccount({
+      userId: 'u_acc_alpha',
+      name: 'Alpha',
+      tag: 'JP1',
+    });
+    assert.equal(accA.sensitivity, 0.72);
+    assert.equal(accA.crosshair.color, '#FF4655');
+    assert.equal(accA.crosshair.size, 8);
+    assert.equal(accA.graphicsQuality, 'low');
+
+    // Second account must start cleanly from defaults rather than inheriting Alpha's legacy storage
+    const accB = accountSettingsStore.loadInitialSettingsForAccount({
+      userId: 'u_acc_bravo',
+      name: 'Bravo',
+      tag: 'JP2',
+    });
+    assert.equal(accB.sensitivity, 0.3);
+    assert.equal(accB.crosshair.color, '#00F5D4');
+    assert.equal(accB.graphicsQuality, 'auto');
+
+    accountSettingsStore.saveLocalAccountSettings(
+      { userId: 'u_acc_bravo', name: 'Bravo', tag: 'JP2' },
+      { ...accB, sensitivity: 0.21, graphicsQuality: 'ultra' }
+    );
+
+    const reloadA = accountSettingsStore.loadLocalAccountSettings({ userId: 'u_acc_alpha' });
+    const reloadB = accountSettingsStore.loadLocalAccountSettings({ userId: 'u_acc_bravo' });
+    assert.equal(reloadA?.settings.sensitivity, 0.72);
+    assert.equal(reloadA?.settings.graphicsQuality, 'low');
+    assert.equal(reloadB?.settings.sensitivity, 0.21);
+    assert.equal(reloadB?.settings.graphicsQuality, 'ultra');
   });
 });

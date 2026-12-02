@@ -94,19 +94,31 @@ create table if not exists public.custom_rooms (
   updated_at timestamptz not null default now()
 );
 
--- 6. anon / authenticated ロールへの権限付与 + RLS ポリシー
+-- 6. アカウント別ユーザー設定（クロスヘア・グラフィック・感度・キー配置等）
+create table if not exists public.account_settings (
+  user_id text primary key,
+  display_tag text not null default '',
+  settings jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_account_settings_display_tag on public.account_settings (lower(display_tag));
+
+-- 7. anon / authenticated ロールへの権限付与 + RLS ポリシー
 grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on table public.profiles to anon, authenticated;
 grant select, insert, update, delete on table public.friendships to anon, authenticated;
 grant select, insert, update, delete on table public.party_invites to anon, authenticated;
 grant select, insert, update, delete on table public.matchmaking_queue to anon, authenticated;
 grant select, insert, update, delete on table public.custom_rooms to anon, authenticated;
+grant select, insert, update, delete on table public.account_settings to anon, authenticated;
 
 alter table public.profiles enable row level security;
 alter table public.friendships enable row level security;
 alter table public.party_invites enable row level security;
 alter table public.matchmaking_queue enable row level security;
 alter table public.custom_rooms enable row level security;
+alter table public.account_settings enable row level security;
 
 drop policy if exists "public_all_profiles" on public.profiles;
 create policy "public_all_profiles" on public.profiles for all to anon, authenticated using (true) with check (true);
@@ -123,7 +135,10 @@ create policy "public_all_matchmaking_queue" on public.matchmaking_queue for all
 drop policy if exists "public_all_custom_rooms" on public.custom_rooms;
 create policy "public_all_custom_rooms" on public.custom_rooms for all to anon, authenticated using (true) with check (true);
 
--- 7. Supabase Realtime 購読を有効化
+drop policy if exists "public_all_account_settings" on public.account_settings;
+create policy "public_all_account_settings" on public.account_settings for all to anon, authenticated using (true) with check (true);
+
+-- 8. Supabase Realtime 購読を有効化
 do $$
 begin
   begin alter publication supabase_realtime add table public.friendships; exception when duplicate_object then null; end;

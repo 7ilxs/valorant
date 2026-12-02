@@ -130,6 +130,43 @@ export function saveLocalPlayerProfile(name: string, tag: string): {
   return { cleanName, cleanTag };
 }
 
+export function setActiveLocalSocialIdentity(identity: {
+  userId: string;
+  name: string;
+  tag: string;
+  profileConfigured?: boolean;
+}): {
+  userId: string;
+  tag: string;
+  savedName: string;
+  profileConfigured: boolean;
+} {
+  const cleanUserId =
+    identity.userId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) ||
+    `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const cleanName = identity.name.trim().replace(/#/g, '').slice(0, 16) || 'AGENT';
+  const cleanTag = sanitizePlayerTag(identity.tag);
+  const configured = identity.profileConfigured !== false;
+  try {
+    localStorage.setItem(STORAGE_ID_KEY, cleanUserId);
+    localStorage.setItem(STORAGE_NAME_KEY, cleanName);
+    localStorage.setItem(STORAGE_TAG_KEY, cleanTag);
+    localStorage.setItem(STORAGE_PROFILE_SETUP_KEY, configured ? '1' : '0');
+  } catch {
+    // ignore storage quota errors
+  }
+  return {
+    userId: cleanUserId,
+    tag: cleanTag,
+    savedName: cleanName,
+    profileConfigured: configured,
+  };
+}
+
+export function generateFreshAccountUserId(): string {
+  return `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export interface SocialClientCallbacks {
   onState: (state: SocialStateSnapshot) => void;
   onNotice?: (message: string, tone: 'info' | 'success' | 'error') => void;
@@ -600,6 +637,40 @@ export class TacticalSocialClient {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
     }
+  }
+
+  public switchIdentity(identity: { userId: string; name: string; tag: string }) {
+    const cleanName = normalizeProfileName(identity.name) || 'AGENT';
+    const cleanTag = sanitizePlayerTag(identity.tag);
+    this.userId = identity.userId;
+    this.name = cleanName;
+    this.tag = cleanTag;
+    this.peerId = `valp-${identity.userId.replace(/[^a-zA-Z0-9]/g, '').slice(-12)}`;
+    this.localPartyMembers = [this.buildSelfPartyMember()];
+    setActiveLocalSocialIdentity({
+      userId: this.userId,
+      name: cleanName,
+      tag: cleanTag,
+      profileConfigured: true,
+    });
+
+    if (this.supabaseSocial) {
+      this.supabaseSocial.dispose();
+      this.supabaseSocial = null;
+      this.emitGuestFallbackState();
+      void this.connectSupabaseWithFallback();
+      return;
+    }
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.sendWs({
+        type: 'social:auth',
+        userId: this.userId,
+        name: this.name,
+        tag: this.tag,
+      });
+    }
+    this.emitGuestFallbackState();
   }
 
   public dispose() {

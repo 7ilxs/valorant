@@ -1,4 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import {
+  fetchRegisteredAccountsFromDb,
+  type KnownAccountSummary,
+} from '../game/accountSettingsStore';
 import { isSupabaseActive } from '../game/supabaseConfig';
 import {
   DUPLICATE_USER_TAG_PAIR_ERROR,
@@ -16,6 +20,8 @@ interface ProfileSetupModalProps {
   existingUsers?: UserIdTagEntry[];
   allowCancel?: boolean;
   onSave: (name: string, tag: string) => Promise<ProfileSaveResult | void> | ProfileSaveResult | void;
+  onSwitchAccount?: (account: { userId: string; name: string; tag: string }) => Promise<void> | void;
+  onCreateNewAccount?: () => Promise<void> | void;
   onClose?: () => void;
 }
 
@@ -27,12 +33,15 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
   existingUsers = [],
   allowCancel = false,
   onSave,
+  onSwitchAccount,
+  onCreateNewAccount,
   onClose,
 }) => {
   const [name, setName] = useState(initialName);
   const [tag, setTag] = useState(initialTag);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [registeredAccounts, setRegisteredAccounts] = useState<KnownAccountSummary[]>([]);
 
   useEffect(() => {
     if (open) {
@@ -40,8 +49,17 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
       setTag(initialTag);
       setError(null);
       setSaving(false);
+      let cancelled = false;
+      void fetchRegisteredAccountsFromDb().then((list) => {
+        if (!cancelled) {
+          setRegisteredAccounts(list.filter((acc) => acc.userId !== currentUserId));
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [open, initialName, initialTag]);
+  }, [open, initialName, initialTag, currentUserId]);
 
   if (!open) return null;
 
@@ -113,9 +131,8 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
             プレイヤーID設定
           </h2>
           <p className="mt-2 text-xs leading-relaxed text-[#9fb2c5]">
-            フレンド検索やパーティー招待、オンラインマッチで使用するユーザーIDとタグ（例:{' '}
-            <span className="font-mono font-bold text-[#ece8e1]">7ilxs#JP1</span>
-            ）を設定してください。同じユーザーIDでもタグが異なれば登録できます。
+            フレンド検索やパーティー招待、クロスヘア・グラフィック設定はアカウントごとに保存されます。
+            （例: <span className="font-mono font-bold text-[#ece8e1]">7ilxs#JP1</span>）
           </p>
 
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
@@ -180,9 +197,9 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
               </div>
               <div className="text-right text-[10px] text-[#9fb2c5]">
                 {supabaseOnline ? (
-                  <span className="font-bold text-[#18E6B8]">Supabase クラウド同期</span>
+                  <span className="font-bold text-[#18E6B8]">クラウド設定同期対応</span>
                 ) : (
-                  <span>ローカルゲストモード（PeerJS対応）</span>
+                  <span>アカウント別DB保存</span>
                 )}
               </div>
             </div>
@@ -216,6 +233,66 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
               </button>
             </div>
           </form>
+
+          {(onSwitchAccount || onCreateNewAccount) && (
+            <div className="mt-5 border-t border-white/10 pt-4">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[10px] font-bold tracking-[0.2em] text-[#9fb2c5]">
+                  アカウント切替 / 新規作成
+                </span>
+                {onCreateNewAccount && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={async () => {
+                      setSaving(true);
+                      try {
+                        await onCreateNewAccount();
+                      } finally {
+                        setSaving(false);
+                      }
+                    }}
+                    className="cursor-pointer border border-[#18E6B8]/40 bg-[#18E6B8]/10 px-2.5 py-1 text-[10px] font-bold text-[#18E6B8] hover:bg-[#18E6B8]/20 disabled:opacity-50"
+                  >
+                    + 新規アカウント
+                  </button>
+                )}
+              </div>
+              {registeredAccounts.length > 0 ? (
+                <div className="max-h-32 space-y-1.5 overflow-y-auto pr-1">
+                  {registeredAccounts.map((acc) => (
+                    <button
+                      key={acc.userId}
+                      type="button"
+                      disabled={saving}
+                      onClick={async () => {
+                        if (!onSwitchAccount) return;
+                        setSaving(true);
+                        try {
+                          await onSwitchAccount(acc);
+                        } finally {
+                          setSaving(false);
+                        }
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between border border-white/10 bg-[#081018] px-3 py-1.5 text-left transition-colors hover:border-[#18E6B8]/60 hover:bg-[#0c1824] disabled:opacity-50"
+                    >
+                      <span className="font-mono text-xs font-bold text-white">
+                        {acc.name}
+                        <span className="text-[#18E6B8]">#{acc.tag}</span>
+                      </span>
+                      <span className="text-[10px] font-bold tracking-wider text-[#9fb2c5]">
+                        切替 →
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-[11px] text-[#7f93a8]">
+                  他の登録アカウントがありません。「+ 新規アカウント」で別アカウントを作成できます。
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

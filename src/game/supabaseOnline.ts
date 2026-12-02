@@ -17,10 +17,17 @@ import {
   isSupabaseDbTablesAvailable,
   markSupabaseDbTablesUnavailable,
 } from './supabaseConfig';
+import {
+  type AccountSettingsRecord,
+  normalizeAccountDisplayTag,
+  sanitizeAccountUserId,
+  sanitizeGameSettings,
+} from './settingsSanitizer';
 import type {
   CustomModePreset,
   CustomRoomVisibility,
   GameMode,
+  GameSettings,
   MapId,
   MapPreference,
   MatchQueueType,
@@ -2386,5 +2393,100 @@ export class SupabaseMatchmaker {
       void sb.from('matchmaking_queue').update({ status: 'cancelled' }).eq('id', id);
     }
     this.queueRowId = null;
+  }
+}
+
+let supabaseSettingsTableUnavailable = false;
+
+interface AccountSettingsRow {
+  user_id: string;
+  display_tag?: string | null;
+  settings?: unknown;
+  updated_at?: string | null;
+}
+
+export async function fetchSupabaseAccountSettings(params: {
+  userId: string;
+  displayTag?: string;
+}): Promise<AccountSettingsRecord | null> {
+  if (supabaseSettingsTableUnavailable || !isSupabaseActive()) return null;
+  const cleanUserId = sanitizeAccountUserId(params.userId);
+  if (!cleanUserId) return null;
+  const sb = getSupabaseClient();
+  if (!sb) return null;
+
+  try {
+    const { data, error } = await sb
+      .from('account_settings')
+      .select('user_id, display_tag, settings, updated_at')
+      .eq('user_id', cleanUserId)
+      .maybeSingle();
+
+    if (error) {
+      if (isDbSchemaOrPermissionError(error)) {
+        supabaseSettingsTableUnavailable = true;
+      }
+      return null;
+    }
+
+    let row = data as AccountSettingsRow | null;
+    const cleanTag = normalizeAccountDisplayTag(params.displayTag);
+    if (!row && cleanTag) {
+      const { data: byTagData, error: byTagErr } = await sb
+        .from('account_settings')
+        .select('user_id, display_tag, settings, updated_at')
+        .ilike('display_tag', cleanTag)
+        .order('updated_at', { ascending: false })
+        .limit(1);
+      if (!byTagErr && Array.isArray(byTagData) && byTagData.length > 0) {
+        row = byTagData[0] as AccountSettingsRow;
+      }
+    }
+
+    if (!row || !row.settings || typeof row.settings !== 'object') return null;
+    const updatedAt = row.updated_at ? Date.parse(row.updated_at) || 0 : 0;
+    return {
+      userId: sanitizeAccountUserId(row.user_id) || cleanUserId,
+      displayTag: normalizeAccountDisplayTag(row.display_tag) || cleanTag,
+      settings: sanitizeGameSettings(row.settings),
+      updatedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertSupabaseAccountSettings(params: {
+  userId: string;
+  displayTag?: string;
+  settings: GameSettings;
+}): Promise<boolean> {
+  if (supabaseSettingsTableUnavailable || !isSupabaseActive()) return false;
+  const cleanUserId = sanitizeAccountUserId(params.userId);
+  if (!cleanUserId) return false;
+  const sb = getSupabaseClient();
+  if (!sb) return false;
+
+  try {
+    const cleanSettings = sanitizeGameSettings(params.settings);
+    const cleanTag = normalizeAccountDisplayTag(params.displayTag);
+    const { error } = await sb.from('account_settings').upsert(
+      {
+        user_id: cleanUserId,
+        display_tag: cleanTag,
+        settings: cleanSettings,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' }
+    );
+    if (error) {
+      if (isDbSchemaOrPermissionError(error)) {
+        supabaseSettingsTableUnavailable = true;
+      }
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
 }

@@ -19,6 +19,7 @@ export { ValorantCrosshairRenderer };
 interface SettingsModalProps {
   open: boolean;
   settings: GameSettings;
+  accountDisplayTag?: string;
   effectiveGraphicsQuality?: ResolvedGraphicsQuality;
   currentFps?: number;
   onUpdateSettings: (partial: Partial<GameSettings>) => void;
@@ -206,6 +207,7 @@ export function decodeCrosshairCode(raw: string): CrosshairSettings | null {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   settings,
+  accountDisplayTag,
   effectiveGraphicsQuality,
   currentFps,
   onUpdateSettings,
@@ -398,10 +400,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Top VALORANT 8-Category Settings Tab Bar */}
         <div className="flex flex-wrap items-center justify-between border-b border-[#ECE8E1]/20 bg-[#0b131c]/95 px-4">
           <div className="flex items-stretch gap-0.5 overflow-x-auto">
-            <div className="flex items-center pr-3">
-              <span className="font-valorant text-2xl font-bold tracking-[0.16em] text-[#FF4655]">
+            <div className="flex flex-col justify-center pr-3">
+              <span className="font-valorant text-2xl font-bold leading-none tracking-[0.16em] text-[#FF4655]">
                 SETTINGS
               </span>
+              {accountDisplayTag && (
+                <span className="font-mono text-[10px] font-semibold tracking-wider text-[#00F5D4]/85">
+                  {accountDisplayTag}
+                </span>
+              )}
             </div>
             {(
               [

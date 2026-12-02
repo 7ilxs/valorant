@@ -53,16 +53,22 @@ const OVERLAY_LOADING_FALLBACK = (
     </div>
   </div>
 );
+import {
+  applyActiveAccountSettingsToLocalMirrors,
+  fetchAccountSettingsFromDb,
+  loadInitialSettingsForAccount,
+  recordKnownLocalAccount,
+  sanitizeGameSettings,
+  saveAccountSettingsToDb,
+  saveLocalAccountSettings,
+} from './game/accountSettingsStore';
 import { isPreMatchOccluded, resolvePreMatchScreenState } from './game/screenFlow';
 import {
   formatKeyCode,
   isKeybindCaptureActive,
-  loadSavedKeybinds,
   mouseButtonToCode,
   normalizeKeybinds,
-  saveKeybinds,
 } from './game/keybinds';
-import { DEFAULT_SETTINGS } from './game/constants';
 import { MAPS_DATA } from './game/mapsData';
 import { preloadValorantApiAssets } from './game/valorantApi';
 import type {
@@ -73,15 +79,16 @@ import type {
   RoomSnapshot,
   SocialStateSnapshot,
 } from './game/netTypes';
-import { loadSavedGraphicsPrefs, saveGraphicsPrefs } from './game/perfMonitor';
 import {
   type ProfileSaveResult,
   TacticalSocialClient,
   type UserIdTagEntry,
+  generateFreshAccountUserId,
   getOrCreateLocalSocialIdentity,
   saveLocalPlayerName,
   saveLocalPlayerProfile,
   saveProfileToBackendApi,
+  setActiveLocalSocialIdentity,
 } from './game/socialClient';
 import {
   SupabaseMatchmaker,
@@ -206,51 +213,95 @@ export default function App() {
   const [practiceDrawerOpen, setPracticeDrawerOpen] = useState(false);
   const [tacticalMapOpen, setTacticalMapOpen] = useState(false);
   const [pingWheelOpen, setPingWheelOpen] = useState(false);
-  const [settings, setSettings] = useState<GameSettings>(() => {
-    const saved = loadSavedGraphicsPrefs();
-    let savedMouseWheelSwitch = true;
-    let savedEnemyHighlight: GameSettings['enemyHighlightColor'] = 'red';
-    let savedUiPrefs: Partial<GameSettings> = {};
-    try {
-      const rawWheel = window.localStorage.getItem('rp_mouse_wheel_switch_v1');
-      if (rawWheel === '0') savedMouseWheelSwitch = false;
-      const rawHighlight = window.localStorage.getItem('rp_enemy_highlight_color_v1');
-      if (
-        rawHighlight === 'red' ||
-        rawHighlight === 'purple' ||
-        rawHighlight === 'yellow_protanopia' ||
-        rawHighlight === 'yellow_deuteranopia'
-      ) {
-        savedEnemyHighlight = rawHighlight;
-      }
-      const rawUi = window.localStorage.getItem('rp_ui_settings_v1');
-      if (rawUi) savedUiPrefs = JSON.parse(rawUi) as Partial<GameSettings>;
-    } catch {
-      // ignore storage access errors
-    }
-    return {
-      ...DEFAULT_SETTINGS,
-      ...savedUiPrefs,
-      sensitivity: savedUiPrefs.sensitivity ?? DEFAULT_SETTINGS.sensitivity,
-      adsSensitivityMultiplier:
-        savedUiPrefs.adsSensitivityMultiplier ?? DEFAULT_SETTINGS.adsSensitivityMultiplier,
-      rawInput: savedUiPrefs.rawInput ?? DEFAULT_SETTINGS.rawInput,
-      horizontalFov: savedUiPrefs.horizontalFov ?? DEFAULT_SETTINGS.horizontalFov,
-      mouseWheelWeaponSwitch:
-        savedUiPrefs.mouseWheelWeaponSwitch ?? savedMouseWheelSwitch,
-      enemyHighlightColor:
-        savedUiPrefs.enemyHighlightColor ?? savedEnemyHighlight,
-      volume: savedUiPrefs.volume ?? DEFAULT_SETTINGS.volume,
-      graphicsQuality: saved.graphicsQuality,
-      perfMonitorMode: saved.perfMonitorMode,
-      keybinds: loadSavedKeybinds(),
-      crosshair: {
-        ...DEFAULT_SETTINGS.crosshair,
-        ...(savedUiPrefs.crosshair || {}),
-      },
-    };
-  });
+  const [activeUserId, setActiveUserId] = useState(() => identityRef.current.userId);
+  const [settings, setSettings] = useState<GameSettings>(() =>
+    loadInitialSettingsForAccount({
+      userId: identityRef.current.userId,
+      name: identityRef.current.savedName,
+      tag: identityRef.current.tag,
+    })
+  );
   const initialSettingsRef = useRef<GameSettings>(settings);
+  const settingsRef = useRef<GameSettings>(settings);
+  settingsRef.current = settings;
+  const lastLocalSettingsEditAtRef = useRef<number>(0);
+  const pendingSettingsSaveTimerRef = useRef<number | null>(null);
+  const pendingSettingsIdentityRef = useRef<{
+    userId: string;
+    name: string;
+    tag: string;
+  } | null>(null);
+
+  const applyResolvedSettings = useCallback((next: GameSettings) => {
+    const clean = sanitizeGameSettings(next);
+    settingsRef.current = clean;
+    setSettings(clean);
+    applyActiveAccountSettingsToLocalMirrors(clean);
+    audioEngine.setChannelSettings({
+      volume: clean.volume,
+      masterMuted: clean.masterMuted,
+      weaponVolume: clean.weaponVolume,
+      footstepVolume: clean.footstepVolume,
+      abilityVolume: clean.abilityVolume,
+      uiVolume: clean.uiVolume,
+      bgmVolume: clean.bgmVolume,
+      killSoundVolume: clean.killSoundVolume,
+      announcerVolume: clean.announcerVolume,
+      ambientVolume: clean.ambientVolume,
+      spatialAudioEnabled: clean.spatialAudioEnabled,
+    });
+    engineRef.current?.updateSettings(clean);
+  }, []);
+
+  const flushPendingAccountSettingsSave = useCallback(() => {
+    if (pendingSettingsSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSettingsSaveTimerRef.current);
+      pendingSettingsSaveTimerRef.current = null;
+    }
+    const targetIdentity = pendingSettingsIdentityRef.current;
+    if (!targetIdentity) return;
+    pendingSettingsIdentityRef.current = null;
+    void saveAccountSettingsToDb(targetIdentity, settingsRef.current);
+  }, []);
+
+  // Hydrate per-account settings (crosshair, graphics, sensitivity, keybinds, audio) from DB
+  useEffect(() => {
+    let cancelled = false;
+    const targetIdentity = {
+      userId: activeUserId,
+      name: identityRef.current.savedName,
+      tag: identityRef.current.tag,
+    };
+    if (identityRef.current.profileConfigured) {
+      recordKnownLocalAccount({
+        userId: targetIdentity.userId,
+        name: targetIdentity.name,
+        tag: targetIdentity.tag,
+      });
+    }
+    const fetchStartedAt = Date.now();
+    void fetchAccountSettingsFromDb(targetIdentity).then((res) => {
+      if (cancelled) return;
+      if (identityRef.current.userId !== targetIdentity.userId) return;
+      if (lastLocalSettingsEditAtRef.current >= fetchStartedAt) return;
+      applyResolvedSettings(res.settings);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUserId, applyResolvedSettings]);
+
+  // Flush any pending DB settings write when leaving/closing page
+  useEffect(() => {
+    const onFlush = () => flushPendingAccountSettingsSave();
+    window.addEventListener('pagehide', onFlush);
+    window.addEventListener('beforeunload', onFlush);
+    return () => {
+      window.removeEventListener('pagehide', onFlush);
+      window.removeEventListener('beforeunload', onFlush);
+      flushPendingAccountSettingsSave();
+    };
+  }, [flushPendingAccountSettingsSave]);
 
   // Preload official valorant-api.com weapon & agent icons once on startup
   useEffect(() => {
@@ -1185,12 +1236,104 @@ export default function App() {
       identityRef.current.savedName = cleanName;
       identityRef.current.tag = cleanTag;
       identityRef.current.profileConfigured = true;
+      recordKnownLocalAccount({
+        userId: identityRef.current.userId,
+        name: cleanName,
+        tag: cleanTag,
+      });
+      void saveAccountSettingsToDb(
+        {
+          userId: identityRef.current.userId,
+          name: cleanName,
+          tag: cleanTag,
+        },
+        settingsRef.current
+      );
       setProfileModalOpen(false);
       setProfileEditMode(false);
       return { ok: true };
     },
     []
   );
+
+  const handleSwitchAccount = useCallback(
+    async (account: { userId: string; name: string; tag: string }) => {
+      flushPendingAccountSettingsSave();
+      const nextIdentity = setActiveLocalSocialIdentity({
+        userId: account.userId,
+        name: account.name,
+        tag: account.tag,
+        profileConfigured: true,
+      });
+      identityRef.current = nextIdentity;
+      recordKnownLocalAccount({
+        userId: nextIdentity.userId,
+        name: nextIdentity.savedName,
+        tag: nextIdentity.tag,
+      });
+      setPlayerName(nextIdentity.savedName);
+      setPlayerTag(nextIdentity.tag);
+      socialClientRef.current?.switchIdentity({
+        userId: nextIdentity.userId,
+        name: nextIdentity.savedName,
+        tag: nextIdentity.tag,
+      });
+      engineRef.current?.setPlayerIdentity({
+        userId: nextIdentity.userId,
+        playerName: nextIdentity.savedName,
+        playerTag: `${nextIdentity.savedName}#${nextIdentity.tag}`,
+      });
+
+      const localInitial = loadInitialSettingsForAccount({
+        userId: nextIdentity.userId,
+        name: nextIdentity.savedName,
+        tag: nextIdentity.tag,
+      });
+      applyResolvedSettings(localInitial);
+      lastLocalSettingsEditAtRef.current = 0;
+      setActiveUserId(nextIdentity.userId);
+      setProfileModalOpen(false);
+      setProfileEditMode(false);
+    },
+    [applyResolvedSettings, flushPendingAccountSettingsSave]
+  );
+
+  const handleCreateNewAccount = useCallback(async () => {
+    flushPendingAccountSettingsSave();
+    const freshId = generateFreshAccountUserId();
+    const randNum = Math.floor(10 + Math.random() * 89);
+    const randTag = String(Math.floor(1000 + Math.random() * 9000));
+    const nextIdentity = setActiveLocalSocialIdentity({
+      userId: freshId,
+      name: `AGENT-${randNum}`,
+      tag: randTag,
+      profileConfigured: false,
+    });
+    identityRef.current = nextIdentity;
+    setPlayerName(nextIdentity.savedName);
+    setPlayerTag(nextIdentity.tag);
+    socialClientRef.current?.switchIdentity({
+      userId: nextIdentity.userId,
+      name: nextIdentity.savedName,
+      tag: nextIdentity.tag,
+    });
+    engineRef.current?.setPlayerIdentity({
+      userId: nextIdentity.userId,
+      playerName: nextIdentity.savedName,
+      playerTag: `${nextIdentity.savedName}#${nextIdentity.tag}`,
+    });
+
+    const freshSettings = loadInitialSettingsForAccount({
+      userId: nextIdentity.userId,
+      name: nextIdentity.savedName,
+      tag: nextIdentity.tag,
+    });
+    applyResolvedSettings(freshSettings);
+    lastLocalSettingsEditAtRef.current = 0;
+    setActiveUserId(nextIdentity.userId);
+    setProfileEditMode(true);
+    setProfileModalOpen(true);
+  }, [applyResolvedSettings, flushPendingAccountSettingsSave]);
 
   const handleCreateOnlineCustomRoom = async (
     targetRoomId: string,
@@ -1522,11 +1665,19 @@ export default function App() {
   };
 
   const handleUpdateSettings = useCallback((partial: Partial<GameSettings>) => {
+    const now = Date.now();
+    lastLocalSettingsEditAtRef.current = now;
+    const currentIdentity = {
+      userId: identityRef.current.userId,
+      name: identityRef.current.savedName,
+      tag: identityRef.current.tag,
+    };
+
     setSettings((prev) => {
       const nextKeybinds = partial.keybinds
         ? normalizeKeybinds(partial.keybinds)
         : prev.keybinds;
-      const next: GameSettings = {
+      const merged: GameSettings = {
         ...prev,
         ...partial,
         keybinds: nextKeybinds,
@@ -1534,39 +1685,10 @@ export default function App() {
           ? { ...prev.crosshair, ...partial.crosshair }
           : prev.crosshair,
       };
-      if (partial.keybinds && nextKeybinds) {
-        saveKeybinds(nextKeybinds);
-      }
-      if (typeof partial.mouseWheelWeaponSwitch === 'boolean') {
-        try {
-          window.localStorage.setItem(
-            'rp_mouse_wheel_switch_v1',
-            next.mouseWheelWeaponSwitch === false ? '0' : '1'
-          );
-        } catch {
-          // ignore storage access errors
-        }
-      }
-      if (partial.enemyHighlightColor) {
-        try {
-          window.localStorage.setItem(
-            'rp_enemy_highlight_color_v1',
-            next.enemyHighlightColor || 'red'
-          );
-        } catch {
-          // ignore storage access errors
-        }
-      }
-      try {
-        const { keybinds: _kb, graphicsQuality: _gq, perfMonitorMode: _pm, ...restToSave } = next;
-        window.localStorage.setItem('rp_ui_settings_v1', JSON.stringify(restToSave));
-      } catch {
-        // ignore storage access errors
-      }
-      saveGraphicsPrefs({
-        graphicsQuality: next.graphicsQuality ?? 'auto',
-        perfMonitorMode: next.perfMonitorMode ?? 'off',
-      });
+      const next = sanitizeGameSettings(merged, prev);
+      settingsRef.current = next;
+
+      saveLocalAccountSettings(currentIdentity, next, now);
       audioEngine.setChannelSettings({
         volume: next.volume,
         masterMuted: next.masterMuted,
@@ -1581,6 +1703,20 @@ export default function App() {
         spatialAudioEnabled: next.spatialAudioEnabled,
       });
       engineRef.current?.updateSettings(next);
+
+      pendingSettingsIdentityRef.current = currentIdentity;
+      if (pendingSettingsSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingSettingsSaveTimerRef.current);
+      }
+      pendingSettingsSaveTimerRef.current = window.setTimeout(() => {
+        pendingSettingsSaveTimerRef.current = null;
+        const target = pendingSettingsIdentityRef.current;
+        pendingSettingsIdentityRef.current = null;
+        if (target) {
+          void saveAccountSettingsToDb(target, settingsRef.current);
+        }
+      }, 300);
+
       return next;
     });
   }, []);
@@ -2506,6 +2642,8 @@ export default function App() {
             existingUsers={existingSocialUsers}
             allowCancel={profileEditMode}
             onSave={handleSaveProfile}
+            onSwitchAccount={handleSwitchAccount}
+            onCreateNewAccount={handleCreateNewAccount}
             onClose={() => {
               setProfileModalOpen(false);
               setProfileEditMode(false);
@@ -2520,12 +2658,14 @@ export default function App() {
           <SettingsModal
             open={settingsOpen}
             settings={settings}
+            accountDisplayTag={`${playerName}#${playerTag}`}
             effectiveGraphicsQuality={hud?.effectiveGraphicsQuality}
             currentFps={hud?.fps}
             onUpdateSettings={handleUpdateSettings}
             onOpenSoundManager={() => setSoundManagerOpen(true)}
             onOpenMainMenu={handleReturnToLobby}
             onClose={() => {
+              flushPendingAccountSettingsSave();
               setSettingsOpen(false);
               if (!hud?.spectating && hasStarted && !menuOpen && !pauseMenuOpen) {
                 engineRef.current?.lockPointer();

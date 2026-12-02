@@ -11,10 +11,12 @@ const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const CAREER_FILE = path.join(DATA_DIR, 'career_matches.json');
 const SOCIAL_FILE = path.join(DATA_DIR, 'social.json');
+const ACCOUNT_SETTINGS_FILE = path.join(DATA_DIR, 'account_settings.json');
 
 let dataDirExistedBefore = false;
 let careerBackup: string | null = null;
 let socialBackup: string | null = null;
+let accountSettingsBackup: string | null = null;
 let serverProc: ChildProcess | null = null;
 
 async function waitForServerReady(timeoutMs = 12000): Promise<void> {
@@ -83,6 +85,9 @@ describe('Backend REST APIs (Rooms, Matchmaking, Social Profile Guard, Career & 
     dataDirExistedBefore = fs.existsSync(DATA_DIR);
     if (fs.existsSync(CAREER_FILE)) careerBackup = fs.readFileSync(CAREER_FILE, 'utf-8');
     if (fs.existsSync(SOCIAL_FILE)) socialBackup = fs.readFileSync(SOCIAL_FILE, 'utf-8');
+    if (fs.existsSync(ACCOUNT_SETTINGS_FILE)) {
+      accountSettingsBackup = fs.readFileSync(ACCOUNT_SETTINGS_FILE, 'utf-8');
+    }
 
     serverProc = spawn(
       process.execPath,
@@ -106,6 +111,12 @@ describe('Backend REST APIs (Rooms, Matchmaking, Social Profile Guard, Career & 
 
     if (socialBackup !== null) fs.writeFileSync(SOCIAL_FILE, socialBackup, 'utf-8');
     else if (fs.existsSync(SOCIAL_FILE)) fs.unlinkSync(SOCIAL_FILE);
+
+    if (accountSettingsBackup !== null) {
+      fs.writeFileSync(ACCOUNT_SETTINGS_FILE, accountSettingsBackup, 'utf-8');
+    } else if (fs.existsSync(ACCOUNT_SETTINGS_FILE)) {
+      fs.unlinkSync(ACCOUNT_SETTINGS_FILE);
+    }
 
     if (!dataDirExistedBefore && fs.existsSync(DATA_DIR)) {
       try {
@@ -330,6 +341,112 @@ describe('Backend REST APIs (Rooms, Matchmaking, Social Profile Guard, Career & 
     assert.notEqual(mmSwiftData.room.roomId, mmCompData.room.roomId);
     assert.equal(mmSwiftData.room.queueType, 'swiftplay');
     assert.equal(mmSwiftData.room.isCompetitive, false);
+  });
+
+  it('persists, isolates, and sanitizes per-account settings (crosshair, graphics, sensitivity, keybinds) in DB', async () => {
+    const uidA = `u_cfg_a_${Date.now()}`;
+    const uidB = `u_cfg_b_${Date.now()}`;
+
+    const badPut = await fetch(`${BASE_URL}/api/account/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: '', settings: {} }),
+    });
+    assert.equal(badPut.status, 400);
+
+    const putA = await fetch(`${BASE_URL}/api/account/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: uidA,
+        name: 'AlphaOne',
+        tag: 'JP1',
+        settings: {
+          sensitivity: 0.48,
+          graphicsQuality: 'low',
+          graphicsPreset: 'competitive',
+          shadowQuality: 'off',
+          bloomEnabled: false,
+          crosshair: { color: '#ff4655', size: 9, thickness: 3, gap: 1, centerDot: true },
+          keybinds: { reload: 'KeyT' },
+        },
+      }),
+    });
+    assert.equal(putA.status, 200);
+
+    const putB = await fetch(`${BASE_URL}/api/account/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: uidB,
+        name: 'BravoTwo',
+        tag: 'US9',
+        settings: {
+          sensitivity: 999,
+          horizontalFov: 10,
+          graphicsQuality: 'ultra',
+          graphicsPreset: 'ultra',
+          shadowQuality: 'high',
+          bloomEnabled: true,
+          crosshair: { color: 'invalid_color', size: 2, thickness: 1, gap: 4, centerDot: false },
+          fpsLimit: 240,
+        },
+      }),
+    });
+    assert.equal(putB.status, 200);
+
+    const getA = await fetch(`${BASE_URL}/api/account/settings?userId=${encodeURIComponent(uidA)}`);
+    assert.equal(getA.status, 200);
+    const bodyA = (await getA.json()) as {
+      ok: boolean;
+      found: boolean;
+      record: {
+        displayTag: string;
+        settings: {
+          sensitivity: number;
+          graphicsQuality: string;
+          graphicsPreset: string;
+          shadowQuality: string;
+          bloomEnabled: boolean;
+          crosshair: { color: string; size: number; centerDot: boolean };
+          keybinds: { reload: string };
+        };
+      };
+    };
+    assert.equal(bodyA.found, true);
+    assert.equal(bodyA.record.displayTag, 'AlphaOne#JP1');
+    assert.equal(bodyA.record.settings.sensitivity, 0.48);
+    assert.equal(bodyA.record.settings.graphicsQuality, 'low');
+    assert.equal(bodyA.record.settings.graphicsPreset, 'competitive');
+    assert.equal(bodyA.record.settings.shadowQuality, 'off');
+    assert.equal(bodyA.record.settings.bloomEnabled, false);
+    assert.equal(bodyA.record.settings.crosshair.color, '#FF4655');
+    assert.equal(bodyA.record.settings.crosshair.size, 9);
+    assert.equal(bodyA.record.settings.crosshair.centerDot, true);
+    assert.equal(bodyA.record.settings.keybinds.reload, 'KeyT');
+
+    const getB = await fetch(`${BASE_URL}/api/account/settings?userId=${encodeURIComponent(uidB)}`);
+    assert.equal(getB.status, 200);
+    const bodyB = (await getB.json()) as typeof bodyA & {
+      record: { settings: { horizontalFov: number; fpsLimit: number } };
+    };
+    assert.equal(bodyB.found, true);
+    assert.equal(bodyB.record.displayTag, 'BravoTwo#US9');
+    assert.equal(bodyB.record.settings.sensitivity, 5);
+    assert.equal(bodyB.record.settings.horizontalFov, 70);
+    assert.equal(bodyB.record.settings.graphicsQuality, 'ultra');
+    assert.equal(bodyB.record.settings.bloomEnabled, true);
+    assert.equal(bodyB.record.settings.crosshair.color, '#00F5D4');
+    assert.equal(bodyB.record.settings.fpsLimit, 240);
+
+    // Lookup by displayTag when switching/restoring from a fresh device userId
+    const byTag = await fetch(
+      `${BASE_URL}/api/account/settings?userId=u_new_device&displayTag=${encodeURIComponent('AlphaOne#JP1')}`
+    );
+    assert.equal(byTag.status, 200);
+    const byTagData = (await byTag.json()) as typeof bodyA;
+    assert.equal(byTagData.found, true);
+    assert.equal(byTagData.record.settings.crosshair.color, '#FF4655');
   });
 });
 
