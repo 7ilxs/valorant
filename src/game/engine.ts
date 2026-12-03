@@ -459,6 +459,7 @@ export class TacticalGameEngine {
   private disposed = false;
   private contextLost = false;
   private renderPaused = false;
+  private introHold = false;
   private hudAccum = 0;
   private netSyncAccum = 0;
   private webglError: string | null = null;
@@ -1111,6 +1112,14 @@ export class TacticalGameEngine {
     if (this.renderPaused === paused) return;
     this.renderPaused = paused;
     if (!paused) {
+      this.lastTime = performance.now();
+    }
+  }
+
+  public setIntroHold(held: boolean) {
+    if (this.introHold === held) return;
+    this.introHold = held;
+    if (!held) {
       this.lastTime = performance.now();
     }
   }
@@ -2631,9 +2640,7 @@ export class TacticalGameEngine {
       // After player locks in, bots randomly pick unique remaining agents
       this.randomizeSoloBotAgentsAfterLock();
       audioEngine.playUiClick(true);
-      // Solo lock-in: transition immediately into Round 1 FPS gameplay and engage Pointer Lock inside user gesture
       this.startSoloRound();
-      this.lockPointer();
     } else {
       audioEngine.playUiClick(true);
       this.emitHud();
@@ -3767,10 +3774,11 @@ export class TacticalGameEngine {
     this.ultMaxPoints = this.getAgentUltMax(agent);
     this.resetCareerMatchTracking();
 
+    this.introHold = false;
     this.clearActors();
     // During Agent Select, load bot 3D meshes at LOW priority so they never starve the player's selected agent preview
     this.createSoloBots(skipAgentSelect ? AssetPriority.HIGH : AssetPriority.LOW);
-    this.ensureUniqueSoloAllyAgents();
+    this.ensureUniqueSoloAllyAgents(skipAgentSelect);
 
     if (skipAgentSelect) {
       this.startSoloRound();
@@ -3814,7 +3822,7 @@ export class TacticalGameEngine {
     this.matchSaved = false;
   }
 
-  private ensureUniqueSoloAllyAgents() {
+  private ensureUniqueSoloAllyAgents(lockBots = false) {
     const usedAllies = new Set<AgentId>([this.playerAgent]);
     for (const bot of this.actors) {
       if (bot.team === this.playerTeam) {
@@ -3834,7 +3842,7 @@ export class TacticalGameEngine {
         } else {
           usedAllies.add(bot.agentId);
         }
-        bot.agentLocked = true;
+        bot.agentLocked = lockBots;
       }
     }
   }
@@ -4019,7 +4027,7 @@ export class TacticalGameEngine {
       respawnTimer: 0,
       plantingProgress: 0,
       defusingProgress: 0,
-      agentLocked: true,
+      agentLocked: !isBot,
       botRole: 'entry',
       combatStyle: 'strafe',
       assignedSiteIdx: 0,
@@ -8388,6 +8396,16 @@ export class TacticalGameEngine {
 
     // Hold gameplay physics, movement, and AI while the real 3D .glb map is loading or showing an error
     if (this.driveMapLoadingStatus !== null || this.driveMapError !== null) {
+      this.hudAccum += dt;
+      if (this.hudAccum >= 0.08) {
+        this.hudAccum = 0;
+        this.emitHud();
+      }
+      return;
+    }
+
+    // Hold Round 1 buy/combat countdown while MatchIntroOverlay waits for all participants to finish loading
+    if (this.introHold && !this.isMultiplayer) {
       this.hudAccum += dt;
       if (this.hudAccum >= 0.08) {
         this.hudAccum = 0;

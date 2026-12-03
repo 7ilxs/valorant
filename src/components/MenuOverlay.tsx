@@ -1487,7 +1487,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                     const renderSideBanner = (slotIdx: number, staggerClass: string) => {
                       const member = otherPartyMembers[slotIdx];
                       return (
-                        <div key={`lobby-slot-${slotIdx}`} className={`hidden sm:block ${staggerClass}`}>
+                        <div key={`lobby-slot-${slotIdx}`} className={`hidden w-full max-w-[172px] sm:block ${staggerClass}`}>
                           {member ? (
                             <RpPlayerCard
                               name={member.name || member.displayTag.split('#')[0]}
@@ -1509,11 +1509,11 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                     };
 
                     return (
-                      <div className="my-auto grid w-full max-w-[920px] grid-cols-5 items-start gap-2.5 sm:gap-3.5 py-2">
-                        {renderSideBanner(0, 'mt-6')}
-                        {renderSideBanner(1, 'mt-3')}
+                      <div className="my-auto grid w-full max-w-[910px] grid-cols-5 items-start justify-items-center gap-2.5 py-1 sm:gap-3.5">
+                        {renderSideBanner(0, 'mt-9 h-[min(43vh,390px)] min-h-[260px]')}
+                        {renderSideBanner(1, 'mt-4 h-[min(47vh,425px)] min-h-[280px]')}
 
-                        <div className="col-span-5 mx-auto w-[195px] sm:col-span-1 sm:w-full">
+                        <div className="col-span-5 h-[min(51vh,460px)] min-h-[300px] w-[166px] sm:col-span-1 sm:w-full sm:max-w-[176px]">
                           <RpPlayerCard
                             featured
                             isSelf
@@ -1541,8 +1541,8 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                           />
                         </div>
 
-                        {renderSideBanner(2, 'mt-3')}
-                        {renderSideBanner(3, 'mt-6')}
+                        {renderSideBanner(2, 'mt-4 h-[min(47vh,425px)] min-h-[280px]')}
+                        {renderSideBanner(3, 'mt-9 h-[min(43vh,390px)] min-h-[260px]')}
                       </div>
                     );
                   })()}

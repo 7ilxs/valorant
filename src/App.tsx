@@ -172,7 +172,6 @@ export default function App() {
   const matchFoundLockRef = useRef(false);
   const matchFoundActionRef = useRef<(() => void) | null>(null);
   const [matchIntroActive, setMatchIntroActive] = useState(false);
-  const matchIntroTimerRef = useRef<number | null>(null);
   const prevHudPhaseRef = useRef<HudSnapshot['phase'] | null>(null);
   const [menuNavTab, setMenuNavTab] = useState<string>('play');
   const [tacticalQueueType, setTacticalQueueType] = useState<'competitive' | 'unrated' | 'swiftplay'>('swiftplay');
@@ -625,25 +624,32 @@ export default function App() {
     }
   }, [hud?.phase, hud?.mode, hasStarted, menuOpen]);
 
-  // Auto-dismiss Match Intro once map 3D loading finishes (never interrupts ongoing .glb load)
+  // Hold Round 1 timers while 3D map loading or MatchIntroOverlay waits for all participants to reach 100%
   useEffect(() => {
-    if (matchIntroTimerRef.current) {
-      window.clearTimeout(matchIntroTimerRef.current);
-      matchIntroTimerRef.current = null;
-    }
-    if (!matchIntroActive) return;
-    if (hud?.driveMapLoadingStatus) return;
-    matchIntroTimerRef.current = window.setTimeout(() => {
-      setMatchIntroActive(false);
-      matchIntroTimerRef.current = null;
-    }, 2600);
+    const introHeld = Boolean(
+      hud &&
+        hasStarted &&
+        !menuOpen &&
+        !inLobby &&
+        !inAgentSelect &&
+        !waitingForRoomNow &&
+        !isMatchEnd &&
+        (Boolean(hud.driveMapLoadingStatus) || matchIntroActive)
+    );
+    engineRef.current?.setIntroHold(introHeld);
     return () => {
-      if (matchIntroTimerRef.current) {
-        window.clearTimeout(matchIntroTimerRef.current);
-        matchIntroTimerRef.current = null;
-      }
+      engineRef.current?.setIntroHold(false);
     };
-  }, [matchIntroActive, hud?.driveMapLoadingStatus]);
+  }, [
+    hud,
+    hasStarted,
+    menuOpen,
+    inLobby,
+    inAgentSelect,
+    waitingForRoomNow,
+    isMatchEnd,
+    matchIntroActive,
+  ]);
 
   // Pause main match WebGL rendering while full-screen pre-match overlays occlude it
   // (frees GPU & prevents multi-context VRAM pressure with ModelPreview3D)
@@ -652,9 +658,9 @@ export default function App() {
     engineRef.current?.setRenderPaused(occluded);
   }, [screenState, isMatchEnd]);
 
-  // Release pointer lock and close buy/chat/tactical menus on matchEnd or agentSelect
+  // Release pointer lock and close buy/chat/tactical menus on matchEnd, agentSelect, or pre-match intro loading
   useEffect(() => {
-    if (isMatchEnd || inAgentSelect) {
+    if (isMatchEnd || inAgentSelect || matchIntroActive || Boolean(hud?.driveMapLoadingStatus)) {
       setBuyMenuOpen(false);
       setChatOpen(false);
       setPauseMenuOpen(false);
@@ -663,7 +669,7 @@ export default function App() {
       setPingWheelOpen(false);
       engineRef.current?.unlockPointer();
     }
-  }, [isMatchEnd, inAgentSelect]);
+  }, [isMatchEnd, inAgentSelect, matchIntroActive, hud?.driveMapLoadingStatus]);
 
   // Open Pause Menu ONLY when player explicitly exits pointer lock mid-match (e.g. pressing ESC in browser)
   useEffect(() => {
@@ -1629,10 +1635,6 @@ export default function App() {
       void unregisterOnlineCustomRoom(activeHostedRoomCodeRef.current);
       activeHostedRoomCodeRef.current = null;
     }
-    if (matchIntroTimerRef.current) {
-      window.clearTimeout(matchIntroTimerRef.current);
-      matchIntroTimerRef.current = null;
-    }
     matchFoundLockRef.current = false;
     matchFoundActionRef.current = null;
     setMatchFoundActive(false);
@@ -1886,7 +1888,6 @@ export default function App() {
                 setBuyMenuOpen(false);
                 setSettingsOpen(false);
                 setSocialOpen(false);
-                engineRef.current?.lockPointer();
               }
             }}
             onSendChat={(text, channel) => engineRef.current?.sendChat(text, channel)}

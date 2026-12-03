@@ -1024,7 +1024,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                       isLocked ? 'text-[#67ecd0]' : 'text-white/65'
                     }`}
                   >
-                    {isLocked ? '確定済' : member.isBot ? '確定待ち...' : '選択中...'}
+                    {isLocked ? '確定済' : member.isBot ? '選択待機中...' : '選択中...'}
                   </div>
                 </div>
 

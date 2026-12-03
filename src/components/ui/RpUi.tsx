@@ -523,8 +523,28 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
         className="group relative flex h-full w-full cursor-pointer items-center justify-center transition-transform duration-150 hover:-translate-y-0.5"
       >
         <div className="val-banner-pointed relative flex h-full w-full flex-col items-center justify-center bg-[#09121b]/82 px-3 text-center transition-colors group-hover:bg-[#10202e]/88">
-          <div className="pointer-events-none absolute inset-[1px] border border-white/14 transition-colors group-hover:border-[#36ebc5]/50" />
-          <div className="pointer-events-none absolute bottom-3 left-1/2 h-[38%] w-[82%] -translate-x-1/2 border-x border-b border-white/8 opacity-55" />
+          <svg
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            className="pointer-events-none absolute inset-0 h-full w-full"
+            aria-hidden="true"
+          >
+            <polygon
+              points="0.6,0.5 99.4,0.5 99.4,80 50,99.4 0.6,80"
+              fill="none"
+              stroke="rgba(255,255,255,0.18)"
+              strokeWidth="1"
+              vectorEffect="non-scaling-stroke"
+              className="transition-colors group-hover:stroke-[#36ebc5]/60"
+            />
+            <polyline
+              points="11,64 11,80 50,94.5 89,80 89,64"
+              fill="none"
+              stroke="rgba(255,255,255,0.09)"
+              strokeWidth="1"
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
           <span className="relative z-10 text-2xl font-light leading-none text-white/50 transition-transform duration-150 group-hover:scale-110 group-hover:text-[#36ebc5]">
             +
           </span>
@@ -566,13 +586,21 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
           featured ? 'ring-1 ring-[#ff6a78]/45' : ''
         }`}
       >
-        {/* Outer thin highlight border */}
-        <div
-          className="pointer-events-none absolute inset-0 border-t-2 border-x"
-          style={{
-            borderColor: featured || isSelf ? 'rgba(255, 118, 128, 0.7)' : 'rgba(255, 255, 255, 0.28)',
-          }}
-        />
+        {/* Crisp V-pointed perimeter border */}
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute inset-0 z-30 h-full w-full"
+          aria-hidden="true"
+        >
+          <polygon
+            points="0.6,0.5 99.4,0.5 99.4,80 50,99.4 0.6,80"
+            fill="none"
+            stroke={featured || isSelf ? 'rgba(255, 118, 128, 0.72)' : 'rgba(255, 255, 255, 0.28)'}
+            strokeWidth="1.2"
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
 
         {/* Card Background Gradient & Geometric Signature VALORANT Protocol Motif */}
         <div
