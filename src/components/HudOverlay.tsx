@@ -416,6 +416,9 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           stats={hud.practiceStats}
           config={hud.practiceConfig}
           currentWeapon={hud.currentWeapon}
+          movementErrorDeg={hud.movementErrorDeg ?? 0}
+          speedRatio={hud.speedRatio ?? 0}
+          counterStrafeState={hud.counterStrafeState ?? 'ok'}
           drawerOpen={practiceDrawerOpen}
           onToggleDrawer={() => onTogglePracticeDrawer?.()}
           onUpdateConfig={(p) => onUpdatePracticeConfig?.(p)}
@@ -659,7 +662,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         })}
       </div>
 
-      {/* Center Authentic VALORANT Crosshair (Center Dot / Inner Lines / Outlines / Separate Move & Fire Error) */}
+      {/* Center Authentic VALORANT Crosshair + AimPro Counter-Strafe Precision Ticks */}
       {((showPlayerHud && hud.playerAlive && !hud.isScoped) ||
         (hud.spectating && hud.spectateCameraMode === 'pov' && hud.spectateTargetId)) && (
         <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
@@ -672,6 +675,37 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             movementErrorPx={showPlayerHud ? (hud.movementErrorPx ?? 0) : 0}
             firingErrorPx={showPlayerHud ? (hud.firingErrorPx ?? 0) : 0}
           />
+
+          {showPlayerHud && hud.currentWeapon !== 'knife' && (() => {
+            const moveErr = hud.movementErrorDeg ?? 0;
+            const csState = hud.counterStrafeState ?? 'ok';
+            const isOk = csState === 'ok' && moveErr <= 0.08;
+            const offsetPx = 15 + Math.min(34, moveErr * 6.5);
+            const tickTone = isOk ? 'is-ok' : 'is-off';
+            return (
+              <div className="al-preaim-overlay" aria-hidden="true">
+                <div className="al-preaim-ticks">
+                  <span
+                    className={`al-preaim-tick is-left ${tickTone}`}
+                    style={{ transform: `translateX(${-offsetPx.toFixed(1)}px)` }}
+                  />
+                  <span
+                    className={`al-preaim-tick is-right ${tickTone}`}
+                    style={{ transform: `translateX(${offsetPx.toFixed(1)}px)` }}
+                  />
+                </div>
+                {hud.mode === 'practice' && !isOk && (
+                  <span
+                    className="al-preaim-label"
+                    style={{ color: 'var(--al-preaim-amber)' }}
+                  >
+                    {csState === 'air' ? 'AIR' : csState === 'decel' ? 'COUNTER' : 'MOVE'}{' '}
+                    {moveErr.toFixed(1)}°
+                  </span>
+                )}
+              </div>
+            );
+          })()}
 
           {showPlayerHud && hud.hitmarker !== 'none' && (
             <svg

@@ -34,6 +34,8 @@ import {
   resolvePublicAssetUrl,
 } from './assetManager';
 import {
+  attachAimProCharacterShaderToHierarchy,
+  attachAimProCharacterShaderToMaterial,
   attachCharacterAnimShaderToMaterial,
   attachEnemyHighlightShaderToHierarchy,
   attachEnemyHighlightShaderToMaterial,
@@ -1157,25 +1159,33 @@ export function buildWeaponViewModel(
 
   const gunMetal = new THREE.MeshStandardMaterial({
     // Never multiply an already-colored skinTex by a dark primaryColor (causes pitch-black double darkening!)
-    color: skinTex ? 0xffffff : skinTheme.id === 'standard' ? 0x3b475a : skinTheme.primaryColor,
+    color: skinTex ? 0xffffff : skinTheme.id === 'standard' ? 0x3f4c60 : skinTheme.primaryColor,
     map: skinTex ?? textures?.gunMetalTexture ?? null,
     roughnessMap: detailMaps?.roughnessMap ?? null,
     bumpMap: detailMaps?.bumpMap ?? textures?.gunMetalBump ?? null,
     bumpScale: 0.003,
-    roughness: detailMaps ? Math.min(0.76, skinTheme.roughness + 0.24) : skinTheme.roughness,
+    roughness: detailMaps ? Math.min(0.74, skinTheme.roughness + 0.22) : skinTheme.roughness,
     metalness: Math.min(0.84, skinTheme.metalness),
+    // AimPro gunSkin self-illumination keeps receiver details crisp inside shadowed angles
+    emissive: skinTheme.id === 'standard' ? (skinTex ? 0x384152 : 0x2a3342) : skinTheme.emissiveColor,
+    emissiveMap: skinTex ?? textures?.gunMetalTexture ?? null,
+    emissiveIntensity: skinTheme.id === 'standard' ? 0.28 : Math.max(0.26, skinTheme.emissiveIntensity * 0.34),
   });
   const darkAlloy = new THREE.MeshStandardMaterial({
-    color: skinTex ? 0xcfd7e3 : skinTheme.id === 'standard' ? 0x222c3d : skinTheme.secondaryColor,
+    color: skinTex ? 0xcfd7e3 : skinTheme.id === 'standard' ? 0x263143 : skinTheme.secondaryColor,
     map: skinTex ?? textures?.gunMetalTexture ?? null,
-    roughness: Math.min(0.82, skinTheme.roughness + 0.14),
+    roughness: Math.min(0.80, skinTheme.roughness + 0.14),
     metalness: Math.max(0.25, skinTheme.metalness - 0.12),
+    emissive: 0x1e2633,
+    emissiveIntensity: 0.22,
   });
   const polymer = new THREE.MeshStandardMaterial({
-    color: skinTheme.id === 'standard' ? 0x1e2838 : skinTheme.secondaryColor,
+    color: skinTheme.id === 'standard' ? 0x222d3f : skinTheme.secondaryColor,
     map: textures?.carbonFiberTexture ?? null,
-    roughness: 0.52,
+    roughness: 0.50,
     metalness: 0.28,
+    emissive: 0x1a2230,
+    emissiveIntensity: 0.20,
   });
   const chrome = new THREE.MeshStandardMaterial({
     color: skinTheme.id === 'standard' ? 0xdce4ee : skinTheme.accentColor,
@@ -1187,6 +1197,8 @@ export function buildWeaponViewModel(
     map: skinTheme.id === 'standard' ? textures?.walnutWoodTexture ?? null : skinTex,
     roughness: 0.52,
     metalness: skinTheme.id === 'standard' ? 0.08 : 0.55,
+    emissive: skinTheme.id === 'standard' ? 0x3b2214 : 0x242424,
+    emissiveIntensity: 0.16,
   });
 
   const accentHex =
@@ -1943,12 +1955,15 @@ export function buildWeaponViewModel(
       ? [0.02, 0.03, 0]
       : [0.015, 0.02, 0];
 
+  // Center optic reticle / front tritium post directly on camera sightline (Y=0) at full ADS
   const adsPos: [number, number, number] =
     weaponCategory === 'sidearm'
-      ? [0.0, -0.105, -0.28]
+      ? [0.0, -0.064, -0.26]
+      : weaponCategory === 'sniper'
+      ? [0.0, -0.084, -0.25]
       : weaponCategory === 'heavy'
-      ? [0.0, -0.132, -0.29]
-      : [0.0, -0.118, -0.27];
+      ? [0.0, -0.098, -0.27]
+      : [0.0, -0.088, -0.26];
 
   const adsRot: [number, number, number] = [0, 0, 0];
 
@@ -1999,14 +2014,18 @@ export function buildWeaponViewModel(
         roughnessMap: detailMaps?.roughnessMap ?? null,
         bumpMap: detailMaps?.bumpMap ?? textures?.gunMetalBump ?? null,
         bumpScale: 0.0028,
-        // Calibrated PBR response: preserves rich albedo hues under both studio & map lighting without crushing dark metals
-        roughness: detailMaps ? Math.min(0.82, skinTheme.roughness + 0.28) : Math.max(0.24, skinTheme.roughness),
+        // Calibrated AimPro gunSkin PBR response: rich contrast + subtle self-illumination so dark metals never crush
+        roughness: detailMaps ? Math.min(0.80, skinTheme.roughness + 0.26) : Math.max(0.24, skinTheme.roughness),
         metalness: skinTheme.id === 'standard' ? 0.62 : Math.min(0.82, skinTheme.metalness * 0.86),
-        clearcoat: skinTheme.id === 'standard' ? 0.26 : Math.min(0.75, Math.max(0.24, skinTheme.clearcoat)),
-        clearcoatRoughness: 0.22,
-        envMapIntensity: 1.28,
-        emissive: skinTheme.emissiveColor,
-        emissiveIntensity: skinTheme.emissiveIntensity * 0.34,
+        clearcoat: skinTheme.id === 'standard' ? 0.28 : Math.min(0.75, Math.max(0.24, skinTheme.clearcoat)),
+        clearcoatRoughness: 0.20,
+        envMapIntensity: 1.32,
+        emissive: skinTheme.id === 'standard' ? 0x3b4454 : skinTheme.emissiveColor,
+        emissiveMap: skinTex ?? textures?.gunMetalTexture ?? null,
+        emissiveIntensity:
+          skinTheme.id === 'standard'
+            ? 0.28
+            : Math.max(0.28, skinTheme.emissiveIntensity * 0.36),
       });
 
       const realMesh = new THREE.Mesh(vmeshGeo, realWeaponMat);
@@ -4046,6 +4065,7 @@ export function buildAgentModel(
       });
       root.add(customModelGroup);
       animController.bindModel(root, customModelGroup, driveModelOverride.animations);
+      attachAimProCharacterShaderToHierarchy(customModelGroup, 0.58);
       if (!options?.isShowcase) {
         attachEnemyHighlightShaderToHierarchy(customModelGroup, highlightUniforms);
       }
@@ -4139,6 +4159,7 @@ export function buildAgentModel(
           } catch (bindErr) {
             console.warn('[AgentModel] Failed to bind custom GLB animation shader, rendering static fallback:', bindErr);
           }
+          attachAimProCharacterShaderToHierarchy(glbGroup, 0.58);
           if (!options?.isShowcase) {
             attachEnemyHighlightShaderToHierarchy(glbGroup, highlightUniforms);
           }
@@ -4482,7 +4503,7 @@ export function buildAgentModel(
         while (leftLeg.children.length > 0) leftLeg.remove(leftLeg.children[0]);
         while (rightLeg.children.length > 0) rightLeg.remove(rightLeg.children[0]);
 
-        // Attach smooth GPU animation state-machine shader + VALORANT enemy Fresnel highlight shader
+        // Attach smooth GPU animation state-machine shader + AimPro contrast ramp + VALORANT enemy Fresnel highlight shader
         for (const mat of multiMats) {
           attachCharacterAnimShaderToMaterial(
             mat,
@@ -4490,6 +4511,9 @@ export function buildAgentModel(
             CHARACTER_IDENTITY_MAT4,
             CHARACTER_IDENTITY_MAT4
           );
+          if (!mat.transparent) {
+            attachAimProCharacterShaderToMaterial(mat, 0.58);
+          }
           if (!options?.isShowcase && !mat.transparent) {
             attachEnemyHighlightShaderToMaterial(mat, highlightUniforms);
           }
@@ -4667,9 +4691,12 @@ export function buildAgentModel(
         roughnessMap: detailMaps.roughnessMap,
         bumpMap: detailMaps.bumpMap,
         bumpScale: 0.0025,
-        roughness: Math.min(0.86, activeTheme.roughness + 0.30),
+        roughness: Math.min(0.84, activeTheme.roughness + 0.28),
         metalness: activeTheme.id === 'standard' ? 0.58 : Math.min(0.82, activeTheme.metalness * 0.86),
-        envMapIntensity: 1.05,
+        envMapIntensity: 1.15,
+        emissive: activeTheme.id === 'standard' ? 0x323946 : activeTheme.emissiveColor,
+        emissiveMap: tpSkinTex,
+        emissiveIntensity: activeTheme.id === 'standard' ? 0.24 : 0.28,
       });
       const tpMesh = new THREE.Mesh(wepGeo, tpWepMat);
       tpMesh.name = `tpWeapon_${weaponId}`;

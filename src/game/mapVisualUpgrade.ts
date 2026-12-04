@@ -1569,9 +1569,9 @@ export function buildBiomePbrMaterialSet(
       normalMap: floorMaps.normalMap,
       normalScale: new THREE.Vector2(0.88, 0.88),
       roughnessMap: floorMaps.roughnessMap,
-      roughness: 0.9,
-      metalness: spec.floorKind === 'steel' ? 0.36 : 0.06,
-      envMapIntensity: 0.74,
+      roughness: 0.92,
+      metalness: spec.floorKind === 'steel' ? 0.28 : 0.04,
+      envMapIntensity: 0.68,
     })
   );
 
@@ -1581,9 +1581,9 @@ export function buildBiomePbrMaterialSet(
       normalMap: wallMaps.normalMap,
       normalScale: new THREE.Vector2(0.95, 0.95),
       roughnessMap: wallMaps.roughnessMap,
-      roughness: 0.88,
-      metalness: spec.wallKind === 'shipyard' ? 0.34 : 0.06,
-      envMapIntensity: 0.72,
+      roughness: 0.9,
+      metalness: spec.wallKind === 'shipyard' ? 0.28 : 0.04,
+      envMapIntensity: 0.66,
     })
   );
 
@@ -1594,9 +1594,9 @@ export function buildBiomePbrMaterialSet(
       normalMap: wallMaps.normalMap,
       normalScale: new THREE.Vector2(1.0, 1.0),
       roughnessMap: wallMaps.roughnessMap,
-      roughness: 0.9,
-      metalness: spec.wallKind === 'shipyard' ? 0.38 : 0.08,
-      envMapIntensity: 0.7,
+      roughness: 0.92,
+      metalness: spec.wallKind === 'shipyard' ? 0.3 : 0.06,
+      envMapIntensity: 0.64,
     })
   );
 
@@ -1606,9 +1606,9 @@ export function buildBiomePbrMaterialSet(
       normalMap: trimMaps.normalMap,
       normalScale: new THREE.Vector2(0.78, 0.78),
       roughnessMap: trimMaps.roughnessMap,
-      roughness: 0.72,
-      metalness: 0.18,
-      envMapIntensity: 0.78,
+      roughness: 0.76,
+      metalness: 0.14,
+      envMapIntensity: 0.74,
     })
   );
 
@@ -1618,9 +1618,9 @@ export function buildBiomePbrMaterialSet(
       normalMap: crateMaps.normalMap,
       normalScale: new THREE.Vector2(1.05, 1.05),
       roughnessMap: crateMaps.roughnessMap,
-      roughness: 0.54,
-      metalness: 0.56,
-      envMapIntensity: 0.88,
+      roughness: 0.56,
+      metalness: 0.48,
+      envMapIntensity: 0.84,
     })
   );
 
@@ -1632,9 +1632,9 @@ export function buildBiomePbrMaterialSet(
       roughnessMap: radMaps.roughnessMap,
       emissive: 0x065f46,
       emissiveIntensity: 0.35,
-      roughness: 0.44,
-      metalness: 0.54,
-      envMapIntensity: 0.92,
+      roughness: 0.46,
+      metalness: 0.46,
+      envMapIntensity: 0.88,
     })
   );
 
@@ -1644,9 +1644,9 @@ export function buildBiomePbrMaterialSet(
       normalMap: woodMaps.normalMap,
       normalScale: new THREE.Vector2(0.95, 0.95),
       roughnessMap: woodMaps.roughnessMap,
-      roughness: 0.84,
-      metalness: 0.06,
-      envMapIntensity: 0.66,
+      roughness: 0.86,
+      metalness: 0.04,
+      envMapIntensity: 0.62,
     })
   );
 
@@ -1656,9 +1656,9 @@ export function buildBiomePbrMaterialSet(
       normalMap: elevMaps.normalMap,
       normalScale: new THREE.Vector2(0.88, 0.88),
       roughnessMap: elevMaps.roughnessMap,
-      roughness: 0.84,
-      metalness: spec.floorKind === 'steel' ? 0.34 : 0.12,
-      envMapIntensity: 0.75,
+      roughness: 0.86,
+      metalness: spec.floorKind === 'steel' ? 0.28 : 0.1,
+      envMapIntensity: 0.7,
     })
   );
 
@@ -1678,9 +1678,9 @@ export function buildBiomePbrMaterialSet(
       normalMap: metalMaps.normalMap,
       normalScale: new THREE.Vector2(0.76, 0.76),
       roughnessMap: metalMaps.roughnessMap,
-      roughness: 0.42,
-      metalness: 0.74,
-      envMapIntensity: 0.96,
+      roughness: 0.44,
+      metalness: 0.68,
+      envMapIntensity: 0.92,
     })
   );
 
@@ -1701,11 +1701,56 @@ export function buildBiomePbrMaterialSet(
       normalMap: roofMaps.normalMap,
       normalScale: new THREE.Vector2(1.05, 1.05),
       roughnessMap: roofMaps.roughnessMap,
-      roughness: 0.78,
-      metalness: 0.12,
-      envMapIntensity: 0.72,
+      roughness: 0.8,
+      metalness: 0.1,
+      envMapIntensity: 0.68,
     })
   );
+
+  if (!isSoftwareGl) {
+    attachAimProSurfaceShader(floor, {
+      pattern: 'tile',
+      tileMeters: 1.35,
+      patternBlend: 0.34,
+      seamDarken: 0.16,
+      rampStrength: 0.72,
+    });
+    attachAimProSurfaceShader(elevated, {
+      pattern: 'tile',
+      tileMeters: 1.2,
+      patternBlend: 0.34,
+      seamDarken: 0.16,
+      rampStrength: 0.72,
+    });
+    attachAimProSurfaceShader(wall, {
+      pattern: 'stone',
+      tileMeters: 1.55,
+      patternBlend: 0.32,
+      seamDarken: 0.18,
+      rampStrength: 0.76,
+    });
+    attachAimProSurfaceShader(solid, {
+      pattern: 'stone',
+      tileMeters: 1.55,
+      patternBlend: 0.32,
+      seamDarken: 0.18,
+      rampStrength: 0.76,
+    });
+    attachAimProSurfaceShader(trim, {
+      pattern: 'tile',
+      tileMeters: 1.0,
+      patternBlend: 0.2,
+      seamDarken: 0.12,
+      rampStrength: 0.68,
+    });
+    attachAimProSurfaceShader(cover, {
+      pattern: 'tile',
+      tileMeters: 0.9,
+      patternBlend: 0.18,
+      seamDarken: 0.12,
+      rampStrength: 0.7,
+    });
+  }
 
   // If real high-res VALORANT textures weren't preloaded yet, fetch & hot-upgrade all materials seamlessly!
   const needsAsyncPhotoUpgrade =
@@ -2206,3 +2251,283 @@ export function buildArchitectural3DDressing(
   dressing.updateMatrixWorld(true);
   return dressing;
 }
+
+/**
+ * AimPro AL_GAME_RAMP (32-step stylized contrast ramp from https://aimpro.world/aim)
+ * Produces crisp readable light/shadow separation across architectural blocks & characters.
+ */
+export const AIMPRO_GAME_RAMP_GLSL = `
+float alGameRamp(float x) {
+  float k = clamp(x, 0.0, 1.0) * 31.0;
+  int idx = int(floor(k));
+  float f = fract(k);
+  const float r[32] = float[32](
+    0.302, 0.314, 0.329, 0.349, 0.373, 0.400, 0.427, 0.459,
+    0.494, 0.529, 0.569, 0.608, 0.647, 0.686, 0.725, 0.765,
+    0.800, 0.835, 0.867, 0.894, 0.922, 0.945, 0.965, 0.980,
+    0.988, 0.992, 0.996, 1.000, 1.000, 1.000, 1.000, 1.000
+  );
+  int i0 = clamp(idx, 0, 31);
+  int i1 = clamp(idx + 1, 0, 31);
+  return mix(r[i0], r[i1], f);
+}
+`;
+
+export interface AimProSurfaceShaderOptions {
+  pattern: 'tile' | 'stone';
+  tileMeters?: number;
+  patternBlend?: number;
+  seamDarken?: number;
+  rampStrength?: number;
+}
+
+/**
+ * Attaches AimPro's anti-aliased screen-derivative world-space triplanar architectural shader
+ * (`tile` tactical concrete slab seams or `stone` Voronoi ashlar masonry) + stylized contrast ramp
+ * onto a MeshStandardMaterial while preserving base albedo/normal maps and InstancedMesh matrices.
+ */
+export function attachAimProSurfaceShader(
+  mat: THREE.MeshStandardMaterial,
+  opts: AimProSurfaceShaderOptions
+): THREE.MeshStandardMaterial {
+  const pattern = opts.pattern;
+  const tileMeters = Math.max(0.4, opts.tileMeters ?? (pattern === 'stone' ? 1.55 : 1.35));
+  const patternBlend = THREE.MathUtils.clamp(opts.patternBlend ?? 0.32, 0.0, 1.0);
+  const seamDarken = THREE.MathUtils.clamp(opts.seamDarken ?? 0.16, 0.0, 0.45);
+  const rampStrength = THREE.MathUtils.clamp(opts.rampStrength ?? 0.72, 0.0, 1.0);
+
+  mat.polygonOffset = true;
+  mat.polygonOffsetFactor = 1;
+  mat.polygonOffsetUnits = 1;
+  (mat as unknown as { extensions?: Record<string, boolean> }).extensions = {
+    ...((mat as unknown as { extensions?: Record<string, boolean> }).extensions ?? {}),
+    derivatives: true,
+  };
+  mat.customProgramCacheKey = () =>
+    `aimpro_surf_${pattern}_${tileMeters.toFixed(2)}_${patternBlend.toFixed(2)}_${rampStrength.toFixed(2)}`;
+
+  const prevCompile = mat.onBeforeCompile;
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) prevCompile(shader, renderer);
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vAlSurfacePos;
+varying vec3 vAlWorldNormal;`
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+vec4 alWp = vec4(transformed, 1.0);
+#ifdef USE_INSTANCING
+  alWp = instanceMatrix * alWp;
+#endif
+alWp = modelMatrix * alWp;
+vAlSurfacePos = alWp.xyz;
+vec3 alWn = objectNormal;
+#ifdef USE_INSTANCING
+  alWn = mat3(instanceMatrix) * alWn;
+#endif
+vAlWorldNormal = normalize(mat3(modelMatrix) * alWn);`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vAlSurfacePos;
+varying vec3 vAlWorldNormal;
+${AIMPRO_GAME_RAMP_GLSL}
+float alHash1(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+vec2 alProject(vec3 wp, vec3 wn) {
+  vec3 an = abs(wn);
+  if (an.y >= an.x && an.y >= an.z) return wp.xz;
+  if (an.x >= an.z) return wp.zy;
+  return wp.xy;
+}
+float alTileMask(vec2 p, float px, float scale, out float cellShade) {
+  vec2 uv = p / scale;
+  vec2 cell = floor(uv);
+  vec2 f = fract(uv);
+  cellShade = 0.90 + 0.20 * alHash1(cell);
+  float grout = scale * 0.03;
+  vec2 d = min(f, 1.0 - f) * scale;
+  float edge = min(d.x, d.y);
+  float aa = max(px * 1.15, grout * 0.4);
+  float seam = 1.0 - smoothstep(grout, grout + aa, edge);
+  float farFade = 1.0 - smoothstep(scale * 0.12, scale * 0.5, px);
+  return mix(0.11, seam, farFade);
+}
+float alStoneMask(vec2 p, float px, float scale, out float cellShade) {
+  vec2 uv = p / scale;
+  float row = floor(uv.y);
+  float shift = mod(row, 2.0) * 0.5;
+  vec2 buv = vec2(uv.x + shift, uv.y * 1.5);
+  vec2 cell = floor(buv);
+  vec2 f = fract(buv);
+  cellShade = 0.86 + 0.28 * alHash1(cell);
+  float mortar = scale * 0.08;
+  float dx = min(f.x, 1.0 - f.x) * scale;
+  float dy = min(f.y, 1.0 - f.y) * (scale / 1.5);
+  float edge = min(dx, dy);
+  float aa = max(px * 1.2, mortar * 0.42);
+  float seam = 1.0 - smoothstep(mortar * 0.5, mortar * 0.5 + aa, edge);
+  float farFade = 1.0 - smoothstep(scale * 0.12, scale * 0.5, px);
+  return mix(0.18, seam, farFade);
+}`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+{
+  vec2 alUv = alProject(vAlSurfacePos, vAlWorldNormal);
+  float alPx = max(length(dFdx(alUv)), length(dFdy(alUv))) + 1e-6;
+  float alShade = 1.0;
+  float alSeam = ${pattern === 'stone' ? `alStoneMask(alUv, alPx, ${tileMeters.toFixed(3)}, alShade)` : `alTileMask(alUv, alPx, ${tileMeters.toFixed(3)}, alShade)`};
+  vec3 alPatCol = diffuseColor.rgb * alShade * (1.0 - alSeam * ${seamDarken.toFixed(3)});
+  diffuseColor.rgb = mix(diffuseColor.rgb, alPatCol, ${patternBlend.toFixed(3)});
+}`
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+{
+  float alLitLuma = max(dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114)), 1e-4);
+  float alRamped = alGameRamp(clamp(alLitLuma * 0.68 + 0.22, 0.0, 1.0));
+  float alRatio = mix(1.0, alRamped / max(alLitLuma, 0.18), ${(rampStrength * 0.42).toFixed(3)});
+  reflectedLight.directDiffuse *= clamp(alRatio, 0.72, 1.28);
+  reflectedLight.indirectDiffuse *= 0.94;
+}`
+      );
+  };
+  mat.needsUpdate = true;
+  return mat;
+}
+
+/**
+ * Adds crisp AimPro architectural dark block edges (`0x0d1116`, opacity `0.55`) around
+ * geometric box faces so peek corners, head-glitch covers, and elevation steps pop clearly.
+ * Shares cached EdgesGeometry per source geometry UUID and sets __isCollidable = false.
+ */
+export function buildAimProBlockEdges(
+  root: THREE.Object3D,
+  opts: {
+    colorHex?: number;
+    opacity?: number;
+    thresholdAngle?: number;
+    maxMeshes?: number;
+  } = {}
+): { group: THREE.Group; dispose: () => void } {
+  const colorHex = opts.colorHex ?? 0x0d1116;
+  const opacity = opts.opacity ?? 0.55;
+  const thresholdAngle = opts.thresholdAngle ?? 22;
+  const maxMeshes = opts.maxMeshes ?? 650;
+
+  const edgeGroup = new THREE.Group();
+  edgeGroup.name = 'AimProBlockEdges';
+  edgeGroup.userData.__isCollidable = false;
+
+  const edgeMat = new THREE.LineBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+  });
+  const cachedEdgeGeos = new Map<string, THREE.EdgesGeometry>();
+  const worldPos = new THREE.Vector3();
+  const worldQuat = new THREE.Quaternion();
+  const worldScale = new THREE.Vector3();
+
+  root.updateMatrixWorld(true);
+  let count = 0;
+
+  root.traverse((obj) => {
+    if (count >= maxMeshes) return;
+    if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh) return;
+    if (!obj.geometry || obj.userData.__isCollidable === false) return;
+    if (obj.userData.surf === 'floor') return;
+
+    const posAttr = obj.geometry.getAttribute('position');
+    if (!posAttr || posAttr.count > 2400) return;
+
+    let eGeo = cachedEdgeGeos.get(obj.geometry.uuid);
+    if (!eGeo) {
+      eGeo = new THREE.EdgesGeometry(obj.geometry, thresholdAngle);
+      cachedEdgeGeos.set(obj.geometry.uuid, eGeo);
+    }
+
+    const lines = new THREE.LineSegments(eGeo, edgeMat);
+    obj.matrixWorld.decompose(worldPos, worldQuat, worldScale);
+    lines.position.copy(worldPos);
+    lines.quaternion.copy(worldQuat);
+    lines.scale.copy(worldScale).multiplyScalar(1.0015);
+    lines.userData.__isCollidable = false;
+    lines.matrixAutoUpdate = false;
+    lines.updateMatrix();
+    edgeGroup.add(lines);
+    count++;
+  });
+
+  return {
+    group: edgeGroup,
+    dispose: () => {
+      cachedEdgeGeos.forEach((g) => g.dispose());
+      cachedEdgeGeos.clear();
+      edgeMat.dispose();
+    },
+  };
+}
+
+/**
+ * Applies AimPro's crisp 32-step AL_GAME_RAMP diffuse contrast separation to opaque
+ * materials (e.g. .glb map geometry) without overriding existing hand-painted textures.
+ */
+export function attachAimProGameContrastShader(
+  mat: THREE.MeshStandardMaterial,
+  rampStrength = 0.62
+): THREE.MeshStandardMaterial {
+  if (mat.userData.__alAimProRampAttached) return mat;
+  mat.userData.__alAimProRampAttached = true;
+  const s = THREE.MathUtils.clamp(rampStrength, 0.0, 1.0);
+  const hasOwnCacheKey = Object.prototype.hasOwnProperty.call(mat, 'customProgramCacheKey');
+  const prevCacheKey = hasOwnCacheKey ? mat.customProgramCacheKey.bind(mat) : null;
+  const hasOwnCompile = Object.prototype.hasOwnProperty.call(mat, 'onBeforeCompile');
+  const prevCompile = hasOwnCompile ? mat.onBeforeCompile : null;
+
+  mat.customProgramCacheKey = () => {
+    const base = prevCacheKey ? prevCacheKey() : '';
+    const tag = `aimpro_ramp_${s.toFixed(2)}`;
+    return base ? `${base}_${tag}` : tag;
+  };
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) prevCompile.call(mat, shader, renderer);
+    if (!shader.fragmentShader.includes('#include <lights_fragment_end>')) return;
+    if (!shader.fragmentShader.includes('alGameRamp(')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        `#include <common>\n${AIMPRO_GAME_RAMP_GLSL}`
+      );
+    }
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_fragment_end>',
+      `#include <lights_fragment_end>
+{
+  float alLitLuma = max(dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114)), 1e-4);
+  float alRamped = alGameRamp(clamp(alLitLuma * 0.68 + 0.22, 0.0, 1.0));
+  float alRatio = mix(1.0, alRamped / max(alLitLuma, 0.18), ${(s * 0.38).toFixed(3)});
+  reflectedLight.directDiffuse *= clamp(alRatio, 0.74, 1.24);
+  reflectedLight.indirectDiffuse *= 0.94;
+}`
+    );
+  };
+  mat.needsUpdate = true;
+  return mat;
+}
+
+

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   WorldBoxInput,
   applyWorldScaleBoxUVs,
+  buildAimProBlockEdges,
   buildArchitectural3DDressing,
   buildBiomePbrMaterialSet,
   createAtmosphericSkyDome,
@@ -477,6 +478,13 @@ export function buildValTrainerMapGroup(
   bounds.getCenter(center);
   bounds.getSize(size);
 
+  const blockEdges = !isSoftwareGl
+    ? buildAimProBlockEdges(root, { colorHex: 0x0d1116, opacity: 0.55, thresholdAngle: 22 })
+    : null;
+  if (blockEdges) {
+    root.add(blockEdges.group);
+  }
+
   // Add batched 3D architectural detailing (plinths, cornices, pilasters, windows, roofs, crate steel cages, 360° skyline)
   const floorRefY = Math.min(mapData.startFeet[1], mapData.choke[1]);
   const dressing = buildArchitectural3DDressing(
@@ -592,6 +600,7 @@ export function buildValTrainerMapGroup(
         sm.map?.dispose();
         sm.dispose();
       }
+      blockEdges?.dispose();
       biomeMats.dispose();
     },
   };

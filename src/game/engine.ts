@@ -57,6 +57,15 @@ import {
 } from './map';
 import { getValorantLightingSpec, preloadValorantBaseTextures } from './mapVisualUpgrade';
 import {
+  AIMPRO_MOVEMENT,
+  AIMPRO_WEAPON_BALLISTICS,
+  AIMPRO_WEAPON_RUN_SPEEDS,
+  AimProSpring2D,
+  evalAimProCurve,
+  recoverAimProProgress,
+  stepAimProHorizontalVelocity,
+} from './aimProPhysics';
+import {
   DEFAULT_KEYBINDS,
   KeybindActionId,
   KeybindMap,
@@ -418,16 +427,11 @@ const PLAYER_STEP_HEIGHT = 0.45; // Smooth auto step-up height (procedural maps)
 const DRIVE_3D_STEP_HEIGHT = 0.56; // Smooth auto step-up height for steep 3D GLB & ValTrainer stairs (keeps >= 1m cover solid)
 const STAND_EYE_HEIGHT = 1.60; // Standing eye height 1.60m
 const CROUCH_EYE_HEIGHT = 1.05; // Crouching eye height 1.05m
-const GRAVITY = 24.0;
-const JUMP_APEX_HEIGHT = 1.05; // Exact 1.05m jump peak to mount VALORANT boxes
-const JUMP_VELOCITY = Math.sqrt(2 * GRAVITY * JUMP_APEX_HEIGHT); // ~7.10 m/s
+const GRAVITY = AIMPRO_MOVEMENT.jump.gravity; // Exact AimPro jump gravity (~24.4565 m/s^2)
+const JUMP_VELOCITY = AIMPRO_MOVEMENT.jump.launchSpeed; // Exact AimPro launchSpeed 7.5 m/s (~1.15m apex)
 const VALORANT_HORIZONTAL_FOV_DEG = 103;
-const STOPPING_SPEED_THRESHOLD_RATIO = 0.275; // Exact 27.5% VALORANT stopping threshold (25-30% zone)
-const GROUND_STOP_FRICTION_DECEL = 44.0; // High friction: 5.4 m/s -> 0.0 m/s in ~0.12s (zero ice-skating)
-const COUNTER_STRAFE_BRAKE_DECEL = 68.0; // Instant counter-strafe braking when pressing opposite direction
-const GROUND_ACCEL_RATE = 28.0; // Snappy VALORANT ground acceleration
-const AIR_CONTROL_ACCEL_RATE = 5.5; // Limited mid-air strafe control
-const FULL_STOP_EPSILON = 0.06; // Horizontal speed <= 0.06 m/s snaps to exact 0.00 m/s
+const STOPPING_SPEED_THRESHOLD_RATIO = AIMPRO_MOVEMENT.stoppingThresholdRatio; // Exact 27.5% stopping zone
+const FULL_STOP_EPSILON = AIMPRO_MOVEMENT.fullStopEpsilon; // Horizontal speed <= 0.04 m/s snaps to exact 0.00 m/s
 
 function computeVerticalFovFromHorizontal(horizontalFovDeg: number, aspect: number): number {
   const safeAspect = Math.max(0.5, aspect || 16 / 9);
@@ -675,6 +679,8 @@ export class TacticalGameEngine {
   private recoilSpread = 0;
   private recoilPitchKick = 0;
   private recoilYawKick = 0;
+  private recoilProgress = 0;
+  private sprayTimeSinceSwitch = 0;
   private consecutiveShots = 0;
   private timeSinceLastShot = 99;
   private sprayHorizontalDir = 1;
@@ -797,6 +803,19 @@ export class TacticalGameEngine {
   private mouseSwayRoll = 0;
   private boltKick = 0;
   private adsBlend = 0;
+  private vmSpringPrimary = new AimProSpring2D(180, 22, 12);
+  private vmSpringSecondary = new AimProSpring2D(115, 16, 10);
+  private vmKickAlpha = 0;
+  private vmKickAlpha2 = 0;
+  private vmNoiseX = 0;
+  private vmNoiseY = 0;
+  private vmNoiseZ = 0;
+  private vmNoiseRoll = 0;
+  private vmNoisePitch = 0;
+  private vmNoiseYaw = 0;
+  private vmCrouchAlpha = 0;
+  private adsKickCm = 0;
+  private vmNoiseSeed = 1337;
   private currentHorizontalFov = VALORANT_HORIZONTAL_FOV_DEG;
   private currentFps = 60;
   private inSmokeIntensity = 0;
@@ -5066,22 +5085,29 @@ export class TacticalGameEngine {
       Math.PI * 0.48
     );
 
+    // Feed RK4 spring mouse-look lag (AimPro aimSpringTargetScale behavior)
+    const dYawDeg = THREE.MathUtils.radToDeg(e.movementX * radPerPx);
+    const dPitchDeg = THREE.MathUtils.radToDeg(e.movementY * radPerPx);
+    const springGain = this.isAds ? 0.35 : 0.85;
+    this.vmSpringPrimary.addTarget(-dYawDeg * springGain, dPitchDeg * springGain);
+    this.vmSpringSecondary.addTarget(-dYawDeg * springGain * 0.65, dPitchDeg * springGain * 0.65);
+
     // Subtle FPS weapon inertia sway driven by raw mouse movement
     const swayScale = this.isAds ? 0.35 : 1.0;
     this.mouseSwayX = THREE.MathUtils.clamp(
-      this.mouseSwayX - e.movementX * 0.00018 * swayScale,
-      -0.026,
-      0.026
-    );
-    this.mouseSwayY = THREE.MathUtils.clamp(
-      this.mouseSwayY + e.movementY * 0.00015 * swayScale,
+      this.mouseSwayX - e.movementX * 0.00014 * swayScale,
       -0.022,
       0.022
     );
+    this.mouseSwayY = THREE.MathUtils.clamp(
+      this.mouseSwayY + e.movementY * 0.00012 * swayScale,
+      -0.018,
+      0.018
+    );
     this.mouseSwayRoll = THREE.MathUtils.clamp(
-      this.mouseSwayRoll - e.movementX * 0.00085 * swayScale,
-      -0.09,
-      0.09
+      this.mouseSwayRoll - e.movementX * 0.0007 * swayScale,
+      -0.075,
+      0.075
     );
   };
 
@@ -6493,14 +6519,25 @@ export class TacticalGameEngine {
     const burstCount = cfg.altFireMode === 'burst4' ? 4 : 3;
     const shots = isBurst ? Math.min(burstCount, this.magAmmo[wId]) : 1;
     const pellets = isAltSpecial && wId === 'bucky' ? 5 : cfg.pellets || 1;
-    // ADS reduces rifle RPM slightly (~90%) like VALORANT
-    const adsRpmFactor = this.isAds && cfg.category === 'rifle' && !isBurst ? 1.11 : 1.0;
-    this.fireCooldown = (60 / cfg.rpm) * adsRpmFactor * (isBurst ? 2.15 : 1) * rateMult;
+    const ballistics = AIMPRO_WEAPON_BALLISTICS[wId];
+    // AimPro ADS fireRateMultiplier (0.9x for rifles -> 1 / 0.9 = 1.111x interval)
+    const adsRpmFactor =
+      this.isAds && !isBurst && ballistics
+        ? 1 / Math.max(0.5, ballistics.ads.fireRateMultiplier)
+        : this.isAds && cfg.category === 'rifle' && !isBurst
+          ? 1.111
+          : 1.0;
+    const baseRps = ballistics ? ballistics.firingRatePerSecond : cfg.rpm / 60;
+    this.fireCooldown = (1 / Math.max(0.2, baseRps)) * adsRpmFactor * (isBurst ? 2.15 : 1) * rateMult;
 
-    // Reset consecutive shot counter if recoil fully recovered
-    const recoveryWindow = cfg.recoilRecoverySec ?? 0.375;
-    if (this.timeSinceLastShot >= recoveryWindow) {
+    // Reset spray state when fully recovered
+    const recoveryWindow = ballistics
+      ? evalAimProCurve(ballistics.recoveryCurve, this.recoilProgress)
+      : cfg.recoilRecoverySec ?? 0.375;
+    if (this.timeSinceLastShot >= Math.max(0.12, recoveryWindow)) {
       this.consecutiveShots = 0;
+      this.recoilProgress = 0;
+      this.sprayTimeSinceSwitch = 0;
       this.sprayHorizontalDir = Math.random() < 0.5 ? 1 : -1;
     }
 
@@ -6523,7 +6560,7 @@ export class TacticalGameEngine {
     }
     this.timeSinceLastShot = 0;
 
-    // Spatialized gunshot + pooled brass shell casing ejection + purely visual weapon sway
+    // Spatialized gunshot + pooled brass shell casing ejection + AimPro viewmodel kick & seeded jitter
     audioEngine.playGunshot(wId, 0, 0, this.isPlayerIndoors());
     this.botSoundSystem.emit(
       'gunshot',
@@ -6547,59 +6584,79 @@ export class TacticalGameEngine {
     }
     this.weaponRecoilOffset = Math.min(0.14, this.weaponRecoilOffset + 0.068);
     this.boltKick = 1.0;
-    this.viewModelSwayX = (Math.random() - 0.5) * 0.018;
-    this.viewModelSwayY = 0.014;
+    this.vmKickAlpha = 1.0;
+    this.vmKickAlpha2 = 1.0;
+    this.adsKickCm = Math.min(1.8, this.adsKickCm + (this.isAds ? 0.95 : 0.45));
+    // Seeded procedural viewmodel jitter scaled by recoil progress
+    this.vmNoiseSeed = (this.vmNoiseSeed * 1664525 + 1013904223) >>> 0;
+    const r0 = ((this.vmNoiseSeed & 0xffff) / 0xffff) * 2 - 1;
+    const r1 = (((this.vmNoiseSeed >>> 16) & 0xffff) / 0xffff) * 2 - 1;
+    const jitterAmt = Math.min(1, 0.25 + this.recoilProgress / 6) * (this.isAds ? 0.55 : 1.0);
+    this.vmNoiseX = r0 * 0.0055 * jitterAmt;
+    this.vmNoiseY = (Math.abs(r1) * 0.5 + 0.25) * 0.0045 * jitterAmt;
+    this.vmNoiseZ = 0.008 * jitterAmt;
+    this.vmNoiseRoll = r0 * 0.032 * jitterAmt;
+    this.vmNoisePitch = (0.015 + Math.abs(r1) * 0.012) * jitterAmt;
+    this.vmNoiseYaw = r1 * 0.014 * jitterAmt;
+    this.viewModelSwayX = r0 * 0.012;
+    this.viewModelSwayY = 0.012;
     if (this.activeViewModel && this.ballisticFx && !this.isScoped) {
       this.activeViewModel.muzzleFlash.getWorldPosition(_vecA);
       _forward.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
       this.ballisticFx.spawnMuzzleSmokePuff(_vecA, _forward, this.camera.position);
     }
 
-    // Exact VALORANT recoil curves (Vandal: 1-4 vertical climb -> 5+ horizontal sway; Phantom: tighter climb)
+    // AimPro piecewise spline recoil progression (pitchCurve, yawCurve, yawSwitch, errorCurve)
     const isCrouching = this.isActionHeld('crouch');
     const crouchRecoilMult = isCrouching ? 0.78 : 1.0;
-    const adsRecoilMult = this.isAds ? 0.85 : 1.0;
-    const recoilScale = crouchRecoilMult * adsRecoilMult;
+    const adsPitchMult = this.isAds ? (ballistics?.ads.pitchRecoilMultiplier ?? 0.85) : 1.0;
+    const adsYawMult = this.isAds ? (ballistics?.ads.yawRecoilMultiplier ?? 0.85) : 1.0;
+    const adsErrMult = this.isAds ? (ballistics?.ads.errorMultiplier ?? 0.78) : 1.0;
 
-    this.recoilSpread = Math.min(
-      cfg.maxRecoil,
-      this.recoilSpread + cfg.recoilPerShot * shots * recoilScale
-    );
+    if (ballistics) {
+      const prevProg = this.recoilProgress;
+      const nextProg = Math.min(cfg.magSize || 25, prevProg + shots);
+      this.recoilProgress = nextProg;
 
-    if (wId === 'vandal') {
-      if (this.consecutiveShots <= 4) {
-        // Shots 1-4: crisp vertical climb, minimal horizontal drift
-        this.recoilPitchKick = Math.min(0.145, this.recoilPitchKick + 0.0195 * recoilScale);
-        this.recoilYawKick += (Math.random() - 0.5) * 0.0028 * recoilScale;
-      } else {
-        // Shots 5+: vertical plateau + VALORANT left/right horizontal spray sway
-        if (this.consecutiveShots === 9 || this.consecutiveShots === 14) {
+      const prevPitchDeg = evalAimProCurve(ballistics.pitchCurve, prevProg);
+      const nextPitchDeg = evalAimProCurve(ballistics.pitchCurve, nextProg);
+      const dPitchRad = THREE.MathUtils.degToRad(Math.max(0, nextPitchDeg - prevPitchDeg)) * crouchRecoilMult * adsPitchMult;
+      this.recoilPitchKick = THREE.MathUtils.clamp(this.recoilPitchKick + dPitchRad, 0, 0.22);
+
+      // Protected bullets (first 4..5) keep minimal horizontal drift before yawSwitch engages
+      if (this.consecutiveShots > ballistics.yawSwitch.protectedBulletCount) {
+        const canSwitch = this.sprayTimeSinceSwitch >= ballistics.yawSwitch.timeToSwitchSeconds;
+        if (canSwitch && Math.random() < ballistics.yawSwitch.baseSwitchChance) {
           this.sprayHorizontalDir *= -1;
+          this.sprayTimeSinceSwitch = 0;
         }
-        this.recoilPitchKick = Math.min(0.155, this.recoilPitchKick + 0.0065 * recoilScale);
+        const prevYawDeg = evalAimProCurve(ballistics.yawCurve, prevProg);
+        const nextYawDeg = evalAimProCurve(ballistics.yawCurve, nextProg);
+        const dYawRad =
+          THREE.MathUtils.degToRad(Math.max(0.05, nextYawDeg - prevYawDeg) + Math.random() * 0.28) *
+          crouchRecoilMult *
+          adsYawMult;
         this.recoilYawKick = THREE.MathUtils.clamp(
-          this.recoilYawKick + this.sprayHorizontalDir * (0.011 + Math.random() * 0.006) * recoilScale,
-          -0.085,
-          0.085
+          this.recoilYawKick + this.sprayHorizontalDir * dYawRad,
+          -0.09,
+          0.09
         );
-      }
-    } else if (wId === 'phantom') {
-      if (this.consecutiveShots <= 5) {
-        // Phantom: smoother, tighter vertical climb
-        this.recoilPitchKick = Math.min(0.125, this.recoilPitchKick + 0.0145 * recoilScale);
-        this.recoilYawKick += (Math.random() - 0.5) * 0.002 * recoilScale;
       } else {
-        if (this.consecutiveShots === 10 || this.consecutiveShots === 16) {
-          this.sprayHorizontalDir *= -1;
-        }
-        this.recoilPitchKick = Math.min(0.132, this.recoilPitchKick + 0.0045 * recoilScale);
-        this.recoilYawKick = THREE.MathUtils.clamp(
-          this.recoilYawKick + this.sprayHorizontalDir * (0.008 + Math.random() * 0.0045) * recoilScale,
-          -0.068,
-          0.068
-        );
+        this.recoilYawKick += (Math.random() - 0.5) * 0.0022 * crouchRecoilMult * adsYawMult;
       }
+
+      const firingDeg = Math.max(0, evalAimProCurve(ballistics.errorCurve, nextProg) - ballistics.firstShotErrorDeg);
+      this.recoilSpread = THREE.MathUtils.clamp(
+        THREE.MathUtils.degToRad(firingDeg * adsErrMult * crouchRecoilMult),
+        0,
+        cfg.maxRecoil
+      );
     } else {
+      const recoilScale = crouchRecoilMult * (this.isAds ? 0.85 : 1.0);
+      this.recoilSpread = Math.min(
+        cfg.maxRecoil,
+        this.recoilSpread + cfg.recoilPerShot * shots * recoilScale
+      );
       this.recoilPitchKick = Math.min(0.14, this.recoilPitchKick + cfg.recoilPerShot * 1.38 * recoilScale);
       if (this.consecutiveShots >= 4) {
         this.recoilYawKick = THREE.MathUtils.clamp(
@@ -6720,9 +6777,10 @@ export class TacticalGameEngine {
     isAccurate: boolean;
     horizontalSpeed: number;
     maxRunSpeed: number;
+    counterStrafeState: 'ok' | 'decel' | 'moving' | 'air';
   } {
     const cfg = WEAPONS[wId];
-    const maxRunSpeed = cfg.baseMoveSpeed ?? 5.4;
+    const maxRunSpeed = AIMPRO_WEAPON_RUN_SPEEDS[wId] ?? cfg.baseMoveSpeed ?? 5.4;
     const horizontalSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
     const stopThresholdSpeed = maxRunSpeed * STOPPING_SPEED_THRESHOLD_RATIO;
 
@@ -6733,6 +6791,7 @@ export class TacticalGameEngine {
         isAccurate: false,
         horizontalSpeed,
         maxRunSpeed,
+        counterStrafeState: 'air',
       };
     }
 
@@ -6743,6 +6802,7 @@ export class TacticalGameEngine {
         isAccurate: true,
         horizontalSpeed: 0,
         maxRunSpeed,
+        counterStrafeState: 'ok',
       };
     }
 
@@ -6760,6 +6820,7 @@ export class TacticalGameEngine {
         isAccurate: true,
         horizontalSpeed,
         maxRunSpeed,
+        counterStrafeState: 'ok',
       };
     }
 
@@ -6770,14 +6831,17 @@ export class TacticalGameEngine {
       0,
       1.35
     );
-    // Authentic VALORANT movement inaccuracy: sharp run-and-gun penalty, tighter when walking/crouching
-    const paceMult = isCrouching ? 0.30 : isWalking ? 0.44 : 1.0;
+    // Authentic AimPro/VALORANT movement inaccuracy: sharp run-and-gun penalty, tighter when walking/crouching
+    const paceMult = isCrouching ? 0.28 : isWalking ? 0.42 : 1.0;
     const moveSpread = cfg.moveSpread * (0.12 + Math.pow(overRatio, 0.85) * 1.18) * paceMult;
+    const counterStrafeState: 'ok' | 'decel' | 'moving' | 'air' =
+      horizontalSpeed <= maxRunSpeed * 0.6 ? 'decel' : 'moving';
     return {
       moveSpread,
       isAccurate: false,
       horizontalSpeed,
       maxRunSpeed,
+      counterStrafeState,
     };
   }
 
@@ -6792,7 +6856,7 @@ export class TacticalGameEngine {
     const isCrouching = this.isActionHeld('crouch');
     const { moveSpread, horizontalSpeed } = this.computeMovementInaccuracy(wId);
 
-    // Base spread: dead-center precision on completely stopped first shot for rifles & scoped snipers
+    // Base spread: AimPro dead-center precision on completely stopped first shot for rifles & scoped snipers
     const isDeadStopFirstShot =
       this.playerGrounded &&
       this.dashTimer <= 0 &&
@@ -6802,11 +6866,12 @@ export class TacticalGameEngine {
       this.recoilSpread < 0.0005 &&
       extraBurstSpread === 0;
 
+    const ballistics = AIMPRO_WEAPON_BALLISTICS[wId];
     let baseSpread =
       cfg.hasScope && this.isScoped
         ? 0.00025
         : this.isAds
-          ? cfg.baseSpread * 0.55
+          ? cfg.baseSpread * (ballistics?.ads.errorMultiplier ?? 0.55)
           : cfg.baseSpread;
 
     if (isDeadStopFirstShot) {
@@ -8344,13 +8409,18 @@ export class TacticalGameEngine {
     const instantFps = 1 / Math.max(0.004, dt);
     this.currentFps = THREE.MathUtils.damp(this.currentFps, Math.min(240, instantFps), 4, dt);
 
-    // Smooth camera FOV transitions for ADS, Scope, and Dash/Blink speed burst
+    // AimPro exact 0.15s eased ADS transition + Scope + Dash/Blink FOV
     if (this.camera) {
       const targetAds = this.isAds && !this.isScoped ? 1 : 0;
-      this.adsBlend = THREE.MathUtils.damp(this.adsBlend, targetAds, 16, dt);
+      const transSec = 0.15;
+      if (targetAds > this.adsBlend) {
+        this.adsBlend = Math.min(1, this.adsBlend + dt / transSec);
+      } else if (targetAds < this.adsBlend) {
+        this.adsBlend = Math.max(0, this.adsBlend - dt / transSec);
+      }
       const targetHFov = this.getEffectiveHorizontalFov() + this.dashSpeedEffect * 10.5;
-      if (Math.abs(this.currentHorizontalFov - targetHFov) > 0.04) {
-        this.currentHorizontalFov = THREE.MathUtils.damp(this.currentHorizontalFov, targetHFov, 15, dt);
+      if (Math.abs(this.currentHorizontalFov - targetHFov) > 0.03) {
+        this.currentHorizontalFov = THREE.MathUtils.damp(this.currentHorizontalFov, targetHFov, 22, dt);
         this.camera.fov = computeVerticalFovFromHorizontal(this.currentHorizontalFov, this.camera.aspect);
         this.camera.updateProjectionMatrix();
       }
@@ -9088,7 +9158,11 @@ export class TacticalGameEngine {
     const activePlayerHeight = isCrouching ? CROUCH_PLAYER_HEIGHT : PLAYER_HEIGHT;
 
     const targetEye = isCrouching ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT;
-    this.eyeHeight = THREE.MathUtils.damp(this.eyeHeight, targetEye, 20, dt);
+    const crouchStep = dt / AIMPRO_MOVEMENT.crouch.transitionSeconds;
+    this.vmCrouchAlpha = isCrouching
+      ? Math.min(1, this.vmCrouchAlpha + crouchStep)
+      : Math.max(0, this.vmCrouchAlpha - crouchStep);
+    this.eyeHeight = THREE.MathUtils.damp(this.eyeHeight, targetEye, 22, dt);
 
     let slowMult = 1.0;
     let inSlowField = false;
@@ -9115,12 +9189,10 @@ export class TacticalGameEngine {
       _vecA.set(0, 0, 0).addScaledVector(_forward, -moveZ).addScaledVector(_right, moveX);
       if (_vecA.lengthSq() > 0) _vecA.normalize();
 
-      // Exact VALORANT weapon-weight movement speeds (Knife 6.73, Rifle 5.4, Operator 5.13 m/s)
-      const weaponRunSpeed = weaponCfg.baseMoveSpeed ?? 5.4;
-      const stanceMult = isCrouching ? 0.5 : isWalking ? 0.55 : 1.0;
+      // Exact AimPro 128Hz weapon-weight movement speeds & ADS/crouch/walk multipliers
+      const weaponRunSpeed = AIMPRO_WEAPON_RUN_SPEEDS[wId] ?? weaponCfg.baseMoveSpeed ?? 5.4;
       const scopeMult = this.isScoped ? 0.6 : this.isAds ? 0.76 : 1.0;
       const stimMult = this.sprintTimer > 0 ? 1.48 : this.overclockTimer > 0 ? 1.2 : 1.0;
-      // Task 1: Concuss / Stun and Slow reduce movement speed by -50% (0.50x)
       const statusSlow =
         this.playerAbilityImmuneTimer > 0
           ? 1.0
@@ -9135,64 +9207,24 @@ export class TacticalGameEngine {
         this.customModsCache.debuffImmune || this.playerAbilityImmuneTimer > 0
           ? 1.0
           : Math.min(slowMult, statusSlow);
-      const speed =
-        weaponRunSpeed *
-        stanceMult *
-        scopeMult *
-        effectiveSlow *
-        stimMult *
-        this.customModsCache.moveSpeedMult;
+      const extraSpeedMult = scopeMult * effectiveSlow * stimMult * this.customModsCache.moveSpeedMult;
 
-      // VALORANT Stopping Physics:
-      // 1) Simultaneous opposite keys (A+D / W+S) cancel moveX / moveZ -> _vecA = (0, 0) -> instant stop
-      // 2) Key release -> high linear ground friction brings 5.4 m/s -> 0.00 m/s in ~0.12s (zero ice-skating)
-      // 3) Counter-strafe (input opposes current velocity) -> strong braking through 0, then reverses cleanly if held
-      const hasMoveInput = _vecA.lengthSq() > 0.0001;
-      const targetVx = _vecA.x * speed;
-      const targetVz = _vecA.z * speed;
+      const stepped = stepAimProHorizontalVelocity({
+        vx: this.playerVel.x,
+        vz: this.playerVel.z,
+        wishX: _vecA.x,
+        wishZ: _vecA.z,
+        runSpeed: weaponRunSpeed,
+        grounded: this.playerGrounded,
+        walking: isWalking,
+        crouching: isCrouching,
+        extraSpeedMult,
+        dt,
+      });
+      this.playerVel.x = stepped.vx;
+      this.playerVel.z = stepped.vz;
 
-      if (this.playerGrounded) {
-        const curSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
-        if (!hasMoveInput) {
-          // Crisp high-friction linear deceleration (~0.12s full stop from 5.4 m/s)
-          const drop = GROUND_STOP_FRICTION_DECEL * dt;
-          if (curSpeed <= drop || curSpeed <= FULL_STOP_EPSILON) {
-            this.playerVel.x = 0;
-            this.playerVel.z = 0;
-          } else {
-            const scale = (curSpeed - drop) / curSpeed;
-            this.playerVel.x *= scale;
-            this.playerVel.z *= scale;
-          }
-        } else {
-          const velDotInput = this.playerVel.x * _vecA.x + this.playerVel.z * _vecA.z;
-          const isCounterStrafing = curSpeed > 0.12 && velDotInput < -0.05;
-          if (isCounterStrafing) {
-            // Instant counter-strafe braking: pull velocity sharply toward target across 0
-            const dvx = targetVx - this.playerVel.x;
-            const dvz = targetVz - this.playerVel.z;
-            const dvLen = Math.hypot(dvx, dvz);
-            const maxStep = COUNTER_STRAFE_BRAKE_DECEL * dt;
-            if (dvLen <= maxStep) {
-              this.playerVel.x = targetVx;
-              this.playerVel.z = targetVz;
-            } else {
-              const inv = maxStep / dvLen;
-              this.playerVel.x += dvx * inv;
-              this.playerVel.z += dvz * inv;
-            }
-          } else {
-            this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, targetVx, GROUND_ACCEL_RATE, dt);
-            this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, targetVz, GROUND_ACCEL_RATE, dt);
-          }
-        }
-      } else if (hasMoveInput) {
-        // Mid-air strafing has limited air acceleration (preserves jump momentum)
-        this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, targetVx, AIR_CONTROL_ACCEL_RATE, dt);
-        this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, targetVz, AIR_CONTROL_ACCEL_RATE, dt);
-      }
-
-      const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
+      const horizSpeed = stepped.speed;
       // Walking (Shift) & Crouching (Ctrl) produce ZERO footsteps like VALORANT; Slow fields make footsteps louder
       if (this.playerGrounded && (horizSpeed > weaponRunSpeed * 0.62 || (inSlowField && horizSpeed > 1.2)) && !isWalking && !isCrouching) {
         this.footstepTimer -= dt;
@@ -9717,24 +9749,57 @@ export class TacticalGameEngine {
     }
 
     this.timeSinceLastShot += dt;
-    const recSec = cfg.recoilRecoverySec ?? 0.375;
-    // Exact VALORANT recoil recovery window (Vandal = 0.375s full reset)
-    const spreadDecayPerSec = cfg.maxRecoil / Math.max(0.12, recSec);
-    this.recoilSpread = Math.max(0, this.recoilSpread - spreadDecayPerSec * dt);
-    const kickLambda = 4.6 / Math.max(0.15, recSec);
+    this.sprayTimeSinceSwitch += dt;
+    const ballistics = AIMPRO_WEAPON_BALLISTICS[wId];
+    const recSec = ballistics
+      ? evalAimProCurve(ballistics.recoveryCurve, this.recoilProgress)
+      : cfg.recoilRecoverySec ?? 0.375;
+
+    if (ballistics) {
+      this.recoilProgress = recoverAimProProgress(ballistics.recoveryCurve, this.recoilProgress, dt);
+      const adsErrMult = this.isAds ? ballistics.ads.errorMultiplier : 1.0;
+      const crouchErrMult = this.isActionHeld('crouch') ? 0.78 : 1.0;
+      const errDeg = Math.max(0, evalAimProCurve(ballistics.errorCurve, this.recoilProgress) - ballistics.firstShotErrorDeg);
+      this.recoilSpread = THREE.MathUtils.clamp(
+        THREE.MathUtils.degToRad(errDeg * adsErrMult * crouchErrMult),
+        0,
+        cfg.maxRecoil
+      );
+      if (this.recoilProgress <= 0.02) {
+        this.consecutiveShots = 0;
+        this.recoilProgress = 0;
+        this.recoilSpread = 0;
+      }
+    } else {
+      const spreadDecayPerSec = cfg.maxRecoil / Math.max(0.12, recSec);
+      this.recoilSpread = Math.max(0, this.recoilSpread - spreadDecayPerSec * dt);
+      if (this.timeSinceLastShot >= recSec) {
+        this.consecutiveShots = 0;
+        this.recoilSpread = 0;
+      }
+    }
+
+    const kickLambda = 5.2 / Math.max(0.15, recSec);
     this.recoilPitchKick = THREE.MathUtils.damp(this.recoilPitchKick, 0, kickLambda, dt);
     this.recoilYawKick = THREE.MathUtils.damp(this.recoilYawKick, 0, kickLambda, dt);
-    if (this.timeSinceLastShot >= recSec) {
-      this.consecutiveShots = 0;
-      this.recoilSpread = 0;
-    }
-    this.weaponRecoilOffset = THREE.MathUtils.damp(this.weaponRecoilOffset, 0, 18, dt);
-    this.boltKick = THREE.MathUtils.damp(this.boltKick, 0, 22, dt);
-    this.viewModelSwayX = THREE.MathUtils.damp(this.viewModelSwayX, 0, 14, dt);
-    this.viewModelSwayY = THREE.MathUtils.damp(this.viewModelSwayY, 0, 14, dt);
-    this.mouseSwayX = THREE.MathUtils.damp(this.mouseSwayX, 0, 11, dt);
-    this.mouseSwayY = THREE.MathUtils.damp(this.mouseSwayY, 0, 11, dt);
-    this.mouseSwayRoll = THREE.MathUtils.damp(this.mouseSwayRoll, 0, 11, dt);
+    this.weaponRecoilOffset = THREE.MathUtils.damp(this.weaponRecoilOffset, 0, 20, dt);
+    this.boltKick = THREE.MathUtils.damp(this.boltKick, 0, 24, dt);
+    this.vmKickAlpha = Math.max(0, this.vmKickAlpha - dt / 0.14);
+    this.vmKickAlpha2 = THREE.MathUtils.damp(this.vmKickAlpha2, 0, 14, dt);
+    this.adsKickCm = THREE.MathUtils.damp(this.adsKickCm, 0, 22, dt);
+    this.vmNoiseX = THREE.MathUtils.damp(this.vmNoiseX, 0, 18, dt);
+    this.vmNoiseY = THREE.MathUtils.damp(this.vmNoiseY, 0, 18, dt);
+    this.vmNoiseZ = THREE.MathUtils.damp(this.vmNoiseZ, 0, 18, dt);
+    this.vmNoiseRoll = THREE.MathUtils.damp(this.vmNoiseRoll, 0, 18, dt);
+    this.vmNoisePitch = THREE.MathUtils.damp(this.vmNoisePitch, 0, 18, dt);
+    this.vmNoiseYaw = THREE.MathUtils.damp(this.vmNoiseYaw, 0, 18, dt);
+    this.vmSpringPrimary.step(dt);
+    this.vmSpringSecondary.step(dt);
+    this.viewModelSwayX = THREE.MathUtils.damp(this.viewModelSwayX, 0, 16, dt);
+    this.viewModelSwayY = THREE.MathUtils.damp(this.viewModelSwayY, 0, 16, dt);
+    this.mouseSwayX = THREE.MathUtils.damp(this.mouseSwayX, 0, 13, dt);
+    this.mouseSwayY = THREE.MathUtils.damp(this.mouseSwayY, 0, 13, dt);
+    this.mouseSwayRoll = THREE.MathUtils.damp(this.mouseSwayRoll, 0, 13, dt);
 
     if (this.muzzleFlashTimer > 0) {
       this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
@@ -9775,21 +9840,32 @@ export class TacticalGameEngine {
       const bobMult =
         !this.playerGrounded || horizSpeed < 0.35
           ? 0.0
-          : (1 - this.adsBlend * 0.85) * (isWalking ? 0.38 : 1.0) * Math.min(1, horizSpeed / 5.4);
+          : (1 - this.adsBlend * 0.88) * (isWalking ? 0.36 : 1.0) * Math.min(1, horizSpeed / 5.4);
       // Natural Figure-8 weapon locomotion bob
-      const bobX = Math.sin(this.weaponBobPhase) * 0.011 * bobMult;
-      const bobY = Math.sin(this.weaponBobPhase * 2) * 0.0075 * bobMult;
-      const bobRoll = Math.sin(this.weaponBobPhase) * 0.018 * bobMult;
+      const bobX = Math.sin(this.weaponBobPhase) * 0.010 * bobMult;
+      const bobY = Math.sin(this.weaponBobPhase * 2) * 0.0068 * bobMult;
+      const bobRoll = Math.sin(this.weaponBobPhase) * 0.016 * bobMult;
 
-      // Per-weapon resting & ADS sight-aligned pose interpolation
+      // AimPro crouched arm compression & subtle air drop
+      const crouchCompressionY = -this.vmCrouchAlpha * 0.018 * (1 - this.adsBlend * 0.85);
+      const crouchRollTilt = this.vmCrouchAlpha * 0.025 * (1 - this.adsBlend);
+
+      // RK4 spring mouse-look offset + secondary lag
+      const springX = THREE.MathUtils.clamp(-this.vmSpringPrimary.yaw * 0.0022, -0.026, 0.026) * (1 - this.adsBlend * 0.72);
+      const springY = THREE.MathUtils.clamp(-this.vmSpringPrimary.pitch * 0.0018, -0.022, 0.022) * (1 - this.adsBlend * 0.72);
+      const springYawRot = THREE.MathUtils.clamp(-this.vmSpringSecondary.yaw * 0.0042, -0.055, 0.055) * (1 - this.adsBlend * 0.75);
+      const springPitchRot = THREE.MathUtils.clamp(this.vmSpringSecondary.pitch * 0.0038, -0.045, 0.045) * (1 - this.adsBlend * 0.75);
+
+      // Per-weapon resting & ADS sight-aligned pose interpolation with eased ADS alpha
+      const easedAds = this.adsBlend * this.adsBlend * (3 - 2 * this.adsBlend);
       const restPos = vm.restPos;
       const adsPos = vm.adsPos;
-      const baseX = THREE.MathUtils.lerp(restPos[0], adsPos[0], this.adsBlend);
-      const baseY = THREE.MathUtils.lerp(restPos[1], adsPos[1], this.adsBlend);
-      const baseZ = THREE.MathUtils.lerp(restPos[2], adsPos[2], this.adsBlend);
-      const baseRotX = THREE.MathUtils.lerp(vm.restRot[0], vm.adsRot[0], this.adsBlend);
-      const baseRotY = THREE.MathUtils.lerp(vm.restRot[1], vm.adsRot[1], this.adsBlend);
-      const baseRotZ = THREE.MathUtils.lerp(vm.restRot[2], vm.adsRot[2], this.adsBlend);
+      const baseX = THREE.MathUtils.lerp(restPos[0], adsPos[0], easedAds);
+      const baseY = THREE.MathUtils.lerp(restPos[1], adsPos[1], easedAds);
+      const baseZ = THREE.MathUtils.lerp(restPos[2], adsPos[2], easedAds);
+      const baseRotX = THREE.MathUtils.lerp(vm.restRot[0], vm.adsRot[0], easedAds);
+      const baseRotY = THREE.MathUtils.lerp(vm.restRot[1], vm.adsRot[1], easedAds);
+      const baseRotZ = THREE.MathUtils.lerp(vm.restRot[2], vm.adsRot[2], easedAds);
 
       // Equip raise & slide/bolt rack (or knife flourish)
       const equipDuration = Math.max(0.25, cfg.equipTime || 0.75);
@@ -9799,8 +9875,7 @@ export class TacticalGameEngine {
       const equipPitch = -equipEase * 0.55;
       const knifeEquipSpin = wId === 'knife' && equipNorm > 0 ? (1 - equipNorm) * Math.PI * 2 : 0;
 
-      // Multi-stage VALORANT Reload choreography:
-      // 0.00-0.18: tilt weapon | 0.18-0.46: left hand pulls mag out | 0.46-0.76: insert fresh mag | 0.76-0.92: bolt rack | 0.92-1.00: settle
+      // Multi-stage VALORANT Reload choreography
       let relRotX = 0;
       let relRotY = 0;
       let relRotZ = 0;
@@ -9824,13 +9899,11 @@ export class TacticalGameEngine {
         relShiftY = -0.035 * tiltEnv;
 
         if (p < 0.22) {
-          // Reach left hand toward magazine well
           const t = p / 0.22;
           leftArmRelX = 0.04 * t;
           leftArmRelY = -0.05 * t;
           leftArmRelZ = 0.12 * t;
         } else if (p < 0.48) {
-          // Pull spent mag downward & drop
           const t = (p - 0.22) / 0.26;
           magOffsetY = -0.24 * t;
           magOffsetZ = 0.03 * t;
@@ -9839,7 +9912,6 @@ export class TacticalGameEngine {
           leftArmRelZ = 0.12 + 0.04 * t;
           if (t > 0.85) magVisible = false;
         } else if (p < 0.76) {
-          // Bring fresh magazine up & seat firmly
           const t = (p - 0.48) / 0.28;
           const easeOut = 1 - (1 - t) * (1 - t);
           magOffsetY = -0.24 * (1 - easeOut);
@@ -9851,7 +9923,6 @@ export class TacticalGameEngine {
             relShiftY += Math.sin(((t - 0.88) / 0.12) * Math.PI) * 0.018;
           }
         } else if (p < 0.92) {
-          // Rack charging handle / slide
           const t = (p - 0.76) / 0.16;
           const rackWave = Math.sin(t * Math.PI);
           boltPull = Math.max(boltPull, rackWave * 0.085);
@@ -9860,18 +9931,15 @@ export class TacticalGameEngine {
           leftArmRelZ = 0.07 * rackWave;
           relRotZ -= rackWave * 0.12;
         } else {
-          // Return smoothly to ready grip
           const t = (p - 0.92) / 0.08;
           leftArmRelX = 0.02 * (1 - t);
           leftArmRelY = -0.02 * (1 - t);
           leftArmRelZ = 0.05 * (1 - t);
         }
       } else if (equipNorm > 0.15 && equipNorm < 0.55 && wId !== 'knife') {
-        // Quick bolt/slide pull right after drawing weapon
         boltPull = Math.max(boltPull, Math.sin(((equipNorm - 0.15) / 0.4) * Math.PI) * 0.055);
       }
 
-      // Apply articulated reload/bolt sub-transforms
       if (vm.magazineGroup) {
         vm.magazineGroup.visible = magVisible;
         vm.magazineGroup.position.set(0, magOffsetY, magOffsetZ);
@@ -9887,14 +9955,12 @@ export class TacticalGameEngine {
         );
       }
 
-      // Smooth VALORANT-style [Y] Weapon Inspect pose
       const inspProgress = this.inspectTimer > 0 ? Math.sin((1 - this.inspectTimer / 2.6) * Math.PI) : 0;
       const inspectShiftX = inspProgress * -0.085;
       const inspectShiftY = inspProgress * 0.065;
       const inspectRotY = inspProgress * 0.62;
       const inspectRotZ = inspProgress * -0.42;
 
-      // Crisp 2-stage Knife Slash / Heavy Right-Click Stab animation
       let meleeX = 0;
       let meleeY = 0;
       let meleeZ = 0;
@@ -9905,7 +9971,6 @@ export class TacticalGameEngine {
         const p = 1 - this.meleeSwingTimer / Math.max(0.15, this.meleeSwingDuration);
         const arc = Math.sin(p * Math.PI);
         if (this.meleeSwingHeavy) {
-          // Overhead heavy stab lunge
           const windup = p < 0.28 ? -Math.sin((p / 0.28) * Math.PI * 0.5) : 0;
           const thrust = p >= 0.28 ? Math.sin(((p - 0.28) / 0.72) * Math.PI) : 0;
           meleeX = -0.09 * thrust;
@@ -9915,7 +9980,6 @@ export class TacticalGameEngine {
           meleeRotY = 0.38 * thrust;
           meleeRotZ = -0.35 * thrust;
         } else {
-          // Alternating left/right diagonal slash sweep
           const sweep = (p * 2 - 1) * this.meleeSwingDir;
           meleeX = -0.14 * arc - sweep * 0.14 * arc;
           meleeY = -0.05 * arc;
@@ -9926,30 +9990,38 @@ export class TacticalGameEngine {
         }
       }
 
-      const recoilKickZ = this.weaponRecoilOffset * (this.isAds ? 0.6 : 1.0);
-      const recoilKickPitch = this.weaponRecoilOffset * (this.isAds ? 0.72 : 1.35);
+      // AimPro multi-stage kick + ADS punch + recoil pitch/yaw sway
+      const primaryKickEnv = this.vmKickAlpha * this.vmKickAlpha;
+      const secondaryKickEnv = this.vmKickAlpha2;
+      const adsKickZ = this.adsKickCm * 0.014 * easedAds;
+      const recoilKickZ =
+        (this.weaponRecoilOffset * 0.75 + primaryKickEnv * 0.022 + secondaryKickEnv * 0.012 + adsKickZ) *
+        (this.isAds ? 0.55 : 1.0);
+      const recoilKickPitch =
+        (this.weaponRecoilOffset * 0.95 + primaryKickEnv * 0.036 + this.vmNoisePitch) *
+        (this.isAds ? 0.52 : 1.0);
 
       vm.group.position.set(
-        baseX + bobX + inspectShiftX + relShiftX + meleeX + this.viewModelSwayX + this.mouseSwayX,
-        baseY + bobY + equipDropY + inspectShiftY + relShiftY + meleeY + this.viewModelSwayY + this.mouseSwayY,
-        baseZ + recoilKickZ + meleeZ
+        baseX + bobX + springX + inspectShiftX + relShiftX + meleeX + this.viewModelSwayX + this.mouseSwayX + this.vmNoiseX,
+        baseY + bobY + crouchCompressionY + springY + equipDropY + inspectShiftY + relShiftY + meleeY + this.viewModelSwayY + this.mouseSwayY + this.vmNoiseY,
+        baseZ + recoilKickZ + this.vmNoiseZ + meleeZ
       );
       vm.group.rotation.x = THREE.MathUtils.damp(
         vm.group.rotation.x,
-        baseRotX + equipPitch + relRotX + recoilKickPitch + inspProgress * 0.18 + meleeRotX,
-        18,
+        baseRotX + equipPitch + relRotX + recoilKickPitch + springPitchRot + inspProgress * 0.18 + meleeRotX,
+        22,
         dt
       );
       vm.group.rotation.y = THREE.MathUtils.damp(
         vm.group.rotation.y,
-        baseRotY + relRotY + inspectRotY + knifeEquipSpin + meleeRotY,
-        16,
+        baseRotY + relRotY + springYawRot + this.vmNoiseYaw + inspectRotY + knifeEquipSpin + meleeRotY,
+        20,
         dt
       );
       vm.group.rotation.z = THREE.MathUtils.damp(
         vm.group.rotation.z,
-        baseRotZ + relRotZ + inspectRotZ + bobRoll + this.mouseSwayRoll + meleeRotZ,
-        16,
+        baseRotZ + relRotZ + crouchRollTilt + this.vmNoiseRoll + inspectRotZ + bobRoll + this.mouseSwayRoll + meleeRotZ,
+        20,
         dt
       );
     }
@@ -12780,9 +12852,18 @@ export class TacticalGameEngine {
     const cfg = WEAPONS[wId];
     const isWalking = this.isActionHeld('walk');
     const isCrouching = this.isActionHeld('crouch');
-    const { moveSpread, isAccurate: isStoppingAccurate } = this.computeMovementInaccuracy(wId);
+    const {
+      moveSpread,
+      isAccurate: isStoppingAccurate,
+      horizontalSpeed,
+      maxRunSpeed,
+      counterStrafeState,
+    } = this.computeMovementInaccuracy(wId);
     const movementErrorPx = Math.round(moveSpread * 320);
     const firingErrorPx = Math.round(this.recoilSpread * 380);
+    const movementErrorDeg = Math.round(THREE.MathUtils.radToDeg(moveSpread) * 100) / 100;
+    const firingErrorDeg = Math.round(THREE.MathUtils.radToDeg(this.recoilSpread) * 100) / 100;
+    const speedRatio = Math.round((horizontalSpeed / Math.max(0.01, maxRunSpeed)) * 100) / 100;
     const dynamicSpreadPx = Math.round(cfg.baseSpread * 240) + movementErrorPx + firingErrorPx;
 
     const spectating = this.isSpectating();
@@ -13039,6 +13120,10 @@ export class TacticalGameEngine {
       dynamicSpreadPx,
       movementErrorPx,
       firingErrorPx,
+      movementErrorDeg,
+      firingErrorDeg,
+      speedRatio,
+      counterStrafeState,
       isStoppingAccurate,
       networkPingMs: Math.round(netPing),
       hitmarker: this.hitmarker,

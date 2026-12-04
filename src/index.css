@@ -649,3 +649,70 @@ textarea:focus-visible {
   opacity: 8%;
 }
 
+/* AimPro Counter-Strafe / Preaim Precision Ticks */
+:root {
+  --al-preaim-amber: #ffb84d;
+  --al-preaim-green: #5ad1a0;
+}
+
+.al-preaim-overlay {
+  pointer-events: none;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.al-preaim-ticks {
+  position: relative;
+  width: 0;
+  height: 0;
+}
+
+.al-preaim-tick {
+  position: absolute;
+  top: -1.5px;
+  height: 3px;
+  width: 16px;
+  background-color: var(--al-preaim-amber);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.72);
+  transition: transform 60ms linear, background-color 80ms linear, opacity 80ms linear;
+}
+
+.al-preaim-tick.is-left {
+  right: 0;
+}
+
+.al-preaim-tick.is-right {
+  left: 0;
+}
+
+.al-preaim-tick.is-ok {
+  background-color: var(--al-preaim-green);
+  opacity: 0.92;
+}
+
+.al-preaim-tick.is-off {
+  background-color: var(--al-preaim-amber);
+  opacity: 0.96;
+}
+
+.al-preaim-label {
+  position: absolute;
+  left: 50%;
+  top: 18px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .al-preaim-tick {
+    transition: none !important;
+  }
+}
+

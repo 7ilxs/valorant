@@ -19,6 +19,9 @@ interface PracticeHudProps {
   stats: PracticeStats;
   config: PracticeConfig;
   currentWeapon: WeaponId;
+  movementErrorDeg?: number;
+  speedRatio?: number;
+  counterStrafeState?: 'ok' | 'decel' | 'moving' | 'air';
   drawerOpen: boolean;
   onToggleDrawer: () => void;
   onUpdateConfig: (partial: Partial<PracticeConfig>) => void;
@@ -71,6 +74,9 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
   stats,
   config,
   currentWeapon,
+  movementErrorDeg = 0,
+  speedRatio = 0,
+  counterStrafeState = 'ok',
   drawerOpen,
   onToggleDrawer,
   onUpdateConfig,
@@ -201,6 +207,23 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
             <span className="text-[10px] text-white/50">TIME </span>
             <strong className={stats.remainingSec !== null && stats.remainingSec <= 10 ? 'text-[#ff4655]' : ''}>
               {stats.remainingSec !== null ? `${stats.remainingSec.toFixed(1)}s` : `${stats.elapsedSec.toFixed(0)}s`}
+            </strong>
+          </div>
+          <div className="border-l border-white/15 pl-3">
+            <span className="text-[10px] text-white/50">ERR </span>
+            <strong
+              style={{
+                color: counterStrafeState === 'ok' ? '#5ad1a0' : '#ffb84d',
+              }}
+            >
+              {counterStrafeState === 'ok'
+                ? 'READY'
+                : counterStrafeState === 'air'
+                  ? 'AIR'
+                  : counterStrafeState === 'decel'
+                    ? 'STOP'
+                    : 'MOVE'}{' '}
+              {movementErrorDeg.toFixed(2)}° ({Math.round(speedRatio * 100)}%)
             </strong>
           </div>
           {stats.lastDamage > 0 && (

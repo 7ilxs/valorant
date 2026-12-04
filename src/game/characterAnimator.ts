@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { AIMPRO_GAME_RAMP_GLSL } from './mapVisualUpgrade';
 
 export type CharacterAnimState =
   | 'idle'
@@ -1014,6 +1015,78 @@ export function attachEnemyHighlightShaderToHierarchy(
   });
 }
 
+/**
+ * Applies AimPro's crisp 32-step AL_GAME_RAMP tonal separation and subtle overhead
+ * silhouette rim lighting to opaque character materials across all animation tiers,
+ * preserving existing vertex-anim and enemy-highlight onBeforeCompile hooks.
+ */
+export function attachAimProCharacterShaderToMaterial(
+  mat: THREE.Material,
+  rampStrength = 0.58
+): void {
+  if (mat.userData.__rpAimProCharShader) return;
+  if (!(mat instanceof THREE.MeshStandardMaterial) && !(mat instanceof THREE.MeshPhysicalMaterial)) {
+    return;
+  }
+  if (mat.transparent || mat.alphaTest > 0) return;
+  mat.userData.__rpAimProCharShader = true;
+
+  const s = THREE.MathUtils.clamp(rampStrength, 0, 1);
+  const hasOwnCompile = Object.prototype.hasOwnProperty.call(mat, 'onBeforeCompile');
+  const prevCompile = hasOwnCompile ? mat.onBeforeCompile : null;
+  const hasOwnCacheKey = Object.prototype.hasOwnProperty.call(mat, 'customProgramCacheKey');
+  const prevCacheKey = hasOwnCacheKey ? mat.customProgramCacheKey.bind(mat) : null;
+
+  mat.customProgramCacheKey = () => {
+    const base = prevCacheKey ? prevCacheKey() : '';
+    const tag = `aimpro_char_${s.toFixed(2)}`;
+    return base ? `${base}_${tag}` : tag;
+  };
+
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) {
+      prevCompile.call(mat, shader, renderer);
+    }
+    if (!shader.fragmentShader.includes('#include <lights_fragment_end>')) {
+      return;
+    }
+
+    if (!shader.fragmentShader.includes('alGameRamp(')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        `#include <common>\n${AIMPRO_GAME_RAMP_GLSL}`
+      );
+    }
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_fragment_end>',
+      `#include <lights_fragment_end>
+{
+  float alCharLuma = max(dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114)), 1e-4);
+  float alCharRamped = alGameRamp(clamp(alCharLuma * 0.72 + 0.20, 0.0, 1.0));
+  float alCharRatio = mix(1.0, alCharRamped / max(alCharLuma, 0.16), ${(s * 0.36).toFixed(3)});
+  reflectedLight.directDiffuse *= clamp(alCharRatio, 0.76, 1.24);
+  reflectedLight.indirectDiffuse *= 0.96;
+}`
+    );
+  };
+
+  mat.needsUpdate = true;
+}
+
+export function attachAimProCharacterShaderToHierarchy(
+  visualGroup: THREE.Object3D,
+  rampStrength = 0.58
+): void {
+  visualGroup.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      if (m) attachAimProCharacterShaderToMaterial(m, rampStrength);
+    }
+  });
+}
+
 // ============================================================================
 // Skeletal Bone Map (Tier 2: Procedural Humanoid Bone Rig for Rigged GLB/FBX)
 // ============================================================================
@@ -1201,6 +1274,7 @@ export class CharacterAnimationController {
   private curLeftTrackWeight = 1.0;
   private curWeaponYaw = 0.055;
   private curWeaponRoll = -0.04;
+  private curTorsoStanceYaw = -0.14;
   private curPoleR = new THREE.Vector3(0.68, -0.72, 0.25);
   private curPoleL = new THREE.Vector3(-0.45, -0.88, 0.15);
 
@@ -1367,18 +1441,24 @@ export class CharacterAnimationController {
     this.smoothCrouchWeight =
       this.crouchLinear * this.crouchLinear * (3 - 2 * this.crouchLinear);
 
-    // Frame-rate-independent exponential smoothing for all other locomotion/combat channels
-    this.smoothAmp = THREE.MathUtils.damp(this.smoothAmp, clampedSpeed, 10, dt);
+    // Asymmetric counter-strafe stride damping: fast crisp stop decay (22), responsive launch (12)
+    const ampRate = clampedSpeed < this.smoothAmp ? 22 : 12;
+    this.smoothAmp = THREE.MathUtils.damp(this.smoothAmp, clampedSpeed, ampRate, dt);
     if (clampedSpeed > 0.04) {
-      this.smoothMoveX = THREE.MathUtils.damp(this.smoothMoveX, input.localMoveX, 10, dt);
-      this.smoothMoveZ = THREE.MathUtils.damp(this.smoothMoveZ, input.localMoveZ, 10, dt);
+      this.smoothMoveX = THREE.MathUtils.damp(this.smoothMoveX, input.localMoveX, 13, dt);
+      this.smoothMoveZ = THREE.MathUtils.damp(this.smoothMoveZ, input.localMoveZ, 13, dt);
     } else {
-      this.smoothMoveX = THREE.MathUtils.damp(this.smoothMoveX, 0, 7, dt);
-      this.smoothMoveZ = THREE.MathUtils.damp(this.smoothMoveZ, -1, 7, dt);
+      this.smoothMoveX = THREE.MathUtils.damp(this.smoothMoveX, 0, 14, dt);
+      this.smoothMoveZ = THREE.MathUtils.damp(this.smoothMoveZ, -1, 14, dt);
     }
 
-    this.smoothRelaxArm = THREE.MathUtils.damp(this.smoothRelaxArm, targetRelaxArm, 8, dt);
-    this.smoothRunWeight = THREE.MathUtils.damp(this.smoothRunWeight, targetRun, 8, dt);
+    this.smoothRelaxArm = THREE.MathUtils.damp(this.smoothRelaxArm, targetRelaxArm, 10, dt);
+    this.smoothRunWeight = THREE.MathUtils.damp(
+      this.smoothRunWeight,
+      targetRun,
+      targetRun < this.smoothRunWeight ? 18 : 10,
+      dt
+    );
     this.smoothAimPitch = THREE.MathUtils.damp(this.smoothAimPitch, targetPitch, 18, dt);
     this.smoothWeaponPoseWeight = THREE.MathUtils.damp(this.smoothWeaponPoseWeight, targetWepPose, 14, dt);
     this.smoothAirWeight = THREE.MathUtils.damp(this.smoothAirWeight, targetAir, 11, dt);
@@ -1428,6 +1508,12 @@ export class CharacterAnimationController {
     );
     this.curWeaponYaw = THREE.MathUtils.damp(this.curWeaponYaw, spec.weaponYaw, 16, dt);
     this.curWeaponRoll = THREE.MathUtils.damp(this.curWeaponRoll, spec.weaponRoll, 16, dt);
+    this.curTorsoStanceYaw = THREE.MathUtils.damp(
+      this.curTorsoStanceYaw,
+      category === 'unarmed' ? 0 : spec.torsoStanceYaw,
+      14,
+      dt
+    );
     this.curPoleR.lerp(
       _tmpOffset.set(spec.rightElbowPole[0], spec.rightElbowPole[1], spec.rightElbowPole[2]),
       stanceAlpha
@@ -1484,18 +1570,20 @@ export class CharacterAnimationController {
     // Spine pivot in character space
     _spinePivot.set(swayX, 1.08 - hipDropY + bobY, -0.025 * crouch);
 
-    // Aim pitch rotation applied smoothly around spine pivot
+    // Aim pitch rotation applied smoothly around spine pivot + tactical stance yaw
     const spinePitchX =
       this.smoothAimPitch * 0.55 +
       this.smoothMoveZ * (0.05 + 0.07 * this.smoothRunWeight) * groundedAmp * stand +
       this.smoothDamageWeight * 0.16;
     const chestTwistY =
+      this.curTorsoStanceYaw * this.smoothWeaponPoseWeight +
       s * (0.07 + 0.045 * this.smoothRunWeight) * groundedAmp * stand +
       this.smoothDamageWeight * 0.20 * this.smoothDamageDir +
       this.smoothActionWeight * (isShootAct * 0.06 - isAbilityAct * 0.22);
+    const spineLeanRoll = -this.smoothMoveX * 0.045 * groundedAmp * stand;
 
     // Shoulder positions rotated by spinePitchX + chestTwistY around _spinePivot
-    _boneEuler.set(spinePitchX * 0.75, chestTwistY * 0.7, 0, 'YXZ');
+    _boneEuler.set(spinePitchX * 0.75, chestTwistY * 0.7, spineLeanRoll, 'YXZ');
     _pitchQuat.setFromEuler(_boneEuler);
 
     this.outRShoulder

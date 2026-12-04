@@ -10,6 +10,7 @@ import {
 } from './valTrainerLoader';
 import { disposeObject3D } from './webglUtils';
 import {
+  attachAimProGameContrastShader,
   buildValorantGlbFallbackTriplet,
   createAtmosphericSkyDome,
   preloadValorantBaseTextures,
@@ -2426,6 +2427,15 @@ export function sanitizeDriveMapMaterial(
         mat.roughness = style.roughness;
         mat.metalness = style.metalness;
       }
+    }
+    if (
+      !isSoftwareGl &&
+      !mat.transparent &&
+      !(typeof mat.alphaTest === 'number' && mat.alphaTest > 0) &&
+      !mat.userData.__aimProRampAttached
+    ) {
+      mat.userData.__aimProRampAttached = true;
+      attachAimProGameContrastShader(mat, 0.56);
     }
     mat.needsUpdate = true;
   } else if ('map' in mat && (mat as THREE.MeshBasicMaterial).map) {

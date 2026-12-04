@@ -17,6 +17,7 @@ import { disposeObject3D } from './webglUtils';
 import {
   WorldBoxInput,
   applyWorldScaleBoxUVs,
+  buildAimProBlockEdges,
   buildArchitectural3DDressing,
   buildBiomePbrMaterialSet,
   createAtmosphericSkyDome,
@@ -220,6 +221,8 @@ export function buildTacticalMap(
   outerGround.rotation.x = -Math.PI / 2;
   outerGround.position.y = mapId === 'abyss' ? -14.0 : -0.85;
   outerGround.receiveShadow = !isSoftwareGl;
+  outerGround.userData.surf = 'floor';
+  outerGround.userData.__isCollidable = false;
   group.add(outerGround);
 
   // 2. Shaped Arena Floor & Plinth from MapDefinition.floorPolygon (+ optional interior floorHoles)
@@ -265,6 +268,7 @@ export function buildTacticalMap(
     arenaFloor.rotation.x = -Math.PI / 2;
     arenaFloor.position.y = 0;
     arenaFloor.receiveShadow = !isSoftwareGl;
+    arenaFloor.userData.surf = 'floor';
     group.add(arenaFloor);
     raycastMeshes.push(arenaFloor);
 
@@ -291,6 +295,7 @@ export function buildTacticalMap(
     arenaFloor.rotation.x = -Math.PI / 2;
     arenaFloor.position.y = 0;
     arenaFloor.receiveShadow = !isSoftwareGl;
+    arenaFloor.userData.surf = 'floor';
     group.add(arenaFloor);
     raycastMeshes.push(arenaFloor);
   }
@@ -822,6 +827,14 @@ export function buildTacticalMap(
   );
   group.add(dressing);
 
+  // 7.5 AimPro Crisp Block Silhouette Edges around walls, crates & platforms
+  const blockEdges = !isSoftwareGl
+    ? buildAimProBlockEdges(group, { colorHex: 0x0d1116, opacity: 0.5, thresholdAngle: 22 })
+    : null;
+  if (blockEdges) {
+    group.add(blockEdges.group);
+  }
+
   // 8. Distant Horizon Foliage & Atmospheric 3D Sky Dome
   addThemedSkylineProps(group, theme.propTheme, theme.skylineHex, theme.accentHex);
   const skyDome = createAtmosphericSkyDome(mapId, 215);
@@ -882,6 +895,7 @@ export function buildTacticalMap(
     deathmatchSpawns,
     calloutAt,
     dispose: () => {
+      blockEdges?.dispose();
       biomeMats.dispose();
       disposeThreeGroup(group);
     },

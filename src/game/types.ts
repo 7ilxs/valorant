@@ -665,6 +665,10 @@ export interface HudSnapshot {
   dynamicSpreadPx: number;
   movementErrorPx?: number;
   firingErrorPx?: number;
+  movementErrorDeg?: number;
+  firingErrorDeg?: number;
+  speedRatio?: number;
+  counterStrafeState?: 'ok' | 'decel' | 'moving' | 'air';
   isStoppingAccurate?: boolean;
   networkPingMs?: number;
   hitmarker: 'none' | 'body' | 'head' | 'kill';
