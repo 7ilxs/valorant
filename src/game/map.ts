@@ -20,6 +20,7 @@ import {
   buildAimProBlockEdges,
   buildArchitectural3DDressing,
   buildBiomePbrMaterialSet,
+  buildTacticalVisualGuides3D,
   createAtmosphericSkyDome,
 } from './mapVisualUpgrade';
 
@@ -62,6 +63,7 @@ export interface MapBuildResult {
   defenderSpawns: THREE.Vector3[];
   deathmatchSpawns: THREE.Vector3[];
   calloutAt: (x: number, z: number) => string;
+  setVisualGuides?: (headLevelGuideLines: boolean, groundGridOverlay: boolean) => void;
   dispose: () => void;
 }
 
@@ -835,6 +837,16 @@ export function buildTacticalMap(
     group.add(blockEdges.group);
   }
 
+  // 7.6 Toggleable AimPro 3D Tactical Visual Guides (Cyan head-level wall guide + 1m/4m ground grid)
+  const tacticalGuides = buildTacticalVisualGuides3D(worldBoxes, {
+    minX: MAP_BOUNDS.minX,
+    maxX: MAP_BOUNDS.maxX,
+    minZ: MAP_BOUNDS.minZ,
+    maxZ: MAP_BOUNDS.maxZ,
+    floorY: 0,
+  });
+  group.add(tacticalGuides.group);
+
   // 8. Distant Horizon Foliage & Atmospheric 3D Sky Dome
   addThemedSkylineProps(group, theme.propTheme, theme.skylineHex, theme.accentHex);
   const skyDome = createAtmosphericSkyDome(mapId, 215);
@@ -894,7 +906,11 @@ export function buildTacticalMap(
     defenderSpawns,
     deathmatchSpawns,
     calloutAt,
+    setVisualGuides: (headLevelGuideLines: boolean, groundGridOverlay: boolean) => {
+      tacticalGuides.setVisibility(headLevelGuideLines, groundGridOverlay);
+    },
     dispose: () => {
+      tacticalGuides.dispose();
       blockEdges?.dispose();
       biomeMats.dispose();
       disposeThreeGroup(group);

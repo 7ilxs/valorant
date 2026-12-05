@@ -1,8 +1,17 @@
 import * as THREE from 'three';
 import { AbilitySpec, getAbilitySpec } from './abilityCatalog';
 import { assetManager, AssetPriority } from './assetManager';
-import { audioEngine, FootstepSurface } from './audio';
-import { BallisticEffectsManager, ImpactMaterialKind } from './ballisticEffects';
+import {
+  audioEngine,
+  FootstepSurface,
+  shouldEmitActorFootstep,
+  SPRINT_FOOTSTEP_SPEED_THRESHOLD,
+} from './audio';
+import {
+  BallisticEffectsManager,
+  getWeaponMuzzleFlashProfile,
+  ImpactMaterialKind,
+} from './ballisticEffects';
 import {
   BOT_RUN_SPEED,
   BOT_SHIFT_WALK_SPEED,
@@ -27,7 +36,7 @@ import {
   saveMatchHistoryRecord,
   uploadMatchHistoryRecord,
 } from './careerStore';
-import { getWeaponAnimCategory } from './characterAnimator';
+import { EnemyHighlightConfig, getWeaponAnimCategory } from './characterAnimator';
 import {
   AGENT_IDS,
   AGENTS,
@@ -40,6 +49,7 @@ import {
   WEAPONS,
 } from './constants';
 import { CUSTOM_ABILITY_CONFIG, CustomAbilityManager } from './customAbilities';
+import { DeathMarkerManager } from './deathMarkers';
 import {
   ALL_DRIVE_GLB_MAP_IDS,
   buildCustomGlbCombatArena,
@@ -57,7 +67,11 @@ import {
   MapBuildResult,
   WaypointNode,
 } from './map';
-import { getValorantLightingSpec, preloadValorantBaseTextures } from './mapVisualUpgrade';
+import {
+  getValorantLightingSpec,
+  preloadValorantBaseTextures,
+  setAimProVisualGuides,
+} from './mapVisualUpgrade';
 import {
   AIMPRO_MOVEMENT,
   AIMPRO_WEAPON_BALLISTICS,
@@ -176,6 +190,14 @@ interface ActiveTracer {
   baseOpacity: number;
   widthScale: number;
   isVaporContrail: boolean;
+  isAbilityBeam?: boolean;
+}
+
+interface PooledWorldMuzzleLight {
+  light: THREE.PointLight;
+  life: number;
+  maxLife: number;
+  peakIntensity: number;
 }
 
 interface ActiveImpact {
@@ -484,6 +506,9 @@ export class TacticalGameEngine {
   private viewModelLoadController: AbortController | null = null;
   private activeViewModel: WeaponViewModel | null = null;
   private muzzleFlashTimer = 0;
+  private muzzleFlashDuration = 0.044;
+  private muzzleFlashPeakLight = 2.4;
+  private muzzleFlashCoreOpacity = 0.94;
   private weaponRecoilOffset = 0;
   private weaponBobPhase = 0;
   private equipTimer = 0;
@@ -498,6 +523,8 @@ export class TacticalGameEngine {
   private tracerStreakTex: THREE.CanvasTexture | null = null;
   private impactFlareTex: THREE.CanvasTexture | null = null;
   private muzzleLight: THREE.PointLight | null = null;
+  private tpMuzzleLights: PooledWorldMuzzleLight[] = [];
+  private lastPracticeKillAtMs = 0;
   private tracerPool: THREE.Mesh[] = [];
   private impactPool: THREE.Mesh[] = [];
   private maxActiveTracers = 40;
@@ -543,7 +570,24 @@ export class TacticalGameEngine {
     volume: 0.55,
     graphicsQuality: 'auto',
     mouseWheelWeaponSwitch: true,
+    enemyHighlightEnabled: true,
     enemyHighlightColor: 'red',
+    enemyHighlightCustomHex: '#ff2a55',
+    enemyHighlightWidth: 1.0,
+    enemyHighlightIntensity: 1.0,
+    enemyHighlightWidenAtDistance: true,
+    hitFlashEnabled: true,
+    deathMarkerEnabled: true,
+    weaponTracersEnabled: true,
+    bulletImpactStyle: 'default',
+    bulletImpactScale: 1.0,
+    bulletImpactDuration: 12,
+    hitEffectMode: 'blood',
+    killIconEnabled: true,
+    flashScreenMode: 'full',
+    viewModelFov: 70,
+    viewModelHand: 'right',
+    viewModelVisible: true,
     crosshair: {
       color: '#22d3ee',
       size: 6,
@@ -754,6 +798,8 @@ export class TacticalGameEngine {
   // Integrated Upgrade Subsystems (Features 1..10)
   private perfController = new PerformanceAndAutoQualityController();
   private ballisticFx: BallisticEffectsManager | null = null;
+  private deathMarkers: DeathMarkerManager | null = null;
+  private practicePeekCovers: THREE.Mesh[] = [];
   private customAbilities: CustomAbilityManager | null = null;
   private practiceController = new PracticeRangeController();
   private customMatchConfig: CustomMatchConfig | null = null;
@@ -826,6 +872,17 @@ export class TacticalGameEngine {
   private vmCrouchAlpha = 0;
   private adsKickCm = 0;
   private vmNoiseSeed = 1337;
+  private vmBobAmp = 0;
+  private strafeTiltRoll = 0;
+  private strafeTiltX = 0;
+  private vmKickZPos = 0;
+  private vmKickZVel = 0;
+  private vmKickPitchPos = 0;
+  private vmKickPitchVel = 0;
+  private vmKickRollPos = 0;
+  private vmKickRollVel = 0;
+  private currentVmHFov = 70;
+  private prevReloading = false;
   private currentHorizontalFov = VALORANT_HORIZONTAL_FOV_DEG;
   private currentFps = 60;
   private inSmokeIntensity = 0;
@@ -1111,13 +1168,22 @@ export class TacticalGameEngine {
     this.scene.add(fill);
 
     // Shared pooled geometries & radial textures for realistic VALORANT bullet streaks & impact flares
-    this.tracerUnitGeo = this.createCrossedTracerGeometry(0.034);
+    this.tracerUnitGeo = this.createCrossedTracerGeometry(0.042);
     this.impactUnitGeo = new THREE.PlaneGeometry(0.42, 0.42);
     this.tracerStreakTex = this.createBulletStreakTexture();
     this.impactFlareTex = this.createImpactFlareTexture();
-    this.muzzleLight = new THREE.PointLight(0xffb454, 0, 5.2, 2);
+    this.muzzleLight = new THREE.PointLight(0xffb454, 0, 6.4, 2);
     this.muzzleLight.position.set(0.22, -0.1, -0.82);
     this.weaponCameraGroup.add(this.muzzleLight);
+    // Small fixed pool of 3P dynamic short muzzle PointLights (zero per-shot allocations)
+    this.tpMuzzleLights = [];
+    for (let i = 0; i < 3; i++) {
+      const pLight = new THREE.PointLight(0xffb854, 0, 6.2, 2);
+      pLight.position.set(0, -100, 0);
+      this.scene.add(pLight);
+      this.tpMuzzleLights.push({ light: pLight, life: 0, maxLife: 0.044, peakIntensity: 0 });
+    }
+    this.applyViewModelHandedness();
     this.maxActiveTracers = Math.max(40, qualityCfg.maxTracers);
     this.maxActiveImpacts = qualityCfg.maxImpacts;
 
@@ -1134,6 +1200,7 @@ export class TacticalGameEngine {
     this.map.group.visible = !DRIVE_GLB_MAP_IDS.has(this.currentMapId);
     this.scene.add(this.map.group);
     this.applyBiomeLightingForMap(this.currentMapId);
+    this.syncVisualGuides();
 
     this.rebuildViewModels(this.playerAgent);
     // Pre-warm core high-poly weapon .vmesh geometries so 1P switching & 3P bots never flash simplified fallbacks
@@ -1150,9 +1217,14 @@ export class TacticalGameEngine {
     this.spikeMesh.visible = false;
     this.scene.add(this.spikeMesh);
 
-    // Ballistic VFX pool, Custom Agent Ability Manager, Tactical Ping shared geometries
+    // Ballistic VFX pool, Death Marker VFX, Custom Agent Ability Manager, Tactical Ping shared geometries
     this.ballisticFx = new BallisticEffectsManager(this.scene);
-    this.ballisticFx.applyQuality(qualityCfg.id);
+    this.ballisticFx.applyQuality(qualityCfg.id, this.maxActiveImpacts);
+    this.syncBallisticImpactSettings();
+    this.deathMarkers = new DeathMarkerManager(
+      this.scene,
+      this.settings.deathMarkerEnabled !== false
+    );
     this.customAbilities = new CustomAbilityManager(this.scene);
     this.pingBeaconGeo = new THREE.CylinderGeometry(0.055, 0.055, 4.4, 8);
     this.pingRingGeo = new THREE.RingGeometry(0.32, 0.5, 18);
@@ -1313,15 +1385,15 @@ export class TacticalGameEngine {
     if (pQuality === 'low') {
       this.maxActiveTracers = Math.min(cfg.maxTracers, 16);
       this.maxActiveImpacts = Math.min(cfg.maxImpacts, 12);
-      this.ballisticFx?.applyQuality('low');
+      this.ballisticFx?.applyQuality('low', this.maxActiveImpacts);
     } else if (pQuality === 'medium') {
       this.maxActiveTracers = Math.min(cfg.maxTracers, 36);
       this.maxActiveImpacts = Math.min(cfg.maxImpacts, 24);
-      this.ballisticFx?.applyQuality('medium');
+      this.ballisticFx?.applyQuality('medium', this.maxActiveImpacts);
     } else {
       this.maxActiveTracers = cfg.maxTracers;
       this.maxActiveImpacts = cfg.maxImpacts;
-      this.ballisticFx?.applyQuality(cfg.id);
+      this.ballisticFx?.applyQuality(cfg.id, this.maxActiveImpacts);
     }
 
     if (this.camera) {
@@ -1432,10 +1504,57 @@ export class TacticalGameEngine {
     // P0: Build ONLY the currently equipped weapon immediately; prefetch secondary/knife at P1/P2
     const curWId = this.getCurrentWeaponId();
     this.activeViewModel = this.ensureViewModel(curWId, AssetPriority.CRITICAL);
+    this.applyViewModelHandedness();
     if (this.activeViewModel && this.playerAlive && !this.isSpectating()) {
-      this.activeViewModel.group.visible = !this.isScoped;
+      this.activeViewModel.group.visible = !this.isScoped && this.isViewModelEnabled();
     }
     this.prefetchLoadoutWeapons();
+  }
+
+  private isLeftHanded(): boolean {
+    return this.settings.viewModelHand === 'left';
+  }
+
+  private isViewModelEnabled(): boolean {
+    return this.settings.viewModelVisible !== false;
+  }
+
+  private isPracticeNoRecoil(): boolean {
+    return this.mode === 'practice' && Boolean(this.practiceController.getConfig().noRecoil);
+  }
+
+  private getTargetViewModelHFov(): number {
+    const baseVmFov = THREE.MathUtils.clamp(this.settings.viewModelFov ?? 70, 60, 85);
+    const easedAds = this.adsBlend * this.adsBlend * (3 - 2 * this.adsBlend);
+    const adsVmFov = Math.max(52, baseVmFov - 10);
+    return THREE.MathUtils.lerp(baseVmFov, adsVmFov, easedAds);
+  }
+
+  private applyViewModelHandedness() {
+    if (!this.weaponCameraGroup) return;
+    const handSign = this.isLeftHanded() ? -1 : 1;
+    // Mirror weaponCameraGroup across X=0; WebGLRenderer flips frontFace winding for negative determinant
+    this.weaponCameraGroup.scale.set(handSign, 1, 1);
+    this.weaponCameraGroup.updateMatrixWorld(true);
+  }
+
+  private resetViewModelReloadPose(vm: WeaponViewModel | null) {
+    if (!vm) return;
+    if (vm.magazineGroup) {
+      vm.magazineGroup.visible = true;
+      vm.magazineGroup.position.set(0, 0, 0);
+      vm.magazineGroup.rotation.set(0, 0, 0);
+      for (let i = 0; i < vm.magazineGroup.children.length; i++) {
+        const ch = vm.magazineGroup.children[i];
+        if (ch.userData.isReloadMag) ch.visible = false;
+      }
+    }
+    if (vm.boltGroup) {
+      vm.boltGroup.position.set(0, 0, 0);
+    }
+    if (vm.leftArmGroup) {
+      vm.leftArmGroup.position.copy(vm.leftArmBasePos);
+    }
   }
 
   private disposeDriveArena() {
@@ -1448,11 +1567,17 @@ export class TacticalGameEngine {
 
   private renderSceneWithViewModel() {
     if (!this.renderer || !this.scene || !this.camera) return;
+    // Synchronize 3D HRTF Web Audio listener with active camera position & orientation every frame
+    _forward.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    _vecB.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    audioEngine.updateListener(this.camera.position, _forward, _vecB);
+
     this.renderer.autoClear = true;
     this.renderer.render(this.scene, this.camera);
 
     const showVm =
       Boolean(this.viewModelScene && this.viewModelCamera) &&
+      this.isViewModelEnabled() &&
       this.playerAlive &&
       this.myRole === 'player' &&
       !this.isSpectating() &&
@@ -1506,8 +1631,25 @@ export class TacticalGameEngine {
       this.vmFillLight.intensity = Math.max(0.48, spec.fillIntensity * 1.12);
     }
     if (this.renderer) {
-      this.renderer.toneMappingExposure = aimProEntry ? aimProEntry.exposure : spec.exposure;
+      this.renderer.toneMappingExposure = aimProEntry
+        ? Math.min(spec.exposure, aimProEntry.exposure)
+        : spec.exposure;
     }
+  }
+
+  private syncVisualGuides() {
+    const showHeadLine = Boolean(this.settings.headLevelGuideLines);
+    const showGroundGrid = Boolean(this.settings.groundGridOverlay);
+    const floorY = this.driveArena?.meta?.bounds?.floorY ?? 0;
+    setAimProVisualGuides({
+      headLevelGuideLines: showHeadLine,
+      groundGridOverlay: showGroundGrid,
+      floorY,
+    });
+    // Use 3D geometry guides on procedural maps (and software GL) for crisp visibility even without derivatives
+    const show3DHead = showHeadLine && (this.isSoftwareGl || !this.driveArena);
+    const show3DGrid = showGroundGrid && this.isSoftwareGl;
+    this.map?.setVisualGuides?.(show3DHead, show3DGrid);
   }
 
   private applyDriveArenaToMap(arena: DriveMapArena) {
@@ -1545,6 +1687,7 @@ export class TacticalGameEngine {
       }));
     }
     this.applyBiomeLightingForMap(this.currentMapId);
+    this.syncVisualGuides();
     if (arena.buyBarriersGroup) {
       arena.buyBarriersGroup.visible = this.mode === 'tactical' && this.phase === 'buy';
     }
@@ -2023,12 +2166,18 @@ export class TacticalGameEngine {
     this.scene.add(this.map.group);
 
     this.applyBiomeLightingForMap(resolved);
+    this.syncVisualGuides();
     this.loadDrive3DMapForCurrent(resolved);
   }
 
   public updateSettings(partial: Partial<GameSettings>) {
     const prevQuality = this.settings.graphicsQuality;
+    const prevHighlightEnabled = this.settings.enemyHighlightEnabled;
     const prevHighlight = this.settings.enemyHighlightColor;
+    const prevHighlightHex = this.settings.enemyHighlightCustomHex;
+    const prevHighlightWidth = this.settings.enemyHighlightWidth;
+    const prevHighlightIntensity = this.settings.enemyHighlightIntensity;
+    const prevHighlightWiden = this.settings.enemyHighlightWidenAtDistance;
     const prevResScale = this.settings.resolutionScale ?? 1.0;
     const prevShadow = this.settings.shadowQuality;
     const prevParticle = this.settings.particleQuality;
@@ -2058,8 +2207,17 @@ export class TacticalGameEngine {
       announcerVolume: this.settings.announcerVolume,
       ambientVolume: this.settings.ambientVolume,
       spatialAudioEnabled: this.settings.spatialAudioEnabled,
+      killSoundPreset: this.settings.killSoundPreset,
+      gunSoundPreset: this.settings.gunSoundPreset,
     });
     this.updateCameraFov();
+    if (partial.viewModelHand !== undefined) {
+      this.applyViewModelHandedness();
+    }
+    if (partial.viewModelVisible !== undefined && this.activeViewModel) {
+      this.activeViewModel.group.visible =
+        this.playerAlive && !this.isSpectating() && !this.isScoped && this.isViewModelEnabled();
+    }
     if (
       (partial.graphicsQuality && partial.graphicsQuality !== prevQuality) ||
       (typeof partial.resolutionScale === 'number' &&
@@ -2071,10 +2229,42 @@ export class TacticalGameEngine {
     ) {
       this.applyGraphicsQuality(this.settings.graphicsQuality ?? 'auto');
     }
-    if (partial.enemyHighlightColor && partial.enemyHighlightColor !== prevHighlight) {
-      const hex = resolveEnemyHighlightHex(this.settings.enemyHighlightColor);
+    if (
+      partial.headLevelGuideLines !== undefined ||
+      partial.groundGridOverlay !== undefined
+    ) {
+      this.syncVisualGuides();
+    }
+    if (partial.deathMarkerEnabled !== undefined) {
+      this.deathMarkers?.setEnabled(this.settings.deathMarkerEnabled !== false);
+    }
+    if (
+      partial.bulletImpactStyle !== undefined ||
+      partial.bulletImpactScale !== undefined ||
+      partial.bulletImpactDuration !== undefined ||
+      partial.hitEffectMode !== undefined
+    ) {
+      this.syncBallisticImpactSettings();
+    }
+    if (partial.weaponTracersEnabled === false) {
+      for (let i = this.tracers.length - 1; i >= 0; i--) {
+        if (!this.tracers[i].isAbilityBeam) {
+          this.releaseTracerMesh(this.tracers[i].mesh);
+          this.tracers.splice(i, 1);
+        }
+      }
+    }
+    if (
+      this.settings.enemyHighlightEnabled !== prevHighlightEnabled ||
+      this.settings.enemyHighlightColor !== prevHighlight ||
+      this.settings.enemyHighlightCustomHex !== prevHighlightHex ||
+      this.settings.enemyHighlightWidth !== prevHighlightWidth ||
+      this.settings.enemyHighlightIntensity !== prevHighlightIntensity ||
+      this.settings.enemyHighlightWidenAtDistance !== prevHighlightWiden
+    ) {
+      const hlCfg = this.buildEnemyHighlightConfig();
       for (const actor of this.actors) {
-        actor.model.setEnemyHighlightColor?.(hex);
+        actor.model.setEnemyHighlightConfig?.(hlCfg);
         this.tintActorByPerspective(actor.model, actor.team);
       }
     }
@@ -2230,6 +2420,7 @@ export class TacticalGameEngine {
     this.practiceForwardDir.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
 
     this.resetLocalLoadoutForRound();
+    this.practiceController.resetStats(this.playerYaw, this.playerPitch);
     this.practiceController.setWeaponUsed(this.getCurrentWeaponId());
     this.rebuildPracticeBots();
     this.roundBanner = {
@@ -2240,23 +2431,137 @@ export class TacticalGameEngine {
     this.roundBannerTimer = 2.6;
   }
 
+  private clearPracticePeekCovers() {
+    for (const cover of this.practicePeekCovers) {
+      this.scene?.remove(cover);
+      disposeObject3D(cover);
+    }
+    this.practicePeekCovers = [];
+  }
+
+  private rebuildPracticePeekCovers() {
+    this.clearPracticePeekCovers();
+    if (this.mode !== 'practice' || !this.scene) return;
+    const cfg = this.practiceController.getConfig();
+    if (cfg.botMotion !== 'corner_peek') return;
+
+    const rightX = -this.practiceForwardDir.z;
+    const rightZ = this.practiceForwardDir.x;
+    const facingYaw = Math.atan2(this.practiceForwardDir.x, this.practiceForwardDir.z);
+
+    for (const bot of this.actors) {
+      const slot = this.practiceController.getSlot(bot.id);
+      if (!slot) continue;
+      // Place sleek holographic corner wall slightly in front of the bot's hide anchor
+      const coverX = slot.cornerCoverX - this.practiceForwardDir.x * 0.65;
+      const coverZ = slot.cornerCoverZ - this.practiceForwardDir.z * 0.65;
+      const groundY = this.resolveSpikeGroundY(coverX, bot.pos.y, coverZ);
+      const wallGeo = new THREE.BoxGeometry(1.55, 2.25, 0.24);
+      const wallMat = new THREE.MeshStandardMaterial({
+        color: 0x1e2c3d,
+        emissive: 0x18e6b8,
+        emissiveIntensity: 0.24,
+        roughness: 0.45,
+        metalness: 0.35,
+        transparent: true,
+        opacity: 0.72,
+      });
+      const wallMesh = new THREE.Mesh(wallGeo, wallMat);
+      wallMesh.position.set(coverX, groundY + 1.125, coverZ);
+      wallMesh.rotation.y = facingYaw;
+      wallMesh.userData.isPeekCover = true;
+
+      // Crisp cyan edge strip indicating the peek corner side
+      const edgeGeo = new THREE.BoxGeometry(0.06, 2.28, 0.27);
+      const edgeMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+      const edgeStrip = new THREE.Mesh(edgeGeo, edgeMat);
+      edgeStrip.position.set(slot.peekSide * 0.77, 0, 0);
+      wallMesh.add(edgeStrip);
+
+      // Keep corner cover centered slightly toward the hiding side so peek swing clears cleanly
+      wallMesh.position.x -= rightX * slot.peekSide * 0.22;
+      wallMesh.position.z -= rightZ * slot.peekSide * 0.22;
+
+      this.scene.add(wallMesh);
+      this.practicePeekCovers.push(wallMesh);
+    }
+  }
+
+  private firePracticeBotShot(bot: ActorEntity) {
+    const cfg = this.practiceController.getConfig();
+    const eyeY = bot.pos.y + (bot.crouching ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT);
+    const origin = new THREE.Vector3(bot.pos.x, eyeY - 0.14, bot.pos.z);
+    const target = new THREE.Vector3(
+      this.playerPos.x + (Math.random() - 0.5) * 0.45,
+      this.playerPos.y + this.eyeHeight - 0.22 + (Math.random() - 0.5) * 0.35,
+      this.playerPos.z + (Math.random() - 0.5) * 0.45
+    );
+    const aimDir = target.clone().sub(origin);
+    const dist = aimDir.length();
+    if (dist < 0.2) return;
+    aimDir.divideScalar(dist);
+
+    bot.actionAnimKind = 'shoot';
+    bot.actionAnimTimer = 0.2;
+    bot.model.triggerMuzzleFlash?.(bot.weaponId);
+    const muzzleWorld = bot.model.getMuzzleWorldPosition
+      ? bot.model.getMuzzleWorldPosition(new THREE.Vector3())
+      : origin.clone();
+    const tracerOrigin =
+      muzzleWorld.distanceTo(origin) < 1.85 ? muzzleWorld : origin;
+    this.triggerWorldMuzzleLight(tracerOrigin, bot.weaponId);
+
+    const camDist = origin.distanceTo(this.camera.position);
+    audioEngine.playGunshot(
+      bot.weaponId,
+      camDist,
+      this.computeStereoPan(origin),
+      false,
+      origin
+    );
+    const endPt = origin.clone().addScaledVector(aimDir, Math.min(dist + 2.5, 42));
+    this.spawnTracer(tracerOrigin, endPt, 0xff9466, {
+      silenced: bot.weaponId === 'phantom' || bot.weaponId === 'spectre' || bot.weaponId === 'ghost',
+      sniper: bot.weaponId === 'operator' || bot.weaponId === 'outlaw' || bot.weaponId === 'marshal',
+      enemy: true,
+    });
+
+    if (!cfg.godMode && this.playerAlive) {
+      const diff = cfg.difficulty ?? 'medium';
+      const hitChance =
+        diff === 'radiant' ? 0.22 : diff === 'hard' ? 0.14 : diff === 'easy' ? 0.04 : 0.08;
+      if (Math.random() < hitChance) {
+        this.applyDamageToPlayer(12, false, bot.name, bot.team, bot.weaponId, 'body');
+      }
+    }
+  }
+
   private rebuildPracticeBots() {
     this.clearActors();
+    this.clearPracticePeekCovers();
+    this.deathMarkers?.clearAll();
     const cfg = this.practiceController.getConfig();
     const botPool: AgentId[] = ['phoenix', 'reyna', 'jett', 'omen', 'sova', 'sage', 'chamber', 'viper'];
     const enemyTeam: Team = 'defenders';
+    const hlCfg = this.buildEnemyHighlightConfig();
 
     for (let i = 0; i < cfg.botCount; i++) {
       const ag = botPool[i % botPool.length];
       const model = buildAgentModel(enemyTeam, ag, this.textures, {
         textureScope: 'match',
         priority: AssetPriority.HIGH,
+        enemyHighlightConfig: hlCfg,
       });
       this.tintActorByPerspective(model, enemyTeam);
       this.scene.add(model.root);
       const actor = this.makeActorEntity(`practice_${i}`, `TARGET-${i + 1}`, enemyTeam, ag, true, model);
+      actor.weaponId = 'vandal';
+      actor.model.setWeapon?.('vandal');
       this.placePracticeBotAtSlot(actor, i, cfg.botCount);
       this.actors.push(actor);
+    }
+    if (cfg.botMotion === 'corner_peek') {
+      this.rebuildPracticePeekCovers();
     }
   }
 
@@ -2292,9 +2597,14 @@ export class TacticalGameEngine {
     bot.maxHp = cfg.botHp;
     bot.shield = cfg.botArmor ?? 0;
     bot.alive = true;
+    bot.crouching = false;
+    bot.isStoppingForShot = false;
     bot.respawnTimer = 0;
     bot.blindTimer = 0;
     bot.reconTimer = 0;
+    // Golden-angle phase desync so multi-bot squads never march in lockstep
+    bot.walkPhase = (slotIdx * 2.39996 + Math.random() * 1.4) % (Math.PI * 2);
+    bot.idleOffset = slotIdx * 1.73 + Math.random() * 2.5;
     bot.yaw = Math.atan2(-(this.playerPos.x - safe.x), -(this.playerPos.z - safe.z));
     bot.targetYaw = bot.yaw;
     bot.flinchTimer = 0;
@@ -2302,6 +2612,7 @@ export class TacticalGameEngine {
     bot.model.root.position.copy(bot.pos);
     bot.model.root.rotation.set(0, bot.yaw, 0);
     bot.model.root.visible = true;
+    this.deathMarkers?.removeForActor(bot.id);
     this.practiceController.registerTargetSpawn(bot.id, safe.x, safe.z);
   }
 
@@ -2314,22 +2625,55 @@ export class TacticalGameEngine {
       prev.subMode !== next.subMode ||
       prev.targetDistance !== next.targetDistance;
     if (needsRebuild) {
-      this.practiceController.resetStats();
+      this.practiceController.resetStats(this.playerYaw, this.playerPitch);
       this.rebuildPracticeBots();
-    } else if (prev.botHp !== next.botHp || prev.botArmor !== next.botArmor) {
-      this.actors.forEach((b) => {
-        b.maxHp = next.botHp;
-        b.hp = next.botHp;
-        b.shield = next.botArmor ?? 0;
-      });
+    } else {
+      if (prev.botHp !== next.botHp || prev.botArmor !== next.botArmor) {
+        this.actors.forEach((b) => {
+          b.maxHp = next.botHp;
+          b.hp = next.botHp;
+          b.shield = next.botArmor ?? 0;
+        });
+      }
+      if (prev.botMotion !== next.botMotion) {
+        this.actors.forEach((b) => {
+          b.isStoppingForShot = false;
+          const slot = this.practiceController.getSlot(b.id);
+          if (slot) {
+            slot.cornerCoverX = slot.anchorX;
+            slot.cornerCoverZ = slot.anchorZ;
+            slot.behaviorPhase = next.botMotion === 'corner_peek' ? 'corner_hide' : 'move';
+            slot.phaseTimer =
+              next.botMotion === 'corner_peek'
+                ? 0.35 + Math.random() * 0.55
+                : 0.6 + Math.random() * 0.65;
+            slot.burstShotsRemaining = 0;
+            slot.shotCooldown = 0;
+          }
+        });
+        this.rebuildPracticePeekCovers();
+      }
+      if (!next.randomCrouch) {
+        this.actors.forEach((b) => {
+          b.crouching = false;
+        });
+      }
+    }
+    if (next.noRecoil) {
+      this.recoilProgress = 0;
+      this.recoilSpread = 0;
+      this.recoilPitchKick = 0;
+      this.recoilYawKick = 0;
+      this.consecutiveShots = 0;
     }
     this.emitHud();
   }
 
   public resetPracticeSession() {
     if (this.mode !== 'practice') return;
-    this.practiceController.resetStats();
+    this.practiceController.resetStats(this.playerYaw, this.playerPitch);
     this.ballisticFx?.clearDecalsOnly();
+    this.deathMarkers?.clearAll();
     this.rebuildPracticeBots();
     audioEngine.playUiClick(true);
     this.emitHud();
@@ -2459,26 +2803,12 @@ export class TacticalGameEngine {
         const start = new THREE.Vector3(msg.origin.x, msg.origin.y, msg.origin.z);
         const end = new THREE.Vector3(msg.endPoint.x, msg.endPoint.y, msg.endPoint.z);
         const dist = this.camera.position.distanceTo(start);
-        audioEngine.playGunshot(msg.weaponId, dist, this.computeStereoPan(start), false);
+        audioEngine.playGunshot(msg.weaponId, dist, this.computeStereoPan(start), false, start);
         const isSilenced =
           msg.weaponId === 'phantom' || msg.weaponId === 'spectre' || msg.weaponId === 'ghost';
         const isSniper =
           msg.weaponId === 'operator' || msg.weaponId === 'outlaw' || msg.weaponId === 'marshal';
-        this.spawnTracer(start, end, isSniper ? 0xfff4d6 : 0xffcb78, {
-          silenced: isSilenced,
-          sniper: isSniper,
-        });
-        // Remote 3D muzzle smoke & flash puff
-        const shotDir = end.clone().sub(start).normalize();
-        this.ballisticFx?.spawnMuzzleSmokePuff(start, shotDir, this.camera.position);
-        if (!isSilenced) {
-          this.spawnImpact(start, 0xffe49e);
-        }
-        if (msg.headshot) {
-          this.ballisticFx?.spawnHeadshotBurst(end, null, this.camera.position);
-        }
-        this.spawnImpact(end, msg.headshot ? 0xff3b3b : 0xffdfa0);
-        // Trigger smooth shooting recoil animation on the firing remote actor
+        // Trigger smooth shooting recoil animation + 3P volumetric muzzle flash on the firing remote actor
         let shooter: ActorEntity | null = null;
         let bestDist = 2.4;
         for (const a of this.actors) {
@@ -2489,16 +2819,46 @@ export class TacticalGameEngine {
             shooter = a;
           }
         }
+        let flashPos = start;
         if (shooter) {
           shooter.actionAnimTimer = 0.24;
           shooter.actionAnimKind = 'shoot';
+          shooter.model.triggerMuzzleFlash?.(msg.weaponId);
+          if (shooter.model.getMuzzleWorldPosition) {
+            const mPos = shooter.model.getMuzzleWorldPosition(new THREE.Vector3());
+            if (mPos.distanceTo(start) < 2.2) {
+              flashPos = mPos;
+            }
+          }
+        }
+        this.triggerWorldMuzzleLight(flashPos, msg.weaponId);
+        this.spawnTracer(flashPos, end, isSniper ? 0xfff4d6 : 0xffcb78, {
+          silenced: isSilenced,
+          sniper: isSniper,
+        });
+        // Remote 3D muzzle smoke puff
+        const shotDir = end.clone().sub(flashPos).normalize();
+        this.ballisticFx?.spawnMuzzleSmokePuff(flashPos, shotDir, this.camera.position);
+        if (msg.headshot) {
+          this.ballisticFx?.spawnHitEffect(end, null, this.camera.position, true);
+          if ((this.settings.hitEffectMode ?? 'blood') !== 'off') {
+            this.spawnImpact(
+              end,
+              (this.settings.hitEffectMode ?? 'blood') === 'no_blood' ? 0xfde047 : 0xff3b3b
+            );
+          }
+        } else if ((this.settings.bulletImpactStyle ?? 'default') !== 'off') {
+          this.spawnImpact(
+            end,
+            (this.settings.bulletImpactStyle ?? 'default') === 'vibrant' ? 0x00f5d4 : 0xffdfa0
+          );
         }
       },
       onReload: (msg) => {
         const pos = new THREE.Vector3(msg.pos.x, msg.pos.y, msg.pos.z);
         const dist = this.camera.position.distanceTo(pos);
-        if (dist < 28) {
-          audioEngine.playReload(msg.weaponId);
+        if (dist < 22) {
+          audioEngine.playReload(msg.weaponId, dist, this.computeStereoPan(pos), pos);
         }
       },
       onHitConfirm: (msg) => {
@@ -3209,6 +3569,7 @@ export class TacticalGameEngine {
           textureScope: 'match',
           priority: AssetPriority.HIGH,
           initialWeaponId: np.weaponId,
+          enemyHighlightConfig: this.buildEnemyHighlightConfig(),
         });
         this.tintActorByPerspective(model, np.team);
         this.scene.add(model.root);
@@ -3232,6 +3593,9 @@ export class TacticalGameEngine {
       if (wasActorAlive && np.alive && (np.hp < prevHp || np.shield < prevShield)) {
         actor.flinchTimer = 0.28;
         actor.damageDir = Math.random() > 0.5 ? 1 : -1;
+        if (this.settings.hitFlashEnabled !== false) {
+          actor.model.triggerHitFlash?.(0.9);
+        }
       }
       actor.credits = np.credits;
       actor.kills = np.kills;
@@ -3248,7 +3612,27 @@ export class TacticalGameEngine {
       if (wasActorAlive && !np.alive) {
         actor.deathFallProgress = 0.01;
         actor.deathFallDir = Math.random() > 0.5 ? 1 : -1;
+        if (this.settings.hitFlashEnabled !== false) {
+          actor.model.triggerHitFlash?.(1.0);
+        }
+        const markerY = this.resolveSpikeGroundY(actor.pos.x, actor.pos.y, actor.pos.z);
+        const markerHex =
+          actor.team === this.playerTeam
+            ? '#38bdf8'
+            : resolveEnemyHighlightHex(
+                this.settings.enemyHighlightColor,
+                this.settings.enemyHighlightCustomHex
+              );
+        this.deathMarkers?.scheduleMarker(
+          actor.id,
+          { x: actor.pos.x, y: markerY, z: actor.pos.z },
+          markerHex,
+          2.0
+        );
       } else if (np.alive) {
+        if (!wasActorAlive) {
+          this.deathMarkers?.removeForActor(actor.id);
+        }
         actor.deathFallProgress = 0;
         actor.model.root.rotation.x = 0;
         actor.model.root.rotation.z = 0;
@@ -3276,14 +3660,27 @@ export class TacticalGameEngine {
     this.emitHud();
   }
 
+  private buildEnemyHighlightConfig(): EnemyHighlightConfig {
+    return {
+      enabled: this.settings.enemyHighlightEnabled !== false,
+      colorHex: resolveEnemyHighlightHex(
+        this.settings.enemyHighlightColor,
+        this.settings.enemyHighlightCustomHex
+      ),
+      width: this.settings.enemyHighlightWidth ?? 1.0,
+      intensity: this.settings.enemyHighlightIntensity ?? 1.0,
+      widenAtDistance: this.settings.enemyHighlightWidenAtDistance !== false,
+    };
+  }
+
   private tintActorByPerspective(model: AgentModelBundle, team: Team) {
     const isBlueTeam =
       this.myRole === 'spectator' ? team === 'attackers' : team === this.playerTeam;
-    const enemyHighlightHex = resolveEnemyHighlightHex(this.settings.enemyHighlightColor);
+    const hlCfg = this.buildEnemyHighlightConfig();
     if (model.setTeamPerspective) {
-      model.setTeamPerspective(isBlueTeam, enemyHighlightHex);
+      model.setTeamPerspective(isBlueTeam, hlCfg.colorHex, hlCfg);
     } else {
-      const enemyHexNum = new THREE.Color(enemyHighlightHex).getHex();
+      const enemyHexNum = new THREE.Color(hlCfg.colorHex).getHex();
       model.root.traverse((obj) => {
         if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
           if (obj.material.emissiveIntensity > 0.5) {
@@ -3375,8 +3772,9 @@ export class TacticalGameEngine {
     this.camera.updateProjectionMatrix();
     if (this.viewModelCamera) {
       this.viewModelCamera.aspect = this.camera.aspect;
-      // AimPro dedicated 1P weapon FOV (76° hipfire -> ~64° ADS) prevents distortion & wall clipping
-      const vmHFov = THREE.MathUtils.lerp(76, 64, this.adsBlend);
+      // Independent 1P Model FOV (60..85°, default 70°), tightening smoothly on ADS
+      const vmHFov = this.getTargetViewModelHFov();
+      this.currentVmHFov = vmHFov;
       this.viewModelCamera.fov = computeVerticalFovFromHorizontal(vmHFov, this.viewModelCamera.aspect);
       this.viewModelCamera.updateProjectionMatrix();
     }
@@ -3944,6 +4342,7 @@ export class TacticalGameEngine {
             textureScope: 'match',
             priority: AssetPriority.HIGH,
             initialWeaponId: bot.weaponId,
+            enemyHighlightConfig: this.buildEnemyHighlightConfig(),
           });
           this.tintActorByPerspective(bot.model, bot.team);
           this.scene.add(bot.model.root);
@@ -4005,6 +4404,7 @@ export class TacticalGameEngine {
           textureScope: 'match',
           priority: AssetPriority.HIGH,
           initialWeaponId: bot.weaponId,
+          enemyHighlightConfig: this.buildEnemyHighlightConfig(),
         });
         this.tintActorByPerspective(bot.model, bot.team);
         this.scene.add(bot.model.root);
@@ -4045,6 +4445,7 @@ export class TacticalGameEngine {
       }
     }
 
+    const hlCfg = this.buildEnemyHighlightConfig();
     const usedAllyAgents = new Set<AgentId>([this.playerAgent]);
     for (let idx = 0; idx < allyCount; idx++) {
       const name = allyNamePool[idx % allyNamePool.length];
@@ -4056,6 +4457,7 @@ export class TacticalGameEngine {
       const model = buildAgentModel(this.playerTeam, ag, this.textures, {
         textureScope: 'match',
         priority: botPriority,
+        enemyHighlightConfig: hlCfg,
       });
       this.tintActorByPerspective(model, this.playerTeam);
       this.scene.add(model.root);
@@ -4072,6 +4474,7 @@ export class TacticalGameEngine {
       const model = buildAgentModel(enemyTeam, ag, this.textures, {
         textureScope: 'match',
         priority: botPriority,
+        enemyHighlightConfig: hlCfg,
       });
       this.tintActorByPerspective(model, enemyTeam);
       this.scene.add(model.root);
@@ -4257,6 +4660,8 @@ export class TacticalGameEngine {
       this.reconWaveMesh = null;
     }
     this.ballisticFx?.clearRound();
+    this.deathMarkers?.clearAll();
+    this.clearPracticePeekCovers();
     this.customAbilities?.clear();
     this.clearAllPingMeshes();
     if (this.map) {
@@ -4559,6 +4964,9 @@ export class TacticalGameEngine {
       bot.lastDefuseSoundSec = -999;
       bot.tacticalGoalPos = null;
       bot.tacticalLookPos = null;
+      // Golden-angle phase desync per bot on round start so squads never stride in unison
+      bot.walkPhase = (idx * 2.39996 + Math.random() * 1.4) % (Math.PI * 2);
+      bot.idleOffset = idx * 1.37 + Math.random() * 2.0;
 
       if (this.mode === 'deathmatch') {
         const sp = this.map.deathmatchSpawns[(idx + 1) % this.map.deathmatchSpawns.length];
@@ -4672,13 +5080,23 @@ export class TacticalGameEngine {
 
   private equipSlot(slot: 1 | 2 | 3) {
     if (slot === 1 && !this.primaryWeapon) return;
+    if (this.isReloading) {
+      this.resetViewModelReloadPose(this.activeViewModel);
+    }
     this.activeSlot = slot;
     this.isReloading = false;
+    this.prevReloading = false;
     this.isScoped = false;
     this.isAds = false;
     this.scopeZoomLevel = 1;
     this.consecutiveShots = 0;
     this.recoilSpread = 0;
+    this.vmKickZPos = 0;
+    this.vmKickZVel = 0;
+    this.vmKickPitchPos = 0;
+    this.vmKickPitchVel = 0;
+    this.vmKickRollPos = 0;
+    this.vmKickRollVel = 0;
     this.updateCameraFov();
 
     const wId = this.getCurrentWeaponId();
@@ -4688,9 +5106,11 @@ export class TacticalGameEngine {
     }
 
     const ensured = this.ensureViewModel(wId, AssetPriority.CRITICAL);
+    this.resetViewModelReloadPose(ensured);
+    const vmEnabled = this.isViewModelEnabled();
     (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
       const vm = this.viewModels[k];
-      if (vm) vm.group.visible = k === wId && !this.isScoped;
+      if (vm) vm.group.visible = k === wId && !this.isScoped && vmEnabled;
     });
     this.activeViewModel = ensured;
     this.prefetchLoadoutWeapons();
@@ -5162,41 +5582,55 @@ export class TacticalGameEngine {
     if (!this.playerAlive) return;
 
     const adsMult = THREE.MathUtils.clamp(this.settings.adsSensitivityMultiplier ?? 1.0, 0.1, 3.0);
+    const scopeMult = THREE.MathUtils.clamp(
+      this.settings.scopeSensitivityMultiplier ?? 1.0,
+      0.1,
+      3.0
+    );
     const baseHFov = this.settings.horizontalFov || VALORANT_HORIZONTAL_FOV_DEG;
     const effHFov = this.getEffectiveHorizontalFov();
-    const zoomRatio = this.isScoped || this.isAds ? (effHFov / baseHFov) * adsMult : 1.0;
+    const zoomRatio = this.isScoped
+      ? (effHFov / baseHFov) * scopeMult
+      : this.isAds
+        ? (effHFov / baseHFov) * adsMult
+        : 1.0;
     const radPerPx = valSens * 0.07 * zoomRatio * degToRad;
+    const ySign = this.settings.invertY ? -1 : 1;
 
     this.playerYaw -= e.movementX * radPerPx;
     this.playerPitch = THREE.MathUtils.clamp(
-      this.playerPitch - e.movementY * radPerPx,
+      this.playerPitch - e.movementY * radPerPx * ySign,
       -Math.PI * 0.48,
       Math.PI * 0.48
     );
 
-    // Feed RK4 spring mouse-look lag (AimPro aimSpringTargetScale behavior)
+    if (this.mode === 'practice') {
+      this.practiceController.recordAimPose(this.playerYaw, this.playerPitch);
+    }
+
+    // Feed RK4 spring mouse-look lag (suppressed cleanly during ADS for rock-steady sight alignment)
     const dYawDeg = THREE.MathUtils.radToDeg(e.movementX * radPerPx);
     const dPitchDeg = THREE.MathUtils.radToDeg(e.movementY * radPerPx);
-    const springGain = this.isAds ? 0.35 : 0.85;
+    const springGain = this.isAds ? 0.22 : 0.92;
     this.vmSpringPrimary.addTarget(-dYawDeg * springGain, dPitchDeg * springGain);
     this.vmSpringSecondary.addTarget(-dYawDeg * springGain * 0.65, dPitchDeg * springGain * 0.65);
 
-    // Subtle FPS weapon inertia sway driven by raw mouse movement
-    const swayScale = this.isAds ? 0.35 : 1.0;
+    // Subtle FPS weapon inertia sway driven by mouse look (heavily suppressed during ADS)
+    const swayScale = this.isAds ? 0.18 : 1.0;
     this.mouseSwayX = THREE.MathUtils.clamp(
-      this.mouseSwayX - e.movementX * 0.00014 * swayScale,
-      -0.022,
-      0.022
+      this.mouseSwayX - e.movementX * 0.00016 * swayScale,
+      -0.024,
+      0.024
     );
     this.mouseSwayY = THREE.MathUtils.clamp(
-      this.mouseSwayY + e.movementY * 0.00012 * swayScale,
-      -0.018,
-      0.018
+      this.mouseSwayY + e.movementY * 0.00013 * swayScale,
+      -0.019,
+      0.019
     );
     this.mouseSwayRoll = THREE.MathUtils.clamp(
-      this.mouseSwayRoll - e.movementX * 0.0007 * swayScale,
-      -0.075,
-      0.075
+      this.mouseSwayRoll - e.movementX * 0.00075 * swayScale,
+      -0.078,
+      0.078
     );
   };
 
@@ -6034,7 +6468,7 @@ export class TacticalGameEngine {
     const start = originPos.clone().setY(originPos.y + 1.45);
     const range = spec.range || 55;
     const end = start.clone().addScaledVector(dir.clone().normalize(), range);
-    this.spawnTracer(start, end, spec.color);
+    this.spawnTracer(start, end, spec.color, { isAbilityBeam: true });
     this.spawnImpact(end, spec.color);
 
     const beamDir = dir.clone().normalize();
@@ -6078,7 +6512,7 @@ export class TacticalGameEngine {
         if (worldHits.length > 0) maxDist = worldHits[0].distance;
       }
       const end = start.clone().addScaledVector(d, maxDist);
-      this.spawnTracer(start, end, spec.color);
+      this.spawnTracer(start, end, spec.color, { isAbilityBeam: true });
 
       for (const b of this.actors) {
         if (!b.alive || b.team === ownerTeam) continue;
@@ -6660,101 +7094,199 @@ export class TacticalGameEngine {
       cfg.silenced ? 24.0 : 38.0
     );
     this.ejectPlayerShellCasing();
-    const isSilencedWeapon = Boolean(cfg.silenced);
-    this.muzzleFlashTimer = isSilencedWeapon ? 0.032 : 0.044;
-    if (this.activeViewModel) {
-      this.activeViewModel.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
-      const scaleJitter = (isSilencedWeapon ? 0.72 : 0.92) + Math.random() * 0.28;
-      this.activeViewModel.muzzleFlash.scale.setScalar(scaleJitter);
+    const flashProfile = getWeaponMuzzleFlashProfile(wId);
+    const vmVisibleNow = this.isViewModelEnabled() && !this.isScoped;
+    this.muzzleFlashDuration = flashProfile.durationSec;
+    this.muzzleFlashTimer = flashProfile.durationSec;
+    this.muzzleFlashCoreOpacity = flashProfile.coreOpacity;
+    this.muzzleFlashPeakLight = vmVisibleNow
+      ? flashProfile.lightIntensity
+      : flashProfile.lightIntensity * 0.45;
+    if (this.activeViewModel && vmVisibleNow && flashProfile.scale > 0) {
+      const mf = this.activeViewModel.muzzleFlash;
+      const mfMat = mf.material as THREE.MeshBasicMaterial;
+      mfMat.color.setHex(flashProfile.flashColorHex);
+      mfMat.opacity = flashProfile.silenced ? 0.62 : 0.96;
+      mf.rotation.z = Math.random() * Math.PI * 2;
+      const scaleJitter = flashProfile.scale * (0.86 + Math.random() * 0.28);
+      mf.scale.setScalar(scaleJitter);
+      const coreMesh = mf.userData.coreMesh as THREE.Mesh | undefined;
+      if (coreMesh) {
+        const coreMat = coreMesh.material as THREE.MeshBasicMaterial;
+        coreMat.color.setHex(flashProfile.coreColorHex);
+        coreMat.opacity = flashProfile.coreOpacity;
+      }
     }
     if (this.muzzleLight) {
-      this.muzzleLight.intensity = isSilencedWeapon ? 0.65 : 2.6;
-      this.muzzleLight.color.setHex(isSilencedWeapon ? 0xdbeafe : 0xffb454);
+      const handSign = this.isLeftHanded() ? -1 : 1;
+      if (vmVisibleNow) {
+        this.muzzleLight.position.set(
+          0.22 * handSign * (1 - this.adsBlend),
+          -0.08 - 0.02 * (1 - this.adsBlend),
+          -0.84
+        );
+      } else {
+        this.muzzleLight.position.set(0, -0.06, -0.96);
+      }
+      this.muzzleLight.distance = flashProfile.lightDistance;
+      this.muzzleLight.intensity = this.muzzleFlashPeakLight;
+      this.muzzleLight.color.setHex(flashProfile.lightColorHex);
     }
-    this.weaponRecoilOffset = Math.min(0.14, this.weaponRecoilOffset + 0.068);
+    const practiceNoRecoil = this.isPracticeNoRecoil();
+    const kickStrength =
+      cfg.category === 'sniper' || cfg.category === 'shotgun'
+        ? 1.42
+        : wId === 'sheriff' || wId === 'guardian'
+          ? 1.24
+          : cfg.category === 'smg'
+            ? 0.78
+            : 1.0;
+
+    this.weaponRecoilOffset = Math.min(
+      0.14,
+      this.weaponRecoilOffset + (practiceNoRecoil ? 0.032 : 0.068) * kickStrength
+    );
     this.boltKick = 1.0;
     this.vmKickAlpha = 1.0;
     this.vmKickAlpha2 = 1.0;
-    this.adsKickCm = Math.min(1.8, this.adsKickCm + (this.isAds ? 0.95 : 0.45));
-    // Seeded procedural viewmodel jitter scaled by recoil progress
+    this.adsKickCm = Math.min(1.8, this.adsKickCm + (this.isAds ? 0.92 : 0.45) * kickStrength);
+
+    // Seeded procedural viewmodel jitter & crisp spring kickback impulse
     this.vmNoiseSeed = (this.vmNoiseSeed * 1664525 + 1013904223) >>> 0;
     const r0 = ((this.vmNoiseSeed & 0xffff) / 0xffff) * 2 - 1;
     const r1 = (((this.vmNoiseSeed >>> 16) & 0xffff) / 0xffff) * 2 - 1;
-    const jitterAmt = Math.min(1, 0.25 + this.recoilProgress / 6) * (this.isAds ? 0.55 : 1.0);
-    this.vmNoiseX = r0 * 0.0055 * jitterAmt;
-    this.vmNoiseY = (Math.abs(r1) * 0.5 + 0.25) * 0.0045 * jitterAmt;
-    this.vmNoiseZ = 0.008 * jitterAmt;
-    this.vmNoiseRoll = r0 * 0.032 * jitterAmt;
-    this.vmNoisePitch = (0.015 + Math.abs(r1) * 0.012) * jitterAmt;
-    this.vmNoiseYaw = r1 * 0.014 * jitterAmt;
-    this.viewModelSwayX = r0 * 0.012;
-    this.viewModelSwayY = 0.012;
-    if (this.activeViewModel && this.ballisticFx && !this.isScoped) {
-      this.activeViewModel.muzzleFlash.getWorldPosition(_vecA);
+
+    // Snappy spring-return firing kickback (crisp Z punch + muzzle rise + subtle roll)
+    const springKickScale = practiceNoRecoil ? 0.42 : 1.0;
+    this.vmKickZVel = Math.min(
+      2.6,
+      this.vmKickZVel + (this.isAds ? 0.62 : 1.02) * kickStrength * springKickScale
+    );
+    this.vmKickPitchVel = Math.min(
+      3.4,
+      this.vmKickPitchVel + (this.isAds ? 0.42 : 1.38) * kickStrength * (practiceNoRecoil ? 0.16 : 1.0)
+    );
+    this.vmKickRollVel = THREE.MathUtils.clamp(
+      this.vmKickRollVel + r0 * (this.isAds ? 0.24 : 0.88) * kickStrength * (practiceNoRecoil ? 0.15 : 1.0),
+      -2.4,
+      2.4
+    );
+
+    if (practiceNoRecoil) {
+      this.vmNoiseX = 0;
+      this.vmNoiseY = 0;
+      this.vmNoiseZ = 0;
+      this.vmNoiseRoll = 0;
+      this.vmNoisePitch = 0;
+      this.vmNoiseYaw = 0;
+      this.viewModelSwayX = 0;
+      this.viewModelSwayY = 0;
+    } else {
+      const jitterAmt = Math.min(1, 0.25 + this.recoilProgress / 6) * (this.isAds ? 0.34 : 1.0);
+      this.vmNoiseX = r0 * 0.0052 * jitterAmt;
+      this.vmNoiseY = (Math.abs(r1) * 0.5 + 0.25) * 0.0042 * jitterAmt;
+      this.vmNoiseZ = 0.008 * jitterAmt;
+      this.vmNoiseRoll = r0 * 0.03 * jitterAmt;
+      this.vmNoisePitch = (0.015 + Math.abs(r1) * 0.012) * jitterAmt;
+      this.vmNoiseYaw = r1 * 0.013 * jitterAmt;
+      this.viewModelSwayX = r0 * 0.01 * (this.isAds ? 0.3 : 1.0);
+      this.viewModelSwayY = 0.01 * (this.isAds ? 0.35 : 1.0);
+    }
+
+    if (this.ballisticFx && !this.isScoped) {
       _forward.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+      if (this.activeViewModel && this.isViewModelEnabled() && this.viewModelCamera) {
+        this.viewModelCamera.position.copy(this.camera.position);
+        this.viewModelCamera.quaternion.copy(this.camera.quaternion);
+        this.viewModelCamera.updateMatrixWorld(true);
+        this.activeViewModel.muzzleFlash.getWorldPosition(_vecA);
+      } else {
+        const handSign = this.isLeftHanded() ? -1 : 1;
+        _right.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+        _vecB.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
+        _vecA
+          .copy(this.camera.position)
+          .addScaledVector(_forward, 0.65)
+          .addScaledVector(_right, 0.12 * handSign * (1 - this.adsBlend))
+          .addScaledVector(_vecB, -0.08);
+      }
       this.ballisticFx.spawnMuzzleSmokePuff(_vecA, _forward, this.camera.position);
     }
 
-    // AimPro piecewise spline recoil progression (pitchCurve, yawCurve, yawSwitch, errorCurve)
-    const isCrouching = this.isActionHeld('crouch');
-    const crouchRecoilMult = isCrouching ? 0.78 : 1.0;
-    const adsPitchMult = this.isAds ? (ballistics?.ads.pitchRecoilMultiplier ?? 0.85) : 1.0;
-    const adsYawMult = this.isAds ? (ballistics?.ads.yawRecoilMultiplier ?? 0.85) : 1.0;
-    const adsErrMult = this.isAds ? (ballistics?.ads.errorMultiplier ?? 0.78) : 1.0;
-
-    if (ballistics) {
-      const prevProg = this.recoilProgress;
-      const nextProg = Math.min(cfg.magSize || 25, prevProg + shots);
-      this.recoilProgress = nextProg;
-
-      const prevPitchDeg = evalAimProCurve(ballistics.pitchCurve, prevProg);
-      const nextPitchDeg = evalAimProCurve(ballistics.pitchCurve, nextProg);
-      const dPitchRad = THREE.MathUtils.degToRad(Math.max(0, nextPitchDeg - prevPitchDeg)) * crouchRecoilMult * adsPitchMult;
-      this.recoilPitchKick = THREE.MathUtils.clamp(this.recoilPitchKick + dPitchRad, 0, 0.22);
-
-      // Protected bullets (first 4..5) keep minimal horizontal drift before yawSwitch engages
-      if (this.consecutiveShots > ballistics.yawSwitch.protectedBulletCount) {
-        const canSwitch = this.sprayTimeSinceSwitch >= ballistics.yawSwitch.timeToSwitchSeconds;
-        if (canSwitch && Math.random() < ballistics.yawSwitch.baseSwitchChance) {
-          this.sprayHorizontalDir *= -1;
-          this.sprayTimeSinceSwitch = 0;
-        }
-        const prevYawDeg = evalAimProCurve(ballistics.yawCurve, prevProg);
-        const nextYawDeg = evalAimProCurve(ballistics.yawCurve, nextProg);
-        const dYawRad =
-          THREE.MathUtils.degToRad(Math.max(0.05, nextYawDeg - prevYawDeg) + Math.random() * 0.28) *
-          crouchRecoilMult *
-          adsYawMult;
-        this.recoilYawKick = THREE.MathUtils.clamp(
-          this.recoilYawKick + this.sprayHorizontalDir * dYawRad,
-          -0.09,
-          0.09
-        );
-      } else {
-        this.recoilYawKick += (Math.random() - 0.5) * 0.0022 * crouchRecoilMult * adsYawMult;
-      }
-
-      const firingDeg = Math.max(0, evalAimProCurve(ballistics.errorCurve, nextProg) - ballistics.firstShotErrorDeg);
-      this.recoilSpread = THREE.MathUtils.clamp(
-        THREE.MathUtils.degToRad(firingDeg * adsErrMult * crouchRecoilMult),
-        0,
-        cfg.maxRecoil
-      );
+    // Practice-only No Recoil mode: zero recoil progression & zero pitch/yaw kick (never affects tactical/DM/MP)
+    if (practiceNoRecoil) {
+      this.recoilProgress = 0;
+      this.recoilPitchKick = 0;
+      this.recoilYawKick = 0;
+      this.recoilSpread = 0;
     } else {
-      const recoilScale = crouchRecoilMult * (this.isAds ? 0.85 : 1.0);
-      this.recoilSpread = Math.min(
-        cfg.maxRecoil,
-        this.recoilSpread + cfg.recoilPerShot * shots * recoilScale
-      );
-      this.recoilPitchKick = Math.min(0.14, this.recoilPitchKick + cfg.recoilPerShot * 1.38 * recoilScale);
-      if (this.consecutiveShots >= 4) {
-        this.recoilYawKick = THREE.MathUtils.clamp(
-          this.recoilYawKick + (Math.random() - 0.5) * cfg.recoilPerShot * 1.15 * recoilScale,
-          -0.075,
-          0.075
+      // AimPro piecewise spline recoil progression (pitchCurve, yawCurve, yawSwitch, errorCurve)
+      const isCrouching = this.isActionHeld('crouch');
+      const crouchRecoilMult = isCrouching ? 0.78 : 1.0;
+      const adsPitchMult = this.isAds ? (ballistics?.ads.pitchRecoilMultiplier ?? 0.85) : 1.0;
+      const adsYawMult = this.isAds ? (ballistics?.ads.yawRecoilMultiplier ?? 0.85) : 1.0;
+      const adsErrMult = this.isAds ? (ballistics?.ads.errorMultiplier ?? 0.78) : 1.0;
+
+      if (ballistics) {
+        const prevProg = this.recoilProgress;
+        const nextProg = Math.min(cfg.magSize || 25, prevProg + shots);
+        this.recoilProgress = nextProg;
+
+        const prevPitchDeg = evalAimProCurve(ballistics.pitchCurve, prevProg);
+        const nextPitchDeg = evalAimProCurve(ballistics.pitchCurve, nextProg);
+        const dPitchRad =
+          THREE.MathUtils.degToRad(Math.max(0, nextPitchDeg - prevPitchDeg)) *
+          crouchRecoilMult *
+          adsPitchMult;
+        this.recoilPitchKick = THREE.MathUtils.clamp(this.recoilPitchKick + dPitchRad, 0, 0.22);
+
+        // Protected bullets (first 4..5) keep minimal horizontal drift before yawSwitch engages
+        if (this.consecutiveShots > ballistics.yawSwitch.protectedBulletCount) {
+          const canSwitch = this.sprayTimeSinceSwitch >= ballistics.yawSwitch.timeToSwitchSeconds;
+          if (canSwitch && Math.random() < ballistics.yawSwitch.baseSwitchChance) {
+            this.sprayHorizontalDir *= -1;
+            this.sprayTimeSinceSwitch = 0;
+          }
+          const prevYawDeg = evalAimProCurve(ballistics.yawCurve, prevProg);
+          const nextYawDeg = evalAimProCurve(ballistics.yawCurve, nextProg);
+          const dYawRad =
+            THREE.MathUtils.degToRad(Math.max(0.05, nextYawDeg - prevYawDeg) + Math.random() * 0.28) *
+            crouchRecoilMult *
+            adsYawMult;
+          this.recoilYawKick = THREE.MathUtils.clamp(
+            this.recoilYawKick + this.sprayHorizontalDir * dYawRad,
+            -0.09,
+            0.09
+          );
+        } else {
+          this.recoilYawKick += (Math.random() - 0.5) * 0.0022 * crouchRecoilMult * adsYawMult;
+        }
+
+        const firingDeg = Math.max(
+          0,
+          evalAimProCurve(ballistics.errorCurve, nextProg) - ballistics.firstShotErrorDeg
+        );
+        this.recoilSpread = THREE.MathUtils.clamp(
+          THREE.MathUtils.degToRad(firingDeg * adsErrMult * crouchRecoilMult),
+          0,
+          cfg.maxRecoil
         );
       } else {
-        this.recoilYawKick += (Math.random() - 0.5) * cfg.recoilPerShot * 0.35 * recoilScale;
+        const recoilScale = crouchRecoilMult * (this.isAds ? 0.85 : 1.0);
+        this.recoilSpread = Math.min(
+          cfg.maxRecoil,
+          this.recoilSpread + cfg.recoilPerShot * shots * recoilScale
+        );
+        this.recoilPitchKick = Math.min(0.14, this.recoilPitchKick + cfg.recoilPerShot * 1.38 * recoilScale);
+        if (this.consecutiveShots >= 4) {
+          this.recoilYawKick = THREE.MathUtils.clamp(
+            this.recoilYawKick + (Math.random() - 0.5) * cfg.recoilPerShot * 1.15 * recoilScale,
+            -0.075,
+            0.075
+          );
+        } else {
+          this.recoilYawKick += (Math.random() - 0.5) * cfg.recoilPerShot * 0.35 * recoilScale;
+        }
       }
     }
 
@@ -6793,15 +7325,17 @@ export class TacticalGameEngine {
 
   private ejectPlayerShellCasing(): void {
     if (!this.ballisticFx || !this.camera) return;
+    const handSign = this.isLeftHanded() ? -1 : 1;
     _forward.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
     _right.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
     _vecB.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    _vecC.copy(_right).multiplyScalar(handSign);
     _vecA
       .copy(this.camera.position)
       .addScaledVector(_forward, 0.45)
-      .addScaledVector(_right, 0.22)
+      .addScaledVector(_vecC, 0.22 * (1 - this.adsBlend * 0.65))
       .addScaledVector(_vecB, -0.14);
-    this.ballisticFx.spawnShellCasing(_vecA, _right, _vecB);
+    this.ballisticFx.spawnShellCasing(_vecA, _vecC, _vecB);
   }
 
   private detectImpactMaterial(obj: THREE.Object3D | null): ImpactMaterialKind {
@@ -6953,6 +7487,7 @@ export class TacticalGameEngine {
     const cfg = WEAPONS[wId];
     if (this.mode === 'practice') {
       this.practiceController.recordShot();
+      this.practiceController.recordAimShot(this.playerYaw, this.playerPitch, false);
     } else {
       this.matchShotsFired += 1;
     }
@@ -6970,15 +7505,17 @@ export class TacticalGameEngine {
       this.recoilSpread < 0.0005 &&
       extraBurstSpread === 0;
 
+    const practiceNoRecoil = this.isPracticeNoRecoil();
     const ballistics = AIMPRO_WEAPON_BALLISTICS[wId];
-    let baseSpread =
-      cfg.hasScope && this.isScoped
+    let baseSpread = practiceNoRecoil
+      ? 0
+      : cfg.hasScope && this.isScoped
         ? 0.00025
         : this.isAds
           ? cfg.baseSpread * (ballistics?.ads.errorMultiplier ?? 0.55)
           : cfg.baseSpread;
 
-    if (isDeadStopFirstShot) {
+    if (!practiceNoRecoil && isDeadStopFirstShot) {
       if (cfg.category === 'rifle' || (cfg.hasScope && this.isScoped)) {
         baseSpread = 0;
       } else if (cfg.category === 'sidearm') {
@@ -6986,7 +7523,7 @@ export class TacticalGameEngine {
       }
     }
 
-    const firingError = this.recoilSpread;
+    const firingError = practiceNoRecoil ? 0 : this.recoilSpread;
     const totalSpread = Math.max(
       0,
       (baseSpread + moveSpread + firingError + extraBurstSpread) *
@@ -6994,9 +7531,11 @@ export class TacticalGameEngine {
         this.customModsCache.spreadMult
     );
 
+    const effPitchKick = practiceNoRecoil ? 0 : this.recoilPitchKick * 0.52;
+    const effYawKick = practiceNoRecoil ? 0 : this.recoilYawKick * 0.45;
     _euler.set(
-      this.playerPitch + this.recoilPitchKick * 0.52,
-      this.playerYaw + this.recoilYawKick * 0.45,
+      this.playerPitch + effPitchKick,
+      this.playerYaw + effYawKick,
       0,
       'YXZ'
     );
@@ -7108,13 +7647,28 @@ export class TacticalGameEngine {
           const dmg = getWeaponDamageAtDistance(cfg, hit.distance, hitZone);
           this.applyDamageToActor(hitActor, dmg, isHead, 'YOU', this.playerTeam, wId, hitZone);
         }
-        this.spawnImpact(endPoint, isHead ? 0xff4655 : 0xfef08a);
-        if (isHead) {
-          this.ballisticFx?.spawnHeadshotBurst(endPoint, hitNormal, this.camera.position);
+        const hitMode = this.settings.hitEffectMode ?? 'blood';
+        if (hitMode !== 'off') {
+          const flareColor = isHead
+            ? hitMode === 'no_blood'
+              ? 0xfde047
+              : 0xff4655
+            : hitMode === 'no_blood'
+              ? 0x38bdf8
+              : 0xff707d;
+          this.spawnImpact(endPoint, flareColor, isHead ? 1.38 : 0.92);
         }
+        this.ballisticFx?.spawnHitEffect(endPoint, hitNormal, this.camera.position, isHead);
       } else {
         impactMaterial = this.detectImpactMaterial(hit.object);
-        this.spawnImpact(endPoint, 0xfde68a);
+        const impStyle = this.settings.bulletImpactStyle ?? 'default';
+        if (impStyle !== 'off') {
+          this.spawnImpact(
+            endPoint,
+            impStyle === 'vibrant' ? 0x00f5d4 : 0xfde68a,
+            this.settings.bulletImpactScale ?? 1.0
+          );
+        }
         const sageCol = this.map.staticColliders.find((c) => c.isDynamicWall && c.mesh === hit.object);
         if (sageCol && sageCol.hp !== undefined) {
           sageCol.hp -= cfg.damageBody;
@@ -7136,19 +7690,30 @@ export class TacticalGameEngine {
     }
 
     if (didHitWorldOrActor) {
-      this.ballisticFx?.spawnMaterialImpact(
-        endPoint,
-        hitNormal,
+      if (impactMaterial !== 'flesh') {
+        this.ballisticFx?.spawnMaterialImpact(
+          endPoint,
+          hitNormal,
+          impactMaterial,
+          this.camera.position,
+          true
+        );
+      }
+      audioEngine.playImpactSurface(
         impactMaterial,
-        this.camera.position,
-        impactMaterial !== 'flesh'
+        hitDist,
+        this.computeStereoPan(endPoint),
+        endPoint
       );
-      audioEngine.playImpactSurface(impactMaterial, hitDist, this.computeStereoPan(endPoint));
     }
 
+    const handSign = this.isLeftHanded() ? -1 : 1;
+    const tracerSideOffset = this.isViewModelEnabled() ? 0.085 * handSign * (1 - this.adsBlend) : 0;
+    _right.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
     const tracerStart = origin
       .clone()
       .addScaledVector(_dir, 0.82)
+      .addScaledVector(_right, tracerSideOffset)
       .add(new THREE.Vector3(0, -0.075, 0));
     const isSilenced = wId === 'phantom' || wId === 'spectre' || wId === 'ghost';
     const isSniper = wId === 'operator' || wId === 'outlaw' || wId === 'marshal';
@@ -7204,34 +7769,78 @@ export class TacticalGameEngine {
     return geo;
   }
 
+  private syncBallisticImpactSettings() {
+    this.ballisticFx?.setImpactSettings({
+      style: this.settings.bulletImpactStyle ?? 'default',
+      scale: this.settings.bulletImpactScale ?? 1.0,
+      durationSec: this.settings.bulletImpactDuration ?? 12,
+      hitEffectMode: this.settings.hitEffectMode ?? 'blood',
+    });
+  }
+
+  private triggerWorldMuzzleLight(worldPos: THREE.Vector3, weaponId: WeaponId) {
+    if (this.tpMuzzleLights.length === 0) return;
+    if (this.perfController.getEffectiveQuality() === 'very_low') return;
+    const prof = getWeaponMuzzleFlashProfile(weaponId);
+    if (prof.lightIntensity <= 0 || prof.durationSec <= 0) return;
+
+    // Pick first idle pooled light or overwrite the one with shortest remaining life
+    let slot = this.tpMuzzleLights[0];
+    for (const candidate of this.tpMuzzleLights) {
+      if (candidate.life <= 0) {
+        slot = candidate;
+        break;
+      }
+      if (candidate.life < slot.life) {
+        slot = candidate;
+      }
+    }
+    slot.light.position.copy(worldPos);
+    slot.light.color.setHex(prof.lightColorHex);
+    slot.light.distance = prof.lightDistance * 1.15;
+    slot.peakIntensity = prof.lightIntensity * 1.05;
+    slot.light.intensity = slot.peakIntensity;
+    slot.maxLife = prof.durationSec * 1.15;
+    slot.life = slot.maxLife;
+  }
+
   private createBulletStreakTexture(): THREE.CanvasTexture {
     const canvas = document.createElement('canvas');
-    canvas.width = 32;
+    canvas.width = 48;
     canvas.height = 128;
     const ctx = canvas.getContext('2d')!;
-    ctx.clearRect(0, 0, 32, 128);
+    ctx.clearRect(0, 0, 48, 128);
 
-    // Top of canvas (y=0) maps to V=1 (incandescent bullet nose); bottom (y=128) maps to V=0 (fading smoke tail)
+    // Top of canvas (y=0) maps to V=1 (incandescent bullet nose); bottom (y=128) maps to V=0 (smoothly fading tail)
     const grad = ctx.createLinearGradient(0, 0, 0, 128);
     grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
-    grad.addColorStop(0.06, 'rgba(255, 255, 245, 1.0)');
-    grad.addColorStop(0.22, 'rgba(255, 232, 168, 0.92)');
-    grad.addColorStop(0.55, 'rgba(255, 178, 86, 0.42)');
-    grad.addColorStop(0.85, 'rgba(255, 130, 48, 0.12)');
+    grad.addColorStop(0.05, 'rgba(255, 255, 252, 1.0)');
+    grad.addColorStop(0.18, 'rgba(255, 244, 198, 0.98)');
+    grad.addColorStop(0.45, 'rgba(255, 194, 102, 0.62)');
+    grad.addColorStop(0.76, 'rgba(255, 142, 54, 0.22)');
     grad.addColorStop(1.0, 'rgba(255, 110, 30, 0.0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 32, 128);
+    ctx.fillRect(0, 0, 48, 128);
+
+    // Luminous white-hot central filament for crisp readability during spray & recoil tracking
+    const coreGrad = ctx.createLinearGradient(0, 0, 0, 96);
+    coreGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+    coreGrad.addColorStop(0.08, 'rgba(255, 255, 255, 1.0)');
+    coreGrad.addColorStop(0.5, 'rgba(255, 250, 230, 0.85)');
+    coreGrad.addColorStop(1.0, 'rgba(255, 220, 160, 0.0)');
+    ctx.fillStyle = coreGrad;
+    ctx.fillRect(19, 0, 10, 96);
 
     // Taper width softly toward outer edges so there are zero blocky borders
     ctx.globalCompositeOperation = 'destination-in';
-    const xMask = ctx.createLinearGradient(0, 0, 32, 0);
+    const xMask = ctx.createLinearGradient(0, 0, 48, 0);
     xMask.addColorStop(0.0, 'rgba(255,255,255,0)');
-    xMask.addColorStop(0.28, 'rgba(255,255,255,0.85)');
+    xMask.addColorStop(0.24, 'rgba(255,255,255,0.78)');
     xMask.addColorStop(0.5, 'rgba(255,255,255,1)');
-    xMask.addColorStop(0.72, 'rgba(255,255,255,0.85)');
+    xMask.addColorStop(0.76, 'rgba(255,255,255,0.78)');
     xMask.addColorStop(1.0, 'rgba(255,255,255,0)');
     ctx.fillStyle = xMask;
-    ctx.fillRect(0, 0, 32, 128);
+    ctx.fillRect(0, 0, 48, 128);
     ctx.globalCompositeOperation = 'source-over';
 
     const tex = new THREE.CanvasTexture(canvas);
@@ -7307,8 +7916,9 @@ export class TacticalGameEngine {
     start: THREE.Vector3,
     end: THREE.Vector3,
     colorHex: number,
-    opts?: { silenced?: boolean; sniper?: boolean; enemy?: boolean }
+    opts?: { silenced?: boolean; sniper?: boolean; enemy?: boolean; isAbilityBeam?: boolean }
   ) {
+    if (!opts?.isAbilityBeam && this.settings.weaponTracersEnabled === false) return;
     const dist = start.distanceTo(end);
     if (dist < 0.6 || !this.tracerUnitGeo || !this.scene) return;
 
@@ -7316,23 +7926,24 @@ export class TacticalGameEngine {
     const isSilenced = Boolean(opts?.silenced);
     const isSniper = Boolean(opts?.sniper);
     const isEnemy = Boolean(opts?.enemy);
+    const isAbilityBeam = Boolean(opts?.isAbilityBeam);
 
-    // 1) Primary fast-flying incandescent bullet streak (VALORANT realistic projectile feel)
-    const speed = isSniper ? 260 : isSilenced ? 210 : 195;
+    // 1) Primary fast-flying high-visibility additive bullet streak
+    const speed = isSniper ? 265 : isSilenced ? 215 : 205;
     const streakLen = isSniper
-      ? Math.min(dist, 12.5)
+      ? Math.min(dist, 13.5)
       : isSilenced
-      ? Math.min(dist, 3.6)
-      : Math.min(dist, 6.2);
-    const widthScale = isSniper ? 1.35 : isSilenced ? 0.55 : isEnemy ? 0.95 : 0.85;
-    const baseOpacity = isSniper ? 0.96 : isSilenced ? 0.24 : isEnemy ? 0.82 : 0.88;
-    const travelTime = Math.max(0.032, Math.min(0.22, (dist + streakLen * 0.45) / speed));
+      ? Math.min(dist, 4.4)
+      : Math.min(dist, 7.2);
+    const widthScale = isSniper ? 1.45 : isSilenced ? 0.68 : isEnemy ? 1.08 : 1.02;
+    const baseOpacity = isSniper ? 0.98 : isSilenced ? 0.36 : isEnemy ? 0.9 : 0.94;
+    const travelTime = Math.max(0.036, Math.min(0.24, (dist + streakLen * 0.45) / speed));
 
     const mesh = this.acquireTracerMesh(colorHex, baseOpacity);
     if (mesh) {
-      const initHead = Math.min(dist, Math.max(0.8, streakLen * 0.35));
+      const initHead = Math.min(dist, Math.max(0.9, streakLen * 0.38));
       const initTail = Math.max(0, initHead - streakLen);
-      const initSeg = Math.max(0.3, initHead - initTail);
+      const initSeg = Math.max(0.32, initHead - initTail);
       const midDist = (initHead + initTail) * 0.5;
       mesh.position.copy(start).addScaledVector(dir, midDist);
       mesh.lookAt(end);
@@ -7350,35 +7961,37 @@ export class TacticalGameEngine {
         baseOpacity,
         widthScale,
         isVaporContrail: false,
+        isAbilityBeam,
       });
     }
 
     // 2) Sniper high-velocity vapor contrail (lingering smoky air ribbon like VALORANT Operator/Marshal)
     if (isSniper && dist > 2.5) {
-      const vaporMesh = this.acquireTracerMesh(0xdbeafe, 0.34);
+      const vaporMesh = this.acquireTracerMesh(0xdbeafe, 0.38);
       if (vaporMesh) {
         vaporMesh.position.copy(start).lerp(end, 0.5);
         vaporMesh.lookAt(end);
-        vaporMesh.scale.set(1.6, 1.6, dist);
+        vaporMesh.scale.set(1.65, 1.65, dist);
         this.tracers.push({
           mesh: vaporMesh,
-          life: 0.42,
-          maxLife: 0.42,
+          life: 0.44,
+          maxLife: 0.44,
           start: start.clone(),
           dir: dir.clone(),
           totalDist: dist,
           traveled: dist,
           speed: 0,
           streakLen: dist,
-          baseOpacity: 0.34,
-          widthScale: 1.6,
+          baseOpacity: 0.38,
+          widthScale: 1.65,
           isVaporContrail: true,
+          isAbilityBeam,
         });
       }
     }
   }
 
-  private spawnImpact(pos: THREE.Vector3, colorHex: number) {
+  private spawnImpact(pos: THREE.Vector3, colorHex: number, scaleMult = 1.0) {
     if (!this.impactUnitGeo || !this.scene) return;
     if (this.impacts.length >= this.maxActiveImpacts) {
       const oldest = this.impacts.shift();
@@ -7406,12 +8019,12 @@ export class TacticalGameEngine {
       mat.opacity = 0.95;
       mesh.visible = true;
     }
-    const baseScale = 0.72 + Math.random() * 0.48;
+    const baseScale = (0.72 + Math.random() * 0.48) * THREE.MathUtils.clamp(scaleMult, 0.45, 2.2);
     mesh.position.copy(pos);
     mesh.lookAt(this.camera.position);
     mesh.rotation.z = Math.random() * Math.PI * 2;
     mesh.scale.setScalar(baseScale);
-    this.impacts.push({ mesh, life: 0.07, maxLife: 0.07, baseScale });
+    this.impacts.push({ mesh, life: 0.075, maxLife: 0.075, baseScale });
   }
 
   private applyDamageToActor(
@@ -7443,10 +8056,13 @@ export class TacticalGameEngine {
       remaining -= absorbed;
     }
     bot.hp = Math.max(0, bot.hp - remaining);
-    // Alert bot & trigger crisp hit-flinch recoil animation
+    // Alert bot & trigger crisp hit-flinch recoil animation + momentary color-invert hit flash
     bot.alertTimer = 3.5;
     bot.flinchTimer = 0.28;
     bot.damageDir = Math.random() > 0.5 ? 1 : -1;
+    if (finalDmg > 0 && this.settings.hitFlashEnabled !== false) {
+      bot.model.triggerHitFlash?.(headshot ? 1.0 : 0.85);
+    }
 
     // Record real damage attribution for assists & scoreboard damage tracking
     const attackerId =
@@ -7471,7 +8087,26 @@ export class TacticalGameEngine {
 
     if (attackerName === 'YOU') {
       if (this.mode === 'practice') {
-        this.practiceController.recordHit(bot.id, finalDmg, headshot, bot.hp <= 0);
+        const killed = bot.hp <= 0;
+        this.practiceController.recordHit(bot.id, finalDmg, headshot, killed);
+        if (killed) {
+          const dxT = bot.pos.x - this.playerPos.x;
+          const dzT = bot.pos.z - this.playerPos.z;
+          const botHeadY = bot.pos.y + (bot.crouching ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT);
+          const dyT = botHeadY - (this.playerPos.y + this.eyeHeight);
+          const horizT = Math.max(0.25, Math.hypot(dxT, dzT));
+          const targetYaw = Math.atan2(-dxT, -dzT);
+          const targetPitch = Math.atan2(dyT, horizT);
+          this.practiceController.recordKillTrajectory(
+            this.playerYaw,
+            this.playerPitch,
+            headshot,
+            targetYaw,
+            targetPitch
+          );
+        } else {
+          this.practiceController.recordAimShot(this.playerYaw, this.playerPitch, true);
+        }
       } else {
         this.matchShotsHit += 1;
         if (headshot) this.matchHeadshots += 1;
@@ -7505,7 +8140,17 @@ export class TacticalGameEngine {
       if (bot.hp <= 0) {
         this.hitmarker = 'kill';
         this.hitmarkerTimer = 0.28;
-        this.roundKillStreak += 1;
+        if (this.mode === 'practice') {
+          const nowMs = Date.now();
+          if (nowMs - this.lastPracticeKillAtMs > 7000 || this.roundKillStreak >= 5) {
+            this.roundKillStreak = 1;
+          } else {
+            this.roundKillStreak += 1;
+          }
+          this.lastPracticeKillAtMs = nowMs;
+        } else {
+          this.roundKillStreak += 1;
+        }
         this.playerKills += 1;
         this.ultPoints = Math.min(this.ultMaxPoints, this.ultPoints + 1);
         this.matchWeaponKills[weaponId] = (this.matchWeaponKills[weaponId] ?? 0) + 1;
@@ -7670,11 +8315,26 @@ export class TacticalGameEngine {
       bot.deathAnimTimer = 0.001;
       bot.deathFallDir = Math.random() < 0.5 ? 1 : -1;
       bot.model.root.visible = true;
+      // Schedule ground dog-tag & light pillar ~2.0s after elimination (auto-cleaned on respawn/round reset)
+      const markerGroundY = this.resolveSpikeGroundY(bot.pos.x, bot.pos.y, bot.pos.z);
+      const markerColorHex =
+        bot.team === this.playerTeam
+          ? '#38bdf8'
+          : resolveEnemyHighlightHex(
+              this.settings.enemyHighlightColor,
+              this.settings.enemyHighlightCustomHex
+            );
+      this.deathMarkers?.scheduleMarker(
+        bot.id,
+        { x: bot.pos.x, y: markerGroundY, z: bot.pos.z },
+        markerColorHex,
+        2.0
+      );
       if (this.mode === 'practice') {
         const sub = this.practiceController.getConfig().subMode;
         bot.respawnTimer = sub === 'flick' ? 0.22 : 0.45;
       } else {
-        bot.respawnTimer = this.mode === 'deathmatch' ? 2.0 : 0;
+        bot.respawnTimer = this.mode === 'deathmatch' ? 2.6 : 0;
       }
 
       if (this.spikeCarrierId === bot.id && this.spikeState === 'carried') {
@@ -8513,7 +9173,7 @@ export class TacticalGameEngine {
     const instantFps = 1 / Math.max(0.004, dt);
     this.currentFps = THREE.MathUtils.damp(this.currentFps, Math.min(240, instantFps), 4, dt);
 
-    // AimPro exact 0.15s eased ADS transition + Scope + Dash/Blink FOV
+    // AimPro exact 0.15s eased ADS transition + Scope + Dash/Blink FOV + smooth 1P Model FOV
     if (this.camera) {
       const targetAds = this.isAds && !this.isScoped ? 1 : 0;
       const transSec = 0.15;
@@ -8527,6 +9187,18 @@ export class TacticalGameEngine {
         this.currentHorizontalFov = THREE.MathUtils.damp(this.currentHorizontalFov, targetHFov, 22, dt);
         this.camera.fov = computeVerticalFovFromHorizontal(this.currentHorizontalFov, this.camera.aspect);
         this.camera.updateProjectionMatrix();
+      }
+      if (this.viewModelCamera) {
+        const targetVmHFov = this.getTargetViewModelHFov();
+        if (Math.abs(this.currentVmHFov - targetVmHFov) > 0.02) {
+          this.currentVmHFov = THREE.MathUtils.damp(this.currentVmHFov, targetVmHFov, 24, dt);
+          this.viewModelCamera.aspect = this.camera.aspect;
+          this.viewModelCamera.fov = computeVerticalFovFromHorizontal(
+            this.currentVmHFov,
+            this.viewModelCamera.aspect
+          );
+          this.viewModelCamera.updateProjectionMatrix();
+        }
       }
     }
 
@@ -8658,6 +9330,20 @@ export class TacticalGameEngine {
               b.deaths += 1;
               b.deathAnimTimer = 0.001;
               b.deathFallDir = Math.random() < 0.5 ? 1 : -1;
+              const spikeMarkerY = this.resolveSpikeGroundY(b.pos.x, b.pos.y, b.pos.z);
+              const spikeMarkerHex =
+                b.team === this.playerTeam
+                  ? '#38bdf8'
+                  : resolveEnemyHighlightHex(
+                      this.settings.enemyHighlightColor,
+                      this.settings.enemyHighlightCustomHex
+                    );
+              this.deathMarkers?.scheduleMarker(
+                b.id,
+                { x: b.pos.x, y: spikeMarkerY, z: b.pos.z },
+                spikeMarkerHex,
+                2.0
+              );
               this.pushKillFeed('SPIKE', 'attackers', b.name, b.team, 'spike', false);
             }
           }
@@ -9099,14 +9785,25 @@ export class TacticalGameEngine {
       // Tie stride phase directly to actual distance covered (~1.4m per full left-right gait cycle)
       actor.walkPhase += Math.min(0.65, moveDist * 2.25);
       const nextStride = Math.floor(actor.walkPhase / Math.PI);
-      if (playFootsteps && nextStride !== prevStride) {
+      // Strict sprint-only footstep rule: silent on Shift-walk, crouch-walk, counter-strafe stop, or stationary
+      const sprintAudible =
+        playFootsteps &&
+        shouldEmitActorFootstep({
+          isMoving,
+          isCrouching: actor.crouching,
+          isWalking: actor.isWalking,
+          moveSpeed,
+          isStoppingForShot: actor.isStoppingForShot,
+        });
+      if (sprintAudible && nextStride !== prevStride) {
         const dist = this.camera.position.distanceTo(actor.pos);
         if (dist < 28) {
           audioEngine.playFootstep(
             this.getMapFootstepSurface(),
             dist,
             this.computeStereoPan(actor.pos),
-            actor.team !== this.playerTeam
+            actor.team !== this.playerTeam,
+            { x: actor.pos.x, y: actor.pos.y + 0.12, z: actor.pos.z }
           );
         }
       }
@@ -9160,6 +9857,16 @@ export class TacticalGameEngine {
       damagePulse = Math.sin(THREE.MathUtils.clamp(actor.flinchTimer / 0.28, 0, 1) * Math.PI);
     }
 
+    const isAiming =
+      !isAirborne &&
+      actor.weaponId !== 'knife' &&
+      (actor.isStoppingForShot ||
+        (actor.actionAnimTimer ?? 0) > 0 ||
+        (this.mode === 'practice' && moveSpeed < 0.35));
+
+    actor.model.updateHitFlash?.(safeDt);
+    actor.model.updateMuzzleFlash?.(safeDt);
+
     if (actor.model.updateLocomotion) {
       actor.model.updateLocomotion({
         walkPhase: actor.walkPhase,
@@ -9172,6 +9879,7 @@ export class TacticalGameEngine {
         velY,
         isRunning,
         isCrouching: actor.crouching,
+        isAiming,
         aimPitch: actor.pitch,
         weaponCategory: getWeaponAnimCategory(actor.weaponId),
         actionPulse,
@@ -9189,6 +9897,8 @@ export class TacticalGameEngine {
   private updateMultiplayerActors(dt: number) {
     for (const a of this.actors) {
       if (!a.alive) {
+        a.model.updateHitFlash?.(dt);
+        a.model.updateMuzzleFlash?.(dt);
         const fall = a.deathFallProgress ?? 0;
         if (fall > 0 && fall < 1) {
           const nextFall = Math.min(1, fall + dt * 2.4);
@@ -9245,7 +9955,17 @@ export class TacticalGameEngine {
       }
       a.yaw = this.lerpAngle(a.yaw, a.targetYaw, dt * interpRate);
 
-      this.applyActorLocomotion(a, a.pos.x - prevX, a.pos.z - prevZ, dt, true);
+      const remoteDx = a.pos.x - prevX;
+      const remoteDz = a.pos.z - prevZ;
+      const remoteSpeed = Math.hypot(remoteDx, remoteDz) / Math.max(dt, 0.001);
+      a.isWalking = !a.crouching && remoteSpeed > 0.15 && remoteSpeed <= SPRINT_FOOTSTEP_SPEED_THRESHOLD;
+      const remoteSprintSteps = shouldEmitActorFootstep({
+        isMoving: remoteSpeed > 0.15,
+        isCrouching: a.crouching,
+        isWalking: a.isWalking,
+        moveSpeed: remoteSpeed,
+      });
+      this.applyActorLocomotion(a, remoteDx, remoteDz, dt, remoteSprintSteps);
 
       if (!this.isSpectating()) {
         a.model.reconShell.visible = a.reconTimer > 0;
@@ -9891,45 +10611,84 @@ export class TacticalGameEngine {
     const kickLambda = 5.2 / Math.max(0.15, recSec);
     this.recoilPitchKick = THREE.MathUtils.damp(this.recoilPitchKick, 0, kickLambda, dt);
     this.recoilYawKick = THREE.MathUtils.damp(this.recoilYawKick, 0, kickLambda, dt);
-    this.weaponRecoilOffset = THREE.MathUtils.damp(this.weaponRecoilOffset, 0, 20, dt);
-    this.boltKick = THREE.MathUtils.damp(this.boltKick, 0, 24, dt);
-    this.vmKickAlpha = Math.max(0, this.vmKickAlpha - dt / 0.14);
-    this.vmKickAlpha2 = THREE.MathUtils.damp(this.vmKickAlpha2, 0, 14, dt);
-    this.adsKickCm = THREE.MathUtils.damp(this.adsKickCm, 0, 22, dt);
-    this.vmNoiseX = THREE.MathUtils.damp(this.vmNoiseX, 0, 18, dt);
-    this.vmNoiseY = THREE.MathUtils.damp(this.vmNoiseY, 0, 18, dt);
-    this.vmNoiseZ = THREE.MathUtils.damp(this.vmNoiseZ, 0, 18, dt);
-    this.vmNoiseRoll = THREE.MathUtils.damp(this.vmNoiseRoll, 0, 18, dt);
-    this.vmNoisePitch = THREE.MathUtils.damp(this.vmNoisePitch, 0, 18, dt);
-    this.vmNoiseYaw = THREE.MathUtils.damp(this.vmNoiseYaw, 0, 18, dt);
+    this.weaponRecoilOffset = THREE.MathUtils.damp(this.weaponRecoilOffset, 0, 22, dt);
+    this.boltKick = THREE.MathUtils.damp(this.boltKick, 0, 26, dt);
+    this.vmKickAlpha = Math.max(0, this.vmKickAlpha - dt / 0.12);
+    this.vmKickAlpha2 = THREE.MathUtils.damp(this.vmKickAlpha2, 0, 16, dt);
+    this.adsKickCm = THREE.MathUtils.damp(this.adsKickCm, 0, 24, dt);
+    this.vmNoiseX = THREE.MathUtils.damp(this.vmNoiseX, 0, 20, dt);
+    this.vmNoiseY = THREE.MathUtils.damp(this.vmNoiseY, 0, 20, dt);
+    this.vmNoiseZ = THREE.MathUtils.damp(this.vmNoiseZ, 0, 20, dt);
+    this.vmNoiseRoll = THREE.MathUtils.damp(this.vmNoiseRoll, 0, 20, dt);
+    this.vmNoisePitch = THREE.MathUtils.damp(this.vmNoisePitch, 0, 20, dt);
+    this.vmNoiseYaw = THREE.MathUtils.damp(this.vmNoiseYaw, 0, 20, dt);
+
+    // Second-order snappy spring return for firing kickback (clamped step for frame-rate stability)
+    const springDt = Math.min(dt, 0.033);
+    const kZ = 390;
+    const dZ = 29;
+    this.vmKickZVel += (-kZ * this.vmKickZPos - dZ * this.vmKickZVel) * springDt;
+    this.vmKickZPos = THREE.MathUtils.clamp(this.vmKickZPos + this.vmKickZVel * springDt, -0.02, 0.095);
+
+    const kP = 330;
+    const dP = 27;
+    this.vmKickPitchVel += (-kP * this.vmKickPitchPos - dP * this.vmKickPitchVel) * springDt;
+    this.vmKickPitchPos = THREE.MathUtils.clamp(this.vmKickPitchPos + this.vmKickPitchVel * springDt, -0.04, 0.18);
+
+    const kR = 300;
+    const dR = 24;
+    this.vmKickRollVel += (-kR * this.vmKickRollPos - dR * this.vmKickRollVel) * springDt;
+    this.vmKickRollPos = THREE.MathUtils.clamp(this.vmKickRollPos + this.vmKickRollVel * springDt, -0.14, 0.14);
+
     this.vmSpringPrimary.step(dt);
     this.vmSpringSecondary.step(dt);
-    this.viewModelSwayX = THREE.MathUtils.damp(this.viewModelSwayX, 0, 16, dt);
-    this.viewModelSwayY = THREE.MathUtils.damp(this.viewModelSwayY, 0, 16, dt);
-    this.mouseSwayX = THREE.MathUtils.damp(this.mouseSwayX, 0, 13, dt);
-    this.mouseSwayY = THREE.MathUtils.damp(this.mouseSwayY, 0, 13, dt);
-    this.mouseSwayRoll = THREE.MathUtils.damp(this.mouseSwayRoll, 0, 13, dt);
+    this.viewModelSwayX = THREE.MathUtils.damp(this.viewModelSwayX, 0, 17, dt);
+    this.viewModelSwayY = THREE.MathUtils.damp(this.viewModelSwayY, 0, 17, dt);
+    this.mouseSwayX = THREE.MathUtils.damp(this.mouseSwayX, 0, 14, dt);
+    this.mouseSwayY = THREE.MathUtils.damp(this.mouseSwayY, 0, 14, dt);
+    this.mouseSwayRoll = THREE.MathUtils.damp(this.mouseSwayRoll, 0, 14, dt);
 
     if (this.muzzleFlashTimer > 0) {
       this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
-      const tNorm = Math.min(1, this.muzzleFlashTimer / 0.044);
+      const dur = Math.max(0.012, this.muzzleFlashDuration);
+      const tNorm = Math.min(1, this.muzzleFlashTimer / dur);
       if (this.activeViewModel) {
-        const mat = this.activeViewModel.muzzleFlash.material as THREE.MeshBasicMaterial;
-        mat.opacity = this.muzzleFlashTimer > 0 ? Math.min(0.96, 0.25 + tNorm * 0.75) : 0;
-        this.activeViewModel.muzzleFlash.rotation.z += dt * 18;
+        const mf = this.activeViewModel.muzzleFlash;
+        const mat = mf.material as THREE.MeshBasicMaterial;
+        mat.opacity = this.muzzleFlashTimer > 0 ? Math.min(0.96, 0.22 + tNorm * 0.76) : 0;
+        mf.rotation.z += dt * 22;
+        const coreMesh = mf.userData.coreMesh as THREE.Mesh | undefined;
+        if (coreMesh) {
+          const coreMat = coreMesh.material as THREE.MeshBasicMaterial;
+          coreMat.opacity = this.muzzleFlashTimer > 0 ? tNorm * this.muzzleFlashCoreOpacity : 0;
+        }
       }
       if (this.muzzleLight) {
-        this.muzzleLight.intensity = this.muzzleFlashTimer > 0 ? tNorm * 2.4 : 0;
+        this.muzzleLight.intensity =
+          this.muzzleFlashTimer > 0 ? tNorm * tNorm * this.muzzleFlashPeakLight : 0;
       }
-    } else if (this.muzzleLight && this.muzzleLight.intensity > 0) {
-      this.muzzleLight.intensity = 0;
+    } else {
+      if (this.activeViewModel) {
+        const mf = this.activeViewModel.muzzleFlash;
+        const mat = mf.material as THREE.MeshBasicMaterial;
+        if (mat.opacity !== 0) mat.opacity = 0;
+        const coreMesh = mf.userData.coreMesh as THREE.Mesh | undefined;
+        if (coreMesh) {
+          const coreMat = coreMesh.material as THREE.MeshBasicMaterial;
+          if (coreMat.opacity !== 0) coreMat.opacity = 0;
+        }
+      }
+      if (this.muzzleLight && this.muzzleLight.intensity > 0) {
+        this.muzzleLight.intensity = 0;
+      }
     }
 
     const ensuredActive = this.ensureViewModel(wId, AssetPriority.CRITICAL);
     this.activeViewModel = ensuredActive;
+    const vmEnabled = this.isViewModelEnabled();
     (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
       const vm = this.viewModels[k];
-      if (vm) vm.group.visible = k === wId && !this.isScoped;
+      if (vm) vm.group.visible = k === wId && !this.isScoped && vmEnabled;
     });
 
     if (this.inspectTimer > 0) {
@@ -9941,21 +10700,44 @@ export class TacticalGameEngine {
 
     if (this.activeViewModel) {
       const vm = this.activeViewModel;
+      const handSign = this.isLeftHanded() ? -1 : 1;
+      const easedAds = this.adsBlend * this.adsBlend * (3 - 2 * this.adsBlend);
       const isWalking = this.isActionHeld('walk');
+      const isCrouching = this.isActionHeld('crouch');
       const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
-      if (this.playerGrounded && horizSpeed > 0.35) {
-        this.weaponBobPhase += dt * horizSpeed * (isWalking ? 1.25 : 1.72);
-      }
-      const bobMult =
-        !this.playerGrounded || horizSpeed < 0.35
-          ? 0.0
-          : (1 - this.adsBlend * 0.88) * (isWalking ? 0.36 : 1.0) * Math.min(1, horizSpeed / 5.4);
-      // Natural Figure-8 weapon locomotion bob
-      const bobX = Math.sin(this.weaponBobPhase) * 0.010 * bobMult;
-      const bobY = Math.sin(this.weaponBobPhase * 2) * 0.0068 * bobMult;
-      const bobRoll = Math.sin(this.weaponBobPhase) * 0.016 * bobMult;
+      const isKnifeSprint = wId === 'knife' && horizSpeed > 5.5 && !isWalking && !isCrouching;
 
-      // AimPro crouched arm compression + airborne jump/landing dip kinematics
+      // Differentiated walk / sprint / crouch-walk figure-8 locomotion bob with smooth stop & ADS attenuation
+      if (this.playerGrounded && horizSpeed > 0.28) {
+        const paceFreq = isCrouching ? 1.15 : isWalking ? 1.32 : isKnifeSprint ? 1.98 : 1.78;
+        this.weaponBobPhase += dt * horizSpeed * paceFreq;
+      }
+      const targetBobAmp =
+        !this.playerGrounded || horizSpeed < 0.25
+          ? 0.0
+          : Math.min(1.18, horizSpeed / 5.4) *
+            (isCrouching ? 0.34 : isWalking ? 0.42 : isKnifeSprint ? 1.15 : 1.0) *
+            (1 - easedAds * 0.9);
+      this.vmBobAmp = THREE.MathUtils.damp(this.vmBobAmp, targetBobAmp, 11, dt);
+      const bobX = Math.sin(this.weaponBobPhase) * 0.0115 * this.vmBobAmp;
+      const bobY = Math.sin(this.weaponBobPhase * 2) * 0.0074 * this.vmBobAmp;
+      const bobRoll = Math.sin(this.weaponBobPhase) * 0.019 * this.vmBobAmp;
+
+      // A/D Strafe Tilt: smooth lateral roll & micro counter-shift (suppressed cleanly during ADS)
+      const camRightX = Math.cos(this.playerYaw);
+      const camRightZ = -Math.sin(this.playerYaw);
+      const lateralSpeedNorm = THREE.MathUtils.clamp(
+        (this.playerVel.x * camRightX + this.playerVel.z * camRightZ) / 5.4,
+        -1.2,
+        1.2
+      );
+      const strafeAdsMult = 1 - easedAds * 0.86;
+      const targetStrafeRoll = -lateralSpeedNorm * 0.038 * strafeAdsMult;
+      const targetStrafeX = -lateralSpeedNorm * 0.012 * strafeAdsMult;
+      this.strafeTiltRoll = THREE.MathUtils.damp(this.strafeTiltRoll, targetStrafeRoll, 12, dt);
+      this.strafeTiltX = THREE.MathUtils.damp(this.strafeTiltX, targetStrafeX, 12, dt);
+
+      // Crouched arm compression + airborne jump/landing dip kinematics
       if (!this.wasPlayerGrounded && this.playerGrounded) {
         this.vmLandDip = Math.min(0.032, this.vmLandDip + 0.024);
       }
@@ -9963,21 +10745,22 @@ export class TacticalGameEngine {
       this.vmAirAlpha = THREE.MathUtils.damp(this.vmAirAlpha, this.playerGrounded ? 0 : 1, 14, dt);
       this.vmLandDip = THREE.MathUtils.damp(this.vmLandDip, 0, 18, dt);
 
-      const crouchCompressionY = -this.vmCrouchAlpha * 0.018 * (1 - this.adsBlend * 0.85);
-      const crouchRollTilt = this.vmCrouchAlpha * 0.025 * (1 - this.adsBlend);
+      const crouchCompressionY = -this.vmCrouchAlpha * 0.018 * (1 - easedAds * 0.88);
+      const crouchRollTilt = this.vmCrouchAlpha * 0.025 * (1 - easedAds);
       const airOffsetY =
         (THREE.MathUtils.clamp(-this.playerVel.y * 0.0024, -0.024, 0.018) * this.vmAirAlpha - this.vmLandDip) *
-        (1 - this.adsBlend * 0.78);
-      const airPitchTilt = this.vmAirAlpha * -0.032 * (1 - this.adsBlend * 0.8);
+        (1 - easedAds * 0.82);
+      const airPitchTilt = this.vmAirAlpha * -0.032 * (1 - easedAds * 0.82);
 
-      // RK4 spring mouse-look offset + secondary lag
-      const springX = THREE.MathUtils.clamp(-this.vmSpringPrimary.yaw * 0.0022, -0.026, 0.026) * (1 - this.adsBlend * 0.72);
-      const springY = THREE.MathUtils.clamp(-this.vmSpringPrimary.pitch * 0.0018, -0.022, 0.022) * (1 - this.adsBlend * 0.72);
-      const springYawRot = THREE.MathUtils.clamp(-this.vmSpringSecondary.yaw * 0.0042, -0.055, 0.055) * (1 - this.adsBlend * 0.75);
-      const springPitchRot = THREE.MathUtils.clamp(this.vmSpringSecondary.pitch * 0.0038, -0.045, 0.045) * (1 - this.adsBlend * 0.75);
+      // RK4 spring mouse-look offset + secondary lag (strongly suppressed in ADS)
+      const springAdsPosMult = 1 - easedAds * 0.82;
+      const springAdsRotMult = 1 - easedAds * 0.84;
+      const springX = THREE.MathUtils.clamp(-this.vmSpringPrimary.yaw * 0.0022, -0.026, 0.026) * springAdsPosMult;
+      const springY = THREE.MathUtils.clamp(-this.vmSpringPrimary.pitch * 0.0018, -0.022, 0.022) * springAdsPosMult;
+      const springYawRot = THREE.MathUtils.clamp(-this.vmSpringSecondary.yaw * 0.0042, -0.055, 0.055) * springAdsRotMult;
+      const springPitchRot = THREE.MathUtils.clamp(this.vmSpringSecondary.pitch * 0.0038, -0.045, 0.045) * springAdsRotMult;
 
       // Per-weapon resting & ADS sight-aligned pose interpolation with eased ADS alpha
-      const easedAds = this.adsBlend * this.adsBlend * (3 - 2 * this.adsBlend);
       const restPos = vm.restPos;
       const adsPos = vm.adsPos;
       const baseX = THREE.MathUtils.lerp(restPos[0], adsPos[0], easedAds);
@@ -9987,15 +10770,17 @@ export class TacticalGameEngine {
       const baseRotY = THREE.MathUtils.lerp(vm.restRot[1], vm.adsRot[1], easedAds);
       const baseRotZ = THREE.MathUtils.lerp(vm.restRot[2], vm.adsRot[2], easedAds);
 
-      // Equip raise & slide/bolt rack (or knife flourish)
+      // Crisp Draw / Equip raise curve + cocking/slide rack on boltGroup (or knife flourish)
       const equipDuration = Math.max(0.25, cfg.equipTime || 0.75);
       const equipNorm = this.equipTimer > 0 ? THREE.MathUtils.clamp(this.equipTimer / equipDuration, 0, 1) : 0;
-      const equipEase = equipNorm * equipNorm;
-      const equipDropY = -equipEase * 0.24;
-      const equipPitch = -equipEase * 0.55;
+      const equipRaise = Math.pow(equipNorm, 2.35);
+      const equipDropY = -equipRaise * 0.27;
+      const equipShiftX = equipRaise * 0.055;
+      let equipPitch = -equipRaise * 0.62;
+      const equipRoll = -equipRaise * 0.22;
       const knifeEquipSpin = wId === 'knife' && equipNorm > 0 ? (1 - equipNorm) * Math.PI * 2 : 0;
 
-      // Multi-stage VALORANT Reload choreography
+      // Multi-stage VALORANT Reload choreography + clean instant reset on cancel
       let relRotX = 0;
       let relRotY = 0;
       let relRotZ = 0;
@@ -10004,75 +10789,104 @@ export class TacticalGameEngine {
       let magOffsetY = 0;
       let magOffsetZ = 0;
       let magVisible = true;
+      let showDetachedMag = false;
       let leftArmRelX = 0;
       let leftArmRelY = 0;
       let leftArmRelZ = 0;
-      let boltPull = this.boltKick * 0.065;
+      let boltPull = this.boltKick * 0.068;
+
+      const justCancelledReload = !this.isReloading && this.prevReloading;
+      this.prevReloading = this.isReloading;
 
       if (this.isReloading && wId !== 'knife') {
         const p = THREE.MathUtils.clamp(1 - this.reloadTimer / Math.max(0.35, this.reloadTotalDuration), 0, 1);
-        const tiltEnv = Math.sin(Math.min(1, p / 0.16) * Math.PI * 0.5) * (p > 0.88 ? (1 - p) / 0.12 : 1);
-        relRotX = -0.22 * tiltEnv;
-        relRotY = 0.28 * tiltEnv;
-        relRotZ = 0.46 * tiltEnv;
-        relShiftX = -0.045 * tiltEnv;
-        relShiftY = -0.035 * tiltEnv;
+        const tiltIn = Math.sin(Math.min(1, p / 0.15) * Math.PI * 0.5);
+        const tiltOut = p > 0.88 ? Math.cos(((p - 0.88) / 0.12) * Math.PI * 0.5) : 1;
+        const tiltEnv = tiltIn * tiltOut;
+        relRotX = -0.25 * tiltEnv;
+        relRotY = 0.30 * tiltEnv;
+        relRotZ = 0.50 * tiltEnv;
+        relShiftX = -0.048 * tiltEnv;
+        relShiftY = -0.038 * tiltEnv;
 
-        if (p < 0.22) {
-          const t = p / 0.22;
-          leftArmRelX = 0.04 * t;
-          leftArmRelY = -0.05 * t;
-          leftArmRelZ = 0.12 * t;
-        } else if (p < 0.48) {
-          const t = (p - 0.22) / 0.26;
-          magOffsetY = -0.24 * t;
-          magOffsetZ = 0.03 * t;
-          leftArmRelX = 0.04;
-          leftArmRelY = -0.05 - 0.18 * t;
-          leftArmRelZ = 0.12 + 0.04 * t;
-          if (t > 0.85) magVisible = false;
-        } else if (p < 0.76) {
-          const t = (p - 0.48) / 0.28;
-          const easeOut = 1 - (1 - t) * (1 - t);
-          magOffsetY = -0.24 * (1 - easeOut);
-          magOffsetZ = 0.02 * (1 - easeOut);
-          leftArmRelX = 0.04;
-          leftArmRelY = -0.23 + 0.18 * easeOut;
-          leftArmRelZ = 0.16 - 0.04 * easeOut;
-          if (t > 0.88) {
-            relShiftY += Math.sin(((t - 0.88) / 0.12) * Math.PI) * 0.018;
+        if (p < 0.18) {
+          const t = p / 0.18;
+          const e = 1 - (1 - t) * (1 - t);
+          leftArmRelX = 0.045 * e;
+          leftArmRelY = -0.055 * e;
+          leftArmRelZ = 0.13 * e;
+        } else if (p < 0.44) {
+          // Crisp mag eject downward
+          const t = (p - 0.18) / 0.26;
+          const e = t * t;
+          showDetachedMag = t < 0.84;
+          magOffsetY = -0.27 * e;
+          magOffsetZ = 0.036 * e;
+          leftArmRelX = 0.045;
+          leftArmRelY = -0.055 - 0.21 * e;
+          leftArmRelZ = 0.13 + 0.045 * e;
+          if (t > 0.84) magVisible = false;
+        } else if (p < 0.72) {
+          // Snappy mag insert with seated slap-in bump
+          const t = (p - 0.44) / 0.28;
+          const easeOut = 1 - Math.pow(1 - t, 3);
+          showDetachedMag = t > 0.08 && t < 0.94;
+          magOffsetY = -0.27 * (1 - easeOut);
+          magOffsetZ = 0.025 * (1 - easeOut);
+          leftArmRelX = 0.045;
+          leftArmRelY = -0.265 + 0.21 * easeOut;
+          leftArmRelZ = 0.175 - 0.045 * easeOut;
+          if (t > 0.82) {
+            const slap = Math.sin(((t - 0.82) / 0.18) * Math.PI);
+            relShiftY += slap * 0.024;
+            relRotX += slap * 0.065;
           }
-        } else if (p < 0.92) {
-          const t = (p - 0.76) / 0.16;
-          const rackWave = Math.sin(t * Math.PI);
-          boltPull = Math.max(boltPull, rackWave * 0.085);
-          leftArmRelX = -0.01 * rackWave;
-          leftArmRelY = 0.04 * rackWave;
-          leftArmRelZ = 0.07 * rackWave;
-          relRotZ -= rackWave * 0.12;
+        } else if (p < 0.90) {
+          // Punchy charging-handle / slide rack on boltGroup
+          const t = (p - 0.72) / 0.18;
+          const rackWave = Math.pow(Math.sin(t * Math.PI), 1.25);
+          boltPull = Math.max(boltPull, rackWave * 0.095);
+          leftArmRelX = -0.015 * rackWave;
+          leftArmRelY = 0.048 * rackWave;
+          leftArmRelZ = 0.08 * rackWave;
+          relRotZ -= rackWave * 0.16;
+          relRotX += rackWave * 0.045;
         } else {
-          const t = (p - 0.92) / 0.08;
-          leftArmRelX = 0.02 * (1 - t);
-          leftArmRelY = -0.02 * (1 - t);
-          leftArmRelZ = 0.05 * (1 - t);
+          const t = (p - 0.90) / 0.10;
+          const e = 1 - t * t;
+          leftArmRelX = 0.02 * e;
+          leftArmRelY = -0.02 * e;
+          leftArmRelZ = 0.045 * e;
         }
-      } else if (equipNorm > 0.15 && equipNorm < 0.55 && wId !== 'knife') {
-        boltPull = Math.max(boltPull, Math.sin(((equipNorm - 0.15) / 0.4) * Math.PI) * 0.055);
+      } else if (equipNorm > 0.16 && equipNorm < 0.58 && wId !== 'knife') {
+        // Snappy draw cocking / slide rack pulse on boltGroup
+        const rackT = (equipNorm - 0.16) / 0.42;
+        const rackWave = Math.pow(Math.sin(rackT * Math.PI), 1.35);
+        boltPull = Math.max(boltPull, rackWave * 0.072);
+        equipPitch += rackWave * 0.032;
       }
 
-      if (vm.magazineGroup) {
-        vm.magazineGroup.visible = magVisible;
-        vm.magazineGroup.position.set(0, magOffsetY, magOffsetZ);
-      }
-      if (vm.boltGroup) {
-        vm.boltGroup.position.z = boltPull;
-      }
-      if (vm.leftArmGroup) {
-        vm.leftArmGroup.position.set(
-          vm.leftArmBasePos.x + leftArmRelX,
-          vm.leftArmBasePos.y + leftArmRelY,
-          vm.leftArmBasePos.z + leftArmRelZ
-        );
+      if (justCancelledReload) {
+        this.resetViewModelReloadPose(vm);
+      } else {
+        if (vm.magazineGroup) {
+          vm.magazineGroup.visible = magVisible;
+          vm.magazineGroup.position.set(0, magOffsetY, magOffsetZ);
+          for (let i = 0; i < vm.magazineGroup.children.length; i++) {
+            const ch = vm.magazineGroup.children[i];
+            if (ch.userData.isReloadMag) ch.visible = showDetachedMag;
+          }
+        }
+        if (vm.boltGroup) {
+          vm.boltGroup.position.z = boltPull;
+        }
+        if (vm.leftArmGroup) {
+          vm.leftArmGroup.position.set(
+            vm.leftArmBasePos.x + leftArmRelX,
+            vm.leftArmBasePos.y + leftArmRelY,
+            vm.leftArmBasePos.z + leftArmRelZ
+          );
+        }
       }
 
       const inspProgress = this.inspectTimer > 0 ? Math.sin((1 - this.inspectTimer / 2.6) * Math.PI) : 0;
@@ -10110,38 +10924,45 @@ export class TacticalGameEngine {
         }
       }
 
-      // AimPro multi-stage kick + ADS punch + recoil pitch/yaw sway
+      // Snappy spring-return firing kickback + multi-stage punch (ADS stays sightline-locked)
       const primaryKickEnv = this.vmKickAlpha * this.vmKickAlpha;
       const secondaryKickEnv = this.vmKickAlpha2;
-      const adsKickZ = this.adsKickCm * 0.014 * easedAds;
+      const adsKickZ = this.adsKickCm * 0.013 * easedAds;
       const recoilKickZ =
-        (this.weaponRecoilOffset * 0.75 + primaryKickEnv * 0.022 + secondaryKickEnv * 0.012 + adsKickZ) *
-        (this.isAds ? 0.55 : 1.0);
+        (this.vmKickZPos + this.weaponRecoilOffset * 0.45 + primaryKickEnv * 0.016 + secondaryKickEnv * 0.008 + adsKickZ) *
+        (this.isAds ? 0.62 : 1.0);
       const recoilKickPitch =
-        (this.weaponRecoilOffset * 0.95 + primaryKickEnv * 0.036 + this.vmNoisePitch) *
-        (this.isAds ? 0.52 : 1.0);
+        (this.vmKickPitchPos + this.weaponRecoilOffset * 0.42 + primaryKickEnv * 0.022 + this.vmNoisePitch) *
+        (this.isAds ? 0.34 : 1.0);
+      const recoilKickRoll = (this.vmKickRollPos + this.vmNoiseRoll) * (this.isAds ? 0.32 : 1.0);
+
+      // Multiply screen-space lateral/roll motion by handSign so mouse sway & strafe tilt feel identical in Left & Right hand
+      const screenSpaceX = (bobX + springX + this.strafeTiltX + this.viewModelSwayX + this.mouseSwayX + this.vmNoiseX) * handSign;
+      const screenSpaceYaw = (springYawRot + this.vmNoiseYaw) * handSign;
+      const screenSpaceRoll = (bobRoll + this.strafeTiltRoll + this.mouseSwayRoll + recoilKickRoll) * handSign;
 
       vm.group.position.set(
-        baseX + bobX + springX + inspectShiftX + relShiftX + meleeX + this.viewModelSwayX + this.mouseSwayX + this.vmNoiseX,
+        baseX + equipShiftX + screenSpaceX + inspectShiftX + relShiftX + meleeX,
         baseY + bobY + crouchCompressionY + airOffsetY + springY + equipDropY + inspectShiftY + relShiftY + meleeY + this.viewModelSwayY + this.mouseSwayY + this.vmNoiseY,
         baseZ + recoilKickZ + this.vmNoiseZ + meleeZ
       );
+      const rotLambda = justCancelledReload ? 36 : 24;
       vm.group.rotation.x = THREE.MathUtils.damp(
         vm.group.rotation.x,
         baseRotX + equipPitch + airPitchTilt + relRotX + recoilKickPitch + springPitchRot + inspProgress * 0.18 + meleeRotX,
-        22,
+        rotLambda,
         dt
       );
       vm.group.rotation.y = THREE.MathUtils.damp(
         vm.group.rotation.y,
-        baseRotY + relRotY + springYawRot + this.vmNoiseYaw + inspectRotY + knifeEquipSpin + meleeRotY,
-        20,
+        baseRotY + relRotY + screenSpaceYaw + inspectRotY + knifeEquipSpin + meleeRotY,
+        rotLambda,
         dt
       );
       vm.group.rotation.z = THREE.MathUtils.damp(
         vm.group.rotation.z,
-        baseRotZ + relRotZ + crouchRollTilt + this.vmNoiseRoll + inspectRotZ + bobRoll + this.mouseSwayRoll + meleeRotZ,
-        20,
+        baseRotZ + equipRoll + relRotZ + crouchRollTilt + screenSpaceRoll + inspectRotZ + meleeRotZ,
+        rotLambda,
         dt
       );
     }
@@ -10578,7 +11399,9 @@ export class TacticalGameEngine {
 
     for (const bot of this.actors) {
       if (!bot.alive) {
-        // Smooth ragdoll collapse animation before hiding fallen body
+        bot.model.updateHitFlash?.(dt);
+        bot.model.updateMuzzleFlash?.(dt);
+        // Smooth ragdoll collapse animation before transitioning into the 2.0s dog-tag pillar
         if (bot.deathAnimTimer && bot.deathAnimTimer > 0) {
           bot.deathAnimTimer += dt;
           const fallT = THREE.MathUtils.clamp(bot.deathAnimTimer / 0.42, 0, 1);
@@ -10586,7 +11409,7 @@ export class TacticalGameEngine {
           bot.model.root.rotation.x = -easeOut * (Math.PI * 0.48);
           bot.model.root.rotation.z = easeOut * 0.28 * (bot.deathFallDir ?? 1);
           bot.model.root.position.set(bot.pos.x, bot.pos.y + 0.16 * easeOut, bot.pos.z);
-          if (bot.deathAnimTimer > 1.85) {
+          if (bot.deathAnimTimer >= 2.0) {
             bot.model.root.visible = false;
             bot.deathAnimTimer = 0;
           }
@@ -10613,11 +11436,14 @@ export class TacticalGameEngine {
             bot.deathAnimTimer = 0;
             bot.velX = 0;
             bot.velZ = 0;
+            bot.walkPhase = Math.random() * Math.PI * 2;
+            bot.idleOffset = Math.random() * 12;
             bot.waypointTarget = null;
             bot.lastWaypointId = null;
             bot.model.root.visible = true;
             bot.model.root.position.copy(bot.pos);
             bot.model.root.rotation.set(0, bot.yaw, 0);
+            this.deathMarkers?.removeForActor(bot.id);
           }
         }
         continue;
@@ -11031,9 +11857,22 @@ export class TacticalGameEngine {
     for (let idx = 0; idx < total; idx++) {
       const bot = this.actors[idx];
       if (!bot.alive) {
+        bot.model.updateHitFlash?.(dt);
+        bot.model.updateMuzzleFlash?.(dt);
+        if (bot.deathAnimTimer && bot.deathAnimTimer > 0) {
+          bot.deathAnimTimer += dt;
+          const fallT = THREE.MathUtils.clamp(bot.deathAnimTimer / 0.34, 0, 1);
+          const easeOut = 1 - (1 - fallT) * (1 - fallT);
+          bot.model.root.rotation.x = -easeOut * (Math.PI * 0.48);
+          bot.model.root.rotation.z = easeOut * 0.24 * (bot.deathFallDir ?? 1);
+          bot.model.root.position.set(bot.pos.x, bot.pos.y + 0.14 * easeOut, bot.pos.z);
+        }
         bot.respawnTimer -= dt;
         if (bot.respawnTimer <= 0) {
           this.placePracticeBotAtSlot(bot, idx, total);
+          if (cfg.botMotion === 'corner_peek') {
+            this.rebuildPracticePeekCovers();
+          }
         }
         continue;
       }
@@ -11070,7 +11909,141 @@ export class TacticalGameEngine {
         }
       }
 
-      if (slot && cfg.botSpeed > 0.05 && cfg.botMotion !== 'static') {
+      // Independent Random Crouch toggle during gunfights & practice movement
+      if (slot) {
+        if (cfg.randomCrouch) {
+          slot.crouchTimer -= dt;
+          if (slot.crouchTimer <= 0) {
+            const shouldCrouch = bot.crouching ? Math.random() < 0.22 : Math.random() < 0.65;
+            bot.crouching = shouldCrouch;
+            slot.crouchTimer = shouldCrouch
+              ? 0.42 + Math.random() * 0.58
+              : 0.72 + Math.random() * 1.18;
+          }
+        } else if (bot.crouching) {
+          bot.crouching = false;
+        }
+      }
+
+      const crouchSpeedMult = bot.crouching ? 0.56 : 1.0;
+
+      if (slot && cfg.botMotion === 'strafe_shoot') {
+        // Practical Strafe Shooting: sprint strafe (audible 3D footsteps when standing & >= 2.7 m/s) -> crisp counter-strafe stop (silent) -> burst fire -> reverse strafe
+        const strafePace = cfg.botSpeed >= 2.7 ? Math.max(cfg.botSpeed, 3.55) : cfg.botSpeed;
+        const baseSpeed = strafePace * (0.94 + (idx % 5) * 0.04) * crouchSpeedMult;
+        slot.phaseTimer -= dt;
+        if (slot.behaviorPhase !== 'pause_shoot') {
+          bot.isStoppingForShot = false;
+          const moveStep = baseSpeed * dt * slot.strafeDir;
+          this.moveAndSlide(bot.pos, rightX * moveStep, rightZ * moveStep, PLAYER_RADIUS);
+          const grounded = this.groundBotToWorld(bot, prevX, prevY, prevZ);
+          const dFromAnchor = Math.hypot(bot.pos.x - slot.anchorX, bot.pos.z - slot.anchorZ);
+          if (!grounded || dFromAnchor > 3.4 + (idx % 3) * 0.4) {
+            slot.strafeDir *= -1;
+          }
+          if (slot.phaseTimer <= 0) {
+            slot.behaviorPhase = 'pause_shoot';
+            slot.phaseTimer = 0.44 + Math.random() * 0.34;
+            slot.burstShotsRemaining = 2 + Math.floor(Math.random() * 2);
+            slot.shotCooldown = 0.07;
+          }
+        } else {
+          // Crisp counter-strafe hold & burst fire
+          bot.isStoppingForShot = true;
+          slot.shotCooldown -= dt;
+          if (slot.burstShotsRemaining > 0 && slot.shotCooldown <= 0) {
+            this.firePracticeBotShot(bot);
+            slot.burstShotsRemaining -= 1;
+            slot.shotCooldown = 0.125;
+          }
+          if (slot.phaseTimer <= 0) {
+            slot.behaviorPhase = 'move';
+            slot.strafeDir *= -1;
+            slot.phaseTimer = 0.6 + (idx % 4) * 0.14 + Math.random() * 0.5;
+          }
+        }
+      } else if (slot && cfg.botMotion === 'corner_peek') {
+        // Practical Corner Peek / Swing: hide behind virtual cover -> wide/jiggle swing out -> stop & shoot -> retreat
+        const peekSpeed = Math.max(cfg.botSpeed, 3.6) * (0.94 + (idx % 3) * 0.08) * crouchSpeedMult;
+        const hideX = slot.cornerCoverX - rightX * slot.peekSide * 0.2;
+        const hideZ = slot.cornerCoverZ - rightZ * slot.peekSide * 0.2;
+        const swingX = slot.cornerCoverX + rightX * slot.peekSide * slot.peekSwingDist;
+        const swingZ = slot.cornerCoverZ + rightZ * slot.peekSide * slot.peekSwingDist;
+
+        if (slot.behaviorPhase === 'corner_hide') {
+          bot.isStoppingForShot = false;
+          slot.phaseTimer -= dt;
+          const toHideX = hideX - bot.pos.x;
+          const toHideZ = hideZ - bot.pos.z;
+          const distHide = Math.hypot(toHideX, toHideZ);
+          if (distHide > 0.12) {
+            const step = Math.min(distHide, peekSpeed * dt);
+            this.moveAndSlide(bot.pos, (toHideX / distHide) * step, (toHideZ / distHide) * step, PLAYER_RADIUS);
+            this.groundBotToWorld(bot, prevX, prevY, prevZ);
+          }
+          if (slot.phaseTimer <= 0) {
+            // Mix wide-swings and tight jiggle peeks
+            slot.peekSwingDist = Math.random() < 0.35 ? 1.2 : 1.85 + Math.random() * 0.55;
+            slot.behaviorPhase = 'corner_swing';
+            slot.phaseTimer = 1.1;
+          }
+        } else if (slot.behaviorPhase === 'corner_swing') {
+          bot.isStoppingForShot = false;
+          slot.phaseTimer -= dt;
+          const toSwingX = swingX - bot.pos.x;
+          const toSwingZ = swingZ - bot.pos.z;
+          const distSwing = Math.hypot(toSwingX, toSwingZ);
+          if (distSwing > 0.14 && slot.phaseTimer > 0) {
+            const step = Math.min(distSwing, peekSpeed * 1.18 * dt);
+            this.moveAndSlide(
+              bot.pos,
+              (toSwingX / distSwing) * step,
+              (toSwingZ / distSwing) * step,
+              PLAYER_RADIUS
+            );
+            this.groundBotToWorld(bot, prevX, prevY, prevZ);
+          } else {
+            slot.behaviorPhase = 'corner_hold';
+            slot.phaseTimer = 0.62 + Math.random() * 0.52;
+            slot.burstShotsRemaining = 2;
+            slot.shotCooldown = 0.09;
+          }
+        } else if (slot.behaviorPhase === 'corner_hold') {
+          bot.isStoppingForShot = true;
+          slot.phaseTimer -= dt;
+          slot.shotCooldown -= dt;
+          if (slot.burstShotsRemaining > 0 && slot.shotCooldown <= 0) {
+            this.firePracticeBotShot(bot);
+            slot.burstShotsRemaining -= 1;
+            slot.shotCooldown = 0.13;
+          }
+          if (slot.phaseTimer <= 0) {
+            slot.behaviorPhase = 'corner_retreat';
+            slot.phaseTimer = 1.1;
+          }
+        } else {
+          // corner_retreat
+          bot.isStoppingForShot = false;
+          slot.phaseTimer -= dt;
+          const toHideX = hideX - bot.pos.x;
+          const toHideZ = hideZ - bot.pos.z;
+          const distHide = Math.hypot(toHideX, toHideZ);
+          if (distHide > 0.14 && slot.phaseTimer > 0) {
+            const step = Math.min(distHide, peekSpeed * 1.05 * dt);
+            this.moveAndSlide(
+              bot.pos,
+              (toHideX / distHide) * step,
+              (toHideZ / distHide) * step,
+              PLAYER_RADIUS
+            );
+            this.groundBotToWorld(bot, prevX, prevY, prevZ);
+          } else {
+            slot.behaviorPhase = 'corner_hide';
+            slot.phaseTimer = 0.52 + Math.random() * 0.65;
+          }
+        }
+      } else if (slot && cfg.botSpeed > 0.05 && cfg.botMotion !== 'static') {
+        bot.isStoppingForShot = false;
         slot.strafeTimer -= dt;
         if (slot.strafeTimer <= 0) {
           slot.strafeDir =
@@ -11081,7 +12054,7 @@ export class TacticalGameEngine {
               ? 0.32 + Math.random() * 0.9
               : 0.72 + (idx % 4) * 0.18 + Math.random() * 0.42;
         }
-        const individualSpeed = cfg.botSpeed * (0.86 + (idx % 5) * 0.075);
+        const individualSpeed = cfg.botSpeed * (0.86 + (idx % 5) * 0.075) * crouchSpeedMult;
         const moveStep = individualSpeed * dt * slot.strafeDir;
         let mx = rightX * moveStep;
         let mz = rightZ * moveStep;
@@ -11100,9 +12073,26 @@ export class TacticalGameEngine {
         if (!grounded || dFromAnchor > 3.6 + (idx % 3) * 0.45) {
           slot.strafeDir *= -1;
         }
+      } else {
+        bot.isStoppingForShot = true;
       }
 
-      this.applyActorLocomotion(bot, bot.pos.x - prevX, bot.pos.z - prevZ, dt, false);
+      const pDx = bot.pos.x - prevX;
+      const pDz = bot.pos.z - prevZ;
+      const pSpeed = Math.hypot(pDx, pDz) / Math.max(dt, 0.001);
+      bot.isWalking =
+        !bot.crouching &&
+        !bot.isStoppingForShot &&
+        pSpeed > 0.15 &&
+        pSpeed <= SPRINT_FOOTSTEP_SPEED_THRESHOLD;
+      const emitPracticeFootsteps = shouldEmitActorFootstep({
+        isMoving: pSpeed > 0.15,
+        isCrouching: bot.crouching,
+        isWalking: bot.isWalking,
+        moveSpeed: pSpeed,
+        isStoppingForShot: bot.isStoppingForShot,
+      });
+      this.applyActorLocomotion(bot, pDx, pDz, dt, emitPracticeFootsteps);
     }
   }
 
@@ -11269,8 +12259,8 @@ export class TacticalGameEngine {
     const botMods = this.customAbilities?.getEntityModifiers(bot.pos, bot.team, false, bot);
     if (botMods?.disarmedToMelee) return;
 
-    const camDist = bot.pos.distanceTo(this.camera.position);
-    audioEngine.playGunshot(bot.weaponId, camDist, this.computeStereoPan(bot.pos), false);
+    const camDist = origin.distanceTo(this.camera.position);
+    audioEngine.playGunshot(bot.weaponId, camDist, this.computeStereoPan(origin), false, origin);
     this.botSoundSystem.emit(
       'gunshot',
       bot.id,
@@ -11281,6 +12271,13 @@ export class TacticalGameEngine {
     );
     bot.actionAnimTimer = 0.24;
     bot.actionAnimKind = 'shoot';
+    bot.model.triggerMuzzleFlash?.(bot.weaponId);
+    const botMuzzleWorld = bot.model.getMuzzleWorldPosition
+      ? bot.model.getMuzzleWorldPosition(new THREE.Vector3())
+      : origin.clone();
+    const botTracerOrigin =
+      botMuzzleWorld.distanceTo(origin) < 1.85 ? botMuzzleWorld : origin;
+    this.triggerWorldMuzzleLight(botTracerOrigin, bot.weaponId);
 
     const aimDir = targetChest.clone().sub(origin).normalize();
     const diffSpreadMult =
@@ -11309,7 +12306,7 @@ export class TacticalGameEngine {
       cfg.damageBody
     );
     if (barrierBlock?.blocked && barrierBlock.hitPoint) {
-      this.spawnTracer(origin, barrierBlock.hitPoint, 0xff9466, {
+      this.spawnTracer(botTracerOrigin, barrierBlock.hitPoint, 0xff9466, {
         silenced: botSilenced,
         sniper: botSniper,
         enemy: bot.team !== this.playerTeam,
@@ -11335,17 +12332,23 @@ export class TacticalGameEngine {
       }
     }
     if (wallHitPoint) {
-      this.spawnTracer(origin, wallHitPoint, tracerColor, {
+      this.spawnTracer(botTracerOrigin, wallHitPoint, tracerColor, {
         silenced: botSilenced,
         sniper: botSniper,
         enemy: bot.team !== this.playerTeam,
       });
-      this.spawnImpact(wallHitPoint, 0xfcd34d);
+      if ((this.settings.bulletImpactStyle ?? 'default') !== 'off') {
+        this.spawnImpact(
+          wallHitPoint,
+          (this.settings.bulletImpactStyle ?? 'default') === 'vibrant' ? 0x00f5d4 : 0xfcd34d,
+          this.settings.bulletImpactScale ?? 1.0
+        );
+      }
       return;
     }
 
     const endPt = origin.clone().addScaledVector(aimDir, Math.min(dist + 2, 50));
-    this.spawnTracer(origin, endPt, tracerColor, {
+    this.spawnTracer(botTracerOrigin, endPt, tracerColor, {
       silenced: botSilenced,
       sniper: botSniper,
       enemy: bot.team !== this.playerTeam,
@@ -12265,6 +13268,17 @@ export class TacticalGameEngine {
       }
     }
 
+    // Decay pooled 3P dynamic muzzle point lights cleanly
+    for (const slot of this.tpMuzzleLights) {
+      if (slot.life > 0) {
+        slot.life = Math.max(0, slot.life - dt);
+        const ratio = slot.maxLife > 0 ? slot.life / slot.maxLife : 0;
+        slot.light.intensity = slot.life > 0 ? ratio * ratio * slot.peakIntensity : 0;
+      } else if (slot.light.intensity > 0) {
+        slot.light.intensity = 0;
+      }
+    }
+
     for (let i = this.smokes.length - 1; i >= 0; i--) {
       const s = this.smokes[i];
       s.life -= dt;
@@ -12565,7 +13579,13 @@ export class TacticalGameEngine {
           const start = t.pos.clone().setY(1.05);
           const end = bestTarget.pos.clone().setY(1.1);
           this.spawnTracer(start, end, 0xfacc15);
-          audioEngine.playGunshot('classic', start.distanceTo(this.camera.position));
+          audioEngine.playGunshot(
+            'classic',
+            start.distanceTo(this.camera.position),
+            this.computeStereoPan(start),
+            false,
+            start
+          );
           this.applyDamageToActor(bestTarget, t.damage, false, t.ownerName, t.ownerTeam, 'ability');
         } else {
           t.fireTimer = 0.35;
@@ -12643,6 +13663,9 @@ export class TacticalGameEngine {
 
     // Update pooled shell casings & impact particles
     this.ballisticFx?.update(dt, () => audioEngine.playShellClink());
+
+    // Update ground dog-tag + light pillar elimination markers
+    this.deathMarkers?.update(dt);
 
     // Update tactical ping beacons & prune expired pings
     this.updatePings(dt);
@@ -13388,6 +14411,9 @@ export class TacticalGameEngine {
     // Dispose upgraded subsystems
     this.ballisticFx?.dispose();
     this.ballisticFx = null;
+    this.deathMarkers?.dispose();
+    this.deathMarkers = null;
+    this.clearPracticePeekCovers();
     this.customAbilities?.dispose();
     this.customAbilities = null;
     this.clearAllPingMeshes();
@@ -13419,6 +14445,10 @@ export class TacticalGameEngine {
       this.weaponCameraGroup?.remove(this.muzzleLight);
       this.muzzleLight = null;
     }
+    for (const slot of this.tpMuzzleLights) {
+      this.scene?.remove(slot.light);
+    }
+    this.tpMuzzleLights = [];
 
     // Dispose viewmodels
     (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {

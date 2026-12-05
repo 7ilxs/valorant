@@ -70,6 +70,8 @@ export interface CharacterAnimInput {
   isCrouching?: boolean;
   /** Real-time character view pitch in radians (+ = looking up, - = looking down) */
   aimPitch?: number;
+  /** True when character is actively aiming/ADS or holding an angle with weapon ready (adds subtle cheek-weld head tilt) */
+  isAiming?: boolean;
   /** Equipped weapon category controlling authentic VALORANT TPS grip & two-hand stance */
   weaponCategory?: CharacterWeaponCategory;
   /** 0..1 normalized pulse intensity for shoot / ability / inspect actions */
@@ -125,6 +127,8 @@ export interface CharacterLocomotionUniforms {
   uRpDamageWeight: { value: number };
   /** -1..+1: damage twist side */
   uRpDamageDir: { value: number };
+  /** 0..1: smooth weapon ADS / cheek-weld head-tilt weight */
+  uRpAdsWeight: { value: number };
 }
 
 export interface CharacterAnimPoseResult {
@@ -138,6 +142,7 @@ export interface CharacterAnimPoseResult {
   smoothDamageWeight: number;
   smoothMoveX: number;
   smoothMoveZ: number;
+  smoothAdsWeight: number;
   breath: number;
   hipDropY: number;
   weaponPoseWeight: number;
@@ -157,6 +162,11 @@ export interface CharacterAnimPoseResult {
   kneeAngleR: number;
   spinePitchX: number;
   chestTwistY: number;
+  spineLeanRoll: number;
+  /** Exact posture-synced head/torso hitbox offsets & rotations in character local space */
+  headCenterLocal: THREE.Vector3;
+  headTiltZ: number;
+  torsoCenterLocal: THREE.Vector3;
 }
 
 export const CHARACTER_IDENTITY_MAT4 = new THREE.Matrix4();
@@ -301,6 +311,7 @@ export function createCharacterLocomotionUniforms(): CharacterLocomotionUniforms
     uRpActionKind: { value: 0 },
     uRpDamageWeight: { value: 0 },
     uRpDamageDir: { value: 1 },
+    uRpAdsWeight: { value: 0 },
   };
 }
 
@@ -536,6 +547,7 @@ export function attachCharacterAnimShaderToMaterial(
     shader.uniforms.uRpActionKind = sharedUniforms.uRpActionKind;
     shader.uniforms.uRpDamageWeight = sharedUniforms.uRpDamageWeight;
     shader.uniforms.uRpDamageDir = sharedUniforms.uRpDamageDir;
+    shader.uniforms.uRpAdsWeight = sharedUniforms.uRpAdsWeight;
     shader.uniforms.uRpToChar = toCharUniform;
     shader.uniforms.uRpFromChar = fromCharUniform;
 
@@ -569,6 +581,7 @@ uniform float uRpActionWeight;
 uniform float uRpActionKind;
 uniform float uRpDamageWeight;
 uniform float uRpDamageDir;
+uniform float uRpAdsWeight;
 uniform mat4 uRpToChar;
 uniform mat4 uRpFromChar;
 float rpSmoothRev(float hi, float lo, float x) {
@@ -833,12 +846,23 @@ vec3 rpRotateVec(vec3 v, vec3 fromDir, vec3 toDir) {
     rpP.y -= rpDmg * 0.03 * rpNonArmUpper;
   }
 
-  // Subtle living breathing
+  // Subtle living breathing & ADS/weapon-stance cheek-weld head tilt
   float rpBreathScale = 1.0 - rpAmp * 0.35;
   rpP.y += rpBreath * 0.009 * rpNonArmUpper * rpBreathScale;
   rpP.x += rpIdleSway * 0.007 * rpNonArmUpper * (1.0 - rpAmp * 0.85) * rpGrounded;
   float rpChestBand = smoothstep(0.98, 1.32, rpP0.y) * rpSmoothRev(1.56, 1.32, rpP0.y) * (1.0 - rpArmW * rpWepPose);
   rpP.z -= rpBreath * 0.006 * rpChestBand * rpBreathScale;
+  float rpAdsHead = clamp(uRpAdsWeight, 0.0, 1.0) * rpHeadW * rpWepPose;
+  if (rpAdsHead > 0.001) {
+    float rpNeckY = 1.46 - rpHipDrop;
+    vec2 rpHeadRel = vec2(rpP.x, rpP.y - rpNeckY);
+    float rpHeadTilt = -0.095 * rpAdsHead;
+    float rpCTilt = cos(rpHeadTilt);
+    float rpSTilt = sin(rpHeadTilt);
+    rpP.x = rpHeadRel.x * rpCTilt - rpHeadRel.y * rpSTilt + 0.018 * rpAdsHead;
+    rpP.y = rpNeckY + rpHeadRel.x * rpSTilt + rpHeadRel.y * rpCTilt - 0.008 * rpAdsHead;
+    rpP.z -= 0.022 * rpAdsHead;
+  }
 
   // =========================================================================
   // 5) VALORANT TWO-HANDED WEAPON 2-BONE ARM IK (EXACT HAND-TO-GRIP LOCK!)
@@ -916,35 +940,64 @@ export function attachCharacterAnimShaderToHierarchy(
 }
 
 // ============================================================================
-// VALORANT-Style GPU Fresnel Enemy Highlight Shader (Zero Extra Draw Calls)
+// VALORANT-Style GPU Fresnel Enemy Highlight + Hit Flash Shader (Zero Extra Draw Calls)
 // ============================================================================
+
+export interface EnemyHighlightConfig {
+  enabled: boolean;
+  colorHex: string;
+  /** 0.3..2.2 outline thickness multiplier (1.0 = VALORANT default) */
+  width: number;
+  /** 0.2..2.5 emissive rim glow intensity multiplier (1.0 = default) */
+  intensity: number;
+  /** True = widen outline & boost intensity at long distance */
+  widenAtDistance: boolean;
+}
 
 export interface EnemyHighlightUniforms {
   uRpHighlightColor: { value: THREE.Color };
-  /** 0.0 = disabled (ally / self / showcase), 1.0 = active enemy contour highlight */
+  /** 0.0 = disabled (ally / self / showcase / toggle off), >0 = active intensity */
   uRpHighlightStrength: { value: number };
+  /** 0.3..2.2 edge width multiplier */
+  uRpHighlightWidth: { value: number };
+  /** 0.0 or 1.0: whether distance widens & strengthens the outline */
+  uRpHighlightDistWiden: { value: number };
+  /** 0.0..1.0 momentary hit flash / color-invert pulse on damage */
+  uRpHitFlash: { value: number };
 }
 
 export function createEnemyHighlightUniforms(
   enabled: boolean,
-  colorHex = '#ff2a2a'
+  colorHex = '#ff2a2a',
+  options?: { width?: number; intensity?: number; widenAtDistance?: boolean }
 ): EnemyHighlightUniforms {
+  const intensity = THREE.MathUtils.clamp(options?.intensity ?? 1.0, 0.2, 2.5);
   return {
     uRpHighlightColor: { value: new THREE.Color(colorHex) },
-    uRpHighlightStrength: { value: enabled ? 1.0 : 0.0 },
+    uRpHighlightStrength: { value: enabled ? intensity : 0.0 },
+    uRpHighlightWidth: { value: THREE.MathUtils.clamp(options?.width ?? 1.0, 0.3, 2.2) },
+    uRpHighlightDistWiden: { value: options?.widenAtDistance === false ? 0.0 : 1.0 },
+    uRpHitFlash: { value: 0.0 },
   };
 }
 
 /**
- * Injects a lightweight, depth-tested VALORANT-style Fresnel contour rim shader into any
- * MeshStandardMaterial / MeshPhysicalMaterial via onBeforeCompile.
+ * Injects a lightweight, depth-tested VALORANT-style Fresnel contour rim + hit-flash shader
+ * into PBR (MeshStandard/Physical), Phong, Lambert, AND Unlit (MeshBasic) materials via onBeforeCompile,
+ * guaranteeing identical enemy edge glow & hit flash on procedural, official .vmesh, AND custom GLB agents.
  */
 export function attachEnemyHighlightShaderToMaterial(
   mat: THREE.Material,
   highlightUniforms: EnemyHighlightUniforms
 ): void {
   if (mat.userData.__rpEnemyHighlightAttached) return;
-  if (!(mat instanceof THREE.MeshStandardMaterial) && !(mat instanceof THREE.MeshPhysicalMaterial)) {
+  const isLitMaterial =
+    mat instanceof THREE.MeshStandardMaterial ||
+    mat instanceof THREE.MeshPhysicalMaterial ||
+    mat instanceof THREE.MeshPhongMaterial ||
+    mat instanceof THREE.MeshLambertMaterial;
+  const isBasicMaterial = mat instanceof THREE.MeshBasicMaterial;
+  if (!isLitMaterial && !isBasicMaterial) {
     return;
   }
   mat.userData.__rpEnemyHighlightAttached = true;
@@ -956,7 +1009,8 @@ export function attachEnemyHighlightShaderToMaterial(
 
   mat.customProgramCacheKey = () => {
     const base = prevCacheKey ? prevCacheKey() : '';
-    return base ? `${base}_rp_enemy_hl_v1` : 'rp_enemy_hl_v1';
+    const tag = isBasicMaterial ? 'rp_enemy_hl_basic_v2' : 'rp_enemy_hl_v2';
+    return base ? `${base}_${tag}` : tag;
   };
 
   mat.onBeforeCompile = (shader, renderer) => {
@@ -964,39 +1018,110 @@ export function attachEnemyHighlightShaderToMaterial(
       prevCompile.call(mat, shader, renderer);
     }
 
-    if (
-      !shader.fragmentShader.includes('#include <emissivemap_fragment>') ||
-      !shader.fragmentShader.includes('vViewPosition')
-    ) {
-      return;
-    }
-
     shader.uniforms.uRpHighlightColor = highlightUniforms.uRpHighlightColor;
     shader.uniforms.uRpHighlightStrength = highlightUniforms.uRpHighlightStrength;
+    shader.uniforms.uRpHighlightWidth = highlightUniforms.uRpHighlightWidth;
+    shader.uniforms.uRpHighlightDistWiden = highlightUniforms.uRpHighlightDistWiden;
+    shader.uniforms.uRpHitFlash = highlightUniforms.uRpHitFlash;
 
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
+    const hlUniformDecls = `
 uniform vec3 uRpHighlightColor;
-uniform float uRpHighlightStrength;`
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
+uniform float uRpHighlightStrength;
+uniform float uRpHighlightWidth;
+uniform float uRpHighlightDistWiden;
+uniform float uRpHitFlash;`;
+
+    if (
+      isLitMaterial &&
+      shader.fragmentShader.includes('#include <emissivemap_fragment>') &&
+      shader.fragmentShader.includes('vViewPosition')
+    ) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>${hlUniformDecls}`)
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+if (uRpHitFlash > 0.001) {
+  vec3 rpInvCol = clamp(vec3(1.0) - diffuseColor.rgb * 0.65, vec3(0.25), vec3(1.0));
+  diffuseColor.rgb = mix(diffuseColor.rgb, rpInvCol, clamp(uRpHitFlash, 0.0, 1.0) * 0.85);
+}`
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
 if (uRpHighlightStrength > 0.001) {
   vec3 rpHlViewDir = normalize(vViewPosition);
   vec3 rpHlN = normalize(normal);
   float rpHlNdotV = clamp(abs(dot(rpHlN, rpHlViewDir)), 0.0, 1.0);
   float rpHlFresnel = 1.0 - rpHlNdotV;
   float rpHlDist = length(vViewPosition);
-  float rpHlDistBoost = clamp((rpHlDist - 5.0) / 34.0, 0.0, 1.0);
-  float rpHlOuter = smoothstep(mix(0.58, 0.36, rpHlDistBoost), mix(0.82, 0.66, rpHlDistBoost), rpHlFresnel);
-  float rpHlInner = pow(rpHlFresnel, mix(3.6, 2.1, rpHlDistBoost)) * 0.38;
-  float rpHlMask = clamp(rpHlOuter * 1.32 + rpHlInner, 0.0, 1.62) * uRpHighlightStrength;
+  float rpHlDistBoost = clamp((rpHlDist - 5.0) / 34.0, 0.0, 1.0) * clamp(uRpHighlightDistWiden, 0.0, 1.0);
+  float rpHlW = clamp(uRpHighlightWidth, 0.25, 2.4);
+  float rpHlStart = clamp(mix(0.58, 0.36, rpHlDistBoost) - (rpHlW - 1.0) * 0.22, 0.06, 0.84);
+  float rpHlEnd = clamp(mix(0.82, 0.66, rpHlDistBoost) - (rpHlW - 1.0) * 0.14, rpHlStart + 0.08, 0.96);
+  float rpHlOuter = smoothstep(rpHlStart, rpHlEnd, rpHlFresnel);
+  float rpHlExp = clamp(mix(3.6, 2.1, rpHlDistBoost) / mix(0.65, 1.48, clamp((rpHlW - 0.3) / 1.9, 0.0, 1.0)), 1.05, 5.5);
+  float rpHlInner = pow(rpHlFresnel, rpHlExp) * (0.34 * rpHlW);
+  float rpHlMask = clamp(rpHlOuter * 1.32 + rpHlInner, 0.0, 1.85) * uRpHighlightStrength;
   totalEmissiveRadiance += uRpHighlightColor * rpHlMask * mix(1.48, 2.18, rpHlDistBoost);
+}
+if (uRpHitFlash > 0.001) {
+  totalEmissiveRadiance += vec3(1.55, 1.32, 1.08) * clamp(uRpHitFlash, 0.0, 1.0) * 0.95;
 }`
-      );
+        );
+      return;
+    }
+
+    // Fallback path for Unlit / MeshBasicMaterial GLBs (e.g. KHR_materials_unlit custom GLBs)
+    if (
+      shader.vertexShader.includes('#include <project_vertex>') &&
+      shader.fragmentShader.includes('#include <opaque_fragment>')
+    ) {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vRpHlNormal;
+varying vec3 vRpHlViewPos;`
+        )
+        .replace(
+          '#include <project_vertex>',
+          `#include <project_vertex>
+vRpHlNormal = normalize(normalMatrix * objectNormal);
+vRpHlViewPos = -mvPosition.xyz;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>${hlUniformDecls}
+varying vec3 vRpHlNormal;
+varying vec3 vRpHlViewPos;`
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `if (uRpHitFlash > 0.001) {
+  vec3 rpInvB = clamp(vec3(1.0) - outgoingLight * 0.65, vec3(0.25), vec3(1.0));
+  outgoingLight = mix(outgoingLight, rpInvB, clamp(uRpHitFlash, 0.0, 1.0) * 0.85) + vec3(1.1, 0.95, 0.8) * clamp(uRpHitFlash, 0.0, 1.0) * 0.65;
+}
+if (uRpHighlightStrength > 0.001) {
+  vec3 rpHlViewDir = normalize(vRpHlViewPos);
+  vec3 rpHlN = normalize(vRpHlNormal);
+  float rpHlNdotV = clamp(abs(dot(rpHlN, rpHlViewDir)), 0.0, 1.0);
+  float rpHlFresnel = 1.0 - rpHlNdotV;
+  float rpHlDist = length(vRpHlViewPos);
+  float rpHlDistBoost = clamp((rpHlDist - 5.0) / 34.0, 0.0, 1.0) * clamp(uRpHighlightDistWiden, 0.0, 1.0);
+  float rpHlW = clamp(uRpHighlightWidth, 0.25, 2.4);
+  float rpHlStart = clamp(mix(0.58, 0.36, rpHlDistBoost) - (rpHlW - 1.0) * 0.22, 0.06, 0.84);
+  float rpHlEnd = clamp(mix(0.82, 0.66, rpHlDistBoost) - (rpHlW - 1.0) * 0.14, rpHlStart + 0.08, 0.96);
+  float rpHlOuter = smoothstep(rpHlStart, rpHlEnd, rpHlFresnel);
+  float rpHlExp = clamp(mix(3.6, 2.1, rpHlDistBoost) / mix(0.65, 1.48, clamp((rpHlW - 0.3) / 1.9, 0.0, 1.0)), 1.05, 5.5);
+  float rpHlInner = pow(rpHlFresnel, rpHlExp) * (0.34 * rpHlW);
+  float rpHlMask = clamp(rpHlOuter * 1.32 + rpHlInner, 0.0, 1.85) * uRpHighlightStrength;
+  outgoingLight += uRpHighlightColor * rpHlMask * mix(1.35, 1.95, rpHlDistBoost);
+}
+#include <opaque_fragment>`
+        );
+    }
   };
 
   mat.needsUpdate = true;
@@ -1266,6 +1391,7 @@ export class CharacterAnimationController {
   private smoothDamageWeight = 0;
   private smoothDamageDir = 1;
   private smoothBreath = 0;
+  private smoothAdsWeight = 0;
 
   // Smoothly blended weapon stance offsets (prevents snapping when switching Rifle <-> Pistol <-> Knife)
   private curRightHandLocal = new THREE.Vector3(0.115, -0.015, -0.265);
@@ -1286,6 +1412,8 @@ export class CharacterAnimationController {
   private readonly outLElbow = new THREE.Vector3(-0.22, 1.16, -0.21);
   private readonly outLHand = new THREE.Vector3(0.08, 1.24, -0.52);
   private readonly outRightHandQuat = new THREE.Quaternion();
+  private readonly outHeadCenterLocal = new THREE.Vector3(0, 1.56, 0);
+  private readonly outTorsoCenterLocal = new THREE.Vector3(0, 1.15, 0);
 
   constructor(uniforms?: CharacterLocomotionUniforms) {
     this.uniforms = uniforms ?? createCharacterLocomotionUniforms();
@@ -1301,6 +1429,10 @@ export class CharacterAnimationController {
 
   public getRightHandBone(): THREE.Bone | null {
     return this.bones.rightHand?.bone ?? this.bones.rightLowerArm?.bone ?? null;
+  }
+
+  public getBone(slot: HumanoidBoneSlot): THREE.Bone | null {
+    return this.bones[slot]?.bone ?? null;
   }
 
   /**
@@ -1346,7 +1478,12 @@ export class CharacterAnimationController {
       }
       const startAction = this.clipActions.idle ?? Object.values(this.clipActions)[0] ?? null;
       if (startAction) {
-        startAction.reset().play();
+        startAction.reset();
+        const dur = startAction.getClip().duration;
+        if (dur > 0.05) {
+          startAction.time = Math.random() * dur;
+        }
+        startAction.play();
         this.activeAction = startAction;
         this.activeActionState = 'idle';
       }
@@ -1483,6 +1620,21 @@ export class CharacterAnimationController {
       this.smoothDamageDir = THREE.MathUtils.damp(this.smoothDamageDir, Math.sign(input.damageDir), 16, dt);
     }
     this.smoothBreath = Math.sin(input.idleTime * 2.15);
+    const hasAimableWeapon =
+      category === 'rifle' ||
+      category === 'sniper' ||
+      category === 'smg' ||
+      category === 'shotgun' ||
+      category === 'heavy';
+    const targetAds =
+      category === 'unarmed' || category === 'knife'
+        ? 0
+        : input.isAiming
+          ? 1.0
+          : hasAimableWeapon && !input.isAirborne && clampedSpeed < 0.72
+            ? 0.45
+            : 0.15;
+    this.smoothAdsWeight = THREE.MathUtils.damp(this.smoothAdsWeight, targetAds, 12, dt);
 
     // Smoothly blend weapon stance parameters when switching weapon categories
     const spec =
@@ -1681,6 +1833,36 @@ export class CharacterAnimationController {
       this.outLHand
     );
 
+    // Compute exact posture-synced head & torso hitbox centers matching GPU vertex shader / bones
+    const leanZCoef = THREE.MathUtils.lerp(0.085, 0.185, this.smoothRunWeight);
+    const leanXCoef = THREE.MathUtils.lerp(0.068, 0.105, this.smoothRunWeight);
+    const standGait = groundedAmp * stand;
+    const headAboveHip = 0.70;
+    const torsoAboveHip = 0.29;
+    const headLeanX = this.smoothMoveX * leanXCoef * standGait * headAboveHip;
+    const headLeanZ = this.smoothMoveZ * leanZCoef * standGait * headAboveHip;
+    const torsoLeanX = this.smoothMoveX * leanXCoef * standGait * torsoAboveHip;
+    const torsoLeanZ = this.smoothMoveZ * leanZCoef * standGait * torsoAboveHip;
+    const headTiltZ = -0.095 * this.smoothAdsWeight * this.smoothWeaponPoseWeight;
+    const adsHeadShiftX = 0.018 * this.smoothAdsWeight * this.smoothWeaponPoseWeight;
+    const adsHeadShiftY = -0.008 * this.smoothAdsWeight * this.smoothWeaponPoseWeight;
+    const adsHeadShiftZ = -0.022 * this.smoothAdsWeight * this.smoothWeaponPoseWeight;
+    const headPitchDy = (Math.cos(this.smoothAimPitch * 0.72) - 1) * 0.48;
+    const headPitchDz = Math.sin(this.smoothAimPitch * 0.72) * 0.14;
+    const headFlinchZ = this.smoothDamageWeight * 0.14;
+    const crouchHeadHunchZ = -0.04 * crouch * headAboveHip;
+
+    this.outHeadCenterLocal.set(
+      swayX + headLeanX + adsHeadShiftX,
+      1.56 - hipDropY + bobY + headPitchDy + adsHeadShiftY,
+      headPitchDz + crouchHeadHunchZ + headLeanZ + headFlinchZ + adsHeadShiftZ
+    );
+    this.outTorsoCenterLocal.set(
+      swayX + torsoLeanX,
+      1.15 - hipDropY + bobY,
+      -0.025 * crouch + torsoLeanZ + this.smoothDamageWeight * 0.06
+    );
+
     // Push smooth weights & exact IK joints into GPU vertex-shader uniforms (Tier 3)
     this.uniforms.uRpWalkPhase.value = input.walkPhase;
     this.uniforms.uRpWalkAmp.value = this.smoothAmp;
@@ -1704,6 +1886,7 @@ export class CharacterAnimationController {
     this.uniforms.uRpActionKind.value = this.smoothActionKind;
     this.uniforms.uRpDamageWeight.value = this.smoothDamageWeight;
     this.uniforms.uRpDamageDir.value = this.smoothDamageDir;
+    this.uniforms.uRpAdsWeight.value = this.smoothAdsWeight;
 
     // Tier 1: Update embedded AnimationMixer with smooth crossfade
     if (this.mixer) {
@@ -1737,6 +1920,7 @@ export class CharacterAnimationController {
       smoothDamageWeight: this.smoothDamageWeight,
       smoothMoveX: this.smoothMoveX,
       smoothMoveZ: this.smoothMoveZ,
+      smoothAdsWeight: this.smoothAdsWeight,
       breath: this.smoothBreath,
       hipDropY,
       weaponPoseWeight: this.smoothWeaponPoseWeight,
@@ -1753,6 +1937,10 @@ export class CharacterAnimationController {
       kneeAngleR,
       spinePitchX,
       chestTwistY,
+      spineLeanRoll,
+      headCenterLocal: this.outHeadCenterLocal,
+      headTiltZ,
+      torsoCenterLocal: this.outTorsoCenterLocal,
     };
   }
 
@@ -1842,11 +2030,17 @@ export class CharacterAnimationController {
       applyBoneDelta('hips', 0, s * 0.06 * groundedAmp, s * 0.025 * groundedAmp);
     }
 
-    // Spine, Chest & Head: real-time aimPitch + recoil + breathing
+    // Spine, Chest & Head: real-time aimPitch + recoil + breathing + subtle ADS cheek-weld head tilt
     const actPitch = act * (this.smoothActionKind < 0.5 ? 0.09 : -0.07);
+    const adsHeadTiltZ = -0.095 * this.smoothAdsWeight * this.smoothWeaponPoseWeight;
     applyBoneDelta('spine', spinePitchX * 0.48 + breath * 0.018, chestTwistY * 0.5, 0);
     applyBoneDelta('chest', spinePitchX * 0.52 + actPitch + breath * 0.022, chestTwistY * 0.5, 0);
-    applyBoneDelta('head', this.smoothAimPitch * 0.35 + dmg * 0.16, -chestTwistY * 0.35, Math.sin(input.idleTime * 0.9) * 0.015);
+    applyBoneDelta(
+      'head',
+      this.smoothAimPitch * 0.35 + dmg * 0.16,
+      -chestTwistY * 0.35,
+      adsHeadTiltZ + Math.sin(input.idleTime * 0.9) * 0.015
+    );
 
     // Arms: weapon-category-specific VALORANT hold vs unarmed relaxed pose
     if (category === 'unarmed') {

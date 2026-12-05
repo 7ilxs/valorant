@@ -2439,7 +2439,7 @@ export function sanitizeDriveMapMaterial(
       !mat.userData.__aimProRampAttached
     ) {
       mat.userData.__aimProRampAttached = true;
-      attachAimProGameContrastShader(mat, 0.56);
+      attachAimProGameContrastShader(mat, 0.56, { enableWorldGuides: true });
     }
     mat.needsUpdate = true;
   } else if ('map' in mat && (mat as THREE.MeshBasicMaterial).map) {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getWeaponMuzzleFlashProfile } from './ballisticEffects';
 import { AGENTS } from './constants';
 import type { ProceduralTextureSet } from './textures';
 import { AgentId, Team, WeaponId } from './types';
@@ -47,6 +48,7 @@ import {
   CharacterAnimState,
   CharacterWeaponCategory,
   createEnemyHighlightUniforms,
+  EnemyHighlightConfig,
   getWeaponAnimCategory,
   measureModelArmBindProfile,
 } from './characterAnimator';
@@ -691,6 +693,8 @@ let cachedMuzzleTexStandard: THREE.CanvasTexture | null = null;
 let cachedMuzzleTexSilenced: THREE.CanvasTexture | null = null;
 let cachedMuzzleGeoStandard: THREE.BufferGeometry | null = null;
 let cachedMuzzleGeoSilenced: THREE.BufferGeometry | null = null;
+let cachedMuzzleCoreGeoStandard: THREE.BufferGeometry | null = null;
+let cachedMuzzleCoreGeoSilenced: THREE.BufferGeometry | null = null;
 
 function getMuzzleFlashTexture(silenced: boolean): THREE.CanvasTexture {
   if (silenced && cachedMuzzleTexSilenced) return cachedMuzzleTexSilenced;
@@ -764,9 +768,10 @@ function getMuzzleFlashGeometry(silenced: boolean): THREE.BufferGeometry {
   if (silenced && cachedMuzzleGeoSilenced) return cachedMuzzleGeoSilenced;
   if (!silenced && cachedMuzzleGeoStandard) return cachedMuzzleGeoStandard;
 
-  const r = silenced ? 0.085 : 0.145;
-  const len = silenced ? 0.15 : 0.28;
-  // Build 3 intersecting quads: front star (XY) + horizontal plume (XZ) + vertical plume (YZ)
+  const r = silenced ? 0.082 : 0.15;
+  const len = silenced ? 0.16 : 0.32;
+  const diag = r * 0.56;
+  // Build 5 intersecting volumetric quads: front star (XY) + horizontal (XZ) + vertical (YZ) + two ±45° diagonal plumes
   const positions = new Float32Array([
     // Quad 1: XY front star
     -r, -r, 0,  r, -r, 0,  r, r, 0,
@@ -777,8 +782,16 @@ function getMuzzleFlashGeometry(silenced: boolean): THREE.BufferGeometry {
     // Quad 3: YZ vertical muzzle flame extending forward (-Z)
     0, -r * 0.72, 0.02,  0, r * 0.72, 0.02,  0, r * 0.72, -len,
     0, -r * 0.72, 0.02,  0, r * 0.72, -len,  0, -r * 0.72, -len,
+    // Quad 4: +45° diagonal plume extending forward (-Z)
+    -diag, -diag, 0.015,  diag, diag, 0.015,  diag, diag, -len * 0.9,
+    -diag, -diag, 0.015,  diag, diag, -len * 0.9,  -diag, -diag, -len * 0.9,
+    // Quad 5: -45° diagonal plume extending forward (-Z)
+    -diag, diag, 0.015,  diag, -diag, 0.015,  diag, -diag, -len * 0.9,
+    -diag, diag, 0.015,  diag, -diag, -len * 0.9,  -diag, diag, -len * 0.9,
   ]);
   const uvs = new Float32Array([
+    0, 0, 1, 0, 1, 1,  0, 0, 1, 1, 0, 1,
+    0, 0, 1, 0, 1, 1,  0, 0, 1, 1, 0, 1,
     0, 0, 1, 0, 1, 1,  0, 0, 1, 1, 0, 1,
     0, 0, 1, 0, 1, 1,  0, 0, 1, 1, 0, 1,
     0, 0, 1, 0, 1, 1,  0, 0, 1, 1, 0, 1,
@@ -793,6 +806,55 @@ function getMuzzleFlashGeometry(silenced: boolean): THREE.BufferGeometry {
   if (silenced) cachedMuzzleGeoSilenced = geo;
   else cachedMuzzleGeoStandard = geo;
   return geo;
+}
+
+function getMuzzleFlashCoreGeometry(silenced: boolean): THREE.BufferGeometry {
+  if (silenced && cachedMuzzleCoreGeoSilenced) return cachedMuzzleCoreGeoSilenced;
+  if (!silenced && cachedMuzzleCoreGeoStandard) return cachedMuzzleCoreGeoStandard;
+
+  const geo = new THREE.OctahedronGeometry(silenced ? 0.022 : 0.042, 0);
+  geo.scale(0.82, 0.82, silenced ? 1.8 : 2.35);
+  geo.translate(0, 0, silenced ? -0.025 : -0.055);
+  geo.userData.sharedVmesh = true;
+
+  if (silenced) cachedMuzzleCoreGeoSilenced = geo;
+  else cachedMuzzleCoreGeoStandard = geo;
+  return geo;
+}
+
+function createMultiLayerMuzzleFlash(silenced: boolean): THREE.Mesh {
+  const flashGeo = getMuzzleFlashGeometry(silenced);
+  const flashMat = new THREE.MeshBasicMaterial({
+    map: getMuzzleFlashTexture(silenced),
+    color: silenced ? 0xdbeafe : 0xfff5d6,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  const outerFlash = new THREE.Mesh(flashGeo, flashMat);
+  outerFlash.renderOrder = 6;
+  outerFlash.userData.isMuzzleFlash = true;
+  outerFlash.userData.isSilenced = silenced;
+
+  // Inner white-hot 3D volumetric core mesh (nested inside outer star/plumes)
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: silenced ? 0xf0f9ff : 0xffffff,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const coreMesh = new THREE.Mesh(getMuzzleFlashCoreGeometry(silenced), coreMat);
+  coreMesh.renderOrder = 7;
+  coreMesh.userData.isMuzzleFlashCore = true;
+  disableRaycast(coreMesh);
+  outerFlash.add(coreMesh);
+  outerFlash.userData.coreMesh = coreMesh;
+  disableRaycast(outerFlash);
+
+  return outerFlash;
 }
 
 function disableRaycast(obj: THREE.Object3D) {
@@ -1914,20 +1976,8 @@ export function buildWeaponViewModel(
   }
 
   const isSilenced = weaponId === 'phantom' || weaponId === 'spectre' || weaponId === 'ghost';
-  const flashGeo = getMuzzleFlashGeometry(isSilenced);
-  const flashMat = new THREE.MeshBasicMaterial({
-    map: getMuzzleFlashTexture(isSilenced),
-    color: isSilenced ? 0xdbeafe : 0xfff5d6,
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-  });
-  const muzzleFlash = new THREE.Mesh(flashGeo, flashMat);
+  const muzzleFlash = createMultiLayerMuzzleFlash(isSilenced);
   muzzleFlash.position.set(0, muzzleY, muzzleZ);
-  muzzleFlash.userData.isMuzzleFlash = true;
-  muzzleFlash.userData.isSilenced = isSilenced;
   weaponBodyGroup.add(muzzleFlash);
 
   // Move styled skin-textured procedural weapon meshes into weaponBodyGroup.
@@ -3064,8 +3114,18 @@ export interface AgentModelBundle {
   weaponGroup: THREE.Group;
   reconOutlineMat: THREE.MeshBasicMaterial;
   reconShell: THREE.Group;
-  setTeamPerspective?: (isBlueTeam: boolean, enemyHighlightHex?: string) => void;
+  setTeamPerspective?: (
+    isBlueTeam: boolean,
+    enemyHighlightHex?: string,
+    highlightCfg?: Partial<EnemyHighlightConfig>
+  ) => void;
   setEnemyHighlightColor?: (hexColor: string) => void;
+  setEnemyHighlightConfig?: (config: Partial<EnemyHighlightConfig>) => void;
+  triggerHitFlash?: (intensity?: number) => void;
+  updateHitFlash?: (dt: number) => void;
+  triggerMuzzleFlash?: (weaponId: WeaponId) => void;
+  updateMuzzleFlash?: (dt: number) => void;
+  getMuzzleWorldPosition?: (out: THREE.Vector3) => THREE.Vector3;
   setWeapon?: (weaponId: WeaponId) => void;
   updateLocomotion?: (params: AgentLocomotionParams) => void;
   getAnimState?: () => CharacterAnimState;
@@ -3076,6 +3136,7 @@ export interface BuildAgentOptions {
   hideBadge?: boolean;
   isShowcase?: boolean;
   enemyHighlightColor?: string;
+  enemyHighlightConfig?: Partial<EnemyHighlightConfig>;
   textureScope?: string;
   anisotropy?: number;
   priority?: AssetPriority;
@@ -3112,11 +3173,23 @@ export function buildAgentModel(
   const texAnisotropy = options?.anisotropy ?? 8;
 
   const isEnemy = team === 'defenders';
-  const initialHighlightHex = options?.enemyHighlightColor || '#ff2a2a';
+  const initHlCfg: EnemyHighlightConfig = {
+    enabled: options?.enemyHighlightConfig?.enabled ?? true,
+    colorHex: options?.enemyHighlightConfig?.colorHex || options?.enemyHighlightColor || '#ff2a2a',
+    width: options?.enemyHighlightConfig?.width ?? 1.0,
+    intensity: options?.enemyHighlightConfig?.intensity ?? 1.0,
+    widenAtDistance: options?.enemyHighlightConfig?.widenAtDistance ?? true,
+  };
+  const initialHighlightHex = initHlCfg.colorHex;
   const outlineHex = isEnemy ? new THREE.Color(initialHighlightHex).getHex() : 0x38bdf8;
   const highlightUniforms = createEnemyHighlightUniforms(
-    isEnemy && !options?.isShowcase,
-    initialHighlightHex
+    isEnemy && initHlCfg.enabled && !options?.isShowcase,
+    initialHighlightHex,
+    {
+      width: initHlCfg.width,
+      intensity: initHlCfg.intensity,
+      widenAtDistance: initHlCfg.widenAtDistance,
+    }
   );
 
   const outfitTex = getAgentOutfitTexture(agentId, traits);
@@ -3949,6 +4022,13 @@ export function buildAgentModel(
     disableRaycast(part);
   }
   weaponGroup.add(tpReceiver, tpBarrel, tpGrip, tpMag, tpTrim);
+
+  // 3P multi-layer volumetric muzzle flash mounted at barrel tip (zero per-shot allocation)
+  const tpMuzzleFlash = createMultiLayerMuzzleFlash(false);
+  tpMuzzleFlash.position.set(0, 0.068, -0.63);
+  tpMuzzleFlash.visible = false;
+  weaponGroup.add(tpMuzzleFlash);
+
   rightHandJoint.add(weaponGroup);
 
   // 7. Crisp Floating Agent Nameplate Sprite (occluded by walls via depthTest: true, never raycasted)
@@ -4066,10 +4146,18 @@ export function buildAgentModel(
       (torsoMesh as THREE.Mesh).material = invisibleHitMat;
       (leftLeg as THREE.Mesh).material = invisibleHitMat;
       (rightLeg as THREE.Mesh).material = invisibleHitMat;
+      (leftUpperArm as THREE.Mesh).material = invisibleHitMat;
+      (leftForearm as THREE.Mesh).material = invisibleHitMat;
+      (rightUpperArm as THREE.Mesh).material = invisibleHitMat;
+      (rightForearm as THREE.Mesh).material = invisibleHitMat;
       headMesh.castShadow = false;
       torsoMesh.castShadow = false;
       leftLeg.castShadow = false;
       rightLeg.castShadow = false;
+      leftUpperArm.castShadow = false;
+      leftForearm.castShadow = false;
+      rightUpperArm.castShadow = false;
+      rightForearm.castShadow = false;
 
       const customModelGroup = cloneDriveModelForScene(driveModelOverride);
       customModelGroup.name = 'driveCustomAgentModel';
@@ -4094,6 +4182,12 @@ export function buildAgentModel(
         reconShell,
         customModelGroup,
       ]);
+      if (!options?.isShowcase) {
+        keepSet.add(leftUpperArm);
+        keepSet.add(leftForearm);
+        keepSet.add(rightUpperArm);
+        keepSet.add(rightForearm);
+      }
       if (!options?.hideWeapon) keepSet.add(rightHandJoint);
       if (!options?.hideBadge) keepSet.add(badgeSprite);
       for (const child of root.children) {
@@ -4111,6 +4205,12 @@ export function buildAgentModel(
         headMesh,
         reconShell,
       ]);
+      if (!options?.isShowcase) {
+        keepSet.add(leftUpperArm);
+        keepSet.add(leftForearm);
+        keepSet.add(rightUpperArm);
+        keepSet.add(rightForearm);
+      }
       if (!options?.hideWeapon) keepSet.add(rightHandJoint);
       if (!options?.hideBadge) keepSet.add(badgeSprite);
       for (const child of root.children) {
@@ -4137,10 +4237,18 @@ export function buildAgentModel(
         (torsoMesh as THREE.Mesh).material = invisibleHitMat;
         (leftLeg as THREE.Mesh).material = invisibleHitMat;
         (rightLeg as THREE.Mesh).material = invisibleHitMat;
+        (leftUpperArm as THREE.Mesh).material = invisibleHitMat;
+        (leftForearm as THREE.Mesh).material = invisibleHitMat;
+        (rightUpperArm as THREE.Mesh).material = invisibleHitMat;
+        (rightForearm as THREE.Mesh).material = invisibleHitMat;
         headMesh.castShadow = false;
         torsoMesh.castShadow = false;
         leftLeg.castShadow = false;
         rightLeg.castShadow = false;
+        leftUpperArm.castShadow = false;
+        leftForearm.castShadow = false;
+        rightUpperArm.castShadow = false;
+        rightForearm.castShadow = false;
       }
 
       const assetKey = getCustomGlbAgentAssetKey(agentId);
@@ -4334,6 +4442,12 @@ export function buildAgentModel(
         headMesh,
         reconShell,
       ]);
+      if (!options?.isShowcase) {
+        keepSet.add(leftUpperArm);
+        keepSet.add(leftForearm);
+        keepSet.add(rightUpperArm);
+        keepSet.add(rightForearm);
+      }
       if (!options?.hideWeapon) keepSet.add(rightHandJoint);
       if (!options?.hideBadge) keepSet.add(badgeSprite);
 
@@ -4597,6 +4711,19 @@ export function buildAgentModel(
           rightLeg.scale.set(1, 1, 1);
           rightLeg.visible = true;
           rightLeg.castShadow = false;
+
+          (leftUpperArm as THREE.Mesh).material = hitProxyMat;
+          (leftForearm as THREE.Mesh).material = hitProxyMat;
+          (rightUpperArm as THREE.Mesh).material = hitProxyMat;
+          (rightForearm as THREE.Mesh).material = hitProxyMat;
+          leftUpperArm.visible = true;
+          leftForearm.visible = true;
+          rightUpperArm.visible = true;
+          rightForearm.visible = true;
+          leftUpperArm.castShadow = false;
+          leftForearm.castShadow = false;
+          rightUpperArm.castShadow = false;
+          rightForearm.castShadow = false;
         }
 
         root.userData.isHighPolyVmesh = true;
@@ -4629,10 +4756,18 @@ export function buildAgentModel(
           (torsoMesh as THREE.Mesh).material = standbyHitMat;
           (leftLeg as THREE.Mesh).material = standbyHitMat;
           (rightLeg as THREE.Mesh).material = standbyHitMat;
+          (leftUpperArm as THREE.Mesh).material = standbyHitMat;
+          (leftForearm as THREE.Mesh).material = standbyHitMat;
+          (rightUpperArm as THREE.Mesh).material = standbyHitMat;
+          (rightForearm as THREE.Mesh).material = standbyHitMat;
           headMesh.castShadow = false;
           torsoMesh.castShadow = false;
           leftLeg.castShadow = false;
           rightLeg.castShadow = false;
+          leftUpperArm.castShadow = false;
+          leftForearm.castShadow = false;
+          rightUpperArm.castShadow = false;
+          rightForearm.castShadow = false;
         }
 
         loadAgentVmesh(agentId, loadPriority, loadSignal).then((vmesh) => {
@@ -4722,6 +4857,17 @@ export function buildAgentModel(
       disableRaycast(tpMesh);
       weaponGroup.add(tpMesh);
       currentTpMesh = tpMesh;
+
+      // Snap 3P muzzle flash precisely to the loaded weapon's barrel tip
+      if (weaponId !== 'knife' && wepGeo.boundingBox) {
+        const bb = wepGeo.boundingBox;
+        const tipZ = tpPose.pos[2] + bb.min.z * tpPose.scale[2] - 0.03;
+        const tipY =
+          tpPose.pos[1] + (bb.min.y + (bb.max.y - bb.min.y) * 0.64) * tpPose.scale[1];
+        tpMuzzleFlash.position.set(tpPose.pos[0], tipY, tipZ);
+      } else {
+        tpMuzzleFlash.position.set(0, 0.068, -0.63);
+      }
     };
 
     const syncTpGeo = getCachedWeaponVmeshSync(tpSlug);
@@ -4737,35 +4883,161 @@ export function buildAgentModel(
   }
 
   let currentBlueState = !isEnemy;
-  let currentEnemyHighlightHex = initialHighlightHex;
+  const currentHighlightCfg: EnemyHighlightConfig = { ...initHlCfg };
+  let hitFlashValue = 0;
+
+  const syncHighlightUniforms = () => {
+    const active = !currentBlueState && currentHighlightCfg.enabled && !options?.isShowcase;
+    highlightUniforms.uRpHighlightColor.value.set(currentHighlightCfg.colorHex);
+    highlightUniforms.uRpHighlightStrength.value = active
+      ? THREE.MathUtils.clamp(currentHighlightCfg.intensity, 0.2, 2.5)
+      : 0.0;
+    highlightUniforms.uRpHighlightWidth.value = THREE.MathUtils.clamp(
+      currentHighlightCfg.width,
+      0.3,
+      2.2
+    );
+    highlightUniforms.uRpHighlightDistWiden.value = currentHighlightCfg.widenAtDistance ? 1.0 : 0.0;
+
+    enemyOutlineMat.color.set(currentHighlightCfg.colorHex);
+    enemyOutlineMat.opacity = THREE.MathUtils.clamp(
+      0.56 * currentHighlightCfg.intensity,
+      0.15,
+      0.92
+    );
+    const rimScale = 1 + (currentHighlightCfg.width - 1) * 0.055;
+    enemyRimShell.scale.set(rimScale, 1, rimScale);
+    enemyRimShell.visible = active && !root.userData.isHighPolyVmesh;
+
+    const enemyHexNum = highlightUniforms.uRpHighlightColor.value.getHex();
+    const trimHex = currentBlueState ? 0x38bdf8 : enemyHexNum;
+    rimHighlightMat.color.setHex(trimHex);
+    rimHighlightMat.emissive.setHex(trimHex);
+    rimHighlightMat.emissiveIntensity = currentBlueState
+      ? 0.85
+      : active
+        ? THREE.MathUtils.clamp(0.85 * currentHighlightCfg.intensity, 0.25, 1.8)
+        : 0.22;
+  };
+
+  const setEnemyHighlightConfig = (cfg: Partial<EnemyHighlightConfig>) => {
+    if (typeof cfg.enabled === 'boolean') currentHighlightCfg.enabled = cfg.enabled;
+    if (typeof cfg.colorHex === 'string' && cfg.colorHex) currentHighlightCfg.colorHex = cfg.colorHex;
+    if (typeof cfg.width === 'number' && Number.isFinite(cfg.width)) {
+      currentHighlightCfg.width = THREE.MathUtils.clamp(cfg.width, 0.3, 2.2);
+    }
+    if (typeof cfg.intensity === 'number' && Number.isFinite(cfg.intensity)) {
+      currentHighlightCfg.intensity = THREE.MathUtils.clamp(cfg.intensity, 0.2, 2.5);
+    }
+    if (typeof cfg.widenAtDistance === 'boolean') {
+      currentHighlightCfg.widenAtDistance = cfg.widenAtDistance;
+    }
+    syncHighlightUniforms();
+  };
 
   const setEnemyHighlightColor = (hexColor: string) => {
-    currentEnemyHighlightHex = hexColor || '#ff2a2a';
-    highlightUniforms.uRpHighlightColor.value.set(currentEnemyHighlightHex);
-    enemyOutlineMat.color.set(currentEnemyHighlightHex);
-    if (!currentBlueState) {
-      const hexNum = highlightUniforms.uRpHighlightColor.value.getHex();
-      rimHighlightMat.color.setHex(hexNum);
-      rimHighlightMat.emissive.setHex(hexNum);
+    setEnemyHighlightConfig({ colorHex: hexColor || '#ff2a2a' });
+  };
+
+  const triggerHitFlash = (intensity = 1.0) => {
+    hitFlashValue = THREE.MathUtils.clamp(Math.max(hitFlashValue, intensity), 0, 1);
+    highlightUniforms.uRpHitFlash.value = hitFlashValue;
+  };
+
+  const updateHitFlash = (dt: number) => {
+    if (hitFlashValue > 0.0005) {
+      hitFlashValue = Math.max(0, hitFlashValue - dt * 9.5);
+      highlightUniforms.uRpHitFlash.value = hitFlashValue;
+    } else if (highlightUniforms.uRpHitFlash.value !== 0) {
+      highlightUniforms.uRpHitFlash.value = 0;
     }
   };
 
-  const setTeamPerspective = (isBlueTeam: boolean, enemyHighlightHex?: string) => {
-    if (enemyHighlightHex) {
-      currentEnemyHighlightHex = enemyHighlightHex;
+  let tpMuzzleTimer = 0;
+  let tpMuzzleDuration = 0.044;
+  let tpMuzzleCoreOpacity = 0.9;
+
+  const triggerMuzzleFlash = (weaponId: WeaponId) => {
+    if (options?.hideWeapon || root.userData.disposed) return;
+    const prof = getWeaponMuzzleFlashProfile(weaponId);
+    if (prof.durationSec <= 0 || prof.scale <= 0) return;
+
+    tpMuzzleDuration = prof.durationSec;
+    tpMuzzleTimer = prof.durationSec;
+    tpMuzzleCoreOpacity = prof.coreOpacity;
+
+    const outerMat = tpMuzzleFlash.material as THREE.MeshBasicMaterial;
+    outerMat.map = getMuzzleFlashTexture(prof.silenced);
+    outerMat.color.setHex(prof.flashColorHex);
+    outerMat.opacity = prof.silenced ? 0.62 : 0.96;
+
+    const coreMesh = tpMuzzleFlash.userData.coreMesh as THREE.Mesh | undefined;
+    if (coreMesh) {
+      const coreMat = coreMesh.material as THREE.MeshBasicMaterial;
+      coreMat.color.setHex(prof.coreColorHex);
+      coreMat.opacity = prof.coreOpacity;
     }
-    const enemyHexNum = new THREE.Color(currentEnemyHighlightHex).getHex();
-    const c = isBlueTeam ? 0x38bdf8 : enemyHexNum;
-    rimHighlightMat.color.setHex(c);
-    rimHighlightMat.emissive.setHex(c);
-    highlightUniforms.uRpHighlightColor.value.set(currentEnemyHighlightHex);
-    highlightUniforms.uRpHighlightStrength.value = !isBlueTeam && !options?.isShowcase ? 1.0 : 0.0;
-    enemyOutlineMat.color.set(currentEnemyHighlightHex);
-    enemyRimShell.visible = !isBlueTeam && !options?.isShowcase && !root.userData.isHighPolyVmesh;
+
+    const jitter = 0.88 + Math.random() * 0.28;
+    tpMuzzleFlash.scale.setScalar(prof.scale * 1.15 * jitter);
+    tpMuzzleFlash.rotation.z = Math.random() * Math.PI * 2;
+    tpMuzzleFlash.visible = true;
+  };
+
+  const updateMuzzleFlash = (dt: number) => {
+    if (tpMuzzleTimer > 0) {
+      tpMuzzleTimer = Math.max(0, tpMuzzleTimer - dt);
+      const tNorm = tpMuzzleDuration > 0 ? Math.min(1, tpMuzzleTimer / tpMuzzleDuration) : 0;
+      const outerMat = tpMuzzleFlash.material as THREE.MeshBasicMaterial;
+      outerMat.opacity = tpMuzzleTimer > 0 ? Math.min(0.96, 0.2 + tNorm * 0.78) : 0;
+      tpMuzzleFlash.rotation.z += dt * 20;
+      const coreMesh = tpMuzzleFlash.userData.coreMesh as THREE.Mesh | undefined;
+      if (coreMesh) {
+        const coreMat = coreMesh.material as THREE.MeshBasicMaterial;
+        coreMat.opacity = tpMuzzleTimer > 0 ? tNorm * tpMuzzleCoreOpacity : 0;
+      }
+      if (tpMuzzleTimer <= 0) {
+        tpMuzzleFlash.visible = false;
+      }
+    } else if (tpMuzzleFlash.visible) {
+      tpMuzzleFlash.visible = false;
+    }
+  };
+
+  const getMuzzleWorldPosition = (out: THREE.Vector3): THREE.Vector3 => {
+    root.updateMatrixWorld(true);
+    return tpMuzzleFlash.getWorldPosition(out);
+  };
+
+  const setTeamPerspective = (
+    isBlueTeam: boolean,
+    enemyHighlightHex?: string,
+    highlightCfg?: Partial<EnemyHighlightConfig>
+  ) => {
+    if (enemyHighlightHex) {
+      currentHighlightCfg.colorHex = enemyHighlightHex;
+    }
+    if (highlightCfg) {
+      if (typeof highlightCfg.enabled === 'boolean') currentHighlightCfg.enabled = highlightCfg.enabled;
+      if (typeof highlightCfg.colorHex === 'string' && highlightCfg.colorHex) {
+        currentHighlightCfg.colorHex = highlightCfg.colorHex;
+      }
+      if (typeof highlightCfg.width === 'number' && Number.isFinite(highlightCfg.width)) {
+        currentHighlightCfg.width = THREE.MathUtils.clamp(highlightCfg.width, 0.3, 2.2);
+      }
+      if (typeof highlightCfg.intensity === 'number' && Number.isFinite(highlightCfg.intensity)) {
+        currentHighlightCfg.intensity = THREE.MathUtils.clamp(highlightCfg.intensity, 0.2, 2.5);
+      }
+      if (typeof highlightCfg.widenAtDistance === 'boolean') {
+        currentHighlightCfg.widenAtDistance = highlightCfg.widenAtDistance;
+      }
+    }
+    const prevBlue = currentBlueState;
+    currentBlueState = isBlueTeam;
+    syncHighlightUniforms();
     // Recon scan shell stays completely independent of enemy highlight color/visibility
     reconOutlineMat.color.setHex(team === 'attackers' ? 0x38bdf8 : 0xff4655);
-    if (isBlueTeam !== currentBlueState) {
-      currentBlueState = isBlueTeam;
+    if (isBlueTeam !== prevBlue) {
       badgeTex?.dispose();
       badgeTex = createAgentBadgeTexture(agent.codename, roleShort, isBlueTeam);
       badgeMat.map = badgeTex ?? null;
@@ -4808,6 +5080,7 @@ export function buildAgentModel(
   const updateLocomotion = (params: AgentLocomotionParams) => {
     // Enforce uniform (1,1,1) scale ALWAYS — crouch NEVER distorts character or weapon mesh!
     root.scale.set(1, 1, 1);
+    updateHitFlash(params.dt || 0.016);
 
     const effectiveWeaponCategory: CharacterWeaponCategory = options?.hideWeapon
       ? 'unarmed'
@@ -4836,8 +5109,11 @@ export function buildAgentModel(
     //    - Tier 2 skeletal bone rig: lock socket position to actual RightHand bone (with unit scale)
     //    - Tier 3 .vmesh / static GLB & procedural rig: lock socket to exact solved 2-bone IK rightHand
     const realRightHandBone = animController.getRightHandBone();
-    if (realRightHandBone && animController.getBackendMode() !== 'vertex-shader') {
+    const isSkeletalRig = animController.getBackendMode() !== 'vertex-shader';
+    if (isSkeletalRig) {
       root.updateMatrixWorld(true);
+    }
+    if (realRightHandBone && isSkeletalRig) {
       realRightHandBone.getWorldPosition(_boneWorldPos);
       _boneLocalPos.copy(_boneWorldPos);
       root.worldToLocal(_boneLocalPos);
@@ -4882,15 +5158,17 @@ export function buildAgentModel(
       if (lFoot) lFoot.rotation.x = -(res.thighAngleL + res.kneeAngleL) * smoothCrouchWeight;
       if (rFoot) rFoot.rotation.x = -(res.thighAngleR + res.kneeAngleR) * smoothCrouchWeight;
 
-      // Upper torso & head rigidly lower by hipDropY and pitch with real-time aimPitch
+      // Upper torso & head rigidly lower by hipDropY, lean with stride/strafe, and tilt subtly on weapon ADS
       const upperDrop = -hipDropY + bobY;
-      torsoMesh.position.y = 1.13 + upperDrop;
-      torsoMesh.rotation.y = res.chestTwistY;
-      torsoMesh.rotation.x = res.spinePitchX;
+      torsoMesh.position.set(res.torsoCenterLocal.x, 1.13 + upperDrop, res.torsoCenterLocal.z);
+      torsoMesh.rotation.set(res.spinePitchX, res.chestTwistY, res.spineLeanRoll);
 
-      headMesh.position.y = 1.62 + upperDrop;
-      headMesh.position.z = Math.sin(smoothAimPitch * 0.45) * 0.06 - smoothCrouchWeight * 0.04;
-      headMesh.rotation.x = smoothAimPitch * 0.72;
+      headMesh.position.set(
+        res.headCenterLocal.x,
+        1.62 + upperDrop + (res.headCenterLocal.y - (1.56 + upperDrop)),
+        res.headCenterLocal.z
+      );
+      headMesh.rotation.set(smoothAimPitch * 0.72, res.chestTwistY * 0.35, res.headTiltZ);
 
       for (let i = 0; i < procUpperBaseY.length; i++) {
         procUpperBaseY[i].obj.position.y = procUpperBaseY[i].baseY + upperDrop;
@@ -4909,20 +5187,91 @@ export function buildAgentModel(
       rightHand.position.copy(res.rightHand);
       rightHand.quaternion.copy(res.rightHandQuat);
     } else {
-      // High-poly .vmesh / GLB mode: visual mesh is animated by CharacterAnimationController (GPU/Bones);
-      // keep invisible combat raycast hit proxies (head/torso/legs) rigidly aligned to crouch height!
+      // High-poly .vmesh / custom GLB mode: visual mesh is animated by CharacterAnimationController (GPU/Bones);
+      // keep invisible combat raycast hit proxies (head/torso/arms/legs) synchronized 1:1 with bones & posture!
       if (!options?.isShowcase) {
-        headMesh.position.set(
-          0,
-          1.56 - hipDropY + bobY,
-          Math.sin(smoothAimPitch * 0.45) * 0.08 - smoothCrouchWeight * 0.04
-        );
-        torsoMesh.position.set(0, 1.15 - hipDropY + bobY, -smoothCrouchWeight * 0.025);
-        leftLeg.position.set(-0.105, 0.82 - hipDropY * 0.52, -smoothCrouchWeight * 0.10);
-        rightLeg.position.set(0.105, 0.82 - hipDropY * 0.52, -smoothCrouchWeight * 0.10);
+        const headBone = isSkeletalRig ? animController.getBone('head') : null;
+        const chestBone = isSkeletalRig
+          ? animController.getBone('chest') ?? animController.getBone('spine')
+          : null;
+        const leftLegBone = isSkeletalRig ? animController.getBone('leftUpperLeg') : null;
+        const rightLegBone = isSkeletalRig ? animController.getBone('rightUpperLeg') : null;
+
+        if (headBone) {
+          headBone.getWorldPosition(_boneWorldPos);
+          _boneLocalPos.copy(_boneWorldPos);
+          root.worldToLocal(_boneLocalPos);
+          // Clamp within sane humanoid envelope in case a custom GLB has an offset head bone origin
+          headMesh.position.set(
+            THREE.MathUtils.clamp(_boneLocalPos.x, -0.35, 0.35),
+            THREE.MathUtils.clamp(_boneLocalPos.y, 0.85, 1.85),
+            THREE.MathUtils.clamp(_boneLocalPos.z, -0.35, 0.35)
+          );
+        } else {
+          headMesh.position.copy(res.headCenterLocal);
+        }
+        headMesh.rotation.set(smoothAimPitch * 0.72, res.chestTwistY * 0.35, res.headTiltZ);
+
+        if (chestBone) {
+          chestBone.getWorldPosition(_boneWorldPos);
+          _boneLocalPos.copy(_boneWorldPos);
+          root.worldToLocal(_boneLocalPos);
+          torsoMesh.position.set(
+            THREE.MathUtils.clamp(_boneLocalPos.x, -0.35, 0.35),
+            THREE.MathUtils.clamp(_boneLocalPos.y, 0.55, 1.45),
+            THREE.MathUtils.clamp(_boneLocalPos.z, -0.35, 0.35)
+          );
+        } else {
+          torsoMesh.position.copy(res.torsoCenterLocal);
+        }
+        torsoMesh.rotation.set(res.spinePitchX, res.chestTwistY, res.spineLeanRoll);
+
+        const legStrafeTilt = s * 0.14 * Math.abs(smoothMoveX) * groundedAmp * (1 - smoothCrouchWeight * 0.5);
+        if (leftLegBone) {
+          leftLegBone.getWorldPosition(_boneWorldPos);
+          _boneLocalPos.copy(_boneWorldPos);
+          root.worldToLocal(_boneLocalPos);
+          leftLeg.position.set(
+            THREE.MathUtils.clamp(_boneLocalPos.x, -0.32, 0.02),
+            THREE.MathUtils.clamp(_boneLocalPos.y, 0.35, 0.98),
+            THREE.MathUtils.clamp(_boneLocalPos.z, -0.35, 0.35)
+          );
+        } else {
+          leftLeg.position.set(
+            -0.105 + res.torsoCenterLocal.x * 0.55,
+            0.82 - hipDropY * 0.52,
+            -smoothCrouchWeight * 0.10
+          );
+        }
+        if (rightLegBone) {
+          rightLegBone.getWorldPosition(_boneWorldPos);
+          _boneLocalPos.copy(_boneWorldPos);
+          root.worldToLocal(_boneLocalPos);
+          rightLeg.position.set(
+            THREE.MathUtils.clamp(_boneLocalPos.x, -0.02, 0.32),
+            THREE.MathUtils.clamp(_boneLocalPos.y, 0.35, 0.98),
+            THREE.MathUtils.clamp(_boneLocalPos.z, -0.35, 0.35)
+          );
+        } else {
+          rightLeg.position.set(
+            0.105 + res.torsoCenterLocal.x * 0.55,
+            0.82 - hipDropY * 0.52,
+            -smoothCrouchWeight * 0.10
+          );
+        }
+        // Track leg stride swing & crouch knee fold on limb raycast proxies (clamped to keep feet grounded)
+        leftLeg.rotation.set(res.thighAngleL * 0.38, 0, legStrafeTilt);
+        rightLeg.rotation.set(res.thighAngleR * 0.38, 0, -legStrafeTilt);
+
+        // Keep invisible arm hitZone ('body') proxies aligned with exact 2-bone IK weapon stance
+        alignLimbCylinder(leftUpperArm, res.leftShoulder, res.leftElbow);
+        alignLimbCylinder(leftForearm, res.leftElbow, res.leftHand);
+        alignLimbCylinder(rightUpperArm, res.rightShoulder, res.rightElbow);
+        alignLimbCylinder(rightForearm, res.rightElbow, res.rightHand);
+      } else {
+        leftLeg.rotation.set(0, 0, 0);
+        rightLeg.rotation.set(0, 0, 0);
       }
-      leftLeg.rotation.set(0, 0, 0);
-      rightLeg.rotation.set(0, 0, 0);
     }
     root.rotation.z = 0;
   };
@@ -4939,6 +5288,12 @@ export function buildAgentModel(
     reconShell,
     setTeamPerspective,
     setEnemyHighlightColor,
+    setEnemyHighlightConfig,
+    triggerHitFlash,
+    updateHitFlash,
+    triggerMuzzleFlash,
+    updateMuzzleFlash,
+    getMuzzleWorldPosition,
     setWeapon,
     updateLocomotion,
     getAnimState: () => animController.getState(),

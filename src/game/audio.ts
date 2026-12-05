@@ -1,4 +1,4 @@
-import { WeaponId } from './types';
+import { KillSoundPresetId, SynthGunSoundPresetId, WeaponId } from './types';
 import {
   ALL_SOUND_SLOT_IDS,
   DiscoveredLocalSound,
@@ -35,6 +35,66 @@ export interface FolderImportSummary {
 }
 
 export type FootstepSurface = 'concrete' | 'wood' | 'metal' | 'sand';
+
+export interface SpatialPosition {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface SpatialAudioOptions {
+  pan?: number;
+  worldPos?: SpatialPosition;
+  refDistance?: number;
+  maxDistance?: number;
+  rolloffFactor?: number;
+}
+
+/**
+ * VALORANT-aligned sprint threshold (m/s).
+ * Shift-walk (~2.8 m/s), crouch-walk (~1.95 m/s), and stationary (0 m/s) stay strictly below this value.
+ */
+export const SPRINT_FOOTSTEP_SPEED_THRESHOLD = 3.15;
+
+/**
+ * Pure sprint-only footstep rule shared across solo AI bots, remote multiplayer actors, and Practice Range bots.
+ * Emits footsteps ONLY when actively sprinting on the ground (silent on walk, crouch, airborne, or counter-strafe stop).
+ */
+export function shouldEmitActorFootstep(opts: {
+  isMoving: boolean;
+  isCrouching: boolean;
+  isWalking: boolean;
+  moveSpeed: number;
+  isAirborne?: boolean;
+  isStoppingForShot?: boolean;
+}): boolean {
+  if (!opts.isMoving) return false;
+  if (opts.isCrouching || opts.isWalking) return false;
+  if (opts.isAirborne || opts.isStoppingForShot) return false;
+  if (!Number.isFinite(opts.moveSpeed)) return false;
+  return opts.moveSpeed > SPRINT_FOOTSTEP_SPEED_THRESHOLD;
+}
+
+export type AudioCategory =
+  | 'weapon'
+  | 'footstep'
+  | 'ability'
+  | 'ui'
+  | 'bgm'
+  | 'kill'
+  | 'announcer'
+  | 'ambient';
+
+const AUDIO_CATEGORIES: readonly AudioCategory[] = [
+  'weapon',
+  'footstep',
+  'ability',
+  'ui',
+  'bgm',
+  'kill',
+  'announcer',
+  'ambient',
+];
 
 interface WeaponAudioProfile {
   category: 'pistol' | 'silenced_pistol' | 'smg' | 'silenced_smg' | 'shotgun' | 'rifle' | 'silenced_rifle' | 'marksman' | 'sniper' | 'heavy' | 'knife';
@@ -448,6 +508,8 @@ class TacticalAudioEngine {
   private announcerVolume = 0.85;
   private ambientVolume = 0.65;
   private spatialAudioEnabled = true;
+  private killSoundPreset: KillSoundPresetId = 'classic';
+  private gunSoundPreset: SynthGunSoundPresetId = 'default';
   private noiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
   private muzzleTransientBuffer: AudioBuffer | null = null;
@@ -455,7 +517,21 @@ class TacticalAudioEngine {
   private matchAudioSuppressed = false;
   private previewBypassDepth = 0;
   private activeSourceNodes = new Set<AudioScheduledSourceNode>();
+  private activeTransientNodes = new Set<AudioNode>();
   private activePreviewTimers = new Set<number>();
+  private matchCategoryBuses: Partial<Record<AudioCategory, GainNode>> = {};
+  private uiCategoryBuses: Partial<Record<AudioCategory, GainNode>> = {};
+  private lastListenerState: {
+    px: number;
+    py: number;
+    pz: number;
+    fx: number;
+    fy: number;
+    fz: number;
+    ux: number;
+    uy: number;
+    uz: number;
+  } | null = null;
 
   // Zero-latency in-RAM decoded Web Audio buffers (IndexedDB + /public/sounds/)
   private decodedBuffers = new Map<SoundSlotId, AudioBuffer>();
@@ -545,6 +621,8 @@ class TacticalAudioEngine {
     announcerVolume?: number;
     ambientVolume?: number;
     spatialAudioEnabled?: boolean;
+    killSoundPreset?: KillSoundPresetId;
+    gunSoundPreset?: SynthGunSoundPresetId;
   }) {
     if (opts.volume !== undefined) this.volume = Math.max(0, Math.min(1, opts.volume));
     if (opts.masterMuted !== undefined) this.masterMuted = Boolean(opts.masterMuted);
@@ -557,10 +635,135 @@ class TacticalAudioEngine {
     if (opts.announcerVolume !== undefined) this.announcerVolume = Math.max(0, Math.min(1, opts.announcerVolume));
     if (opts.ambientVolume !== undefined) this.ambientVolume = Math.max(0, Math.min(1, opts.ambientVolume));
     if (opts.spatialAudioEnabled !== undefined) this.spatialAudioEnabled = Boolean(opts.spatialAudioEnabled);
+    if (opts.killSoundPreset !== undefined) this.killSoundPreset = opts.killSoundPreset;
+    if (opts.gunSoundPreset !== undefined) this.gunSoundPreset = opts.gunSoundPreset;
 
     if (this.masterGain && this.ctx) {
       const effective = this.masterMuted ? 0 : this.volume;
       this.masterGain.gain.setTargetAtTime(effective, this.ctx.currentTime, 0.02);
+      this.syncCategoryBusGains();
+    }
+  }
+
+  public getKillSoundPreset(): KillSoundPresetId {
+    return this.killSoundPreset;
+  }
+
+  public getGunSoundPreset(): SynthGunSoundPresetId {
+    return this.gunSoundPreset;
+  }
+
+  /**
+   * Synchronizes the Web Audio API AudioListener position and orientation every frame
+   * with the active Three.js camera so HRTF PannerNodes render accurate front/back,
+   * left/right, elevation, and distance cues.
+   */
+  public updateListener(
+    pos: SpatialPosition,
+    forward: SpatialPosition,
+    up: SpatialPosition = { x: 0, y: 1, z: 0 }
+  ) {
+    if (!this.ctx || !this.ctx.listener) return;
+    if (
+      !Number.isFinite(pos.x) ||
+      !Number.isFinite(pos.y) ||
+      !Number.isFinite(pos.z) ||
+      !Number.isFinite(forward.x) ||
+      !Number.isFinite(forward.y) ||
+      !Number.isFinite(forward.z) ||
+      !Number.isFinite(up.x) ||
+      !Number.isFinite(up.y) ||
+      !Number.isFinite(up.z)
+    ) {
+      return;
+    }
+
+    const fLen = Math.hypot(forward.x, forward.y, forward.z);
+    if (fLen < 1e-5) return;
+    const fx = forward.x / fLen;
+    const fy = forward.y / fLen;
+    const fz = forward.z / fLen;
+
+    const uLen = Math.hypot(up.x, up.y, up.z);
+    const ux = uLen > 1e-5 ? up.x / uLen : 0;
+    const uy = uLen > 1e-5 ? up.y / uLen : 1;
+    const uz = uLen > 1e-5 ? up.z / uLen : 0;
+
+    const prev = this.lastListenerState;
+    if (
+      prev &&
+      Math.abs(prev.px - pos.x) < 0.002 &&
+      Math.abs(prev.py - pos.y) < 0.002 &&
+      Math.abs(prev.pz - pos.z) < 0.002 &&
+      Math.abs(prev.fx - fx) < 0.001 &&
+      Math.abs(prev.fy - fy) < 0.001 &&
+      Math.abs(prev.fz - fz) < 0.001 &&
+      Math.abs(prev.ux - ux) < 0.002 &&
+      Math.abs(prev.uy - uy) < 0.002 &&
+      Math.abs(prev.uz - uz) < 0.002
+    ) {
+      return;
+    }
+
+    this.lastListenerState = { px: pos.x, py: pos.y, pz: pos.z, fx, fy, fz, ux, uy, uz };
+
+    const listener = this.ctx.listener as AudioListener & {
+      setPosition?: (x: number, y: number, z: number) => void;
+      setOrientation?: (
+        fx: number,
+        fy: number,
+        fz: number,
+        ux: number,
+        uy: number,
+        uz: number
+      ) => void;
+    };
+    const now = this.ctx.currentTime;
+
+    try {
+      if (listener.positionX && listener.positionY && listener.positionZ) {
+        listener.positionX.setValueAtTime(pos.x, now);
+        listener.positionY.setValueAtTime(pos.y, now);
+        listener.positionZ.setValueAtTime(pos.z, now);
+      } else if (typeof listener.setPosition === 'function') {
+        listener.setPosition(pos.x, pos.y, pos.z);
+      }
+
+      if (
+        listener.forwardX &&
+        listener.forwardY &&
+        listener.forwardZ &&
+        listener.upX &&
+        listener.upY &&
+        listener.upZ
+      ) {
+        listener.forwardX.setValueAtTime(fx, now);
+        listener.forwardY.setValueAtTime(fy, now);
+        listener.forwardZ.setValueAtTime(fz, now);
+        listener.upX.setValueAtTime(ux, now);
+        listener.upY.setValueAtTime(uy, now);
+        listener.upZ.setValueAtTime(uz, now);
+      } else if (typeof listener.setOrientation === 'function') {
+        listener.setOrientation(fx, fy, fz, ux, uy, uz);
+      }
+    } catch {
+      // Ignore browser AudioListener quirks
+    }
+  }
+
+  private syncCategoryBusGains() {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    for (const cat of AUDIO_CATEGORIES) {
+      const scale = this.getCategoryScale(cat);
+      const mBus = this.matchCategoryBuses[cat];
+      if (mBus) {
+        mBus.gain.setTargetAtTime(scale, now, 0.015);
+      }
+      const uBus = this.uiCategoryBuses[cat];
+      if (uBus) {
+        uBus.gain.setTargetAtTime(scale, now, 0.015);
+      }
     }
   }
 
@@ -612,10 +815,19 @@ class TacticalAudioEngine {
       this.compressor = comp;
 
       const master = ctx.createGain();
-      master.gain.value = this.volume;
+      master.gain.value = this.masterMuted ? 0 : this.volume;
       master.connect(comp);
       comp.connect(ctx.destination);
       this.masterGain = master;
+
+      // Persistent UI/announcer category buses (never allocate per-call GainNodes)
+      this.uiCategoryBuses = {};
+      for (const cat of AUDIO_CATEGORIES) {
+        const g = ctx.createGain();
+        g.gain.value = this.getCategoryScale(cat);
+        g.connect(master);
+        this.uiCategoryBuses[cat] = g;
+      }
 
       this.rebuildMatchAudioGraph(ctx, master);
 
@@ -630,6 +842,14 @@ class TacticalAudioEngine {
   }
 
   private rebuildMatchAudioGraph(ctx: AudioContext, master: GainNode) {
+    for (const bus of Object.values(this.matchCategoryBuses)) {
+      try {
+        bus?.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.matchCategoryBuses = {};
     try {
       this.matchBus?.disconnect();
     } catch {
@@ -651,6 +871,13 @@ class TacticalAudioEngine {
     matchBus.connect(master);
     this.matchBus = matchBus;
 
+    for (const cat of AUDIO_CATEGORIES) {
+      const g = ctx.createGain();
+      g.gain.value = this.getCategoryScale(cat);
+      g.connect(matchBus);
+      this.matchCategoryBuses[cat] = g;
+    }
+
     // Short tactical arena impulse response routed through matchBus so stopAllSounds cuts reverb immediately
     const convolver = ctx.createConvolver();
     convolver.buffer = this.createArenaImpulse(ctx, 0.92, 2.6);
@@ -662,10 +889,41 @@ class TacticalAudioEngine {
     this.reverbReturn = revReturn;
   }
 
-  private trackSource<T extends AudioScheduledSourceNode>(node: T): T {
+  private trackSource<T extends AudioScheduledSourceNode>(
+    node: T,
+    cleanupNodes?: AudioNode[],
+    extraCleanup?: () => void
+  ): T {
     this.activeSourceNodes.add(node);
+    if (cleanupNodes) {
+      for (const n of cleanupNodes) {
+        this.activeTransientNodes.add(n);
+      }
+    }
     node.onended = () => {
       this.activeSourceNodes.delete(node);
+      try {
+        node.disconnect();
+      } catch {
+        // ignore
+      }
+      if (cleanupNodes) {
+        for (const n of cleanupNodes) {
+          this.activeTransientNodes.delete(n);
+          try {
+            n.disconnect();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (extraCleanup) {
+        try {
+          extraCleanup();
+        } catch {
+          // ignore
+        }
+      }
     };
     return node;
   }
@@ -679,7 +937,7 @@ class TacticalAudioEngine {
 
   /**
    * Immediately terminates ALL active Web Audio sources, reverb tails, scheduled timers,
-   * and HTML <audio> elements (called when returning to Lobby so zero match sound leaks).
+   * transient PannerNodes, and HTML <audio> elements (called when returning to Lobby so zero match sound leaks).
    */
   public stopAllSounds(keepSuppressed = true) {
     if (keepSuppressed) {
@@ -705,6 +963,15 @@ class TacticalAudioEngine {
       }
     }
     this.activeSourceNodes.clear();
+
+    for (const node of Array.from(this.activeTransientNodes)) {
+      try {
+        node.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.activeTransientNodes.clear();
 
     if (this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
@@ -1452,6 +1719,10 @@ class TacticalAudioEngine {
     opts?: {
       gain?: number;
       pan?: number;
+      worldPos?: SpatialPosition;
+      refDistance?: number;
+      maxDistance?: number;
+      rolloffFactor?: number;
       playbackRate?: number;
       reverbSend?: number;
       lowpassHz?: number;
@@ -1474,16 +1745,11 @@ class TacticalAudioEngine {
         ? Math.min(trim.durationSec, remainingSec)
         : null;
 
-    const src = this.trackSource(ctx.createBufferSource());
-    src.buffer = buffer;
-    const rate = opts?.playbackRate && Math.abs(opts.playbackRate - 1) > 0.001 ? opts.playbackRate : 1;
-    if (rate !== 1) {
-      src.playbackRate.setValueAtTime(rate, startAt);
-    }
-
     const gainNode = ctx.createGain();
     const targetGain = opts?.gain ?? 1.0;
     gainNode.gain.setValueAtTime(targetGain, startAt);
+
+    const rate = opts?.playbackRate && Math.abs(opts.playbackRate - 1) > 0.001 ? opts.playbackRate : 1;
 
     // Apply a tiny click-free 12ms fade-out at the end of trimmed slices from compilation MP3s
     if (trimmedDurSec !== null && trimmedDurSec < remainingSec - 0.01) {
@@ -1494,7 +1760,20 @@ class TacticalAudioEngine {
       gainNode.gain.linearRampToValueAtTime(0.0005, endAt);
     }
 
-    const dest = this.createSpatialDest(ctx, out, opts?.pan ?? 0);
+    const spatial = this.createSpatialDest(ctx, out, {
+      pan: opts?.pan ?? 0,
+      worldPos: opts?.worldPos,
+      refDistance: opts?.refDistance,
+      maxDistance: opts?.maxDistance,
+      rolloffFactor: opts?.rolloffFactor,
+    });
+    const transientNodes: AudioNode[] = [gainNode];
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    if (rate !== 1) {
+      src.playbackRate.setValueAtTime(rate, startAt);
+    }
 
     if (opts?.lowpassHz && opts.lowpassHz < 17500) {
       const lp = ctx.createBiquadFilter();
@@ -1502,18 +1781,22 @@ class TacticalAudioEngine {
       lp.frequency.setValueAtTime(Math.max(700, opts.lowpassHz), startAt);
       src.connect(lp);
       lp.connect(gainNode);
+      transientNodes.push(lp);
     } else {
       src.connect(gainNode);
     }
 
-    gainNode.connect(dest);
+    gainNode.connect(spatial.node);
 
     if (opts?.reverbSend && opts.reverbSend > 0.02 && this.reverbNode) {
       const revGain = ctx.createGain();
       revGain.gain.setValueAtTime(opts.reverbSend, startAt);
       gainNode.connect(revGain);
       revGain.connect(this.reverbNode);
+      transientNodes.push(revGain);
     }
+
+    this.trackSource(src, transientNodes, spatial.dispose);
 
     if (trimmedDurSec !== null) {
       src.start(startAt, offsetSec, trimmedDurSec);
@@ -1630,6 +1913,55 @@ class TacticalAudioEngine {
     };
   }
 
+  /**
+   * Previews 3D HRTF spatial footsteps orbiting Left -> Rear-Left -> Rear-Right -> Right
+   * relative to a centered forward-facing listener so players can verify front/back/left/right cues.
+   */
+  public previewSpatial3DFootsteps(): () => void {
+    this.unlock();
+    this.updateListener({ x: 0, y: 1.6, z: 0 }, { x: 0, y: 0, z: -1 }, { x: 0, y: 1, z: 0 });
+    const steps: Array<{ delayMs: number; pos: SpatialPosition; pan: number }> = [
+      { delayMs: 0, pos: { x: -4.2, y: 0.2, z: -2.0 }, pan: -0.82 },
+      { delayMs: 280, pos: { x: -3.2, y: 0.2, z: 3.4 }, pan: -0.68 },
+      { delayMs: 560, pos: { x: 3.2, y: 0.2, z: 3.4 }, pan: 0.68 },
+      { delayMs: 840, pos: { x: 4.2, y: 0.2, z: -2.0 }, pan: 0.82 },
+    ];
+    const timers: number[] = [];
+    for (const s of steps) {
+      const id = window.setTimeout(() => {
+        this.activePreviewTimers.delete(id);
+        this.previewBypassDepth++;
+        try {
+          const dist = Math.hypot(s.pos.x, s.pos.y - 1.6, s.pos.z);
+          this.playFootstep('concrete', dist, s.pan, true, s.pos);
+        } finally {
+          this.previewBypassDepth = Math.max(0, this.previewBypassDepth - 1);
+        }
+      }, s.delayMs);
+      timers.push(id);
+      this.activePreviewTimers.add(id);
+    }
+    return () => {
+      for (const id of timers) {
+        window.clearTimeout(id);
+        this.activePreviewTimers.delete(id);
+      }
+    };
+  }
+
+  /**
+   * One-click hitmarker preview usable from Settings even while in Lobby (bypasses match audio suppression).
+   */
+  public previewHitmarker(headshot: boolean) {
+    this.unlock();
+    this.previewBypassDepth++;
+    try {
+      this.playHitmarker(headshot);
+    } finally {
+      this.previewBypassDepth = Math.max(0, this.previewBypassDepth - 1);
+    }
+  }
+
   private createWhiteNoiseBuffer(ctx: AudioContext): AudioBuffer {
     const length = ctx.sampleRate * 1.5;
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
@@ -1739,7 +2071,7 @@ class TacticalAudioEngine {
 
   private ensureReady(
     allowWhenSuppressed = false,
-    category: 'weapon' | 'footstep' | 'ability' | 'ui' | 'bgm' | 'kill' | 'announcer' | 'ambient' = 'weapon'
+    category: AudioCategory = 'weapon'
   ): { ctx: AudioContext; out: GainNode } | null {
     if (this.matchAudioSuppressed && !allowWhenSuppressed && this.previewBypassDepth === 0) {
       return null;
@@ -1753,33 +2085,109 @@ class TacticalAudioEngine {
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
-    const baseBus = allowWhenSuppressed ? this.masterGain : this.matchBus;
-    if (Math.abs(catScale - 1) < 0.01) {
-      return {
-        ctx: this.ctx,
-        out: baseBus,
-      };
+    const busMap = allowWhenSuppressed ? this.uiCategoryBuses : this.matchCategoryBuses;
+    const catBus = busMap[category];
+    if (catBus) {
+      return { ctx: this.ctx, out: catBus };
     }
-    const chGain = this.ctx.createGain();
-    chGain.gain.setValueAtTime(catScale, this.ctx.currentTime);
-    chGain.connect(baseBus);
-    return {
-      ctx: this.ctx,
-      out: chGain,
-    };
+    const fallbackBus = allowWhenSuppressed ? this.masterGain : this.matchBus;
+    return { ctx: this.ctx, out: fallbackBus };
   }
 
-  private createSpatialDest(ctx: AudioContext, out: GainNode, pan: number): AudioNode {
-    if (this.spatialAudioEnabled && Math.abs(pan) > 0.02 && typeof ctx.createStereoPanner === 'function') {
+  private createSpatialDest(
+    ctx: AudioContext,
+    out: GainNode,
+    opts?: SpatialAudioOptions
+  ): { node: AudioNode; usedHrtf: boolean; dispose: () => void } {
+    if (!this.spatialAudioEnabled) {
+      return { node: out, usedHrtf: false, dispose: () => {} };
+    }
+
+    const wp = opts?.worldPos;
+    if (
+      wp &&
+      Number.isFinite(wp.x) &&
+      Number.isFinite(wp.y) &&
+      Number.isFinite(wp.z) &&
+      typeof ctx.createPanner === 'function'
+    ) {
+      try {
+        const panner = ctx.createPanner() as PannerNode & {
+          setPosition?: (x: number, y: number, z: number) => void;
+        };
+        panner.panningModel = 'HRTF';
+        panner.distanceModel = 'inverse';
+        panner.refDistance = Math.max(0.5, opts?.refDistance ?? 2.4);
+        panner.maxDistance = Math.max(10, opts?.maxDistance ?? 55);
+        panner.rolloffFactor = Math.max(0.1, opts?.rolloffFactor ?? 1.0);
+        panner.coneInnerAngle = 360;
+        panner.coneOuterAngle = 360;
+        panner.coneOuterGain = 1;
+
+        const now = ctx.currentTime;
+        if (panner.positionX && panner.positionY && panner.positionZ) {
+          panner.positionX.setValueAtTime(wp.x, now);
+          panner.positionY.setValueAtTime(wp.y, now);
+          panner.positionZ.setValueAtTime(wp.z, now);
+        } else if (typeof panner.setPosition === 'function') {
+          panner.setPosition(wp.x, wp.y, wp.z);
+        }
+
+        panner.connect(out);
+        this.activeTransientNodes.add(panner);
+        let disposed = false;
+        return {
+          node: panner,
+          usedHrtf: true,
+          dispose: () => {
+            if (disposed) return;
+            disposed = true;
+            this.activeTransientNodes.delete(panner);
+            try {
+              panner.disconnect();
+            } catch {
+              // ignore
+            }
+          },
+        };
+      } catch {
+        // Fall through to StereoPannerNode fallback if browser rejects HRTF
+      }
+    }
+
+    const pan = opts?.pan ?? 0;
+    if (Math.abs(pan) > 0.02 && typeof ctx.createStereoPanner === 'function') {
       const panner = ctx.createStereoPanner();
       panner.pan.setValueAtTime(Math.max(-1, Math.min(1, pan)), ctx.currentTime);
       panner.connect(out);
-      return panner;
+      this.activeTransientNodes.add(panner);
+      let disposed = false;
+      return {
+        node: panner,
+        usedHrtf: false,
+        dispose: () => {
+          if (disposed) return;
+          disposed = true;
+          this.activeTransientNodes.delete(panner);
+          try {
+            panner.disconnect();
+          } catch {
+            // ignore
+          }
+        },
+      };
     }
-    return out;
+
+    return { node: out, usedHrtf: false, dispose: () => {} };
   }
 
-  public playGunshot(weaponId: WeaponId, distance = 0, pan = 0, indoor = false) {
+  public playGunshot(
+    weaponId: WeaponId,
+    distance = 0,
+    pan = 0,
+    indoor = false,
+    worldPos?: SpatialPosition
+  ) {
     const ready = this.ensureReady();
     if (!ready || !this.noiseBuffer || !this.pinkNoiseBuffer) return;
     const { ctx, out } = ready;
@@ -1787,39 +2195,48 @@ class TacticalAudioEngine {
     const profile = WEAPON_AUDIO_PROFILES[weaponId] || WEAPON_AUDIO_PROFILES.vandal;
 
     // Realistic inverse-distance attenuation (silenced weapons fall off faster)
-    const isSilenced =
+    const baseSilenced =
       profile.category === 'silenced_rifle' ||
       profile.category === 'silenced_smg' ||
       profile.category === 'silenced_pistol';
-    const falloffRate = isSilenced ? 0.145 : profile.category === 'sniper' ? 0.048 : 0.075;
+    const falloffRate = baseSilenced ? 0.145 : profile.category === 'sniper' ? 0.048 : 0.075;
     const atten = distance <= 0 ? 1 : Math.max(0.035, 1 / (1 + distance * falloffRate));
     if (atten < 0.04) return;
 
-    const dest = this.createSpatialDest(ctx, out, pan);
-    // Micro-pitch randomization so rapid fire sounds organic, never robotic
-    const pitchVar = 0.96 + Math.random() * 0.08;
+    const spatialWorldPos = distance > 0.25 ? worldPos : undefined;
+    const refDistance = baseSilenced ? 2.0 : profile.category === 'sniper' ? 5.2 : 3.2;
+    const maxDistance = baseSilenced ? 36 : profile.category === 'sniper' ? 92 : 68;
+    const rolloffFactor = baseSilenced ? 1.32 : profile.category === 'sniper' ? 0.65 : 0.95;
 
     // 1) Per-weapon decoded IndexedDB / local static AudioBuffer (zero-latency polyphonic, synth disabled)
     const fireSlot = getWeaponFireSlotId(weaponId);
     if (this.isSlotRegistered(fireSlot)) {
       if (this.decodedBuffers.has(fireSlot)) {
         const microJitter = 0.985 + Math.random() * 0.03;
+        const willUseHrtf = Boolean(
+          this.spatialAudioEnabled && spatialWorldPos && typeof ctx.createPanner === 'function'
+        );
+        const gainAtten = willUseHrtf ? 1.0 : atten;
         const sampleGain =
           (profile.category === 'knife'
             ? 0.92
-            : isSilenced
+            : baseSilenced
             ? 0.85
             : profile.category === 'sniper'
             ? 1.08
-            : 0.98) * atten;
+            : 0.98) * gainAtten;
         const lowpassHz =
           distance > 1
-            ? Math.max(1200, (isSilenced ? 5000 : 16500) / (1 + distance * 0.04))
+            ? Math.max(1200, (baseSilenced ? 5000 : 16500) / (1 + distance * 0.04))
             : 20000;
         const revSend = profile.reverbSend * (indoor ? 1.3 : 0.65) * atten;
         this.playBufferSlot(fireSlot, {
           gain: sampleGain,
           pan,
+          worldPos: spatialWorldPos,
+          refDistance,
+          maxDistance,
+          rolloffFactor,
           playbackRate: microJitter,
           reverbSend: revSend,
           lowpassHz,
@@ -1830,7 +2247,19 @@ class TacticalAudioEngine {
       return;
     }
 
-    // 2) Fallback weapon-class synthesizer (used ONLY when this weapon has no registered sound)
+    const spatial = this.createSpatialDest(ctx, out, {
+      pan,
+      worldPos: spatialWorldPos,
+      refDistance,
+      maxDistance,
+      rolloffFactor,
+    });
+    const dest = spatial.node;
+    // When HRTF PannerNode is active, it applies real 3D inverse-distance attenuation; avoid double-attenuating
+    const gainAtten = spatial.usedHrtf ? 1.0 : atten;
+    const pitchVar = 0.96 + Math.random() * 0.08;
+
+    // 2) Fallback weapon-class synthesizer (used ONLY when this weapon has no registered custom sound)
     if (profile.category === 'knife') {
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
@@ -1841,9 +2270,10 @@ class TacticalAudioEngine {
       bp.frequency.exponentialRampToValueAtTime(520, now + 0.13);
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(0.32 * atten, now + 0.025);
+      g.gain.linearRampToValueAtTime(0.32 * gainAtten, now + 0.025);
       g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
       src.connect(bp).connect(g).connect(dest);
+      this.trackSource(src, [bp, g], spatial.dispose);
       src.start(now);
       src.stop(now + 0.16);
 
@@ -1853,23 +2283,38 @@ class TacticalAudioEngine {
       steel.frequency.setValueAtTime(3400 * pitchVar, now + 0.01);
       steel.frequency.exponentialRampToValueAtTime(2150, now + 0.11);
       const sg = ctx.createGain();
-      sg.gain.setValueAtTime(0.055 * atten, now + 0.01);
+      sg.gain.setValueAtTime(0.055 * gainAtten, now + 0.01);
       sg.gain.exponentialRampToValueAtTime(0.0008, now + 0.12);
       steel.connect(sg).connect(dest);
+      this.trackSource(steel, [sg]);
       steel.start(now + 0.01);
       steel.stop(now + 0.13);
       return;
     }
 
-    // Channel bus with subtle saturation for authentic punch
+    // Apply selectable default synth gun sound preset shaping
+    const preset = this.gunSoundPreset;
+    const isSilenced = baseSilenced || preset === 'suppressed';
+    const isElectronic = preset === 'electronic';
+    const crackBoost = preset === 'crisp' ? 1.28 : preset === 'heavy' ? 0.95 : preset === 'suppressed' ? 0.68 : 1.0;
+    const bodyBoost = preset === 'heavy' ? 1.38 : preset === 'crisp' ? 0.92 : preset === 'suppressed' ? 1.08 : 1.0;
+    const bodyPitchMult = preset === 'heavy' ? 0.85 : preset === 'crisp' ? 1.08 : 1.0;
+    const tailDurMult = preset === 'suppressed' ? 0.56 : preset === 'crisp' ? 0.82 : preset === 'heavy' ? 1.2 : 1.0;
+    const airCutoffBoost = preset === 'crisp' ? 1.25 : preset === 'heavy' ? 0.84 : 1.0;
+
+    // Channel bus with subtle saturation for authentic punch (disconnected when longest tail ends)
+    const busCleanup: AudioNode[] = [];
     const shotBus = ctx.createGain();
     shotBus.gain.value = 1.0;
+    busCleanup.push(shotBus);
+
     if (this.shaperCurve) {
       const shaper = ctx.createWaveShaper();
       shaper.curve = this.shaperCurve;
       shaper.oversample = '2x';
       shotBus.connect(shaper);
       shaper.connect(dest);
+      busCleanup.push(shaper);
     } else {
       shotBus.connect(dest);
     }
@@ -1879,9 +2324,11 @@ class TacticalAudioEngine {
       const revSend = ctx.createGain();
       const indoorMult = indoor ? 1.45 : 1.0;
       const distRevBoost = Math.min(1.6, 1 + distance * 0.02);
-      revSend.gain.value = profile.reverbSend * indoorMult * distRevBoost * atten;
+      const presetRevMult = preset === 'heavy' ? 1.25 : preset === 'suppressed' ? 0.52 : 1.0;
+      revSend.gain.value = profile.reverbSend * indoorMult * distRevBoost * presetRevMult * atten;
       shotBus.connect(revSend);
       revSend.connect(this.reverbNode);
+      busCleanup.push(revSend);
     }
 
     // Distance low-pass absorption (far gunfire sounds punchy/boomy rather than shrill)
@@ -1899,7 +2346,7 @@ class TacticalAudioEngine {
           : profile.category === 'heavy'
           ? 0.88
           : isSilenced
-          ? 1.24
+          ? 1.26
           : profile.category === 'pistol' || profile.category === 'smg'
           ? 1.14
           : 1.0;
@@ -1908,18 +2355,24 @@ class TacticalAudioEngine {
       const impFilter = ctx.createBiquadFilter();
       if (isSilenced) {
         impFilter.type = 'bandpass';
-        impFilter.Q.value = 1.3;
-        impFilter.frequency.setValueAtTime(Math.max(850, 2200 * distAirFactor), now);
+        impFilter.Q.value = 1.45;
+        impFilter.frequency.setValueAtTime(Math.max(850, 2300 * distAirFactor * airCutoffBoost), now);
       } else {
         impFilter.type = 'lowpass';
-        impFilter.frequency.setValueAtTime(Math.max(1400, 9800 * distAirFactor), now);
+        impFilter.frequency.setValueAtTime(Math.max(1400, 10200 * distAirFactor * airCutoffBoost), now);
       }
 
       const impGain = ctx.createGain();
-      const impAmp = (isSilenced ? 0.36 : profile.category === 'sniper' ? 0.96 : 0.82) * atten;
+      const weaponImpBonus = weaponId === 'vandal' ? 1.14 : weaponId === 'sheriff' ? 1.18 : 1.0;
+      const impAmp =
+        (isSilenced ? 0.36 : profile.category === 'sniper' ? 0.96 : 0.84) *
+        weaponImpBonus *
+        crackBoost *
+        gainAtten;
       impGain.gain.setValueAtTime(impAmp, now);
-      impGain.gain.exponentialRampToValueAtTime(0.001, now + (isSilenced ? 0.045 : 0.09));
+      impGain.gain.exponentialRampToValueAtTime(0.001, now + (isSilenced ? 0.044 : 0.09));
       impSrc.connect(impFilter).connect(impGain).connect(shotBus);
+      this.trackSource(impSrc, [impFilter, impGain]);
       impSrc.start(now);
       impSrc.stop(now + 0.095);
     }
@@ -1929,38 +2382,118 @@ class TacticalAudioEngine {
     crackSrc.buffer = this.noiseBuffer;
     const crackFilter = ctx.createBiquadFilter();
     crackFilter.type = isSilenced ? 'bandpass' : 'highpass';
-    crackFilter.Q.value = profile.crackQ;
+    crackFilter.Q.value = isSilenced ? Math.max(1.8, profile.crackQ) : profile.crackQ;
     crackFilter.frequency.setValueAtTime(
-      Math.max(480, profile.crackFreq * distAirFactor * pitchVar),
+      Math.max(480, profile.crackFreq * distAirFactor * airCutoffBoost * pitchVar),
       now
     );
     const crackLp = ctx.createBiquadFilter();
     crackLp.type = 'lowpass';
     crackLp.frequency.setValueAtTime(
-      Math.max(1100, (isSilenced ? 4900 : 10200) * distAirFactor),
+      Math.max(1100, (isSilenced ? 4600 : 10800) * distAirFactor * airCutoffBoost),
       now
     );
     const crackGain = ctx.createGain();
-    crackGain.gain.setValueAtTime(profile.crackGain * 1.15 * atten, now);
-    crackGain.gain.exponentialRampToValueAtTime(0.001, now + profile.crackDur);
+    crackGain.gain.setValueAtTime(profile.crackGain * 1.18 * crackBoost * gainAtten, now);
+    crackGain.gain.exponentialRampToValueAtTime(0.001, now + profile.crackDur * (isSilenced ? 0.84 : 1.0));
     crackSrc.connect(crackFilter).connect(crackLp).connect(crackGain).connect(shotBus);
+    this.trackSource(crackSrc, [crackFilter, crackLp, crackGain]);
     crackSrc.start(now, Math.random() * 0.4);
     crackSrc.stop(now + profile.crackDur + 0.015);
 
     // LAYER 2: Chamber Low-End Punch / Chest Thump (pitch-swept triangle + sine)
     const bodyOsc = ctx.createOscillator();
     bodyOsc.type = isSilenced ? 'sine' : 'triangle';
-    bodyOsc.frequency.setValueAtTime(profile.bodyStartHz * 1.06 * pitchVar, now);
+    bodyOsc.frequency.setValueAtTime(profile.bodyStartHz * 1.06 * bodyPitchMult * pitchVar, now);
     bodyOsc.frequency.exponentialRampToValueAtTime(
-      Math.max(24, profile.bodyEndHz),
+      Math.max(24, profile.bodyEndHz * bodyPitchMult),
       now + profile.bodyDur
     );
     const bodyGain = ctx.createGain();
-    bodyGain.gain.setValueAtTime(profile.bodyGain * 1.18 * atten, now);
+    bodyGain.gain.setValueAtTime(profile.bodyGain * 1.2 * bodyBoost * gainAtten, now);
     bodyGain.gain.exponentialRampToValueAtTime(0.001, now + profile.bodyDur + 0.012);
     bodyOsc.connect(bodyGain).connect(shotBus);
+    this.trackSource(bodyOsc, [bodyGain]);
     bodyOsc.start(now);
     bodyOsc.stop(now + profile.bodyDur + 0.02);
+
+    // LAYER 2B: Signature Weapon Character Layer (Vandal woody punch / Phantom pressurized thump / Sheriff cannon snap)
+    if (weaponId === 'vandal') {
+      // Hard woody-metallic mid-chest bark unique to Vandal 7.62mm chamber
+      const bark = ctx.createOscillator();
+      bark.type = 'sawtooth';
+      bark.frequency.setValueAtTime(540 * pitchVar, now);
+      bark.frequency.exponentialRampToValueAtTime(175, now + 0.048);
+      const barkBp = ctx.createBiquadFilter();
+      barkBp.type = 'bandpass';
+      barkBp.Q.value = 1.8;
+      barkBp.frequency.setValueAtTime(640 * distAirFactor, now);
+      const barkG = ctx.createGain();
+      barkG.gain.setValueAtTime(0.32 * bodyBoost * gainAtten, now);
+      barkG.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
+      bark.connect(barkBp).connect(barkG).connect(shotBus);
+      this.trackSource(bark, [barkBp, barkG]);
+      bark.start(now);
+      bark.stop(now + 0.062);
+    } else if (weaponId === 'phantom' || weaponId === 'ghost') {
+      // Pressurized pneumatic suppressor pop (tight sub-punch + crisp seal)
+      const pop = ctx.createOscillator();
+      pop.type = 'sine';
+      pop.frequency.setValueAtTime((weaponId === 'phantom' ? 168 : 210) * pitchVar, now);
+      pop.frequency.exponentialRampToValueAtTime(48, now + 0.046);
+      const popG = ctx.createGain();
+      popG.gain.setValueAtTime(0.36 * bodyBoost * gainAtten, now);
+      popG.gain.exponentialRampToValueAtTime(0.0008, now + 0.052);
+      pop.connect(popG).connect(shotBus);
+      this.trackSource(pop, [popG]);
+      pop.start(now);
+      pop.stop(now + 0.058);
+    } else if (weaponId === 'sheriff') {
+      // Heavy revolver hand-cannon sub-slam + metallic hammer-cylinder crack
+      const slam = ctx.createOscillator();
+      slam.type = 'sine';
+      slam.frequency.setValueAtTime(142 * pitchVar, now);
+      slam.frequency.exponentialRampToValueAtTime(32, now + 0.14);
+      const slamG = ctx.createGain();
+      slamG.gain.setValueAtTime(0.56 * bodyBoost * gainAtten, now);
+      slamG.gain.exponentialRampToValueAtTime(0.0008, now + 0.155);
+      slam.connect(slamG).connect(shotBus);
+      this.trackSource(slam, [slamG]);
+      slam.start(now);
+      slam.stop(now + 0.165);
+
+      const cyl = ctx.createOscillator();
+      cyl.type = 'triangle';
+      cyl.frequency.setValueAtTime(2950 * pitchVar, now);
+      cyl.frequency.exponentialRampToValueAtTime(1180, now + 0.042);
+      const cylG = ctx.createGain();
+      cylG.gain.setValueAtTime(0.24 * crackBoost * gainAtten, now);
+      cylG.gain.exponentialRampToValueAtTime(0.0008, now + 0.048);
+      cyl.connect(cylG).connect(shotBus);
+      this.trackSource(cyl, [cylG]);
+      cyl.start(now);
+      cyl.stop(now + 0.055);
+    }
+
+    // Optional Electronic Preset Cyber-Plasma Layer
+    if (isElectronic) {
+      const zap = ctx.createOscillator();
+      zap.type = 'sawtooth';
+      zap.frequency.setValueAtTime((isSilenced ? 2600 : 1950) * pitchVar, now);
+      zap.frequency.exponentialRampToValueAtTime(210, now + 0.075);
+      const zapBp = ctx.createBiquadFilter();
+      zapBp.type = 'bandpass';
+      zapBp.Q.value = 3.0;
+      zapBp.frequency.setValueAtTime(2200 * distAirFactor, now);
+      zapBp.frequency.exponentialRampToValueAtTime(420, now + 0.075);
+      const zapG = ctx.createGain();
+      zapG.gain.setValueAtTime(0.3 * gainAtten, now);
+      zapG.gain.exponentialRampToValueAtTime(0.0008, now + 0.082);
+      zap.connect(zapBp).connect(zapG).connect(shotBus);
+      this.trackSource(zap, [zapBp, zapG]);
+      zap.start(now);
+      zap.stop(now + 0.09);
+    }
 
     // LAYER 3: Weapon Mechanical Receiver Ring + Crisp Steel Bolt/Slide Snap (+10ms)
     const ringOsc = ctx.createOscillator();
@@ -1969,12 +2502,13 @@ class TacticalAudioEngine {
     ringOsc.frequency.exponentialRampToValueAtTime(profile.ringHz * 0.62, now + profile.ringDur);
     const ringBp = ctx.createBiquadFilter();
     ringBp.type = 'bandpass';
-    ringBp.Q.value = isSilenced ? 4.2 : 2.8;
+    ringBp.Q.value = isSilenced ? 4.4 : 2.8;
     ringBp.frequency.setValueAtTime(profile.ringHz * pitchVar, now);
     const ringGain = ctx.createGain();
-    ringGain.gain.setValueAtTime(profile.ringGain * 1.18 * atten, now);
+    ringGain.gain.setValueAtTime(profile.ringGain * 1.18 * crackBoost * gainAtten, now);
     ringGain.gain.exponentialRampToValueAtTime(0.0008, now + profile.ringDur);
     ringOsc.connect(ringBp).connect(ringGain).connect(shotBus);
+    this.trackSource(ringOsc, [ringBp, ringGain]);
     ringOsc.start(now);
     ringOsc.stop(now + profile.ringDur + 0.015);
 
@@ -1982,16 +2516,18 @@ class TacticalAudioEngine {
       const boltT = now + 0.01;
       const boltOsc = ctx.createOscillator();
       boltOsc.type = 'square';
-      boltOsc.frequency.setValueAtTime((isSilenced ? 4200 : 3050) * pitchVar, boltT);
-      boltOsc.frequency.exponentialRampToValueAtTime(1450, boltT + 0.018);
+      boltOsc.frequency.setValueAtTime((isSilenced ? 4400 : 3150) * pitchVar, boltT);
+      boltOsc.frequency.exponentialRampToValueAtTime(1480, boltT + 0.018);
       const boltBp = ctx.createBiquadFilter();
       boltBp.type = 'bandpass';
-      boltBp.Q.value = 3.2;
-      boltBp.frequency.setValueAtTime(isSilenced ? 3900 : 2800, boltT);
+      boltBp.Q.value = 3.4;
+      boltBp.frequency.setValueAtTime(isSilenced ? 4100 : 2850, boltT);
       const boltG = ctx.createGain();
-      boltG.gain.setValueAtTime((isSilenced ? 0.14 : 0.12) * atten, boltT);
+      const boltBoost = preset === 'crisp' ? 1.35 : 1.0;
+      boltG.gain.setValueAtTime((isSilenced ? 0.16 : 0.13) * boltBoost * gainAtten, boltT);
       boltG.gain.exponentialRampToValueAtTime(0.0008, boltT + 0.022);
       boltOsc.connect(boltBp).connect(boltG).connect(shotBus);
+      this.trackSource(boltOsc, [boltBp, boltG]);
       boltOsc.start(boltT);
       boltOsc.stop(boltT + 0.026);
     }
@@ -2001,24 +2537,39 @@ class TacticalAudioEngine {
     tailSrc.buffer = this.pinkNoiseBuffer;
     const tailFilter = ctx.createBiquadFilter();
     tailFilter.type = 'lowpass';
-    const tailStartCutoff = Math.max(450, profile.tailCutoff * distAirFactor);
+    const tailStartCutoff = Math.max(450, profile.tailCutoff * distAirFactor * airCutoffBoost);
+    const tailDuration = Math.max(0.075, profile.tailDur * tailDurMult * (indoor ? 1.25 : 1.0));
     tailFilter.frequency.setValueAtTime(tailStartCutoff, now);
     tailFilter.frequency.exponentialRampToValueAtTime(
       isSilenced ? 360 : 190,
-      now + profile.tailDur * (indoor ? 1.25 : 1.0)
+      now + tailDuration
     );
     const tailGain = ctx.createGain();
-    const tailDuration = profile.tailDur * (indoor ? 1.25 : 1.0);
-    tailGain.gain.setValueAtTime(profile.tailGain * 1.12 * atten, now + 0.006);
+    tailGain.gain.setValueAtTime(
+      profile.tailGain * (preset === 'suppressed' ? 0.65 : preset === 'heavy' ? 1.24 : 1.12) * gainAtten,
+      now + 0.006
+    );
     tailGain.gain.exponentialRampToValueAtTime(0.0008, now + tailDuration);
     tailSrc.connect(tailFilter).connect(tailGain).connect(shotBus);
-    tailSrc.start(now, Math.random() * 0.4);
-    tailSrc.stop(now + tailDuration + 0.02);
 
     // LAYER 5: Signature Mechanical Action Follow-up (Operator bolt / Bucky pump / Marshal lever / LMG belt)
-    if (profile.mechType && profile.mechDelay !== undefined && atten > 0.25) {
-      this.scheduleMechanicalAction(ctx, dest, now + profile.mechDelay, profile.mechType, atten);
+    const hasMechFollowup = Boolean(profile.mechType && profile.mechDelay !== undefined && atten > 0.25);
+    if (hasMechFollowup && profile.mechType && profile.mechDelay !== undefined) {
+      this.trackSource(tailSrc, [tailFilter, tailGain, ...busCleanup]);
+      this.scheduleMechanicalAction(
+        ctx,
+        dest,
+        now + profile.mechDelay,
+        profile.mechType,
+        gainAtten,
+        spatial.dispose
+      );
+    } else {
+      // Disconnect bus & spatial panner once the longest tail finishes
+      this.trackSource(tailSrc, [tailFilter, tailGain, ...busCleanup], spatial.dispose);
     }
+    tailSrc.start(now, Math.random() * 0.4);
+    tailSrc.stop(now + tailDuration + 0.02);
   }
 
   private scheduleMechanicalAction(
@@ -2026,9 +2577,13 @@ class TacticalAudioEngine {
     dest: AudioNode,
     t0: number,
     mechType: 'bolt' | 'pump' | 'lever' | 'belt',
-    atten: number
+    atten: number,
+    onDone?: () => void
   ) {
-    if (!this.noiseBuffer) return;
+    if (!this.noiseBuffer) {
+      onDone?.();
+      return;
+    }
     if (mechType === 'belt') {
       const osc = ctx.createOscillator();
       osc.type = 'square';
@@ -2037,6 +2592,7 @@ class TacticalAudioEngine {
       g.gain.setValueAtTime(0.05 * atten, t0);
       g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.022);
       osc.connect(g).connect(dest);
+      this.trackSource(osc, [g], onDone);
       osc.start(t0);
       osc.stop(t0 + 0.025);
       return;
@@ -2059,7 +2615,8 @@ class TacticalAudioEngine {
             { dt: 0.09, freq: 2450, dur: 0.045, vol: 0.16 },
           ];
 
-    for (const s of steps) {
+    steps.forEach((s, idx) => {
+      if (!this.noiseBuffer) return;
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
       const bp = ctx.createBiquadFilter();
@@ -2070,19 +2627,33 @@ class TacticalAudioEngine {
       g.gain.setValueAtTime(s.vol * atten, t0 + s.dt);
       g.gain.exponentialRampToValueAtTime(0.0008, t0 + s.dt + s.dur);
       src.connect(bp).connect(g).connect(dest);
+      this.trackSource(src, [bp, g], idx === steps.length - 1 ? onDone : undefined);
       src.start(t0 + s.dt, Math.random() * 0.3);
       src.stop(t0 + s.dt + s.dur + 0.01);
-    }
+    });
   }
 
-  public playImpactSurface(material: 'concrete' | 'wood' | 'metal' | 'flesh', distance = 0, pan = 0) {
+  public playImpactSurface(
+    material: 'concrete' | 'wood' | 'metal' | 'flesh',
+    distance = 0,
+    pan = 0,
+    worldPos?: SpatialPosition
+  ) {
     const ready = this.ensureReady();
     if (!ready || !this.noiseBuffer) return;
     const { ctx, out } = ready;
     const now = ctx.currentTime;
     const atten = distance <= 0 ? 1 : Math.max(0.05, 1 / (1 + distance * 0.09));
     if (atten < 0.06) return;
-    const dest = this.createSpatialDest(ctx, out, pan);
+    const spatial = this.createSpatialDest(ctx, out, {
+      pan,
+      worldPos: distance > 0.25 ? worldPos : undefined,
+      refDistance: 2.0,
+      maxDistance: 36,
+      rolloffFactor: 1.1,
+    });
+    const dest = spatial.node;
+    const gainAtten = spatial.usedHrtf ? 1.0 : atten;
 
     if (material === 'metal') {
       // Crisp ricochet ping + steel spark transient
@@ -2092,9 +2663,10 @@ class TacticalAudioEngine {
       osc.frequency.setValueAtTime(baseF, now);
       osc.frequency.exponentialRampToValueAtTime(baseF * 0.48, now + 0.14);
       const g = ctx.createGain();
-      g.gain.setValueAtTime(0.18 * atten, now);
+      g.gain.setValueAtTime(0.18 * gainAtten, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
       osc.connect(g).connect(dest);
+      this.trackSource(osc, [g], spatial.dispose);
       osc.start(now);
       osc.stop(now + 0.16);
       return;
@@ -2109,9 +2681,10 @@ class TacticalAudioEngine {
       now
     );
     const g = ctx.createGain();
-    g.gain.setValueAtTime((material === 'flesh' ? 0.22 : 0.17) * atten, now);
+    g.gain.setValueAtTime((material === 'flesh' ? 0.22 : 0.17) * gainAtten, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
     src.connect(filter).connect(g).connect(dest);
+    this.trackSource(src, [filter, g], spatial.dispose);
     src.start(now, Math.random() * 0.3);
     src.stop(now + 0.1);
   }
@@ -2156,8 +2729,8 @@ class TacticalAudioEngine {
   }
 
   /**
-   * Authentic VALORANT headshot helmet-dink (ceramic/metallic crack + glassy ping)
-   * vs tight body armor impact thud.
+   * Authentic VALORANT headshot helmet-dink (ceramic/metallic crack + crystalline ping)
+   * vs tight weighty body armor impact thud.
    */
   public playHitmarker(headshot: boolean) {
     const ready = this.ensureReady();
@@ -2166,11 +2739,11 @@ class TacticalAudioEngine {
     const now = ctx.currentTime;
 
     if (headshot) {
-      // Iconic 3-layer VALORANT helmet-shatter crunch + crystalline metallic dink
-      // Layer A: Dual-band helmet shatter crunch (2100Hz + 4400Hz)
+      // Iconic 3-layer VALORANT helmet-shatter crunch + crystalline metallic dink ("バチッ／キーン")
+      // Layer A: Dual-band helmet shatter crack (2350Hz + 4850Hz)
       for (const band of [
-        { freq: 2100, q: 1.6, amp: 0.46, dur: 0.062 },
-        { freq: 4400, q: 2.2, amp: 0.34, dur: 0.048 },
+        { freq: 2350, q: 1.85, amp: 0.5, dur: 0.056 },
+        { freq: 4850, q: 2.5, amp: 0.4, dur: 0.044 },
       ]) {
         const crunch = ctx.createBufferSource();
         crunch.buffer = this.noiseBuffer;
@@ -2182,100 +2755,106 @@ class TacticalAudioEngine {
         cg.gain.setValueAtTime(band.amp, now);
         cg.gain.exponentialRampToValueAtTime(0.001, now + band.dur);
         crunch.connect(bp).connect(cg).connect(out);
+        this.trackSource(crunch, [bp, cg]);
         crunch.start(now, Math.random() * 0.25);
         crunch.stop(now + band.dur + 0.012);
       }
 
-      // Layer B: Low-mid helmet crack punch (410Hz -> 105Hz)
+      // Layer B: Snappy helmet crack impact (460Hz -> 115Hz)
       const crackLow = ctx.createOscillator();
       crackLow.type = 'triangle';
-      crackLow.frequency.setValueAtTime(410, now);
-      crackLow.frequency.exponentialRampToValueAtTime(105, now + 0.055);
+      crackLow.frequency.setValueAtTime(460, now);
+      crackLow.frequency.exponentialRampToValueAtTime(115, now + 0.048);
       const clG = ctx.createGain();
-      clG.gain.setValueAtTime(0.42, now);
-      clG.gain.exponentialRampToValueAtTime(0.001, now + 0.062);
+      clG.gain.setValueAtTime(0.44, now);
+      clG.gain.exponentialRampToValueAtTime(0.001, now + 0.056);
       crackLow.connect(clG).connect(out);
+      this.trackSource(crackLow, [clG]);
       crackLow.start(now);
-      crackLow.stop(now + 0.07);
+      crackLow.stop(now + 0.064);
 
-      // Layer C: Crystalline dual-harmonic metallic dink + high shimmer into arena reverb
+      // Layer C: Crystalline dual-harmonic metallic dink + high bell shimmer into arena reverb
       const dinkBus = ctx.createGain();
       dinkBus.gain.value = 1.0;
       dinkBus.connect(out);
+      const busCleanup: AudioNode[] = [dinkBus];
       if (this.reverbNode) {
         const revS = ctx.createGain();
-        revS.gain.value = 0.42;
+        revS.gain.value = 0.44;
         dinkBus.connect(revS);
         revS.connect(this.reverbNode);
+        busCleanup.push(revS);
       }
 
       const ping1 = ctx.createOscillator();
       ping1.type = 'triangle';
-      ping1.frequency.setValueAtTime(2720, now);
-      ping1.frequency.exponentialRampToValueAtTime(1960, now + 0.125);
+      ping1.frequency.setValueAtTime(2860, now);
+      ping1.frequency.exponentialRampToValueAtTime(2080, now + 0.13);
       const g1 = ctx.createGain();
-      g1.gain.setValueAtTime(0.54, now);
-      g1.gain.exponentialRampToValueAtTime(0.001, now + 0.135);
+      g1.gain.setValueAtTime(0.58, now);
+      g1.gain.exponentialRampToValueAtTime(0.001, now + 0.145);
       ping1.connect(g1).connect(dinkBus);
+      this.trackSource(ping1, [g1, ...busCleanup]);
       ping1.start(now);
-      ping1.stop(now + 0.145);
+      ping1.stop(now + 0.155);
 
       const ping2 = ctx.createOscillator();
       ping2.type = 'sine';
-      ping2.frequency.setValueAtTime(4320, now);
-      ping2.frequency.exponentialRampToValueAtTime(3380, now + 0.1);
+      ping2.frequency.setValueAtTime(4560, now);
+      ping2.frequency.exponentialRampToValueAtTime(3620, now + 0.105);
       const g2 = ctx.createGain();
-      g2.gain.setValueAtTime(0.32, now);
-      g2.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      g2.gain.setValueAtTime(0.36, now);
+      g2.gain.exponentialRampToValueAtTime(0.001, now + 0.115);
       ping2.connect(g2).connect(dinkBus);
+      this.trackSource(ping2, [g2]);
       ping2.start(now);
-      ping2.stop(now + 0.12);
+      ping2.stop(now + 0.125);
 
       const shimmer = ctx.createOscillator();
       shimmer.type = 'sine';
-      shimmer.frequency.setValueAtTime(6100, now);
-      shimmer.frequency.exponentialRampToValueAtTime(5200, now + 0.065);
+      shimmer.frequency.setValueAtTime(6450, now);
+      shimmer.frequency.exponentialRampToValueAtTime(5500, now + 0.068);
       const sg = ctx.createGain();
-      sg.gain.setValueAtTime(0.16, now);
-      sg.gain.exponentialRampToValueAtTime(0.0008, now + 0.072);
+      sg.gain.setValueAtTime(0.2, now);
+      sg.gain.exponentialRampToValueAtTime(0.0008, now + 0.078);
       shimmer.connect(sg).connect(dinkBus);
+      this.trackSource(shimmer, [sg]);
       shimmer.start(now);
-      shimmer.stop(now + 0.08);
+      shimmer.stop(now + 0.085);
     } else {
-      // Tight kevlar body armor thump + crisp short impact tick
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(540, now);
-      osc.frequency.exponentialRampToValueAtTime(145, now + 0.055);
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.28, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.068);
-      osc.connect(gain).connect(out);
-      osc.start(now);
-      osc.stop(now + 0.078);
+      // Tight weighty kevlar/armor body thud (clearly distinct low-mid thump, zero metallic ring)
+      const thud = ctx.createOscillator();
+      thud.type = 'sine';
+      thud.frequency.setValueAtTime(215, now);
+      thud.frequency.exponentialRampToValueAtTime(64, now + 0.055);
+      const thudG = ctx.createGain();
+      thudG.gain.setValueAtTime(0.38, now);
+      thudG.gain.exponentialRampToValueAtTime(0.001, now + 0.066);
+      thud.connect(thudG).connect(out);
+      this.trackSource(thud, [thudG]);
+      thud.start(now);
+      thud.stop(now + 0.075);
 
-      const tick = ctx.createBufferSource();
-      tick.buffer = this.noiseBuffer;
+      const slap = ctx.createBufferSource();
+      slap.buffer = this.noiseBuffer;
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.Q.value = 2.0;
-      bp.frequency.setValueAtTime(1450, now);
+      bp.Q.value = 1.6;
+      bp.frequency.setValueAtTime(1120, now);
       const tg = ctx.createGain();
-      tg.gain.setValueAtTime(0.16, now);
-      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
-      tick.connect(bp).connect(tg).connect(out);
-      tick.start(now, Math.random() * 0.3);
-      tick.stop(now + 0.04);
+      tg.gain.setValueAtTime(0.22, now);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.034);
+      slap.connect(bp).connect(tg).connect(out);
+      this.trackSource(slap, [bp, tg]);
+      slap.start(now, Math.random() * 0.3);
+      slap.stop(now + 0.042);
     }
   }
 
   /**
-   * Authentic VALORANT multi-kill musical chime progression (A4 = 440Hz):
-   * 1K: E4 (329.63 Hz)
-   * 2K: F#4 (369.99 Hz)
-   * 3K: G4 (392.00 Hz)
-   * 4K: A4 (440.00 Hz)
-   * 5K+ (ACE): Iconic E - E - E - G rhythmic motif resolving into dramatic triumphant ACE fanfare!
+   * Multi-kill musical chime progression (1K -> 2K -> 3K -> 4K -> 5K ACE).
+   * Always prioritizes registered user custom sound slots first; when unassigned,
+   * uses the selected default kill sound preset (classic / crisp_chime / heavy_bass / electronic).
    */
   public playKillChime(streakCount: number, headshot: boolean, isFinalKill = false) {
     const clampedKill = Math.min(5, Math.max(1, Math.round(streakCount)));
@@ -2295,10 +2874,91 @@ class TacticalAudioEngine {
     const { ctx, out } = ready;
     // Separate kill chime slightly after headshot dink so players hear DINK -> KILL CHIME!
     const tStart = ctx.currentTime + hsDelay;
-
     const isAce = streakCount >= 5;
+    const preset = this.killSoundPreset;
 
-    // Deep 808 sub-bass drop present on every VALORANT kill confirmation
+    if (preset === 'crisp_chime') {
+      // Bright, airy crystal bell progression (A4, B4, C#5, D5, 5K sparkling arpeggio)
+      const roots = [440.0, 493.88, 554.37, 587.33];
+      const root = roots[Math.min(Math.max(streakCount - 1, 0), 3)];
+      const sub = ctx.createOscillator();
+      sub.type = 'sine';
+      sub.frequency.setValueAtTime(110, tStart);
+      sub.frequency.exponentialRampToValueAtTime(48, tStart + 0.22);
+      const subG = ctx.createGain();
+      subG.gain.setValueAtTime(isAce ? 0.34 : 0.22, tStart);
+      subG.gain.exponentialRampToValueAtTime(0.0008, tStart + 0.26);
+      sub.connect(subG).connect(out);
+      this.trackSource(sub, [subG]);
+      sub.start(tStart);
+      sub.stop(tStart + 0.28);
+
+      if (isAce) {
+        const arp = [440.0, 554.37, 659.25, 880.0, 1108.73, 1318.51];
+        arp.forEach((f, idx) => {
+          this.playCrystalVoice(ctx, out, tStart + idx * 0.055, f, 0.92, 0.24);
+        });
+      } else {
+        const dur = isFinalKill ? 0.92 : 0.58;
+        this.playCrystalVoice(ctx, out, tStart, root, dur, 0.32);
+        this.playCrystalVoice(ctx, out, tStart + 0.015, root * 1.5, dur * 0.85, 0.22);
+        this.playCrystalVoice(ctx, out, tStart + 0.03, root * 2.0, dur * 0.78, headshot ? 0.26 : 0.18);
+        if (headshot || streakCount >= 3 || isFinalKill) {
+          this.playCrystalVoice(ctx, out, tStart + 0.045, root * 3.0, dur * 0.62, 0.14);
+        }
+      }
+      return;
+    }
+
+    if (preset === 'heavy_bass') {
+      // Seismic 808 impact drop + dark brass fifths (C4, D4, Eb4, F4, 5K thunderous chord)
+      const roots = [261.63, 293.66, 311.13, 349.23];
+      const root = roots[Math.min(Math.max(streakCount - 1, 0), 3)];
+      const sub = ctx.createOscillator();
+      sub.type = 'triangle';
+      sub.frequency.setValueAtTime(isAce ? 140 : 122, tStart);
+      sub.frequency.exponentialRampToValueAtTime(28, tStart + (isAce ? 0.78 : 0.42));
+      const subG = ctx.createGain();
+      subG.gain.setValueAtTime(isAce ? 0.72 : 0.58, tStart);
+      subG.gain.exponentialRampToValueAtTime(0.0008, tStart + (isAce ? 0.84 : 0.48));
+      sub.connect(subG).connect(out);
+      this.trackSource(sub, [subG]);
+      sub.start(tStart);
+      sub.stop(tStart + 0.88);
+
+      if (isAce) {
+        const chord = [130.81, 196.0, 261.63, 311.13, 392.0, 523.25];
+        chord.forEach((f, idx) => {
+          this.playBellTone(ctx, out, tStart + idx * 0.025, f, 1.35, idx < 2 ? 0.34 : 0.22, true);
+        });
+      } else {
+        const dur = isFinalKill ? 1.05 : 0.68;
+        this.playBellTone(ctx, out, tStart, root * 0.5, dur * 1.05, 0.36, true);
+        this.playBellTone(ctx, out, tStart, root, dur, 0.34, true);
+        this.playBellTone(ctx, out, tStart + 0.012, root * 1.5, dur * 0.84, 0.24, true);
+      }
+      return;
+    }
+
+    if (preset === 'electronic') {
+      // Sleek cyber-synth FM stab + ascending digital chime (E4, G4, A4, B4, 5K cyber fanfare)
+      const roots = [329.63, 392.0, 440.0, 493.88];
+      const root = roots[Math.min(Math.max(streakCount - 1, 0), 3)];
+      if (isAce) {
+        const arp = [329.63, 392.0, 493.88, 659.25, 783.99, 987.77];
+        arp.forEach((f, idx) => {
+          this.playCyberVoice(ctx, out, tStart + idx * 0.05, f, 0.65, 0.22);
+        });
+      } else {
+        const dur = isFinalKill ? 0.85 : 0.48;
+        this.playCyberVoice(ctx, out, tStart, root, dur, 0.28);
+        this.playCyberVoice(ctx, out, tStart + 0.018, root * 1.5, dur * 0.82, 0.2);
+        this.playCyberVoice(ctx, out, tStart + 0.036, root * 2.0, dur * 0.72, headshot ? 0.22 : 0.15);
+      }
+      return;
+    }
+
+    // DEFAULT 'classic': Authentic VALORANT-inspired 808 sub drop + resonant brass-bell progression
     const sub = ctx.createOscillator();
     sub.type = 'sine';
     sub.frequency.setValueAtTime(isAce ? 120 : isFinalKill ? 112 : 98, tStart);
@@ -2307,6 +2967,7 @@ class TacticalAudioEngine {
     subG.gain.setValueAtTime(isAce ? 0.62 : isFinalKill ? 0.48 : 0.38, tStart);
     subG.gain.exponentialRampToValueAtTime(0.001, tStart + (isAce ? 0.68 : 0.34));
     sub.connect(subG).connect(out);
+    this.trackSource(sub, [subG]);
     sub.start(tStart);
     sub.stop(tStart + 0.72);
 
@@ -2322,6 +2983,7 @@ class TacticalAudioEngine {
       sg.gain.setValueAtTime(headshot ? 0.28 : 0.18, tStart);
       sg.gain.exponentialRampToValueAtTime(0.001, tStart + 0.095);
       shimmer.connect(hp).connect(sg).connect(out);
+      this.trackSource(shimmer, [hp, sg]);
       shimmer.start(tStart, Math.random() * 0.2);
       shimmer.stop(tStart + 0.105);
     }
@@ -2374,6 +3036,89 @@ class TacticalAudioEngine {
     }
   }
 
+  private playCrystalVoice(
+    ctx: AudioContext,
+    out: GainNode,
+    t0: number,
+    freq: number,
+    dur: number,
+    amp: number
+  ) {
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, t0);
+    const overtone = ctx.createOscillator();
+    overtone.type = 'triangle';
+    overtone.frequency.setValueAtTime(freq * 2.998, t0);
+    const otG = ctx.createGain();
+    otG.gain.setValueAtTime(amp * 0.32, t0);
+    otG.gain.exponentialRampToValueAtTime(0.0006, t0 + dur * 0.45);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0008, t0);
+    g.gain.linearRampToValueAtTime(amp, t0 + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
+    osc.connect(g);
+    overtone.connect(otG).connect(g);
+    g.connect(out);
+    const cleanup: AudioNode[] = [otG, g];
+    if (this.reverbNode) {
+      const rs = ctx.createGain();
+      rs.gain.value = 0.58;
+      g.connect(rs);
+      rs.connect(this.reverbNode);
+      cleanup.push(rs);
+    }
+    this.trackSource(osc, cleanup);
+    this.trackSource(overtone);
+    osc.start(t0);
+    overtone.start(t0);
+    osc.stop(t0 + dur + 0.04);
+    overtone.stop(t0 + dur + 0.04);
+  }
+
+  private playCyberVoice(
+    ctx: AudioContext,
+    out: GainNode,
+    t0: number,
+    freq: number,
+    dur: number,
+    amp: number
+  ) {
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'sawtooth';
+    osc1.frequency.setValueAtTime(freq, t0);
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'square';
+    osc2.frequency.setValueAtTime(freq * 1.006, t0);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'lowpass';
+    bp.Q.value = 4.2;
+    bp.frequency.setValueAtTime(Math.min(10000, freq * 8.0), t0);
+    bp.frequency.exponentialRampToValueAtTime(Math.max(480, freq * 1.4), t0 + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0008, t0);
+    g.gain.linearRampToValueAtTime(amp, t0 + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
+    osc1.connect(bp);
+    osc2.connect(bp);
+    bp.connect(g);
+    g.connect(out);
+    const cleanup: AudioNode[] = [bp, g];
+    if (this.reverbNode) {
+      const rs = ctx.createGain();
+      rs.gain.value = 0.44;
+      g.connect(rs);
+      rs.connect(this.reverbNode);
+      cleanup.push(rs);
+    }
+    this.trackSource(osc1, cleanup);
+    this.trackSource(osc2);
+    osc1.start(t0);
+    osc2.start(t0);
+    osc1.stop(t0 + dur + 0.04);
+    osc2.stop(t0 + dur + 0.04);
+  }
+
   private playBellTone(
     ctx: AudioContext,
     out: GainNode,
@@ -2418,6 +3163,8 @@ class TacticalAudioEngine {
     lp.connect(g);
     g.connect(out);
 
+    const cleanup: AudioNode[] = [sawGain, octGain, lp, g];
+
     // Crisp metallic anvil strike transient (first 18ms)
     const strike = ctx.createOscillator();
     strike.type = 'sine';
@@ -2426,6 +3173,7 @@ class TacticalAudioEngine {
     strikeG.gain.setValueAtTime(amp * 0.28, t0);
     strikeG.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.022);
     strike.connect(strikeG).connect(out);
+    this.trackSource(strike, [strikeG]);
     strike.start(t0);
     strike.stop(t0 + 0.028);
 
@@ -2434,8 +3182,12 @@ class TacticalAudioEngine {
       rs.gain.value = 0.52;
       g.connect(rs);
       rs.connect(this.reverbNode);
+      cleanup.push(rs);
     }
 
+    this.trackSource(osc, cleanup);
+    this.trackSource(oscSaw);
+    this.trackSource(oscOct);
     osc.start(t0);
     oscSaw.start(t0);
     oscOct.start(t0);
@@ -2480,6 +3232,7 @@ class TacticalAudioEngine {
       g.gain.setValueAtTime(0.16, t0);
       g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.14);
       osc.connect(g).connect(out);
+      this.trackSource(osc, [g]);
       osc.start(t0);
       osc.stop(t0 + 0.15);
     });
@@ -2488,13 +3241,37 @@ class TacticalAudioEngine {
   /**
    * Authentic multi-stage mechanical weapon reload:
    * mag latch -> mag out -> mag insert slap -> crisp metallic bolt rack.
+   * Supports optional 3D worldPos/distance for remote player & bot reloads.
    */
-  public playReload(weaponId: WeaponId = 'vandal') {
+  public playReload(
+    weaponId: WeaponId = 'vandal',
+    distance = 0,
+    pan = 0,
+    worldPos?: SpatialPosition
+  ) {
+    if (distance > 22) return;
+    const atten = distance <= 0 ? 1 : Math.max(0.04, 1 - distance / 22);
+    const spatialWorldPos = distance > 0.25 ? worldPos : undefined;
+
     const reloadSlot = getWeaponReloadSlotId(weaponId);
     if (!reloadSlot) return;
     if (this.isSlotRegistered(reloadSlot)) {
       if (this.decodedBuffers.has(reloadSlot)) {
-        this.playBufferSlot(reloadSlot, { gain: 0.96 });
+        const willUseHrtf = Boolean(
+          this.spatialAudioEnabled &&
+            spatialWorldPos &&
+            this.ctx &&
+            typeof this.ctx.createPanner === 'function'
+        );
+        this.playBufferSlot(reloadSlot, {
+          gain: 0.96 * (willUseHrtf ? 1.0 : atten),
+          pan,
+          worldPos: spatialWorldPos,
+          refDistance: 1.6,
+          maxDistance: 22,
+          rolloffFactor: 1.25,
+          lowpassHz: distance > 2 ? Math.max(1800, 14000 / (1 + distance * 0.08)) : 20000,
+        });
       } else if (this.pendingRawBuffers.has(reloadSlot)) {
         void this.flushPendingDecodes();
       }
@@ -2504,6 +3281,16 @@ class TacticalAudioEngine {
     if (!ready || !this.noiseBuffer) return;
     const { ctx, out } = ready;
     const now = ctx.currentTime;
+    const spatial = this.createSpatialDest(ctx, out, {
+      pan,
+      worldPos: spatialWorldPos,
+      refDistance: 1.6,
+      maxDistance: 22,
+      rolloffFactor: 1.25,
+    });
+    const dest = spatial.node;
+    const gainAtten = spatial.usedHrtf ? 1.0 : atten;
+
     const profile = WEAPON_AUDIO_PROFILES[weaponId] || WEAPON_AUDIO_PROFILES.vandal;
     const isLight =
       profile.category === 'pistol' ||
@@ -2517,15 +3304,23 @@ class TacticalAudioEngine {
     const pitchScale = isLight ? 1.18 : isHeavy ? 0.82 : 1.0;
     const timeScale = isLight ? 0.82 : isHeavy ? 1.2 : 1.0;
 
-    const triggerMetalClick = (t: number, fStart: number, fEnd: number, dur: number, amp: number) => {
+    const triggerMetalClick = (
+      t: number,
+      fStart: number,
+      fEnd: number,
+      dur: number,
+      amp: number,
+      onDone?: () => void
+    ) => {
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(fStart * pitchScale, t);
       osc.frequency.exponentialRampToValueAtTime(Math.max(90, fEnd * pitchScale), t + dur);
       const g = ctx.createGain();
-      g.gain.setValueAtTime(amp, t);
+      g.gain.setValueAtTime(amp * gainAtten, t);
       g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
-      osc.connect(g).connect(out);
+      osc.connect(g).connect(dest);
+      this.trackSource(osc, [g], onDone);
       osc.start(t);
       osc.stop(t + dur + 0.01);
     };
@@ -2546,31 +3341,33 @@ class TacticalAudioEngine {
       bp.Q.value = st.q;
       bp.frequency.setValueAtTime(st.freq * pitchScale, now + st.t);
       const g = ctx.createGain();
-      g.gain.setValueAtTime(st.amp, now + st.t);
+      g.gain.setValueAtTime(st.amp * gainAtten, now + st.t);
       g.gain.exponentialRampToValueAtTime(0.0008, now + st.t + st.dur);
-      src.connect(bp).connect(g).connect(out);
+      src.connect(bp).connect(g).connect(dest);
+      this.trackSource(src, [bp, g]);
       src.start(now + st.t, Math.random() * 0.3);
       src.stop(now + st.t + st.dur + 0.015);
     }
 
-    // Steel mag-latch ping + mag-well body slap thud + bolt steel lock snap
+    // Steel mag-latch ping + mag-well body slap thud + bolt steel lock snap (last click cleans up spatial panner)
     triggerMetalClick(now, 3200, 1450, 0.032, 0.18);
     triggerMetalClick(now + 0.42 * timeScale, 195, 72, 0.075, 0.34);
     triggerMetalClick(now + 0.64 * timeScale, 4200, 2200, 0.04, 0.14);
     triggerMetalClick(now + 0.75 * timeScale, 2950, 1100, 0.048, 0.22);
-    triggerMetalClick(now + 0.755 * timeScale, 240, 92, 0.055, 0.24);
+    triggerMetalClick(now + 0.755 * timeScale, 240, 92, 0.055, 0.24, spatial.dispose);
   }
 
   /**
    * Authentic VALORANT-style tactical footsteps with 2-stage heel/toe impact,
    * surface grit texture (concrete/wood/metal/sand), left/right alternation,
-   * and full 3D stereo distance attenuation for enemy & ally footsteps!
+   * and full 3D HRTF spatialization (front/back, left/right, elevation, distance) for enemy & ally footsteps!
    */
   public playFootstep(
     surface: FootstepSurface = 'concrete',
     distance = 0,
     pan = 0,
-    isEnemy = false
+    isEnemy = false,
+    worldPos?: SpatialPosition
   ) {
     const ready = this.ensureReady(false, 'footstep');
     if (!ready || !this.noiseBuffer || !this.pinkNoiseBuffer) return;
@@ -2579,13 +3376,26 @@ class TacticalAudioEngine {
 
     // VALORANT footstep audibility radius (~28m)
     if (distance > 28) return;
-    const distAtten =
+    const fallbackDistAtten =
       distance <= 0
         ? 0.92
         : Math.max(0.02, Math.pow(1 - distance / 28, 1.5) * (isEnemy ? 1.25 : 0.84));
-    if (distAtten < 0.025) return;
+    if (fallbackDistAtten < 0.025) return;
 
-    const dest = this.createSpatialDest(ctx, out, pan);
+    const spatial = this.createSpatialDest(ctx, out, {
+      pan,
+      worldPos: distance > 0.25 ? worldPos : undefined,
+      refDistance: 1.9,
+      maxDistance: 28,
+      rolloffFactor: 1.15,
+    });
+    const dest = spatial.node;
+    // When HRTF PannerNode is active, smoothly feather the outer 20-28m cutoff without double-attenuating
+    const hrtfEdgeFade = distance > 20 ? Math.max(0.05, 1 - (distance - 20) / 8) : 1.0;
+    const distAtten = spatial.usedHrtf
+      ? (isEnemy ? 1.2 : 0.84) * hrtfEdgeFade
+      : fallbackDistAtten;
+
     this.stepParity = 1 - this.stepParity;
     const lrPitch = (this.stepParity === 0 ? 0.95 : 1.06) * (0.97 + Math.random() * 0.06);
 
@@ -2606,6 +3416,7 @@ class TacticalAudioEngine {
     heelG.gain.setValueAtTime((surface === 'sand' ? 0.14 : 0.23) * distAtten, now);
     heelG.gain.exponentialRampToValueAtTime(0.0008, now + 0.064);
     heelOsc.connect(heelG).connect(dest);
+    this.trackSource(heelOsc, [heelG]);
     heelOsc.start(now);
     heelOsc.stop(now + 0.072);
 
@@ -2628,6 +3439,7 @@ class TacticalAudioEngine {
     gritG.gain.setValueAtTime((surface === 'sand' ? 0.19 : 0.27) * distAtten, now);
     gritG.gain.exponentialRampToValueAtTime(0.0008, now + (surface === 'sand' ? 0.09 : 0.058));
     grit.connect(gritFilter).connect(gritG).connect(dest);
+    this.trackSource(grit, [gritFilter, gritG], surface !== 'metal' ? spatial.dispose : undefined);
     grit.start(now, Math.random() * 0.4);
     grit.stop(now + 0.1);
 
@@ -2642,10 +3454,11 @@ class TacticalAudioEngine {
     toeG.gain.setValueAtTime(0.11 * distAtten, now + 0.036);
     toeG.gain.exponentialRampToValueAtTime(0.0008, now + 0.085);
     toe.connect(toeBp).connect(toeG).connect(dest);
+    this.trackSource(toe, [toeBp, toeG]);
     toe.start(now + 0.036, Math.random() * 0.4);
     toe.stop(now + 0.095);
 
-    // 4) Metal floor subtle ring
+    // 4) Metal floor subtle ring (longest node on metal surface disposes spatial panner)
     if (surface === 'metal') {
       const mOsc = ctx.createOscillator();
       mOsc.type = 'triangle';
@@ -2654,27 +3467,43 @@ class TacticalAudioEngine {
       mg.gain.setValueAtTime(0.075 * distAtten, now);
       mg.gain.exponentialRampToValueAtTime(0.0008, now + 0.11);
       mOsc.connect(mg).connect(dest);
+      this.trackSource(mOsc, [mg], spatial.dispose);
       mOsc.start(now);
       mOsc.stop(now + 0.12);
     }
   }
 
-  public playLand(surface: FootstepSurface = 'concrete', distance = 0, pan = 0) {
+  public playLand(
+    surface: FootstepSurface = 'concrete',
+    distance = 0,
+    pan = 0,
+    worldPos?: SpatialPosition
+  ) {
     const ready = this.ensureReady(false, 'footstep');
     if (!ready || !this.pinkNoiseBuffer) return;
     const { ctx, out } = ready;
     const now = ctx.currentTime;
+    if (distance > 26) return;
     const atten = distance <= 0 ? 1 : Math.max(0.05, 1 - distance / 26);
-    const dest = this.createSpatialDest(ctx, out, pan);
+    const spatial = this.createSpatialDest(ctx, out, {
+      pan,
+      worldPos: distance > 0.25 ? worldPos : undefined,
+      refDistance: 2.0,
+      maxDistance: 26,
+      rolloffFactor: 1.15,
+    });
+    const dest = spatial.node;
+    const gainAtten = spatial.usedHrtf ? 1.0 : atten;
 
     const thud = ctx.createOscillator();
     thud.type = 'sine';
     thud.frequency.setValueAtTime(surface === 'wood' ? 145 : 118, now);
     thud.frequency.exponentialRampToValueAtTime(34, now + 0.11);
     const tg = ctx.createGain();
-    tg.gain.setValueAtTime(0.32 * atten, now);
+    tg.gain.setValueAtTime(0.32 * gainAtten, now);
     tg.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
     thud.connect(tg).connect(dest);
+    this.trackSource(thud, [tg], spatial.dispose);
     thud.start(now);
     thud.stop(now + 0.13);
 
@@ -2684,9 +3513,10 @@ class TacticalAudioEngine {
     lp.type = 'lowpass';
     lp.frequency.setValueAtTime(surface === 'sand' ? 2200 : 950, now);
     const sg = ctx.createGain();
-    sg.gain.setValueAtTime(0.22 * atten, now);
+    sg.gain.setValueAtTime(0.22 * gainAtten, now);
     sg.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
     scrape.connect(lp).connect(sg).connect(dest);
+    this.trackSource(scrape, [lp, sg]);
     scrape.start(now, Math.random() * 0.3);
     scrape.stop(now + 0.12);
   }

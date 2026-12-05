@@ -235,11 +235,21 @@ export type PerfMonitorMode = 'off' | 'simple' | 'detailed';
 export type EnemyHighlightColorId =
   | 'red'
   | 'purple'
+  | 'magenta'
   | 'yellow_protanopia'
-  | 'yellow_deuteranopia';
+  | 'yellow_deuteranopia'
+  | 'custom';
+
+export type ViewModelHand = 'right' | 'left';
+export type KillSoundPresetId = 'classic' | 'crisp_chime' | 'heavy_bass' | 'electronic';
+export type SynthGunSoundPresetId = 'default' | 'crisp' | 'heavy' | 'suppressed' | 'electronic';
+export type BulletImpactStyle = 'off' | 'default' | 'vibrant';
+export type HitEffectMode = 'blood' | 'no_blood' | 'off';
+export type FlashScreenMode = 'full' | 'soft' | 'gray';
 
 export interface GameSettings {
   sensitivity: number; // Exact VALORANT sensitivity (e.g., 0.300; deg = px * sens * 0.07)
+  mouseDpi?: number; // Mouse hardware DPI reference for eDPI & cm/360 telemetry (100..6400, default 800)
   adsSensitivityMultiplier?: number; // Scoped / ADS multiplier (e.g., 1.000)
   scopeSensitivityMultiplier?: number; // Sniper scope multiplier (e.g., 1.000)
   invertY?: boolean; // Invert vertical mouse look
@@ -248,8 +258,25 @@ export interface GameSettings {
   showTutorialHints?: boolean;
   showNotifications?: boolean;
   mouseWheelWeaponSwitch?: boolean; // Switch primary/secondary/knife with mouse scroll wheel
+  enemyHighlightEnabled?: boolean; // Master toggle for enemy Fresnel edge glow
   enemyHighlightColor?: EnemyHighlightColorId; // VALORANT-style enemy outline/rim highlight color
+  enemyHighlightCustomHex?: string; // Custom hex color when enemyHighlightColor === 'custom'
+  enemyHighlightWidth?: number; // 0.3..2.2 outline thickness multiplier (1.0 = default)
+  enemyHighlightIntensity?: number; // 0.2..2.5 emissive glow strength multiplier (1.0 = default)
+  enemyHighlightWidenAtDistance?: boolean; // Boost outline width & intensity at long range
+  hitFlashEnabled?: boolean; // Momentary hit flash / color-invert feedback on damaged bots
+  deathMarkerEnabled?: boolean; // Spawn ground dog-tag + light pillar ~2s after elimination
+  weaponTracersEnabled?: boolean; // Show high-visibility additive bullet tracers
+  bulletImpactStyle?: BulletImpactStyle; // 'off' | 'default' (realistic decals) | 'vibrant' (high-vis recoil markers)
+  bulletImpactScale?: number; // 0.5..2.0 bullet impact decal/marker scale multiplier
+  bulletImpactDuration?: number; // 2..30 seconds before bullet decals auto-expire
+  hitEffectMode?: HitEffectMode; // 'blood' | 'no_blood' (sparks) | 'off'
+  killIconEnabled?: boolean; // Show animated bottom-center VALORANT kill medallion icon (1K-5K)
+  flashScreenMode?: FlashScreenMode; // 'full' | 'soft' | 'gray' flashbang blind screen comfort mode
   horizontalFov?: number; // Fixed 103 deg VALORANT horizontal FOV
+  viewModelFov?: number; // First-person weapon/arms horizontal FOV (60..85 deg, default 70)
+  viewModelHand?: ViewModelHand; // Dominant hand for first-person viewmodel ('right' | 'left')
+  viewModelVisible?: boolean; // Show/hide first-person weapon & arms viewmodel
   volume: number;
   masterMuted?: boolean;
   weaponVolume?: number; // 0..1
@@ -261,10 +288,13 @@ export interface GameSettings {
   announcerVolume?: number; // 0..1 (Victory/Defeat/Round announcer)
   ambientVolume?: number; // 0..1
   spatialAudioEnabled?: boolean;
+  killSoundPreset?: KillSoundPresetId; // Selectable default synthesized kill banner sound preset (when no custom slot)
+  gunSoundPreset?: SynthGunSoundPresetId; // Selectable default synthesized gunshot sound texture (when no custom slot)
   crosshair: CrosshairSettings;
   adsCrosshair?: CrosshairSettings;
   sniperCrosshair?: CrosshairSettings;
   useSeparateAdsCrosshair?: boolean;
+  useSeparateSniperCrosshair?: boolean;
   savedCrosshairProfiles?: SavedCrosshairProfile[];
   graphicsQuality?: GraphicsQuality;
   graphicsPreset?: GraphicsPresetId;
@@ -299,6 +329,8 @@ export interface GameSettings {
   highContrastHud?: boolean;
   audioVisualIndicators?: boolean;
   colorblindLabels?: boolean;
+  headLevelGuideLines?: boolean; // Cyan horizontal head-height (1.58m) reference guide line on walls
+  groundGridOverlay?: boolean; // Tactical 1m/4m floor alignment grid overlay
   botDifficulty?: BotDifficulty;
 }
 
@@ -312,7 +344,12 @@ export type PracticeSubMode =
   | 'headshot'
   | 'timed'
   | 'free';
-export type PracticeBotMotion = 'static' | 'strafe' | 'random';
+export type PracticeBotMotion =
+  | 'static'
+  | 'strafe'
+  | 'random'
+  | 'strafe_shoot'
+  | 'corner_peek';
 export type PracticeDistance = 'close' | 'medium' | 'far';
 export type PracticeDifficulty = 'easy' | 'medium' | 'hard' | 'radiant';
 
@@ -324,12 +361,51 @@ export interface PracticeConfig {
   botArmor?: 0 | 25 | 50;
   botSpeed: number;
   botMotion: PracticeBotMotion;
+  randomCrouch?: boolean; // Mix random crouches during gunfights / movement
   infiniteAmmo: boolean;
   infiniteAbilities?: boolean;
   godMode: boolean;
   durationSec: number; // 0 = unlimited
   targetDistance: PracticeDistance;
   headshotOnly: boolean;
+  noRecoil?: boolean; // Practice-only zero recoil & zero firing error for tap/flick drills
+}
+
+export type FlickClassification = 'optimal' | 'overflick' | 'shortflick';
+
+export interface AimTrajectorySample {
+  tMs: number;
+  dxDeg: number;
+  dyDeg: number;
+  speedDegPerSec: number;
+  isShot?: boolean;
+  isHit?: boolean;
+}
+
+export interface AimTrajectorySegment {
+  id: number;
+  headshot: boolean;
+  durationMs: number;
+  targetDxDeg: number;
+  targetDyDeg: number;
+  classification: FlickClassification;
+  targetDistanceDeg: number;
+  pathLengthDeg: number;
+  efficiencyPct: number;
+  overshootDeg: number;
+  undershootDeg: number;
+  peakOvershootPoint: { dxDeg: number; dyDeg: number } | null;
+  shortStopPoint: { dxDeg: number; dyDeg: number } | null;
+  samples: AimTrajectorySample[];
+}
+
+export interface AimTrajectorySummary {
+  segments: AimTrajectorySegment[];
+  optimalCount: number;
+  overflickCount: number;
+  shortflickCount: number;
+  avgEfficiencyPct: number;
+  avgAcquisitionMs: number;
 }
 
 export interface PracticeStats {
@@ -351,6 +427,7 @@ export interface PracticeStats {
   weaponUsed?: WeaponId;
   timerCompleted?: boolean;
   bestForMode?: { bestScore: number; bestKills: number } | null;
+  trajectorySummary?: AimTrajectorySummary;
 }
 
 export type BotDifficulty = 'easy' | 'normal' | 'hard' | 'radiant';

@@ -1297,6 +1297,12 @@ export async function instantiateCustomGlbAgent(
 
   const cloneMatPreserveShader = (orig: THREE.Material): THREE.Material => {
     const next = orig.clone();
+    // Ensure cloned per-actor GLB materials always accept fresh per-actor highlight, hit-flash, and anim shaders
+    if (next.userData) {
+      delete next.userData.__rpEnemyHighlightAttached;
+      delete next.userData.__rpAimProCharShader;
+      delete next.userData.__rpAnimShaderAttached;
+    }
     const origRec = orig as unknown as Record<string, unknown>;
     const nextRec = next as unknown as Record<string, unknown>;
     for (const slot of TEXTURE_SLOTS) {

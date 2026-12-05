@@ -6,6 +6,8 @@ import {
   recordPracticeSessionBest,
 } from '../game/progressionStore';
 import type {
+  BulletImpactStyle,
+  HitEffectMode,
   PracticeBotMotion,
   PracticeConfig,
   PracticeDifficulty,
@@ -14,6 +16,7 @@ import type {
   PracticeSubMode,
   WeaponId,
 } from '../game/types';
+import { AimTrajectoryCanvas } from './AimTrajectoryCanvas';
 
 interface PracticeHudProps {
   stats: PracticeStats;
@@ -28,6 +31,24 @@ interface PracticeHudProps {
   onResetSession: () => void;
   onSelectWeapon: (wId: WeaponId) => void;
   onClearDecals: () => void;
+  headLevelGuideLines?: boolean;
+  groundGridOverlay?: boolean;
+  hitFlashEnabled?: boolean;
+  deathMarkerEnabled?: boolean;
+  weaponTracersEnabled?: boolean;
+  bulletImpactStyle?: BulletImpactStyle;
+  bulletImpactScale?: number;
+  bulletImpactDuration?: number;
+  hitEffectMode?: HitEffectMode;
+  onToggleHeadLevelGuideLines?: (enabled: boolean) => void;
+  onToggleGroundGridOverlay?: (enabled: boolean) => void;
+  onToggleHitFlash?: (enabled: boolean) => void;
+  onToggleDeathMarker?: (enabled: boolean) => void;
+  onToggleWeaponTracers?: (enabled: boolean) => void;
+  onChangeBulletImpactStyle?: (style: BulletImpactStyle) => void;
+  onChangeBulletImpactScale?: (scale: number) => void;
+  onChangeBulletImpactDuration?: (duration: number) => void;
+  onChangeHitEffectMode?: (mode: HitEffectMode) => void;
 }
 
 const SUBMODES: Array<{ id: PracticeSubMode; label: string; desc: string }> = [
@@ -68,7 +89,7 @@ const QUICK_WEAPONS: WeaponId[] = [
   'classic',
 ];
 
-type PracticeZoneTab = 'shooting' | 'weapons' | 'ability_move';
+type PracticeZoneTab = 'shooting' | 'weapons' | 'ability_move' | 'replay';
 
 export const PracticeHud: React.FC<PracticeHudProps> = ({
   stats,
@@ -83,6 +104,24 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
   onResetSession,
   onSelectWeapon,
   onClearDecals,
+  headLevelGuideLines = false,
+  groundGridOverlay = false,
+  hitFlashEnabled = true,
+  deathMarkerEnabled = true,
+  weaponTracersEnabled = true,
+  bulletImpactStyle = 'default',
+  bulletImpactScale = 1.0,
+  bulletImpactDuration = 12,
+  hitEffectMode = 'blood',
+  onToggleHeadLevelGuideLines,
+  onToggleGroundGridOverlay,
+  onToggleHitFlash,
+  onToggleDeathMarker,
+  onToggleWeaponTracers,
+  onChangeBulletImpactStyle,
+  onChangeBulletImpactScale,
+  onChangeBulletImpactDuration,
+  onChangeHitEffectMode,
 }) => {
   const [showResults, setShowResults] = useState(false);
   const [zoneTab, setZoneTab] = useState<PracticeZoneTab>('shooting');
@@ -240,13 +279,13 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
         </div>
       </div>
 
-      {/* Shooting Test Results Summary Modal (Section 4) */}
+      {/* Shooting Test Results Summary Modal (Section 4 + Phase 6 Aim Trajectory Replay) */}
       {showResults && (
         <div
           className="pointer-events-auto fixed inset-0 z-[60] flex items-center justify-center p-4"
           style={{ backgroundColor: 'rgba(6, 10, 16, 0.90)' }}
         >
-          <div className="w-full max-w-2xl border border-white/20 bg-[#0f1924] p-6 text-[#ece8e1] shadow-2xl rp-screen-enter">
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto border border-white/20 bg-[#0f1924] p-6 text-[#ece8e1] shadow-2xl rp-screen-enter">
             <div className="flex items-center justify-between border-b border-white/12 pb-3">
               <div>
                 <div className="font-mono text-[10px] font-bold tracking-[0.26em] text-[#18e6b8]">
@@ -339,9 +378,14 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
               </div>
             </div>
 
+            {/* Phase 6: 2D Aim Trajectory Summary & Flick Replay */}
+            <div className="mt-4">
+              <AimTrajectoryCanvas summary={stats.trajectorySummary} />
+            </div>
+
             <div className="mt-5 flex items-center justify-between">
               <div className="text-[11px] text-white/50">
-                ※反応時間はターゲット出現から実弾道レイキャストによる有効命中までの実測時間です。
+                ※反応時間はターゲット出現から有効命中までの実測値、軌道は直近12キルの相対Yaw/Pitch軌跡です。
               </div>
               <div className="flex items-center gap-2.5">
                 <button
@@ -386,8 +430,8 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
             </button>
           </div>
 
-          {/* Zone / Area Navigation Tabs (Section 2) */}
-          <div className="mb-3 grid grid-cols-3 gap-1 border-b border-white/10 pb-2.5 text-[10px] font-bold">
+          {/* Zone / Area Navigation Tabs (Section 2 + Phase 6 Trajectory Replay) */}
+          <div className="mb-3 grid grid-cols-4 gap-1 border-b border-white/10 pb-2.5 text-[10px] font-bold">
             <button
               type="button"
               onClick={() => setZoneTab('shooting')}
@@ -397,7 +441,18 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
                   : 'border-white/10 bg-black/30 text-white/60 hover:bg-white/10'
               }`}
             >
-              BOT・射撃テスト
+              BOT・テスト
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoneTab('replay')}
+              className={`cursor-pointer border py-1.5 ${
+                zoneTab === 'replay'
+                  ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                  : 'border-white/10 bg-black/30 text-white/60 hover:bg-white/10'
+              }`}
+            >
+              軌道リプレイ
             </button>
             <button
               type="button"
@@ -408,7 +463,7 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
                   : 'border-white/10 bg-black/30 text-white/60 hover:bg-white/10'
               }`}
             >
-              武器選択エリア
+              武器選択
             </button>
             <button
               type="button"
@@ -419,9 +474,28 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
                   : 'border-white/10 bg-black/30 text-white/60 hover:bg-white/10'
               }`}
             >
-              アビリティ・移動
+              移動・スキル
             </button>
           </div>
+
+          {zoneTab === 'replay' && (
+            <div className="space-y-2.5 text-xs">
+              <AimTrajectoryCanvas summary={stats.trajectorySummary} compact />
+              <div className="border border-white/10 bg-black/30 p-2 text-[10px] leading-relaxed text-white/65">
+                直近ターゲット撃破までの視点移動（Yaw/Pitch）を記録・再生します。
+                <span className="text-[#ff8b95]">赤＝オーバーフリック</span>、
+                <span className="text-amber-300">黄＝ショートフリック</span>、
+                <span className="text-[#18e6b8]">緑＝適正フリック</span>として自動判定されます。
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenManualResults}
+                className="w-full cursor-pointer border border-[#18e6b8]/50 bg-[#18e6b8]/15 py-1.5 text-[11px] font-bold text-[#18e6b8] hover:bg-[#18e6b8]/25"
+              >
+                拡大リザルト＆軌道レポートを開く
+              </button>
+            </div>
+          )}
 
           {zoneTab === 'shooting' && (
             <div className="space-y-3 text-xs">
@@ -472,27 +546,50 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
                 </div>
               </div>
 
-              {/* Motion, Distance & Bot Armor */}
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <div className="mb-1 text-[10px] font-bold text-white/55">BOT移動設定</div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(['static', 'strafe', 'random'] as PracticeBotMotion[]).map((mot) => (
-                      <button
-                        key={mot}
-                        type="button"
-                        onClick={() => onUpdateConfig({ botMotion: mot })}
-                        className={`cursor-pointer border py-1 text-[10px] font-bold ${
-                          config.botMotion === mot
-                            ? 'border-cyan-400 bg-cyan-500/20 text-white'
-                            : 'border-white/10 bg-black/30 text-white/60'
-                        }`}
-                      >
-                        {mot === 'static' ? '静止' : mot === 'strafe' ? '左右' : '乱数'}
-                      </button>
-                    ))}
-                  </div>
+              {/* Bot Behavior (5 practical modes + Random Crouch) */}
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-white/55">BOT移動・実戦挙動 (BEHAVIOR)</span>
                 </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: 'static', label: '静止' },
+                      { id: 'strafe', label: '左右ストレイフ' },
+                      { id: 'random', label: 'ランダム移動' },
+                      { id: 'strafe_shoot', label: 'Strafe Shooting' },
+                      { id: 'corner_peek', label: 'Corner Peek' },
+                    ] as Array<{ id: PracticeBotMotion; label: string }>
+                  ).map((mot) => (
+                    <button
+                      key={mot.id}
+                      type="button"
+                      onClick={() => onUpdateConfig({ botMotion: mot.id })}
+                      className={`cursor-pointer border px-1 py-1 text-[10px] font-bold ${
+                        config.botMotion === mot.id
+                          ? 'border-cyan-400 bg-cyan-500/20 text-white'
+                          : 'border-white/10 bg-black/30 text-white/60 hover:bg-white/10'
+                      }`}
+                    >
+                      {mot.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => onUpdateConfig({ randomCrouch: !config.randomCrouch })}
+                    className={`cursor-pointer border px-1 py-1 text-[10px] font-bold ${
+                      config.randomCrouch
+                        ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                        : 'border-white/10 bg-black/30 text-white/60 hover:bg-white/10'
+                    }`}
+                  >
+                    Random Crouch: {config.randomCrouch ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Distance & Bot Armor */}
+              <div className="grid grid-cols-2 gap-2">
                 <div>
                   <div className="mb-1 text-[10px] font-bold text-white/55">ターゲット距離</div>
                   <div className="grid grid-cols-3 gap-1">
@@ -646,7 +743,231 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
                 >
                   プレイヤー無敵: {config.godMode ? 'ON' : 'OFF'}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ noRecoil: !config.noRecoil })}
+                  className={`col-span-2 cursor-pointer border py-1.5 text-[10px] font-bold ${
+                    config.noRecoil
+                      ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                      : 'border-white/10 bg-black/30 text-white/60 hover:bg-white/10'
+                  }`}
+                >
+                  No Recoil (反動なし・点射/フリック練習): {config.noRecoil ? 'ON' : 'OFF'}
+                </button>
               </div>
+
+              {/* AimPro 3D Visual Guide & Feedback Toggles */}
+              {(onToggleHeadLevelGuideLines ||
+                onToggleGroundGridOverlay ||
+                onToggleHitFlash ||
+                onToggleDeathMarker) && (
+                <div>
+                  <div className="mb-1 text-[10px] font-bold tracking-wider text-cyan-300/90">
+                    視認性・エイムガイド・被弾演出
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {onToggleHeadLevelGuideLines && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleHeadLevelGuideLines(!headLevelGuideLines)}
+                        className={`cursor-pointer border py-1.5 text-[10px] font-bold ${
+                          headLevelGuideLines
+                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                            : 'border-white/10 bg-black/30 text-white/55 hover:bg-white/10'
+                        }`}
+                      >
+                        壁ヘッドライン(シアン): {headLevelGuideLines ? 'ON' : 'OFF'}
+                      </button>
+                    )}
+                    {onToggleGroundGridOverlay && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleGroundGridOverlay(!groundGridOverlay)}
+                        className={`cursor-pointer border py-1.5 text-[10px] font-bold ${
+                          groundGridOverlay
+                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                            : 'border-white/10 bg-black/30 text-white/55 hover:bg-white/10'
+                        }`}
+                      >
+                        地面グリッド: {groundGridOverlay ? 'ON' : 'OFF'}
+                      </button>
+                    )}
+                    {onToggleHitFlash && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleHitFlash(!hitFlashEnabled)}
+                        className={`cursor-pointer border py-1.5 text-[10px] font-bold ${
+                          hitFlashEnabled
+                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                            : 'border-white/10 bg-black/30 text-white/55 hover:bg-white/10'
+                        }`}
+                      >
+                        被弾ヒットフラッシュ: {hitFlashEnabled ? 'ON' : 'OFF'}
+                      </button>
+                    )}
+                    {onToggleDeathMarker && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleDeathMarker(!deathMarkerEnabled)}
+                        className={`cursor-pointer border py-1.5 text-[10px] font-bold ${
+                          deathMarkerEnabled
+                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                            : 'border-white/10 bg-black/30 text-white/55 hover:bg-white/10'
+                        }`}
+                      >
+                        撃破ドッグタグ柱: {deathMarkerEnabled ? 'ON' : 'OFF'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Phase 5: Bullet Impact, Weapon Tracers & Hit Effect Controls */}
+              {(onToggleWeaponTracers ||
+                onChangeBulletImpactStyle ||
+                onChangeBulletImpactScale ||
+                onChangeBulletImpactDuration ||
+                onChangeHitEffectMode) && (
+                <div className="space-y-2 border-t border-white/10 pt-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold tracking-wider text-amber-300/90">
+                      弾道トレーサー・着弾痕・ヒット演出
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onClearDecals}
+                      className="cursor-pointer border border-white/15 bg-black/35 px-1.5 py-0.5 text-[9px] font-bold text-white/70 hover:bg-white/15 hover:text-white"
+                    >
+                      着弾痕クリア
+                    </button>
+                  </div>
+
+                  {onChangeBulletImpactStyle && (
+                    <div>
+                      <div className="mb-1 text-[10px] font-bold text-white/55">
+                        着弾痕スタイル (BULLET IMPACT)
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(
+                          [
+                            { id: 'off', label: 'オフ' },
+                            { id: 'default', label: '標準' },
+                            { id: 'vibrant', label: '高視認カラー' },
+                          ] as Array<{ id: BulletImpactStyle; label: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onChangeBulletImpactStyle(opt.id)}
+                            className={`cursor-pointer border py-1 text-[10px] font-bold ${
+                              bulletImpactStyle === opt.id
+                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                : 'border-white/10 bg-black/30 text-white/60 hover:bg-white/10'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {(onChangeBulletImpactScale || onChangeBulletImpactDuration) && (
+                    <div
+                      className={`grid grid-cols-2 gap-2.5 ${
+                        bulletImpactStyle === 'off' ? 'opacity-45' : ''
+                      }`}
+                    >
+                      {onChangeBulletImpactScale && (
+                        <div>
+                          <div className="flex justify-between text-[10px] text-white/65">
+                            <span>着弾痕サイズ</span>
+                            <span className="font-mono text-amber-300">
+                              {bulletImpactScale.toFixed(1)}x
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.5}
+                            max={2.0}
+                            step={0.1}
+                            value={bulletImpactScale}
+                            onChange={(e) => onChangeBulletImpactScale(Number(e.target.value))}
+                            className="w-full accent-[#ff4655]"
+                          />
+                        </div>
+                      )}
+                      {onChangeBulletImpactDuration && (
+                        <div>
+                          <div className="flex justify-between text-[10px] text-white/65">
+                            <span>表示時間</span>
+                            <span className="font-mono text-amber-300">
+                              {Math.round(bulletImpactDuration)}秒
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={2}
+                            max={30}
+                            step={1}
+                            value={Math.round(bulletImpactDuration)}
+                            onChange={(e) =>
+                              onChangeBulletImpactDuration(Number(e.target.value))
+                            }
+                            className="w-full accent-[#ff4655]"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {onToggleWeaponTracers && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleWeaponTracers(!weaponTracersEnabled)}
+                        className={`cursor-pointer border py-1.5 text-[10px] font-bold ${
+                          weaponTracersEnabled
+                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                            : 'border-white/10 bg-black/30 text-white/55 hover:bg-white/10'
+                        }`}
+                      >
+                        弾道トレーサー (TRACERS): {weaponTracersEnabled ? 'ON' : 'OFF'}
+                      </button>
+                    )}
+
+                    {onChangeHitEffectMode && (
+                      <div>
+                        <div className="mb-1 text-[10px] font-bold text-white/55">
+                          ヒット演出 (HIT EFFECT)
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              { id: 'blood', label: 'Blood' },
+                              { id: 'no_blood', label: '火花 (No Blood)' },
+                              { id: 'off', label: 'OFF' },
+                            ] as Array<{ id: HitEffectMode; label: string }>
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => onChangeHitEffectMode(opt.id)}
+                              className={`cursor-pointer border py-1 text-[10px] font-bold ${
+                                hitEffectMode === opt.id
+                                  ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                                  : 'border-white/10 bg-black/30 text-white/60 hover:bg-white/10'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

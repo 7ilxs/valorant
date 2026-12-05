@@ -1,3 +1,4 @@
+import { AimTrajectoryRecorder } from './aimTrajectory';
 import type {
   PracticeConfig,
   PracticeDifficulty,
@@ -15,12 +16,14 @@ export const DEFAULT_PRACTICE_CONFIG: PracticeConfig = {
   botArmor: 50,
   botSpeed: 2.8,
   botMotion: 'static',
+  randomCrouch: false,
   infiniteAmmo: true,
   infiniteAbilities: true,
   godMode: true,
   durationSec: 60,
   targetDistance: 'medium',
   headshotOnly: false,
+  noRecoil: false,
 };
 
 export const PRACTICE_DIFFICULTY_PRESETS: Record<
@@ -150,6 +153,14 @@ export const PRACTICE_SUBMODE_PRESETS: Record<
   },
 };
 
+export type PracticeSlotBehaviorPhase =
+  | 'move'
+  | 'pause_shoot'
+  | 'corner_hide'
+  | 'corner_swing'
+  | 'corner_hold'
+  | 'corner_retreat';
+
 export interface PracticeTargetSlot {
   botId: string;
   anchorX: number;
@@ -158,6 +169,16 @@ export interface PracticeTargetSlot {
   strafeTimer: number;
   spawnedAtMs: number;
   scoredFirstHit: boolean;
+  /** Phase 2 combat practice state (Strafe Shooting / Corner Peek / Random Crouch) */
+  behaviorPhase: PracticeSlotBehaviorPhase;
+  phaseTimer: number;
+  burstShotsRemaining: number;
+  shotCooldown: number;
+  crouchTimer: number;
+  peekSide: -1 | 1;
+  peekSwingDist: number;
+  cornerCoverX: number;
+  cornerCoverZ: number;
 }
 
 export class PracticeRangeController {
@@ -177,6 +198,7 @@ export class PracticeRangeController {
   private weaponUsed: WeaponId = 'vandal';
   private timerCompleted = false;
   private slots = new Map<string, PracticeTargetSlot>();
+  private trajectory = new AimTrajectoryRecorder();
 
   public getConfig(): PracticeConfig {
     return { ...this.config };
@@ -230,6 +252,16 @@ export class PracticeRangeController {
         ...this.config,
         ...partial,
       };
+      // Ensure non-zero speed when switching from static to a dynamic combat motion
+      if (
+        partial.botMotion &&
+        partial.botMotion !== 'static' &&
+        partial.botSpeed === undefined &&
+        this.config.botSpeed < 0.5
+      ) {
+        const diff = PRACTICE_DIFFICULTY_PRESETS[this.config.difficulty ?? 'medium'];
+        this.config.botSpeed = diff.botSpeed;
+      }
     }
     this.clampConfig();
     return this.getConfig();
@@ -246,14 +278,21 @@ export class PracticeRangeController {
     if (typeof this.config.infiniteAbilities !== 'boolean') {
       this.config.infiniteAbilities = true;
     }
+    if (typeof this.config.randomCrouch !== 'boolean') {
+      this.config.randomCrouch = false;
+    }
+    if (typeof this.config.noRecoil !== 'boolean') {
+      this.config.noRecoil = false;
+    }
   }
 
   public stop(): void {
     this.active = false;
     this.slots.clear();
+    this.trajectory.reset();
   }
 
-  public resetStats(): void {
+  public resetStats(currentYawRad = 0, currentPitchRad = 0): void {
     this.shotsFired = 0;
     this.shotsHit = 0;
     this.headshots = 0;
@@ -267,6 +306,28 @@ export class PracticeRangeController {
     this.fastestReactionMs = null;
     this.timerCompleted = false;
     this.slots.clear();
+    this.trajectory.reset(currentYawRad, currentPitchRad);
+  }
+
+  public recordAimPose(yawRad: number, pitchRad: number): void {
+    if (!this.active || this.isTimerCompleted()) return;
+    this.trajectory.recordPose(yawRad, pitchRad);
+  }
+
+  public recordAimShot(yawRad: number, pitchRad: number, isHit: boolean): void {
+    if (!this.active || this.isTimerCompleted()) return;
+    this.trajectory.recordShot(yawRad, pitchRad, isHit);
+  }
+
+  public recordKillTrajectory(
+    yawRad: number,
+    pitchRad: number,
+    headshot: boolean,
+    targetYawRad?: number,
+    targetPitchRad?: number
+  ): void {
+    if (!this.active || this.isTimerCompleted()) return;
+    this.trajectory.completeKill(yawRad, pitchRad, headshot, performance.now(), targetYawRad, targetPitchRad);
   }
 
   public getDistanceMeters(distance: PracticeDistance = this.config.targetDistance): number {
@@ -311,14 +372,24 @@ export class PracticeRangeController {
   }
 
   public registerTargetSpawn(botId: string, anchorX: number, anchorZ: number): void {
+    const peekSide: -1 | 1 = Math.random() < 0.5 ? -1 : 1;
     this.slots.set(botId, {
       botId,
       anchorX,
       anchorZ,
       strafeDir: Math.random() < 0.5 ? -1 : 1,
-      strafeTimer: 0.9 + Math.random() * 1.3,
+      strafeTimer: 0.75 + Math.random() * 1.1,
       spawnedAtMs: performance.now(),
       scoredFirstHit: false,
+      behaviorPhase: this.config.botMotion === 'corner_peek' ? 'corner_hide' : 'move',
+      phaseTimer: 0.45 + Math.random() * 0.75,
+      burstShotsRemaining: 0,
+      shotCooldown: 0,
+      crouchTimer: 0.65 + Math.random() * 1.35,
+      peekSide,
+      peekSwingDist: 1.45 + Math.random() * 1.15,
+      cornerCoverX: anchorX,
+      cornerCoverZ: anchorZ,
     });
   }
 
@@ -417,6 +488,7 @@ export class PracticeRangeController {
       lastHitHeadshot: this.lastHitHeadshot,
       weaponUsed: this.weaponUsed,
       timerCompleted: this.timerCompleted,
+      trajectorySummary: this.trajectory.getSummary(),
     };
   }
 }

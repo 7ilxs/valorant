@@ -21,6 +21,7 @@ import { Minimap } from './Minimap';
 import { MapMarkerEditor } from './MapMarkerEditor';
 import { PracticeHud } from './PracticeHud';
 import {
+  getFlashOverlayStyle,
   getValorantKillTierTheme,
   OfficialAgentImg,
   OfficialWeaponIcon,
@@ -28,7 +29,7 @@ import {
   SpikeIconSvg,
   ValorantKillMedallionSvg,
 } from './ValorantArt';
-import { ValorantCrosshairRenderer } from './ValorantCrosshair';
+import { ValorantCrosshairRenderer, ValorantSniperReticle } from './ValorantCrosshair';
 
 interface HudOverlayProps {
   hud: HudSnapshot;
@@ -57,6 +58,7 @@ interface HudOverlayProps {
   onPlacePing?: (type: PingType, worldPos?: { x: number; z: number }) => void;
   onClearPings?: () => void;
   settings?: GameSettings;
+  onUpdateSettings?: (partial: Partial<GameSettings>) => void;
   activeSpray?: { glyph: string; nameJa: string; color: string } | null;
 }
 
@@ -96,6 +98,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
   onPlacePing,
   onClearPings,
   settings,
+  onUpdateSettings,
   activeSpray = null,
 }) => {
   const [chatText, setChatText] = useState('');
@@ -266,16 +269,27 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           }}
         />
       )}
-      {showPlayerHud && hud.blindFlash > 0 && (
-        <div
-          className="fixed inset-0"
-          style={{
-            background:
-              'radial-gradient(circle at 50% 50%, #ffffff 0%, #fffbe6 65%, #fef08a 100%)',
-            opacity: Math.min(0.98, hud.blindFlash),
-          }}
-        />
-      )}
+      {showPlayerHud && hud.blindFlash > 0 && (() => {
+        const flashPresentation = getFlashOverlayStyle(
+          hud.blindFlash,
+          settings?.flashScreenMode ?? 'full'
+        );
+        return (
+          <div
+            className="fixed inset-0 flex items-center justify-center"
+            style={{
+              background: flashPresentation.background,
+              opacity: flashPresentation.opacity,
+            }}
+          >
+            {flashPresentation.isGrayMode && hud.blindFlash > 0.25 && (
+              <div className="font-mono text-xs font-bold tracking-[0.38em] text-white/35">
+                BLINDED
+              </div>
+            )}
+          </div>
+        );
+      })()}
       {/* Task 1: 視界悪化 (Nearsight) — darkens everything beyond a 5m radius around the player */}
       {showPlayerHud && hud.nearsightActive && (
         <div
@@ -369,9 +383,19 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 'radial-gradient(circle at center, transparent 34%, rgba(5, 8, 15, 0.96) 36%)',
             }}
           />
-          <div className="fixed left-0 right-0 top-1/2 h-[1px] bg-slate-900/90" />
-          <div className="fixed bottom-0 top-0 left-1/2 w-[1px] bg-slate-900/90" />
-          <div className="fixed left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#FF4655]" />
+          <ValorantSniperReticle
+            crosshair={
+              settings?.useSeparateSniperCrosshair && settings?.sniperCrosshair
+                ? settings.sniperCrosshair
+                : {
+                    ...crosshair,
+                    color: crosshair.color || '#FF4655',
+                    centerDot: true,
+                    centerDotSize: Math.max(2, crosshair.centerDotSize ?? 2),
+                    centerDotOpacity: crosshair.centerDotOpacity ?? 1,
+                  }
+            }
+          />
           <div className="fixed left-1/2 top-[60%] -translate-x-1/2 font-mono-tabular text-[11px] font-bold tracking-[0.22em] text-[#ECE8E1]/75 val-text-shadow">
             {(hud.scopeZoomLevel || 2.5).toFixed(1)}X
           </div>
@@ -431,6 +455,42 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           onResetSession={() => onResetPractice?.()}
           onSelectWeapon={(w) => onSelectPracticeWeapon?.(w)}
           onClearDecals={() => onClearPracticeDecals?.()}
+          headLevelGuideLines={Boolean(settings?.headLevelGuideLines)}
+          groundGridOverlay={Boolean(settings?.groundGridOverlay)}
+          hitFlashEnabled={settings?.hitFlashEnabled !== false}
+          deathMarkerEnabled={settings?.deathMarkerEnabled !== false}
+          weaponTracersEnabled={settings?.weaponTracersEnabled !== false}
+          bulletImpactStyle={settings?.bulletImpactStyle ?? 'default'}
+          bulletImpactScale={settings?.bulletImpactScale ?? 1.0}
+          bulletImpactDuration={settings?.bulletImpactDuration ?? 12}
+          hitEffectMode={settings?.hitEffectMode ?? 'blood'}
+          onToggleHeadLevelGuideLines={(next) =>
+            onUpdateSettings?.({ headLevelGuideLines: next })
+          }
+          onToggleGroundGridOverlay={(next) =>
+            onUpdateSettings?.({ groundGridOverlay: next })
+          }
+          onToggleHitFlash={(next) =>
+            onUpdateSettings?.({ hitFlashEnabled: next })
+          }
+          onToggleDeathMarker={(next) =>
+            onUpdateSettings?.({ deathMarkerEnabled: next })
+          }
+          onToggleWeaponTracers={(next) =>
+            onUpdateSettings?.({ weaponTracersEnabled: next })
+          }
+          onChangeBulletImpactStyle={(next) =>
+            onUpdateSettings?.({ bulletImpactStyle: next })
+          }
+          onChangeBulletImpactScale={(next) =>
+            onUpdateSettings?.({ bulletImpactScale: next })
+          }
+          onChangeBulletImpactDuration={(next) =>
+            onUpdateSettings?.({ bulletImpactDuration: next })
+          }
+          onChangeHitEffectMode={(next) =>
+            onUpdateSettings?.({ hitEffectMode: next })
+          }
         />
       )}
 
@@ -1080,6 +1140,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
 
       {/* Authentic Animated Winged VALORANT Kill Banner (Bottom-Center Expanding Geometric Wings + Skull + 1..5 Streak) */}
       {showPlayerHud &&
+        settings?.killIconEnabled !== false &&
         hud.killStreakBanner &&
         Date.now() - hud.killStreakBanner.timestamp <
           (hud.killStreakBanner.count >= 5 ? 4200 : 2800) && (() => {

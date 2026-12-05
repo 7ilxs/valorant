@@ -249,6 +249,8 @@ export default function App() {
       announcerVolume: clean.announcerVolume,
       ambientVolume: clean.ambientVolume,
       spatialAudioEnabled: clean.spatialAudioEnabled,
+      killSoundPreset: clean.killSoundPreset,
+      gunSoundPreset: clean.gunSoundPreset,
     });
     engineRef.current?.updateSettings(clean);
   }, []);
@@ -1704,6 +1706,8 @@ export default function App() {
         announcerVolume: next.announcerVolume,
         ambientVolume: next.ambientVolume,
         spatialAudioEnabled: next.spatialAudioEnabled,
+        killSoundPreset: next.killSoundPreset,
+        gunSoundPreset: next.gunSoundPreset,
       });
       engineRef.current?.updateSettings(next);
 
@@ -2040,6 +2044,7 @@ export default function App() {
             onPlacePing={handlePlacePing}
             onClearPings={handleClearPings}
             settings={settings}
+            onUpdateSettings={handleUpdateSettings}
             activeSpray={activeSpray}
           />
         )}

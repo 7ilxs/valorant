@@ -1,19 +1,39 @@
 import React, { useState } from 'react';
 import { audioEngine } from '../game/audio';
-import { DEFAULT_SETTINGS, ENEMY_HIGHLIGHT_OPTIONS } from '../game/constants';
+import { getWeaponFireSlotId } from '../game/soundStore';
+import {
+  BULLET_IMPACT_STYLE_OPTIONS,
+  DEFAULT_SETTINGS,
+  ENEMY_HIGHLIGHT_OPTIONS,
+  FLASH_SCREEN_MODE_OPTIONS,
+  GUN_SOUND_PRESET_OPTIONS,
+  HIT_EFFECT_MODE_OPTIONS,
+  KILL_SOUND_PRESET_OPTIONS,
+  resolveEnemyHighlightHex,
+} from '../game/constants';
 import { GRAPHICS_QUALITY_LABELS_JA } from '../game/webglUtils';
 import {
   BotDifficulty,
+  BulletImpactStyle,
   CrosshairSettings,
+  FlashScreenMode,
   GameSettings,
   GraphicsPresetId,
   GraphicsQuality,
+  HitEffectMode,
   PerfMonitorMode,
   ResolvedGraphicsQuality,
   SavedCrosshairProfile,
 } from '../game/types';
+import {
+  encodeValorantCrosshairCode,
+  parseAnyCrosshairCode,
+  PRO_CROSSHAIR_PRESETS,
+  VALORANT_COLOR_PALETTE,
+} from '../game/crosshairCodec';
+import { computeSensitivityTelemetry } from '../game/sensitivityCalc';
 import { KeybindsEditor } from './KeybindsEditor';
-import { ValorantCrosshairRenderer } from './ValorantCrosshair';
+import { ValorantCrosshairRenderer, ValorantSniperReticle } from './ValorantCrosshair';
 export { ValorantCrosshairRenderer };
 
 interface SettingsModalProps {
@@ -39,160 +59,17 @@ type SettingsTab =
   | 'accessibility';
 
 const CROSSHAIR_COLOR_PRESETS = [
-  { name: 'シアン', hex: '#00F5D4' },
-  { name: 'ホワイト', hex: '#ECE8E1' },
-  { name: 'グリーン', hex: '#22C55E' },
-  { name: 'イエロー', hex: '#FACC15' },
-  { name: 'レッド', hex: '#FF4655' },
-  { name: 'ピンク', hex: '#F472B6' },
-];
-
-const PRO_CROSSHAIR_PRESETS: Array<{
-  name: string;
-  desc: string;
-  config: Partial<CrosshairSettings>;
-}> = [
-  {
-    name: 'TENZ CYAN',
-    desc: '1-4-2-2 シアン定番',
-    config: {
-      color: '#00F5D4',
-      size: 4,
-      thickness: 2,
-      gap: 2,
-      innerOpacity: 1,
-      centerDot: false,
-      outlines: false,
-      outerLines: false,
-      movementError: false,
-      firingError: false,
-      dynamic: false,
-    },
-  },
-  {
-    name: 'VAL DEFAULT',
-    desc: 'ストッピング連動クロス',
-    config: {
-      color: '#00F5D4',
-      size: 5,
-      thickness: 2,
-      gap: 3,
-      innerOpacity: 0.95,
-      centerDot: false,
-      outlines: true,
-      outlineThickness: 1,
-      outlineOpacity: 0.75,
-      outerLines: true,
-      outerLength: 2,
-      outerThickness: 2,
-      outerOffset: 10,
-      outerOpacity: 0.45,
-      movementError: true,
-      firingError: true,
-      dynamic: true,
-    },
-  },
-  {
-    name: 'SCREAM DOT',
-    desc: 'ワンタップ精密ドット',
-    config: {
-      color: '#ECE8E1',
-      size: 0,
-      thickness: 2,
-      gap: 2,
-      innerOpacity: 0,
-      centerDot: true,
-      centerDotSize: 3,
-      centerDotOpacity: 1,
-      outlines: true,
-      outlineThickness: 1,
-      outlineOpacity: 0.9,
-      outerLines: false,
-      movementError: false,
-      firingError: false,
-      dynamic: false,
-    },
-  },
-  {
-    name: 'CLASSIC GREEN',
-    desc: '視認性重視グリーン',
-    config: {
-      color: '#22C55E',
-      size: 6,
-      thickness: 2,
-      gap: 3,
-      innerOpacity: 1,
-      centerDot: false,
-      outlines: true,
-      outlineThickness: 1,
-      outlineOpacity: 0.85,
-      outerLines: false,
-      movementError: true,
-      firingError: false,
-      dynamic: true,
-    },
-  },
+  ...VALORANT_COLOR_PALETTE.map((c) => ({ name: c.nameJa, hex: c.hex })),
+  { name: 'ミント', hex: '#00F5D4' },
 ];
 
 export function encodeCrosshairCode(ch: CrosshairSettings): string {
-  const hex = (ch.color || '#00F5D4').replace('#', '').toUpperCase();
-  const parts = [
-    'RP-CH1',
-    hex,
-    Math.round(ch.size ?? 5),
-    Math.round(ch.thickness ?? 2),
-    Math.round(ch.gap ?? 3),
-    Math.round((ch.innerOpacity ?? 1) * 100),
-    ch.centerDot ? 1 : 0,
-    Math.round(ch.centerDotSize ?? 2),
-    Math.round((ch.centerDotOpacity ?? 1) * 100),
-    ch.outlines !== false ? 1 : 0,
-    Math.round(ch.outlineThickness ?? 1),
-    Math.round((ch.outlineOpacity ?? 0.75) * 100),
-    ch.outerLines ? 1 : 0,
-    Math.round(ch.outerLength ?? 2),
-    Math.round(ch.outerThickness ?? 2),
-    Math.round(ch.outerOffset ?? 10),
-    Math.round((ch.outerOpacity ?? 0.35) * 100),
-    (ch.movementError ?? ch.dynamic) ? 1 : 0,
-    (ch.firingError ?? ch.dynamic) ? 1 : 0,
-  ];
-  return parts.join(';');
+  return encodeValorantCrosshairCode(ch);
 }
 
 export function decodeCrosshairCode(raw: string): CrosshairSettings | null {
-  if (!raw || typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  const tokens = trimmed.split(';');
-  if (tokens.length !== 19 || tokens[0] !== 'RP-CH1') return null;
-  const hex = tokens[1];
-  if (!/^[0-9A-Fa-f]{6}$/.test(hex)) return null;
-  const nums = tokens.slice(2).map((t) => Number(t));
-  if (nums.some((n) => !Number.isFinite(n))) return null;
-  const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
-  const moveErr = nums[15] === 1;
-  const fireErr = nums[16] === 1;
-  return {
-    color: `#${hex.toUpperCase()}`,
-    size: clamp(Math.round(nums[0]), 0, 20),
-    thickness: clamp(Math.round(nums[1]), 1, 10),
-    gap: clamp(Math.round(nums[2]), 0, 20),
-    innerOpacity: clamp(nums[3], 0, 100) / 100,
-    centerDot: nums[4] === 1,
-    centerDotSize: clamp(Math.round(nums[5]), 1, 8),
-    centerDotOpacity: clamp(nums[6], 0, 100) / 100,
-    outlines: nums[7] === 1,
-    outlineThickness: clamp(Math.round(nums[8]), 1, 4),
-    outlineOpacity: clamp(nums[9], 0, 100) / 100,
-    outerLines: nums[10] === 1,
-    outerLength: clamp(Math.round(nums[11]), 0, 16),
-    outerThickness: clamp(Math.round(nums[12]), 1, 8),
-    outerOffset: clamp(Math.round(nums[13]), 0, 30),
-    outerOpacity: clamp(nums[14], 0, 100) / 100,
-    movementError: moveErr,
-    firingError: fireErr,
-    dynamic: Boolean(moveErr || fireErr),
-  };
+  const bundle = parseAnyCrosshairCode(raw);
+  return bundle ? bundle.primary : null;
 }
 
 const SectionHeading: React.FC<{ title: string; subtitle?: string }> = ({ title, subtitle }) => (
@@ -313,7 +190,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<SettingsTab>('general');
-  const [previewBg, setPreviewBg] = useState<'sand' | 'dark' | 'sky'>('sand');
+  const [previewBg, setPreviewBg] = useState<'bright' | 'map' | 'black'>('map');
+  const [previewZoom, setPreviewZoom] = useState<1 | 4>(1);
   const [crosshairScopeTab, setCrosshairScopeTab] = useState<'primary' | 'ads' | 'sniper'>('primary');
   const [simMoving, setSimMoving] = useState(false);
   const [simFiring, setSimFiring] = useState(false);
@@ -327,10 +205,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   if (!open) return null;
 
-  const ch = settings.crosshair;
+  const primaryCh = settings.crosshair;
+  const useSeparateAds = Boolean(settings.useSeparateAdsCrosshair);
+  const useSeparateSniper = Boolean(settings.useSeparateSniperCrosshair);
+  const activeAdsCh: CrosshairSettings = settings.adsCrosshair ?? primaryCh;
+  const activeSniperCh: CrosshairSettings = settings.sniperCrosshair ?? {
+    ...primaryCh,
+    color: '#FF4655',
+    centerDot: true,
+    centerDotSize: Math.max(2, primaryCh.centerDotSize ?? 2),
+    centerDotOpacity: primaryCh.centerDotOpacity ?? 1,
+  };
+  const ch: CrosshairSettings =
+    crosshairScopeTab === 'ads'
+      ? useSeparateAds
+        ? activeAdsCh
+        : primaryCh
+      : crosshairScopeTab === 'sniper'
+        ? useSeparateSniper
+          ? activeSniperCh
+          : {
+              ...primaryCh,
+              centerDot: true,
+              centerDotSize: Math.max(2, primaryCh.centerDotSize ?? 2),
+            }
+        : primaryCh;
+  const isEditingInheritedState =
+    (crosshairScopeTab === 'ads' && !useSeparateAds) ||
+    (crosshairScopeTab === 'sniper' && !useSeparateSniper);
+
   const sensVal = settings.sensitivity < 0.02 ? 0.3 : settings.sensitivity;
+  const dpiVal = settings.mouseDpi ?? 800;
   const adsMultVal = settings.adsSensitivityMultiplier ?? 1.0;
   const scopeMultVal = settings.scopeSensitivityMultiplier ?? 1.0;
+  const sensTelemetry = computeSensitivityTelemetry({
+    sensitivity: sensVal,
+    dpi: dpiVal,
+    adsMultiplier: adsMultVal,
+    scopeMultiplier: scopeMultVal,
+  });
   const profiles: SavedCrosshairProfile[] = settings.savedCrosshairProfiles ?? [];
 
   const updateCrosshair = (partial: Partial<CrosshairSettings>) => {
@@ -338,29 +251,77 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const moveErr = merged.movementError ?? merged.dynamic;
     const fireErr = merged.firingError ?? merged.dynamic;
     merged.dynamic = Boolean(moveErr || fireErr);
-    onUpdateSettings({ crosshair: merged });
+    if (crosshairScopeTab === 'ads') {
+      onUpdateSettings({
+        useSeparateAdsCrosshair: true,
+        adsCrosshair: merged,
+      });
+    } else if (crosshairScopeTab === 'sniper') {
+      onUpdateSettings({
+        useSeparateSniperCrosshair: true,
+        sniperCrosshair: merged,
+      });
+    } else {
+      onUpdateSettings({ crosshair: merged });
+    }
   };
 
   const handleExportCrosshairCode = () => {
-    const code = encodeCrosshairCode(ch);
+    const code = encodeValorantCrosshairCode(primaryCh, {
+      ads: settings.adsCrosshair,
+      sniper: settings.sniperCrosshair,
+      useSeparateAds,
+      useSeparateSniper,
+    });
     setCodeInput(code);
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       navigator.clipboard.writeText(code).catch(() => {});
     }
-    setCodeStatus({ ok: true, msg: 'クロスヘアコードを生成しコピーしました' });
+    setCodeStatus({
+      ok: true,
+      msg: 'VALORANT標準クロスヘアコードを生成しクリップボードへコピーしました',
+    });
   };
 
   const handleImportCrosshairCode = () => {
-    const decoded = decodeCrosshairCode(codeInput);
+    const decoded = parseAnyCrosshairCode(codeInput);
     if (!decoded) {
       setCodeStatus({
         ok: false,
-        msg: '無効なクロスヘアコードです（RP-CH1;... 形式）',
+        msg: '無効なコードです（例: 0;P;c;5;h;0;f;0;0l;4;0o;2;0a;1;0f;0;1b;0）',
       });
       return;
     }
-    onUpdateSettings({ crosshair: decoded });
-    setCodeStatus({ ok: true, msg: 'クロスヘアコードを適用しました' });
+    const patch: Partial<GameSettings> = {};
+    if (crosshairScopeTab === 'ads' && !decoded.ads) {
+      patch.useSeparateAdsCrosshair = true;
+      patch.adsCrosshair = decoded.primary;
+    } else if (crosshairScopeTab === 'sniper' && !decoded.sniper) {
+      patch.useSeparateSniperCrosshair = true;
+      patch.sniperCrosshair = {
+        ...decoded.primary,
+        centerDot: decoded.primary.centerDot ?? true,
+      };
+    } else {
+      patch.crosshair = decoded.primary;
+      if (decoded.ads) {
+        patch.adsCrosshair = decoded.ads;
+        patch.useSeparateAdsCrosshair = true;
+      }
+      if (decoded.sniper) {
+        patch.sniperCrosshair = decoded.sniper;
+        patch.useSeparateSniperCrosshair = true;
+      }
+    }
+    onUpdateSettings(patch);
+    const extraNote =
+      decoded.ignoredKeysCount > 0
+        ? `（未対応パラメータ ${decoded.ignoredKeysCount} 件は安全にスキップ）`
+        : '';
+    setCodeStatus({
+      ok: true,
+      msg: `${decoded.format === 'valorant' ? 'VALORANT' : 'RP-CH1'}コードを適用しました${extraNote}`,
+    });
   };
 
   const handleSaveProfile = () => {
@@ -368,7 +329,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const nextProfile: SavedCrosshairProfile = {
       id: `ch-${Date.now()}`,
       name,
-      code: encodeCrosshairCode(ch),
+      code: encodeValorantCrosshairCode(ch),
       config: { ...ch },
     };
     onUpdateSettings({ savedCrosshairProfiles: [...profiles, nextProfile] });
@@ -379,7 +340,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const dup: SavedCrosshairProfile = {
       id: `ch-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       name: `${prof.name} (COPY)`.slice(0, 24),
-      code: prof.code || encodeCrosshairCode(prof.config),
+      code: prof.code || encodeValorantCrosshairCode(prof.config),
       config: { ...prof.config },
     };
     onUpdateSettings({ savedCrosshairProfiles: [...profiles, dup] });
@@ -481,6 +442,176 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const screenH = typeof window !== 'undefined' ? window.innerHeight : 1080;
   const resScale = settings.resolutionScale ?? 1.0;
 
+  const highlightEnabled = settings.enemyHighlightEnabled !== false;
+  const highlightWidth = settings.enemyHighlightWidth ?? 1.0;
+  const highlightIntensity = settings.enemyHighlightIntensity ?? 1.0;
+  const highlightWidenAtDistance = settings.enemyHighlightWidenAtDistance !== false;
+  const highlightColorId = settings.enemyHighlightColor || 'red';
+  const highlightCustomHex = settings.enemyHighlightCustomHex || '#ff2a55';
+  const resolvedHighlightHex = resolveEnemyHighlightHex(highlightColorId, highlightCustomHex);
+
+  const renderEnemyHighlightControls = (showSubLabels = false) => (
+    <>
+      <SettingRow
+        label="敵輪郭ハイライト (Edge Glow)"
+        hint="敵キャラクターの輪郭発光シェーダーの有効/無効（カスタムGLB含む）"
+      >
+        <SegmentedBool
+          value={highlightEnabled}
+          onChange={(v) => onUpdateSettings({ enemyHighlightEnabled: v })}
+        />
+      </SettingRow>
+      <SettingRow
+        label="敵のハイライトカラー"
+        hint="赤・黄・紫・マゼンタまたはカスタムHexカラーで敵輪郭を強調"
+      >
+        <div className="flex w-full items-center gap-2">
+          <span
+            className="h-7 w-7 shrink-0 border border-white/30"
+            style={{
+              backgroundColor: resolvedHighlightHex,
+              opacity: highlightEnabled ? 1 : 0.35,
+            }}
+          />
+          <select
+            value={highlightColorId}
+            onChange={(e) =>
+              onUpdateSettings({
+                enemyHighlightColor: e.target.value as GameSettings['enemyHighlightColor'],
+              })
+            }
+            className="h-8 w-full cursor-pointer border border-white/15 bg-[#25313e] px-3 text-xs font-medium text-white focus:border-[#18e6b8] focus:outline-none"
+          >
+            {ENEMY_HIGHLIGHT_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {showSubLabels ? `${opt.labelJa} (${opt.subLabelJa})` : opt.labelJa}
+              </option>
+            ))}
+          </select>
+        </div>
+      </SettingRow>
+      {highlightColorId === 'custom' && (
+        <SettingRow label="カスタム輪郭カラー (Hex)" hint="#RRGGBB 形式で任意の輪郭色を指定">
+          <div className="flex w-full items-center gap-2">
+            <input
+              type="color"
+              value={resolvedHighlightHex}
+              onChange={(e) =>
+                onUpdateSettings({
+                  enemyHighlightColor: 'custom',
+                  enemyHighlightCustomHex: e.target.value,
+                })
+              }
+              className="h-8 w-12 cursor-pointer border border-white/20 bg-[#25313e] p-0.5"
+            />
+            <input
+              type="text"
+              value={highlightCustomHex}
+              maxLength={7}
+              onChange={(e) => {
+                const raw = e.target.value;
+                onUpdateSettings({
+                  enemyHighlightColor: 'custom',
+                  enemyHighlightCustomHex: raw.startsWith('#') ? raw : `#${raw}`,
+                });
+              }}
+              placeholder="#ff2a55"
+              className="h-8 flex-1 border border-white/15 bg-[#25313e] px-3 font-mono text-xs text-white focus:border-[#18e6b8] focus:outline-none"
+            />
+          </div>
+        </SettingRow>
+      )}
+      <SettingRow label="輪郭の太さ (Width)" hint="敵輪郭のエッジ幅を調整 (0.30〜2.20)">
+        <DiamondSliderRow
+          min={0.3}
+          max={2.2}
+          step={0.05}
+          value={highlightWidth}
+          displayValue={Number(highlightWidth.toFixed(2))}
+          editable
+          onChange={(v) =>
+            onUpdateSettings({
+              enemyHighlightWidth: Math.min(2.2, Math.max(0.3, Math.round(v * 100) / 100)),
+            })
+          }
+        />
+      </SettingRow>
+      <SettingRow label="発光強度 (Intensity)" hint="敵輪郭のグロー輝度を調整 (0.20〜2.50)">
+        <DiamondSliderRow
+          min={0.2}
+          max={2.5}
+          step={0.05}
+          value={highlightIntensity}
+          displayValue={Number(highlightIntensity.toFixed(2))}
+          editable
+          onChange={(v) =>
+            onUpdateSettings({
+              enemyHighlightIntensity: Math.min(2.5, Math.max(0.2, Math.round(v * 100) / 100)),
+            })
+          }
+        />
+      </SettingRow>
+      <SettingRow
+        label="遠距離での輪郭強調 (Widen at Distance)"
+        hint="遠距離の敵ほど輪郭をわずかに太く・明るくして視認性を維持"
+      >
+        <SegmentedBool
+          value={highlightWidenAtDistance}
+          onChange={(v) => onUpdateSettings({ enemyHighlightWidenAtDistance: v })}
+        />
+      </SettingRow>
+    </>
+  );
+
+  const viewModelFov = settings.viewModelFov ?? 70;
+  const viewModelHand = settings.viewModelHand ?? 'right';
+  const viewModelVisible = settings.viewModelVisible !== false;
+
+  const renderViewModelControls = () => (
+    <>
+      <SettingRow
+        label="モデルFOV (Model FOV)"
+        hint="メインカメラFOVとは独立して一人称武器・腕の視野角を調整 (60°〜85°)"
+      >
+        <DiamondSliderRow
+          min={60}
+          max={85}
+          step={1}
+          value={viewModelFov}
+          displayValue={`${Math.round(viewModelFov)}°`}
+          editable
+          onChange={(v) =>
+            onUpdateSettings({
+              viewModelFov: Math.min(85, Math.max(60, Math.round(v))),
+            })
+          }
+        />
+      </SettingRow>
+      <SettingRow
+        label="利き手 (Handedness)"
+        hint="武器・腕モデルの表示を右利き／左利きに切替（ADS・マズル・薬莢も同期）"
+      >
+        <SegmentedBool
+          value={viewModelHand === 'right'}
+          trueLabel="右利き (Right)"
+          falseLabel="左利き (Left)"
+          onChange={(isRight) =>
+            onUpdateSettings({ viewModelHand: isRight ? 'right' : 'left' })
+          }
+        />
+      </SettingRow>
+      <SettingRow
+        label="一人称ビューモデルの表示"
+        hint="OFFにしても射撃・クロスヘア・トレーサー・発砲音はすべて正常に機能"
+      >
+        <SegmentedBool
+          value={viewModelVisible}
+          onChange={(v) => onUpdateSettings({ viewModelVisible: v })}
+        />
+      </SettingRow>
+    </>
+  );
+
   return (
     <div className="val-settings-backdrop fixed inset-0 z-[80] flex flex-col text-[#ece8e1] select-none">
       {/* Top Bar: Left `← | 設定` · Centered Tabs · Right Account/Lobby */}
@@ -576,26 +707,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <option value="en">English (US)</option>
                 </select>
               </SettingRow>
-              <SettingRow
-                label="敵のハイライトカラー"
-                hint="色覚サポート用の敵キャラクター輪郭カラー"
-              >
-                <select
-                  value={settings.enemyHighlightColor || 'red'}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      enemyHighlightColor: e.target.value as GameSettings['enemyHighlightColor'],
-                    })
-                  }
-                  className="h-8 w-full cursor-pointer border border-white/15 bg-[#25313e] px-3 text-xs font-medium text-white focus:border-[#18e6b8] focus:outline-none"
-                >
-                  {ENEMY_HIGHLIGHT_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.labelJa}
-                    </option>
-                  ))}
-                </select>
-              </SettingRow>
+              {renderEnemyHighlightControls(false)}
               <SettingRow label="AI BOT難易度">
                 <div className="grid w-full grid-cols-4 gap-1">
                   {(['easy', 'normal', 'hard', 'radiant'] as BotDifficulty[]).map((b) => (
@@ -616,10 +728,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </SettingRow>
 
               <SectionHeading
-                title="マウス"
-                subtitle={`eDPI (800DPI換算): ${Math.round(sensVal * 800)}`}
+                title="マウス・感度計算テレメトリ"
+                subtitle={`eDPI (${sensTelemetry.dpi}DPI): ${sensTelemetry.eDpi} · 360°: ${sensTelemetry.countsPer360.toLocaleString()} px (${sensTelemetry.cmPer360} cm)`}
               />
-              <SettingRow label="感度: 照準">
+              <SettingRow label="感度: 照準 (VALORANT準拠)">
                 <DiamondSliderRow
                   min={0.05}
                   max={2.0}
@@ -632,7 +744,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 />
               </SettingRow>
-              <SettingRow label="スコープ感度倍率">
+              <SettingRow
+                label="マウスDPI目安（計算補助用）"
+                hint="cm/360・eDPI算出用のハードウェアDPI参照値（ゲーム内の回転計算はピクセル×感度×0.07°）"
+              >
+                <div className="flex w-full items-center gap-1">
+                  {[400, 800, 1600, 3200].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => onUpdateSettings({ mouseDpi: d })}
+                      className={`h-8 flex-1 cursor-pointer border font-mono text-[11px] font-bold ${
+                        dpiVal === d
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5] hover:text-white'
+                      }`}
+                    >
+                      {d}
+                    </button>
+                  ))}
+                  <input
+                    type="number"
+                    min={100}
+                    max={6400}
+                    step={50}
+                    value={dpiVal}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      if (Number.isFinite(n)) {
+                        onUpdateSettings({ mouseDpi: Math.min(6400, Math.max(100, Math.round(n))) });
+                      }
+                    }}
+                    className="h-8 w-20 border border-white/15 bg-[#25313e] px-2 text-center font-mono text-xs font-semibold text-white tabular-nums focus:border-[#18e6b8] focus:outline-none"
+                  />
+                </div>
+              </SettingRow>
+              <SettingRow label="スコープ感度倍率 (Operator / Marshal / Outlaw)">
                 <DiamondSliderRow
                   min={0.2}
                   max={2.0}
@@ -647,7 +794,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 />
               </SettingRow>
-              <SettingRow label="ADS感度マルチプライヤー">
+              <SettingRow label="ADS感度マルチプライヤー (ライフル / SMG / ピストル)">
                 <DiamondSliderRow
                   min={0.2}
                   max={2.0}
@@ -662,6 +809,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 />
               </SettingRow>
+
+              <div className="my-1.5 grid grid-cols-2 gap-2 border border-white/10 bg-[#0d1621]/90 p-3 font-mono text-[11px] tabular-nums sm:grid-cols-4">
+                <div className="border border-white/8 bg-[#13202e] px-2.5 py-2">
+                  <div className="text-[9px] font-bold tracking-wider text-[#8fa4b8]">
+                    360°回転カウント目安
+                  </div>
+                  <div className="mt-0.5 text-sm font-black text-[#18e6b8]">
+                    {sensTelemetry.countsPer360.toLocaleString()} px
+                  </div>
+                  <div className="text-[10px] text-white/60">
+                    {sensTelemetry.cmPer360} cm/360° (180°: {sensTelemetry.cmPer180}cm)
+                  </div>
+                </div>
+                <div className="border border-white/8 bg-[#13202e] px-2.5 py-2">
+                  <div className="text-[9px] font-bold tracking-wider text-[#8fa4b8]">
+                    eDPI / 1px回転角
+                  </div>
+                  <div className="mt-0.5 text-sm font-black text-white">
+                    {sensTelemetry.eDpi} eDPI
+                  </div>
+                  <div className="text-[10px] text-white/60">
+                    {sensTelemetry.degPerCount.toFixed(4)}° / count
+                  </div>
+                </div>
+                <div className="border border-white/8 bg-[#13202e] px-2.5 py-2">
+                  <div className="text-[9px] font-bold tracking-wider text-[#8fa4b8]">
+                    実効ADS感度 (1.25x)
+                  </div>
+                  <div className="mt-0.5 text-sm font-black text-amber-300">
+                    {sensTelemetry.effectiveAdsSens.toFixed(3)}
+                  </div>
+                  <div className="text-[10px] text-white/60">
+                    360°: {sensTelemetry.adsCountsPer360.toLocaleString()} px ({sensTelemetry.adsCmPer360}cm)
+                  </div>
+                </div>
+                <div className="border border-white/8 bg-[#13202e] px-2.5 py-2">
+                  <div className="text-[9px] font-bold tracking-wider text-[#8fa4b8]">
+                    実効スコープ感度 (2.5x)
+                  </div>
+                  <div className="mt-0.5 text-sm font-black text-cyan-300">
+                    {sensTelemetry.effectiveScopeSens.toFixed(3)}
+                  </div>
+                  <div className="text-[10px] text-white/60">
+                    360°: {sensTelemetry.scope25xCountsPer360.toLocaleString()} px ({sensTelemetry.scope25xCmPer360}cm)
+                  </div>
+                </div>
+              </div>
+
               <SettingRow label="マウス反転">
                 <SegmentedBool
                   value={Boolean(settings.invertY)}
@@ -677,6 +872,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(v) => onUpdateSettings({ rawInput: v })}
                 />
               </SettingRow>
+
+              <SectionHeading
+                title="一人称ビューモデル (VIEWMODEL)"
+                subtitle="カメラFOVと独立して銃モデル・利き手・表示を調整"
+              />
+              {renderViewModelControls()}
 
               <SectionHeading title="マップ" />
               <SettingRow label="回転" hint="プレイヤーの視点方向に応じてミニマップを回転">
@@ -777,41 +978,63 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           )}
 
-          {/* === 3. クロスヘア === */}
+          {/* === 3. クロスヘア (Crosshair Lab) === */}
           {tab === 'crosshair' && (
             <div className="space-y-4">
-              {/* Top Live Preview + Scope Tabs + Presets + Code Import/Export */}
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
                 <div className="space-y-2.5 lg:col-span-6">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <div className="grid grid-cols-3 gap-1 text-[11px] font-bold">
                       {(
                         [
-                          { id: 'primary', label: 'メイン' },
-                          { id: 'ads', label: 'ADS照準' },
-                          { id: 'sniper', label: 'スナイパー' },
+                          { id: 'primary', label: '通常時 (Main)' },
+                          { id: 'ads', label: `ADS時${useSeparateAds ? ' ●' : ''}` },
+                          { id: 'sniper', label: `スナイパー${useSeparateSniper ? ' ●' : ''}` },
                         ] as const
                       ).map((st) => (
                         <button
                           key={st.id}
                           type="button"
                           onClick={() => setCrosshairScopeTab(st.id)}
-                          className={`cursor-pointer border px-3 py-1 ${
+                          className={`cursor-pointer border px-2.5 py-1 ${
                             crosshairScopeTab === st.id
                               ? 'border-white/55 bg-[#4a5968] text-white'
-                              : 'border-white/12 bg-[#25313e] text-[#9fb2c5]'
+                              : 'border-white/12 bg-[#25313e] text-[#9fb2c5] hover:text-white'
                           }`}
                         >
                           {st.label}
                         </button>
                       ))}
                     </div>
+
+                    <div className="flex items-center gap-1">
+                      {([1, 4] as const).map((z) => (
+                        <button
+                          key={z}
+                          type="button"
+                          onClick={() => setPreviewZoom(z)}
+                          className={`cursor-pointer border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                            previewZoom === z
+                              ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                              : 'border-white/15 bg-[#16212d] text-white/60 hover:text-white'
+                          }`}
+                        >
+                          {z}x {z === 4 ? '拡大' : '実寸'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[10px] text-white/55">
+                      CROSSHAIR LAB PREVIEW ({previewZoom}x)
+                    </span>
                     <div className="flex gap-1">
                       {(
                         [
-                          { id: 'sand', label: '明背景' },
-                          { id: 'dark', label: '暗背景' },
-                          { id: 'sky', label: '青空' },
+                          { id: 'bright', label: '明るい壁' },
+                          { id: 'map', label: '標準マップ風' },
+                          { id: 'black', label: '純黒・暗背景' },
                         ] as const
                       ).map((bg) => (
                         <button
@@ -821,7 +1044,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className={`cursor-pointer border px-2 py-0.5 text-[10px] font-bold ${
                             previewBg === bg.id
                               ? 'border-[#18e6b8] bg-[#18e6b8]/20 text-[#18e6b8]'
-                              : 'border-white/15 text-white/60'
+                              : 'border-white/15 text-white/60 hover:text-white'
                           }`}
                         >
                           {bg.label}
@@ -831,95 +1054,204 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   <div
-                    className="relative flex h-44 w-full items-center justify-center border border-white/20"
+                    className="relative flex h-48 w-full items-center justify-center overflow-hidden border border-white/20"
                     style={{
                       background:
-                        previewBg === 'sand'
-                          ? 'linear-gradient(180deg, #b8c8d8 0%, #c8b89d 58%, #8f7e67 100%)'
-                          : previewBg === 'sky'
-                          ? 'linear-gradient(180deg, #3b82f6 0%, #93c5fd 65%, #475569 100%)'
-                          : 'linear-gradient(180deg, #16212e 0%, #0d151f 100%)',
+                        previewBg === 'bright'
+                          ? 'linear-gradient(180deg, #e5dfd2 0%, #d4cab7 62%, #bfb29b 100%)'
+                          : previewBg === 'map'
+                            ? 'linear-gradient(180deg, #4b6b8a 0%, #8fa5b8 38%, #776c5d 39%, #48423a 100%)'
+                            : '#05070a',
                     }}
                   >
-                    <div className="pointer-events-none h-10 w-10 rounded-full border border-white/25 bg-black/20" />
+                    {previewZoom === 4 && (
+                      <div
+                        className="pointer-events-none absolute inset-0"
+                        style={{
+                          backgroundImage:
+                            previewBg === 'bright'
+                              ? 'linear-gradient(to right, rgba(15,23,42,0.09) 1px, transparent 1px), linear-gradient(to bottom, rgba(15,23,42,0.09) 1px, transparent 1px)'
+                              : 'linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px)',
+                          backgroundSize: '4px 4px',
+                        }}
+                      />
+                    )}
+                    <div
+                      className="pointer-events-none rounded-full border border-white/25 bg-black/15"
+                      style={{
+                        width: 28 * (previewZoom === 4 ? 2.2 : 1),
+                        height: 28 * (previewZoom === 4 ? 2.2 : 1),
+                      }}
+                    />
+
                     {crosshairScopeTab === 'sniper' ? (
-                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                        <div className="h-[1px] w-full bg-black/70" />
-                        <div className="absolute h-full w-[1px] bg-black/70" />
-                        <div
-                          className="absolute rounded-full"
-                          style={{
-                            width: Math.max(4, (ch.centerDotSize ?? 2) * 2),
-                            height: Math.max(4, (ch.centerDotSize ?? 2) * 2),
-                            backgroundColor: '#FF4655',
-                            boxShadow: '0 0 6px #FF4655',
-                          }}
-                        />
-                      </div>
+                      <ValorantSniperReticle crosshair={ch} zoomScale={previewZoom} />
                     ) : (
                       <div className="absolute left-1/2 top-1/2">
                         <ValorantCrosshairRenderer
                           crosshair={ch}
                           movementErrorPx={simMoving ? 12 : 0}
                           firingErrorPx={simFiring ? 9 : 0}
+                          zoomScale={previewZoom}
                         />
                       </div>
                     )}
+
+                    <div className="pointer-events-none absolute bottom-1.5 left-2 bg-black/55 px-1.5 py-0.5 font-mono text-[9px] text-white/80">
+                      {crosshairScopeTab === 'primary'
+                        ? 'MAIN'
+                        : crosshairScopeTab === 'ads'
+                          ? useSeparateAds
+                            ? 'ADS (個別設定)'
+                            : 'ADS (MAINを継承)'
+                          : useSeparateSniper
+                            ? 'SNIPER (個別設定)'
+                            : 'SNIPER (MAINを継承)'}
+                      {previewZoom === 4 ? ' · 1マス = 1px (4x ZOOM)' : ' · 1:1 実寸'}
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSimMoving((v) => !v)}
-                      className={`h-8 cursor-pointer border text-[11px] font-bold ${
-                        simMoving
-                          ? 'border-[#ff4655] bg-[#ff4655]/25 text-white'
-                          : 'border-white/15 bg-[#1b2735] text-[#cbd5e1]'
-                      }`}
-                    >
-                      {simMoving ? '移動エラー試写: ON' : '移動エラー試写'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSimFiring((v) => !v)}
-                      className={`h-8 cursor-pointer border text-[11px] font-bold ${
-                        simFiring
-                          ? 'border-[#ff4655] bg-[#ff4655]/25 text-white'
-                          : 'border-white/15 bg-[#1b2735] text-[#cbd5e1]'
-                      }`}
-                    >
-                      {simFiring ? '射撃エラー試写: ON' : '射撃エラー試写'}
-                    </button>
-                  </div>
+                  {crosshairScopeTab !== 'primary' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border border-white/15 bg-[#121d29] px-3 py-2 text-[11px]">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-white/85">
+                          {crosshairScopeTab === 'ads' ? 'ADS時クロスヘア:' : 'スナイパースコープ:'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (crosshairScopeTab === 'ads') {
+                              onUpdateSettings({ useSeparateAdsCrosshair: false });
+                            } else {
+                              onUpdateSettings({ useSeparateSniperCrosshair: false });
+                            }
+                          }}
+                          className={`cursor-pointer border px-2 py-0.5 text-[10px] font-bold ${
+                            isEditingInheritedState
+                              ? 'border-[#18e6b8] bg-[#18e6b8]/20 text-[#18e6b8]'
+                              : 'border-white/15 bg-[#1f2c3a] text-white/60'
+                          }`}
+                        >
+                          Mainを引き継ぐ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (crosshairScopeTab === 'ads') {
+                              onUpdateSettings({
+                                useSeparateAdsCrosshair: true,
+                                adsCrosshair: settings.adsCrosshair ?? { ...primaryCh },
+                              });
+                            } else {
+                              onUpdateSettings({
+                                useSeparateSniperCrosshair: true,
+                                sniperCrosshair: settings.sniperCrosshair ?? {
+                                  ...primaryCh,
+                                  color: '#FF4655',
+                                  centerDot: true,
+                                  centerDotSize: Math.max(2, primaryCh.centerDotSize ?? 2),
+                                  centerDotOpacity: 1,
+                                },
+                              });
+                            }
+                          }}
+                          className={`cursor-pointer border px-2 py-0.5 text-[10px] font-bold ${
+                            !isEditingInheritedState
+                              ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                              : 'border-white/15 bg-[#1f2c3a] text-white/60'
+                          }`}
+                        >
+                          個別設定を使う
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (crosshairScopeTab === 'ads') {
+                            onUpdateSettings({
+                              useSeparateAdsCrosshair: true,
+                              adsCrosshair: { ...primaryCh },
+                            });
+                          } else {
+                            onUpdateSettings({
+                              useSeparateSniperCrosshair: true,
+                              sniperCrosshair: {
+                                ...primaryCh,
+                                centerDot: true,
+                                centerDotSize: Math.max(2, primaryCh.centerDotSize ?? 2),
+                              },
+                            });
+                          }
+                        }}
+                        className="cursor-pointer border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-bold text-white/80 hover:bg-white/15"
+                      >
+                        Mainから複製
+                      </button>
+                    </div>
+                  )}
+
+                  {crosshairScopeTab !== 'sniper' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSimMoving((v) => !v)}
+                        className={`h-8 cursor-pointer border text-[11px] font-bold ${
+                          simMoving
+                            ? 'border-[#ff4655] bg-[#ff4655]/25 text-white'
+                            : 'border-white/15 bg-[#1b2735] text-[#cbd5e1]'
+                        }`}
+                      >
+                        {simMoving ? '移動エラー試写: ON' : '移動エラー試写'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSimFiring((v) => !v)}
+                        className={`h-8 cursor-pointer border text-[11px] font-bold ${
+                          simFiring
+                            ? 'border-[#ff4655] bg-[#ff4655]/25 text-white'
+                            : 'border-white/15 bg-[#1b2735] text-[#cbd5e1]'
+                        }`}
+                      >
+                        {simFiring ? '射撃エラー試写: ON' : '射撃エラー試写'}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                {/* Pro Presets, Crosshair Code & Saved Profiles */}
                 <div className="space-y-2.5 lg:col-span-6">
                   <div className="grid grid-cols-2 gap-1.5">
                     {PRO_CROSSHAIR_PRESETS.map((preset) => (
                       <button
-                        key={preset.name}
+                        key={preset.id}
                         type="button"
                         onClick={() => updateCrosshair(preset.config)}
-                        className="cursor-pointer border border-white/15 bg-[#182330] px-3 py-2 text-left hover:border-[#18e6b8]"
+                        className="cursor-pointer border border-white/15 bg-[#182330] px-2.5 py-1.5 text-left transition-colors hover:border-[#18e6b8]"
                       >
-                        <div className="font-valorant text-base font-bold leading-none text-white">
-                          {preset.name}
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-valorant text-sm font-bold leading-none text-white">
+                            {preset.name}
+                          </span>
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 border border-black/50"
+                            style={{ backgroundColor: preset.config.color }}
+                          />
                         </div>
-                        <div className="mt-0.5 text-[10px] text-[#9fb2c5]">{preset.desc}</div>
+                        <div className="mt-0.5 truncate text-[10px] text-[#9fb2c5]">
+                          {preset.desc}
+                        </div>
                       </button>
                     ))}
                   </div>
 
-                  <div className="border border-white/12 bg-[#16212d]/70 p-2.5 space-y-1.5">
+                  <div className="space-y-1.5 border border-white/12 bg-[#16212d]/70 p-2.5">
                     <div className="flex items-center justify-between text-[10px] font-bold text-[#18e6b8]">
-                      <span>CROSSHAIR CODE</span>
+                      <span>VALORANT クロスヘアコード (IMPORT / EXPORT)</span>
                       <button
                         type="button"
                         onClick={handleExportCrosshairCode}
                         className="cursor-pointer underline hover:text-white"
                       >
-                        コード書き出し
+                        コードをコピー出力
                       </button>
                     </div>
                     <div className="flex gap-1.5">
@@ -927,15 +1259,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="text"
                         value={codeInput}
                         onChange={(e) => setCodeInput(e.target.value)}
-                        placeholder="RP-CH1;00F5D4;4;2;2;100;..."
+                        placeholder="0;P;c;5;h;0;f;0;0l;4;0o;2;0a;1;0f;0;1b;0"
                         className="flex-1 border border-white/15 bg-[#0c141d] px-2 py-1 font-mono text-[11px] text-white focus:border-[#18e6b8] focus:outline-none"
                       />
                       <button
                         type="button"
                         onClick={handleImportCrosshairCode}
-                        className="cursor-pointer bg-[#ff4655] px-3 py-1 text-[10px] font-bold text-white"
+                        className="cursor-pointer bg-[#ff4655] px-3 py-1 text-[10px] font-bold text-white hover:bg-[#ff5f6d]"
                       >
-                        読込
+                        適用
                       </button>
                     </div>
                     {codeStatus && (
@@ -945,7 +1277,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     )}
                   </div>
 
-                  <div className="border border-white/12 bg-[#16212d]/70 p-2.5 space-y-1.5">
+                  <div className="space-y-1.5 border border-white/12 bg-[#16212d]/70 p-2.5">
                     <div className="flex gap-1.5">
                       <input
                         type="text"
@@ -970,10 +1302,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             className="flex items-center justify-between border border-white/10 bg-[#0b131c] px-2 py-1 text-[10px]"
                           >
                             <span className="truncate font-bold text-white">{prof.name}</span>
-                            <div className="flex gap-1">
+                            <div className="flex gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => onUpdateSettings({ crosshair: { ...prof.config } })}
+                                onClick={() => updateCrosshair({ ...prof.config })}
                                 className="cursor-pointer text-[#18e6b8]"
                               >
                                 適用
@@ -1001,25 +1333,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Clean VALORANT-Row Sliders */}
-              <SectionHeading title="クロスヘア全般" />
+              <SectionHeading
+                title={
+                  crosshairScopeTab === 'primary'
+                    ? 'クロスヘア全般 (通常時)'
+                    : crosshairScopeTab === 'ads'
+                      ? 'クロスヘア全般 (ADS時・変更すると自動で個別設定ON)'
+                      : 'スナイパースコープ設定（変更すると自動で個別設定ON）'
+                }
+              />
               <SettingRow label="クロスヘアカラー">
-                <div className="flex w-full flex-wrap justify-end gap-1.5">
+                <div className="flex w-full flex-wrap items-center justify-end gap-1">
                   {CROSSHAIR_COLOR_PRESETS.map((c) => (
                     <button
                       key={c.hex}
                       type="button"
                       onClick={() => updateCrosshair({ color: c.hex })}
-                      className={`flex h-8 cursor-pointer items-center gap-1.5 border px-2.5 text-[11px] font-bold ${
+                      className={`flex h-7 cursor-pointer items-center gap-1 border px-2 text-[10px] font-bold ${
                         ch.color.toUpperCase() === c.hex.toUpperCase()
                           ? 'border-white bg-[#4a5968] text-white'
                           : 'border-white/12 bg-[#25313e] text-[#9fb2c5]'
                       }`}
                     >
-                      <span className="h-3 w-3 border border-black/40" style={{ backgroundColor: c.hex }} />
+                      <span className="h-2.5 w-2.5 border border-black/40" style={{ backgroundColor: c.hex }} />
                       {c.name}
                     </button>
                   ))}
+                  <label className="flex h-7 cursor-pointer items-center gap-1 border border-white/15 bg-[#25313e] px-2 text-[10px] font-bold text-white/80">
+                    <input
+                      type="color"
+                      value={/^#[0-9A-Fa-f]{6}$/.test(ch.color) ? ch.color : '#00FFFF'}
+                      onChange={(e) => updateCrosshair({ color: e.target.value.toUpperCase() })}
+                      className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                    />
+                    HEX
+                  </label>
                 </div>
               </SettingRow>
               <SettingRow label="輪郭 (アウトライン)">
@@ -1215,6 +1563,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </SettingRow>
 
               <SectionHeading
+                title="一人称ビューモデル (VIEWMODEL)"
+                subtitle="銃モデルのFOV・利き手・表示設定（アカウントDB自動保存）"
+              />
+              {renderViewModelControls()}
+
+              <SectionHeading
                 title="グラフィック品質"
                 subtitle={`実効: ${GRAPHICS_QUALITY_LABELS_JA[effectiveGraphicsQuality || 'high']}${
                   typeof currentFps === 'number' && currentFps > 0 ? ` (${currentFps} FPS)` : ''
@@ -1322,6 +1676,148 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </SettingRow>
 
+              <SectionHeading title="エイム視認性・トレーニングガイド" />
+              <SettingRow label="壁のヘッドライン水平ガイド線（シアン色）">
+                <SegmentedBool
+                  value={Boolean(settings.headLevelGuideLines)}
+                  onChange={(v) => onUpdateSettings({ headLevelGuideLines: v })}
+                />
+              </SettingRow>
+              <SettingRow label="地面グリッド表示 (1m / 4m)">
+                <SegmentedBool
+                  value={Boolean(settings.groundGridOverlay)}
+                  onChange={(v) => onUpdateSettings({ groundGridOverlay: v })}
+                />
+              </SettingRow>
+
+              <SectionHeading title="被弾・撃破フィードバック演出" />
+              <SettingRow
+                label="弾道トレーサー表示 (Weapon Tracers)"
+                hint="銃口から着弾点へ向かう光の筋を描画してリコイルと弾道を視認しやすくします"
+              >
+                <SegmentedBool
+                  value={settings.weaponTracersEnabled !== false}
+                  onChange={(v) => onUpdateSettings({ weaponTracersEnabled: v })}
+                />
+              </SettingRow>
+              <SettingRow
+                label="着弾痕スタイル (Bullet Impact)"
+                hint="オフ / 標準（材質別デカール）/ 高視認カラー（リコイル確認用ネオン）"
+              >
+                <div className="grid w-full grid-cols-3 gap-1">
+                  {BULLET_IMPACT_STYLE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ bulletImpactStyle: opt.id as BulletImpactStyle })
+                      }
+                      title={opt.descJa}
+                      className={`h-8 cursor-pointer border text-[11px] font-semibold ${
+                        (settings.bulletImpactStyle ?? 'default') === opt.id
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5]'
+                      }`}
+                    >
+                      {opt.labelJa}
+                    </button>
+                  ))}
+                </div>
+              </SettingRow>
+              <SettingRow label="着弾痕サイズ倍率 (0.5x – 2.0x)">
+                <DiamondSliderRow
+                  min={0.5}
+                  max={2.0}
+                  step={0.1}
+                  value={settings.bulletImpactScale ?? 1.0}
+                  displayValue={`${(settings.bulletImpactScale ?? 1.0).toFixed(1)}x`}
+                  onChange={(v) => onUpdateSettings({ bulletImpactScale: v })}
+                />
+              </SettingRow>
+              <SettingRow label="着弾痕の表示時間 (Duration)">
+                <DiamondSliderRow
+                  min={2}
+                  max={30}
+                  step={1}
+                  value={Math.round(settings.bulletImpactDuration ?? 12)}
+                  displayValue={`${Math.round(settings.bulletImpactDuration ?? 12)}秒`}
+                  onChange={(v) => onUpdateSettings({ bulletImpactDuration: v })}
+                />
+              </SettingRow>
+              <SettingRow
+                label="ヒットエフェクト (Hit Effect)"
+                hint="命中時のパーティクル表現（ヘッドショット時はクリティカル演出を強化）"
+              >
+                <div className="grid w-full grid-cols-3 gap-1">
+                  {HIT_EFFECT_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ hitEffectMode: opt.id as HitEffectMode })}
+                      title={opt.descJa}
+                      className={`h-8 cursor-pointer border text-[11px] font-semibold ${
+                        (settings.hitEffectMode ?? 'blood') === opt.id
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5]'
+                      }`}
+                    >
+                      {opt.labelJa}
+                    </button>
+                  ))}
+                </div>
+              </SettingRow>
+              <SettingRow
+                label="撃破キルアイコン表示（画面下部中央）"
+                hint="撃破時に画面下部中央へドクロ／ヘッドショット専用アイコンと1K〜ACE演出を表示（右上のキルフィードは維持）"
+              >
+                <SegmentedBool
+                  value={settings.killIconEnabled !== false}
+                  onChange={(v) => onUpdateSettings({ killIconEnabled: v })}
+                />
+              </SettingRow>
+              <SettingRow
+                label="フラッシュ被弾表示モード"
+                hint="まぶしさを軽減するソフト白・グレー画面モード（Gray screen）に切替可能"
+              >
+                <div className="grid w-full grid-cols-3 gap-1">
+                  {FLASH_SCREEN_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ flashScreenMode: opt.id as FlashScreenMode })
+                      }
+                      title={opt.descJa}
+                      className={`h-8 cursor-pointer border text-[11px] font-semibold ${
+                        (settings.flashScreenMode ?? 'full') === opt.id
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5]'
+                      }`}
+                    >
+                      {opt.labelJa}
+                    </button>
+                  ))}
+                </div>
+              </SettingRow>
+              <SettingRow
+                label="被弾時ヒットフラッシュ（色反転演出）"
+                hint="命中した瞬間に敵キャラクターをフラッシュ反転してヒットを直感的に可視化"
+              >
+                <SegmentedBool
+                  value={settings.hitFlashEnabled !== false}
+                  onChange={(v) => onUpdateSettings({ hitFlashEnabled: v })}
+                />
+              </SettingRow>
+              <SettingRow
+                label="撃破後ドッグタグ＆光の柱マーカー（約2秒後）"
+                hint="敵撃破から約2秒後に地面へドッグタグと光の柱を残す（リスポーン/次ラウンドで自動消去）"
+              >
+                <SegmentedBool
+                  value={settings.deathMarkerEnabled !== false}
+                  onChange={(v) => onUpdateSettings({ deathMarkerEnabled: v })}
+                />
+              </SettingRow>
+
               <SectionHeading title="ステータス表示 [F3]" />
               <SettingRow label="クライアントFPS / GPUパフォーマンス表示">
                 <div className="grid w-full grid-cols-3 gap-1">
@@ -1399,26 +1895,129 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 );
               })}
 
+              <SectionHeading title="デフォルト合成音プリセット（カスタム音源未登録時）" />
+              <SettingRow
+                label="銃声シンセプリセット"
+                hint="カスタムサウンドマネージャーで武器音源が登録されている場合はカスタム音源が優先されます"
+              >
+                <div className="grid w-full grid-cols-5 gap-1">
+                  {GUN_SOUND_PRESET_OPTIONS.map((opt) => {
+                    const active = (settings.gunSoundPreset ?? 'default') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        title={opt.descJa}
+                        onClick={() => {
+                          onUpdateSettings({ gunSoundPreset: opt.id });
+                          audioEngine.setChannelSettings({ gunSoundPreset: opt.id });
+                          audioEngine.previewSlot(getWeaponFireSlotId('vandal'));
+                        }}
+                        className={`h-8 cursor-pointer border px-1 text-[10px] font-bold transition-colors ${
+                          active
+                            ? 'border-white/55 bg-[#4a5968] text-white'
+                            : 'border-white/10 bg-[#25313e] text-[#9fb2c5] hover:border-white/30 hover:text-white'
+                        }`}
+                      >
+                        {opt.labelJa}
+                      </button>
+                    );
+                  })}
+                </div>
+              </SettingRow>
+              <SettingRow
+                label="キル音プリセット (1K〜5K ACE)"
+                hint="1K→5K ACE で段階的にピッチが上昇します（カスタムキル音登録時はカスタム音源が優先）"
+              >
+                <div className="grid w-full grid-cols-4 gap-1">
+                  {KILL_SOUND_PRESET_OPTIONS.map((opt) => {
+                    const active = (settings.killSoundPreset ?? 'classic') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        title={opt.descJa}
+                        onClick={() => {
+                          onUpdateSettings({ killSoundPreset: opt.id });
+                          audioEngine.setChannelSettings({ killSoundPreset: opt.id });
+                          audioEngine.previewSlot('kill_3');
+                        }}
+                        className={`h-8 cursor-pointer border px-1 text-[10px] font-bold transition-colors ${
+                          active
+                            ? 'border-white/55 bg-[#4a5968] text-white'
+                            : 'border-white/10 bg-[#25313e] text-[#9fb2c5] hover:border-white/30 hover:text-white'
+                        }`}
+                      >
+                        {opt.labelJa}
+                      </button>
+                    );
+                  })}
+                </div>
+              </SettingRow>
+
               <SectionHeading title="試聴・外部サウンド管理" />
-              <SettingRow label="サウンド試聴">
+              <SettingRow label="武器・ヒット音試聴">
+                <div className="grid w-full grid-cols-5 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => audioEngine.previewSlot(getWeaponFireSlotId('vandal'))}
+                    className="h-8 cursor-pointer border border-white/15 bg-[#25313e] text-[10px] font-semibold text-white hover:border-[#18e6b8]"
+                  >
+                    Vandal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => audioEngine.previewSlot(getWeaponFireSlotId('phantom'))}
+                    className="h-8 cursor-pointer border border-white/15 bg-[#25313e] text-[10px] font-semibold text-white hover:border-[#18e6b8]"
+                  >
+                    Phantom
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => audioEngine.previewSlot(getWeaponFireSlotId('sheriff'))}
+                    className="h-8 cursor-pointer border border-white/15 bg-[#25313e] text-[10px] font-semibold text-white hover:border-[#18e6b8]"
+                  >
+                    Sheriff
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => audioEngine.previewHitmarker(false)}
+                    className="h-8 cursor-pointer border border-white/15 bg-[#25313e] text-[10px] font-semibold text-[#cbd5e1] hover:border-[#18e6b8]"
+                  >
+                    胴ヒット
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => audioEngine.previewHitmarker(true)}
+                    className="h-8 cursor-pointer border border-white/15 bg-[#25313e] text-[10px] font-semibold text-[#ff6b78] hover:border-[#ff4655]"
+                  >
+                    HSディンク
+                  </button>
+                </div>
+              </SettingRow>
+              <SettingRow label="立体定位・キル音試聴">
                 <div className="grid w-full grid-cols-3 gap-1">
                   <button
                     type="button"
-                    onClick={() => audioEngine.playGunshot('vandal', 0, 0, false)}
+                    onClick={() => {
+                      audioEngine.previewSpatial3DFootsteps();
+                    }}
                     className="h-8 cursor-pointer border border-white/15 bg-[#25313e] text-[11px] font-semibold text-white hover:border-[#18e6b8]"
                   >
-                    銃声
+                    3D立体足音 (左→背後→右)
                   </button>
                   <button
                     type="button"
-                    onClick={() => audioEngine.playFootstep('concrete', 3, -0.45, true)}
-                    className="h-8 cursor-pointer border border-white/15 bg-[#25313e] text-[11px] font-semibold text-white hover:border-[#18e6b8]"
+                    onClick={() => {
+                      audioEngine.previewKillStreakSequence();
+                    }}
+                    className="h-8 cursor-pointer border border-white/15 bg-[#25313e] text-[11px] font-semibold text-[#18e6b8] hover:border-[#18e6b8]"
                   >
-                    足音 (左3D)
+                    1K〜5K連聴
                   </button>
                   <button
                     type="button"
-                    onClick={() => audioEngine.playKillChime(5, true, true)}
+                    onClick={() => audioEngine.previewSlot('kill_5')}
                     className="h-8 cursor-pointer border border-white/15 bg-[#25313e] text-[11px] font-semibold text-amber-300 hover:border-amber-300"
                   >
                     ACE音
@@ -1591,25 +2190,66 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === 'accessibility' && (
             <div className="space-y-1">
               <SectionHeading title="色覚サポート・敵ハイライト" />
-              <SettingRow label="敵のハイライトカラー">
-                <select
-                  value={settings.enemyHighlightColor || 'red'}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      enemyHighlightColor: e.target.value as GameSettings['enemyHighlightColor'],
-                    })
-                  }
-                  className="h-8 w-full cursor-pointer border border-white/15 bg-[#25313e] px-3 text-xs font-medium text-white"
-                >
-                  {ENEMY_HIGHLIGHT_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.labelJa} ({opt.subLabelJa})
-                    </option>
-                  ))}
-                </select>
+              {renderEnemyHighlightControls(true)}
+
+              <SectionHeading title="被弾・撃破フィードバック演出" />
+              <SettingRow label="被弾時ヒットフラッシュ（色反転演出）">
+                <SegmentedBool
+                  value={settings.hitFlashEnabled !== false}
+                  onChange={(v) => onUpdateSettings({ hitFlashEnabled: v })}
+                />
+              </SettingRow>
+              <SettingRow label="撃破後ドッグタグ＆光の柱マーカー（約2秒後）">
+                <SegmentedBool
+                  value={settings.deathMarkerEnabled !== false}
+                  onChange={(v) => onUpdateSettings({ deathMarkerEnabled: v })}
+                />
               </SettingRow>
 
               <SectionHeading title="視覚・快適性オプション" />
+              <SettingRow
+                label="フラッシュ被弾表示モード"
+                hint="閃光を受けた際の画面表示（フル白 / ソフト白 / グレー画面）"
+              >
+                <div className="grid w-full grid-cols-3 gap-1">
+                  {FLASH_SCREEN_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ flashScreenMode: opt.id as FlashScreenMode })
+                      }
+                      title={opt.descJa}
+                      className={`h-8 cursor-pointer border text-[11px] font-semibold ${
+                        (settings.flashScreenMode ?? 'full') === opt.id
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5]'
+                      }`}
+                    >
+                      {opt.labelJa}
+                    </button>
+                  ))}
+                </div>
+              </SettingRow>
+              <SettingRow label="ヒットエフェクト (Hit Effect)">
+                <div className="grid w-full grid-cols-3 gap-1">
+                  {HIT_EFFECT_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.descJa}
+                      onClick={() => onUpdateSettings({ hitEffectMode: opt.id as HitEffectMode })}
+                      className={`h-8 cursor-pointer border text-[11px] font-semibold ${
+                        (settings.hitEffectMode ?? 'blood') === opt.id
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5]'
+                      }`}
+                    >
+                      {opt.labelJa}
+                    </button>
+                  ))}
+                </div>
+              </SettingRow>
               <SettingRow label="高コントラストHUD">
                 <SegmentedBool
                   value={Boolean(settings.highContrastHud)}

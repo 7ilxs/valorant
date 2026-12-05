@@ -1,6 +1,18 @@
 import { AGENT_IDS, AGENTS_DATA } from './agentsData';
 import { DEFAULT_KEYBINDS } from './keybinds';
-import { AgentConfig, AgentId, EnemyHighlightColorId, GameSettings, WeaponConfig, WeaponId } from './types';
+import {
+  AgentConfig,
+  AgentId,
+  BulletImpactStyle,
+  EnemyHighlightColorId,
+  FlashScreenMode,
+  GameSettings,
+  HitEffectMode,
+  KillSoundPresetId,
+  SynthGunSoundPresetId,
+  WeaponConfig,
+  WeaponId,
+} from './types';
 
 /**
  * Exact VALORANT weapon specifications:
@@ -814,6 +826,13 @@ export const ENEMY_HIGHLIGHT_OPTIONS: readonly EnemyHighlightPreset[] = [
     hexNum: 0xc832ff,
   },
   {
+    id: 'magenta',
+    labelJa: 'マゼンタ',
+    subLabelJa: 'Magenta / ネオン桃紫',
+    hex: '#ff2ae6',
+    hexNum: 0xff2ae6,
+  },
+  {
     id: 'yellow_protanopia',
     labelJa: 'イエロー (第一色覚)',
     subLabelJa: 'Yellow / Protanopia',
@@ -827,12 +846,87 @@ export const ENEMY_HIGHLIGHT_OPTIONS: readonly EnemyHighlightPreset[] = [
     hex: '#ffe600',
     hexNum: 0xffe600,
   },
+  {
+    id: 'custom',
+    labelJa: 'カスタムカラー (Hex)',
+    subLabelJa: 'Custom Hex',
+    hex: '#ff2a55',
+    hexNum: 0xff2a55,
+  },
 ] as const;
 
-export function resolveEnemyHighlightHex(id?: EnemyHighlightColorId): string {
+export function resolveEnemyHighlightHex(
+  id?: EnemyHighlightColorId,
+  customHex?: string
+): string {
+  if (id === 'custom') {
+    const trimmed = typeof customHex === 'string' ? customHex.trim() : '';
+    if (/^#[0-9a-fA-F]{6}$/.test(trimmed) || /^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+      return trimmed.toUpperCase();
+    }
+    return '#FF2A55';
+  }
   const found = ENEMY_HIGHLIGHT_OPTIONS.find((opt) => opt.id === id);
   return found ? found.hex : ENEMY_HIGHLIGHT_OPTIONS[0].hex;
 }
+
+export const KILL_SOUND_PRESET_OPTIONS: Array<{
+  id: KillSoundPresetId;
+  labelJa: string;
+  labelEn: string;
+  descJa: string;
+}> = [
+  { id: 'classic', labelJa: 'クラシック', labelEn: 'Classic', descJa: '重低音808＋ブラスベルの標準キル音' },
+  { id: 'crisp_chime', labelJa: 'クリスプチャイム', labelEn: 'Crisp Chime', descJa: '透明感ある高精細ガラスチャイム' },
+  { id: 'heavy_bass', labelJa: 'ヘビーベース', labelEn: 'Heavy Bass', descJa: '重厚なサブベース＆衝撃インパクト' },
+  { id: 'electronic', labelJa: 'エレクトロニック', labelEn: 'Electronic', descJa: 'SF・シンセ波形の鋭いデジタルキル音' },
+];
+
+export const GUN_SOUND_PRESET_OPTIONS: Array<{
+  id: SynthGunSoundPresetId;
+  labelJa: string;
+  labelEn: string;
+  descJa: string;
+}> = [
+  { id: 'default', labelJa: '標準（武器別）', labelEn: 'Default', descJa: 'Vandal / Phantom / Sheriff 各武器の純正質感' },
+  { id: 'crisp', labelJa: 'クリスプ', labelEn: 'Crisp', descJa: '鋭い高域アタック＆明瞭なボルト音' },
+  { id: 'heavy', labelJa: 'ヘビー', labelEn: 'Heavy', descJa: '厚みある重低音パンチ＆力強い残響' },
+  { id: 'suppressed', labelJa: 'サプレス', labelEn: 'Suppressed', descJa: '空気圧の締まった静音タクティカル質感' },
+  { id: 'electronic', labelJa: 'エレクトロニック', labelEn: 'Electronic', descJa: 'サイバー・プラズマ調のキレある電子銃声' },
+];
+
+export const BULLET_IMPACT_STYLE_OPTIONS: Array<{
+  id: BulletImpactStyle;
+  labelJa: string;
+  labelEn: string;
+  descJa: string;
+}> = [
+  { id: 'off', labelJa: 'オフ', labelEn: 'Off', descJa: '壁面の弾痕マーカーを表示しない' },
+  { id: 'default', labelJa: '標準', labelEn: 'Game Default', descJa: '材質別のリアルな弾痕＋砂塵・火花' },
+  { id: 'vibrant', labelJa: '高視認カラー', labelEn: 'Vibrant Color', descJa: '弾道・リコイル確認用の鮮明ネオンマーカー' },
+];
+
+export const HIT_EFFECT_MODE_OPTIONS: Array<{
+  id: HitEffectMode;
+  labelJa: string;
+  labelEn: string;
+  descJa: string;
+}> = [
+  { id: 'blood', labelJa: 'ブラッド', labelEn: 'Blood', descJa: '血しぶき＋ヘッドショット専用クリティカル演出' },
+  { id: 'no_blood', labelJa: 'スパーク (No Blood)', labelEn: 'No Blood', descJa: '血表現なしの競技向け高視認スパーク演出' },
+  { id: 'off', labelJa: 'オフ', labelEn: 'Off', descJa: '命中パーティクルを非表示（クロスヘア＆音は維持）' },
+];
+
+export const FLASH_SCREEN_MODE_OPTIONS: Array<{
+  id: FlashScreenMode;
+  labelJa: string;
+  labelEn: string;
+  descJa: string;
+}> = [
+  { id: 'full', labelJa: '通常 (Full)', labelEn: 'Full', descJa: '標準の白飛びフラッシュ表現' },
+  { id: 'soft', labelJa: '明るさ軽減 (Soft)', labelEn: 'Soft', descJa: 'まぶしさを抑えたソフトクリーム調フラッシュ' },
+  { id: 'gray', labelJa: 'グレー画面 (Gray)', labelEn: 'Gray screen', descJa: '目に優しいダークグレーアウト表示' },
+];
 
 export const DEFAULT_SETTINGS: GameSettings = {
   sensitivity: 0.3,
@@ -844,8 +938,26 @@ export const DEFAULT_SETTINGS: GameSettings = {
   showTutorialHints: true,
   showNotifications: true,
   mouseWheelWeaponSwitch: true,
+  mouseDpi: 800,
+  enemyHighlightEnabled: true,
   enemyHighlightColor: 'red',
+  enemyHighlightCustomHex: '#FF2A55',
+  enemyHighlightWidth: 1.0,
+  enemyHighlightIntensity: 1.0,
+  enemyHighlightWidenAtDistance: true,
+  hitFlashEnabled: true,
+  deathMarkerEnabled: true,
+  weaponTracersEnabled: true,
+  bulletImpactStyle: 'default',
+  bulletImpactScale: 1.0,
+  bulletImpactDuration: 12,
+  hitEffectMode: 'blood',
+  killIconEnabled: true,
+  flashScreenMode: 'full',
   horizontalFov: 103,
+  viewModelFov: 70,
+  viewModelHand: 'right',
+  viewModelVisible: true,
   volume: 0.68,
   masterMuted: false,
   weaponVolume: 0.85,
@@ -857,6 +969,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   announcerVolume: 0.85,
   ambientVolume: 0.5,
   spatialAudioEnabled: true,
+  killSoundPreset: 'classic',
+  gunSoundPreset: 'default',
   crosshair: {
     color: '#00F5D4',
     size: 5,
@@ -879,6 +993,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
     dynamic: true,
   },
   useSeparateAdsCrosshair: false,
+  useSeparateSniperCrosshair: false,
   graphicsQuality: 'auto',
   graphicsPreset: 'high',
   shadowQuality: 'high',
@@ -912,5 +1027,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   highContrastHud: false,
   audioVisualIndicators: true,
   colorblindLabels: false,
+  headLevelGuideLines: false,
+  groundGridOverlay: false,
   botDifficulty: 'normal',
 };

@@ -2,13 +2,19 @@ import { DEFAULT_SETTINGS } from './constants';
 import { DEFAULT_KEYBINDS, type KeybindActionId, type KeybindMap } from './keybinds';
 import type {
   BotDifficulty,
+  BulletImpactStyle,
   CrosshairSettings,
   EnemyHighlightColorId,
+  FlashScreenMode,
   GameSettings,
   GraphicsPresetId,
   GraphicsQuality,
+  HitEffectMode,
+  KillSoundPresetId,
   PerfMonitorMode,
   SavedCrosshairProfile,
+  SynthGunSoundPresetId,
+  ViewModelHand,
 } from './types';
 
 export interface AccountSettingsRecord {
@@ -43,11 +49,29 @@ const VALID_PERF_MODES = new Set<PerfMonitorMode>(['off', 'simple', 'detailed'])
 const VALID_HIGHLIGHT_COLORS = new Set<EnemyHighlightColorId>([
   'red',
   'purple',
+  'magenta',
   'yellow_protanopia',
   'yellow_deuteranopia',
+  'custom',
 ]);
 const VALID_BOT_DIFFICULTIES = new Set<BotDifficulty>(['easy', 'normal', 'hard', 'radiant']);
 const VALID_PACKET_RATES = new Set([20, 30, 60]);
+const VALID_KILL_SOUND_PRESETS = new Set<KillSoundPresetId>([
+  'classic',
+  'crisp_chime',
+  'heavy_bass',
+  'electronic',
+]);
+const VALID_GUN_SOUND_PRESETS = new Set<SynthGunSoundPresetId>([
+  'default',
+  'crisp',
+  'heavy',
+  'suppressed',
+  'electronic',
+]);
+const VALID_BULLET_IMPACT_STYLES = new Set<BulletImpactStyle>(['off', 'default', 'vibrant']);
+const VALID_HIT_EFFECT_MODES = new Set<HitEffectMode>(['blood', 'no_blood', 'off']);
+const VALID_FLASH_SCREEN_MODES = new Set<FlashScreenMode>(['full', 'soft', 'gray']);
 
 export function sanitizeAccountUserId(raw: unknown): string {
   const cleaned = String(raw ?? '')
@@ -217,6 +241,7 @@ export function sanitizeGameSettings(
 
   const sanitized: GameSettings = {
     sensitivity: clampFinite(obj.sensitivity, fallback.sensitivity, 0.01, 5.0),
+    mouseDpi: clampFinite(obj.mouseDpi, fallback.mouseDpi ?? 800, 100, 6400, true),
     adsSensitivityMultiplier: clampFinite(
       obj.adsSensitivityMultiplier,
       fallback.adsSensitivityMultiplier ?? 1.0,
@@ -238,12 +263,76 @@ export function sanitizeGameSettings(
       obj.mouseWheelWeaponSwitch,
       fallback.mouseWheelWeaponSwitch ?? true
     ),
+    enemyHighlightEnabled: boolOr(
+      obj.enemyHighlightEnabled,
+      fallback.enemyHighlightEnabled ?? true
+    ),
     enemyHighlightColor:
       typeof obj.enemyHighlightColor === 'string' &&
       VALID_HIGHLIGHT_COLORS.has(obj.enemyHighlightColor as EnemyHighlightColorId)
         ? (obj.enemyHighlightColor as EnemyHighlightColorId)
         : (fallback.enemyHighlightColor ?? 'red'),
+    enemyHighlightCustomHex: sanitizeHexColor(
+      obj.enemyHighlightCustomHex,
+      fallback.enemyHighlightCustomHex ?? '#FF2A55'
+    ),
+    enemyHighlightWidth: clampFinite(
+      obj.enemyHighlightWidth,
+      fallback.enemyHighlightWidth ?? 1.0,
+      0.3,
+      2.2
+    ),
+    enemyHighlightIntensity: clampFinite(
+      obj.enemyHighlightIntensity,
+      fallback.enemyHighlightIntensity ?? 1.0,
+      0.2,
+      2.5
+    ),
+    enemyHighlightWidenAtDistance: boolOr(
+      obj.enemyHighlightWidenAtDistance,
+      fallback.enemyHighlightWidenAtDistance ?? true
+    ),
+    hitFlashEnabled: boolOr(obj.hitFlashEnabled, fallback.hitFlashEnabled ?? true),
+    deathMarkerEnabled: boolOr(obj.deathMarkerEnabled, fallback.deathMarkerEnabled ?? true),
+    weaponTracersEnabled: boolOr(obj.weaponTracersEnabled, fallback.weaponTracersEnabled ?? true),
+    bulletImpactStyle:
+      typeof obj.bulletImpactStyle === 'string' &&
+      VALID_BULLET_IMPACT_STYLES.has(obj.bulletImpactStyle as BulletImpactStyle)
+        ? (obj.bulletImpactStyle as BulletImpactStyle)
+        : (fallback.bulletImpactStyle ?? 'default'),
+    bulletImpactScale: clampFinite(
+      obj.bulletImpactScale,
+      fallback.bulletImpactScale ?? 1.0,
+      0.5,
+      2.0
+    ),
+    bulletImpactDuration: clampFinite(
+      obj.bulletImpactDuration,
+      fallback.bulletImpactDuration ?? 12,
+      2,
+      30,
+      true
+    ),
+    hitEffectMode:
+      typeof obj.hitEffectMode === 'string' &&
+      VALID_HIT_EFFECT_MODES.has(obj.hitEffectMode as HitEffectMode)
+        ? (obj.hitEffectMode as HitEffectMode)
+        : (fallback.hitEffectMode ?? 'blood'),
+    killIconEnabled: boolOr(obj.killIconEnabled, fallback.killIconEnabled ?? true),
+    flashScreenMode:
+      typeof obj.flashScreenMode === 'string' &&
+      VALID_FLASH_SCREEN_MODES.has(obj.flashScreenMode as FlashScreenMode)
+        ? (obj.flashScreenMode as FlashScreenMode)
+        : (fallback.flashScreenMode ?? 'full'),
     horizontalFov: clampFinite(obj.horizontalFov, fallback.horizontalFov ?? 103, 70, 120, true),
+    viewModelFov: clampFinite(obj.viewModelFov, fallback.viewModelFov ?? 70, 60, 85, true),
+    viewModelHand:
+      obj.viewModelHand === 'left'
+        ? 'left'
+        : obj.viewModelHand === 'right'
+          ? 'right'
+          : ((fallback.viewModelHand ?? 'right') as ViewModelHand),
+    viewModelVisible: boolOr(obj.viewModelVisible, fallback.viewModelVisible ?? true),
     volume: clampFinite(obj.volume, fallback.volume, 0, 1),
     masterMuted: boolOr(obj.masterMuted, fallback.masterMuted ?? false),
     weaponVolume: clampFinite(obj.weaponVolume, fallback.weaponVolume ?? 0.85, 0, 1),
@@ -255,12 +344,26 @@ export function sanitizeGameSettings(
     announcerVolume: clampFinite(obj.announcerVolume, fallback.announcerVolume ?? 0.85, 0, 1),
     ambientVolume: clampFinite(obj.ambientVolume, fallback.ambientVolume ?? 0.5, 0, 1),
     spatialAudioEnabled: boolOr(obj.spatialAudioEnabled, fallback.spatialAudioEnabled ?? true),
+    killSoundPreset:
+      typeof obj.killSoundPreset === 'string' &&
+      VALID_KILL_SOUND_PRESETS.has(obj.killSoundPreset as KillSoundPresetId)
+        ? (obj.killSoundPreset as KillSoundPresetId)
+        : (fallback.killSoundPreset ?? 'classic'),
+    gunSoundPreset:
+      typeof obj.gunSoundPreset === 'string' &&
+      VALID_GUN_SOUND_PRESETS.has(obj.gunSoundPreset as SynthGunSoundPresetId)
+        ? (obj.gunSoundPreset as SynthGunSoundPresetId)
+        : (fallback.gunSoundPreset ?? 'default'),
     crosshair,
     ...(adsCrosshair ? { adsCrosshair } : {}),
     ...(sniperCrosshair ? { sniperCrosshair } : {}),
     useSeparateAdsCrosshair: boolOr(
       obj.useSeparateAdsCrosshair,
       fallback.useSeparateAdsCrosshair ?? false
+    ),
+    useSeparateSniperCrosshair: boolOr(
+      obj.useSeparateSniperCrosshair,
+      fallback.useSeparateSniperCrosshair ?? false
     ),
     ...(savedCrosshairProfiles ? { savedCrosshairProfiles } : {}),
     graphicsQuality: normalizeGraphicsQuality(
@@ -333,6 +436,8 @@ export function sanitizeGameSettings(
       fallback.audioVisualIndicators ?? true
     ),
     colorblindLabels: boolOr(obj.colorblindLabels, fallback.colorblindLabels ?? false),
+    headLevelGuideLines: boolOr(obj.headLevelGuideLines, fallback.headLevelGuideLines ?? false),
+    groundGridOverlay: boolOr(obj.groundGridOverlay, fallback.groundGridOverlay ?? false),
     botDifficulty:
       typeof obj.botDifficulty === 'string' &&
       VALID_BOT_DIFFICULTIES.has(obj.botDifficulty as BotDifficulty)

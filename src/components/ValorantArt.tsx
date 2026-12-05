@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AGENTS } from '../game/constants';
-import { AgentId, WeaponId } from '../game/types';
+import { AgentId, FlashScreenMode, WeaponId } from '../game/types';
 import {
   getOfficialAgentIcon,
   getOfficialWeaponIcon,
@@ -401,9 +401,51 @@ export function getValorantKillTierTheme(count: number): KillTierTheme {
   };
 }
 
+export interface FlashOverlayPresentation {
+  background: string;
+  opacity: number;
+  isGrayMode: boolean;
+}
+
+/**
+ * Pure presentation helper for flashbang blind comfort modes:
+ * - 'full': Classic bright whiteout radial flash
+ * - 'soft': Eye-friendly softened warm cream with reduced luminance & peak opacity
+ * - 'gray': Neutral charcoal/slate gray-out to eliminate bright glare
+ */
+export function getFlashOverlayStyle(
+  blindFlash: number,
+  mode: FlashScreenMode = 'full'
+): FlashOverlayPresentation {
+  const clamped = Math.max(0, Math.min(1, blindFlash));
+  if (mode === 'gray') {
+    return {
+      background:
+        'radial-gradient(circle at 50% 50%, #525866 0%, #3d4350 62%, #242933 100%)',
+      opacity: Math.min(0.95, clamped * 0.96),
+      isGrayMode: true,
+    };
+  }
+  if (mode === 'soft') {
+    return {
+      background:
+        'radial-gradient(circle at 50% 50%, #dbd8cf 0%, #c6c1b4 65%, #a8a293 100%)',
+      opacity: Math.min(0.84, clamped * 0.86),
+      isGrayMode: false,
+    };
+  }
+  return {
+    background:
+      'radial-gradient(circle at 50% 50%, #ffffff 0%, #fffbe6 65%, #fef08a 100%)',
+    opacity: Math.min(0.98, clamped),
+    isGrayMode: false,
+  };
+}
+
 /**
  * Authentic VALORANT Winged Skull/Radiant Kill Banner Medallion (Bottom-Center above Ability Dock)
  * Color progression: 1K Silver -> 2K Emerald -> 3K Electric Blue -> 4K Radiant Purple -> 5K/ACE Gold+Red
+ * Headshots display a dedicated precision crosshair reticle + glowing crimson eye-socket mark.
  */
 export const ValorantKillMedallionSvg: React.FC<{
   count: number;
@@ -414,6 +456,7 @@ export const ValorantKillMedallionSvg: React.FC<{
   const tier = getValorantKillTierTheme(count);
   const strokeColor = tier.primary;
   const accentColor = headshot && count === 1 ? '#ff4655' : tier.secondary;
+  const hsMarkColor = isAce ? '#fbbf24' : '#ff4655';
 
   return (
     <svg viewBox="0 0 160 130" fill="none" className={className} aria-hidden="true">
@@ -423,20 +466,20 @@ export const ValorantKillMedallionSvg: React.FC<{
           points="80,6 122,24 134,62 118,100 80,118 42,100 26,62 38,24"
           fill="none"
           stroke={accentColor}
-          strokeWidth={isAce ? '2.4' : '1.4'}
+          strokeWidth={isAce ? '2.6' : '1.5'}
           strokeDasharray={isAce ? 'none' : '8 4'}
-          opacity="0.78"
+          opacity={count >= 3 ? '0.92' : '0.78'}
         />
         {/* Expanding Side Wing Blades based on Kill Count */}
         <polygon
           points="8,54 36,40 30,62 36,84"
           fill={accentColor}
-          fillOpacity={count >= 2 ? 0.9 : 0.42}
+          fillOpacity={count >= 2 ? 0.92 : 0.44}
         />
         <polygon
           points="152,54 124,40 130,62 124,84"
           fill={accentColor}
-          fillOpacity={count >= 2 ? 0.9 : 0.42}
+          fillOpacity={count >= 2 ? 0.92 : 0.44}
         />
         {count >= 3 && (
           <>
@@ -446,8 +489,14 @@ export const ValorantKillMedallionSvg: React.FC<{
         )}
         {count >= 4 && (
           <>
-            <polygon points="2,86 28,98 23,78" fill={strokeColor} fillOpacity="0.82" />
-            <polygon points="158,86 132,98 137,78" fill={strokeColor} fillOpacity="0.82" />
+            <polygon points="2,86 28,98 23,78" fill={strokeColor} fillOpacity="0.84" />
+            <polygon points="158,86 132,98 137,78" fill={strokeColor} fillOpacity="0.84" />
+          </>
+        )}
+        {isAce && (
+          <>
+            <polygon points="12,18 40,22 28,36" fill="#fbbf24" fillOpacity="0.92" />
+            <polygon points="148,18 120,22 132,36" fill="#fbbf24" fillOpacity="0.92" />
           </>
         )}
       </g>
@@ -462,16 +511,16 @@ export const ValorantKillMedallionSvg: React.FC<{
       <polygon
         points="80,21 108,33 116,62 104,90 80,104 56,90 44,62 52,33"
         fill={accentColor}
-        fillOpacity={isAce ? '0.32' : '0.2'}
-        stroke={accentColor}
-        strokeWidth="1.5"
+        fillOpacity={isAce ? '0.34' : headshot ? '0.26' : '0.2'}
+        stroke={headshot ? hsMarkColor : accentColor}
+        strokeWidth={headshot ? '1.8' : '1.5'}
       />
 
       {/* Headshot / ACE Crown Spike */}
       {(headshot || isAce) && (
         <polygon
           points="62,16 80,2 98,16 89,20 80,11 71,20"
-          fill={isAce ? '#fbbf24' : '#ff4655'}
+          fill={hsMarkColor}
         />
       )}
 
@@ -480,12 +529,24 @@ export const ValorantKillMedallionSvg: React.FC<{
         d="M62 44L80 34L98 44L100 64L90 74V84H70V74L60 64L62 44Z"
         fill={strokeColor}
       />
-      <polygon points="67,54 76,58 68,63" fill="#090d14" />
-      <polygon points="93,54 84,58 92,63" fill="#090d14" />
+      <polygon points="67,54 76,58 68,63" fill={headshot ? '#ff2a3c' : '#090d14'} />
+      <polygon points="93,54 84,58 92,63" fill={headshot ? '#ff2a3c' : '#090d14'} />
       <polygon points="80,62 76,70 84,70" fill="#090d14" />
       <line x1="75" y1="75" x2="75" y2="83" stroke="#090d14" strokeWidth="2.5" />
       <line x1="80" y1="75" x2="80" y2="83" stroke="#090d14" strokeWidth="2.5" />
       <line x1="85" y1="75" x2="85" y2="83" stroke="#090d14" strokeWidth="2.5" />
+
+      {/* Dedicated Headshot Precision Target Crosshair Mark */}
+      {headshot && (
+        <g stroke={hsMarkColor} strokeWidth="2.2" strokeLinecap="square">
+          <circle cx="80" cy="57" r="24" strokeOpacity="0.88" strokeDasharray="10 6" />
+          <line x1="80" y1="25" x2="80" y2="35" />
+          <line x1="80" y1="79" x2="80" y2="89" />
+          <line x1="48" y1="57" x2="58" y2="57" />
+          <line x1="102" y1="57" x2="112" y2="57" />
+          <circle cx="80" cy="46" r="2.6" fill={hsMarkColor} stroke="none" />
+        </g>
+      )}
 
       {/* Kill Count Pips Beneath Skull */}
       <g>

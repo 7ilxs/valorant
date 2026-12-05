@@ -276,202 +276,205 @@ export interface ValorantLightingSpec {
 }
 
 export function getValorantLightingSpec(mapId: string): ValorantLightingSpec {
+  // AimPro / VALORANT Enemy-Contrast Lighting Balance:
+  // Restrained diffuse highlights + cool/warm Hemisphere bounce + gentle atmospheric distance fog
+  // so agent silhouettes and Fresnel enemy outlines pop sharply across 5m–60m sightlines.
   const key = (mapId || 'ascent').toLowerCase();
   switch (key) {
     case 'bind':
       return {
-        skyHex: 0xdccbb2,
-        fogHex: 0xe6d4b8,
-        fogDensity: 0.0032,
-        hemiSkyHex: 0xd6eaff,
-        hemiGroundHex: 0xa4794f,
-        hemiIntensity: 0.96,
-        sunHex: 0xffe4b5,
-        sunIntensity: 2.35,
+        skyHex: 0xd4c2a8,
+        fogHex: 0xdecbb0,
+        fogDensity: 0.0042,
+        hemiSkyHex: 0xcce4ff,
+        hemiGroundHex: 0x7d5d3f,
+        hemiIntensity: 0.84,
+        sunHex: 0xffe4bc,
+        sunIntensity: 1.92,
         sunPos: [44, 66, 26],
         fillHex: 0x7dd3fc,
-        fillIntensity: 0.42,
-        exposure: 1.08,
+        fillIntensity: 0.44,
+        exposure: 1.02,
       };
     case 'haven':
       return {
-        skyHex: 0xcfe0ef,
-        fogHex: 0xd9e4eb,
-        fogDensity: 0.0034,
-        hemiSkyHex: 0xd6ecff,
-        hemiGroundHex: 0x7c6750,
-        hemiIntensity: 0.94,
-        sunHex: 0xfff0cc,
-        sunIntensity: 2.05,
+        skyHex: 0xc4d7e8,
+        fogHex: 0xd0dce6,
+        fogDensity: 0.0044,
+        hemiSkyHex: 0xd0e8ff,
+        hemiGroundHex: 0x625241,
+        hemiIntensity: 0.84,
+        sunHex: 0xfff0d0,
+        sunIntensity: 1.78,
         sunPos: [34, 58, 36],
         fillHex: 0x93c5fd,
         fillIntensity: 0.48,
-        exposure: 1.08,
+        exposure: 1.02,
       };
     case 'split':
       return {
-        skyHex: 0xc2d8ee,
-        fogHex: 0xcadced,
-        fogDensity: 0.0032,
-        hemiSkyHex: 0xd4ebff,
-        hemiGroundHex: 0x626b78,
-        hemiIntensity: 0.9,
-        sunHex: 0xfff5e4,
-        sunIntensity: 2.1,
+        skyHex: 0xb7cee6,
+        fogHex: 0xc1d4e6,
+        fogDensity: 0.0042,
+        hemiSkyHex: 0xcee7ff,
+        hemiGroundHex: 0x4e5663,
+        hemiIntensity: 0.82,
+        sunHex: 0xfff4e2,
+        sunIntensity: 1.82,
         sunPos: [30, 68, 24],
         fillHex: 0x38bdf8,
-        fillIntensity: 0.56,
-        exposure: 1.08,
+        fillIntensity: 0.54,
+        exposure: 1.03,
       };
     case 'icebox':
       return {
-        skyHex: 0xaec8df,
-        fogHex: 0xbed4e6,
-        fogDensity: 0.004,
-        hemiSkyHex: 0xdbeeff,
-        hemiGroundHex: 0x5c6e82,
-        hemiIntensity: 1.02,
-        sunHex: 0xe8f4ff,
-        sunIntensity: 1.85,
+        skyHex: 0xa2bdd6,
+        fogHex: 0xb2cadf,
+        fogDensity: 0.0048,
+        hemiSkyHex: 0xd2e8ff,
+        hemiGroundHex: 0x495a6d,
+        hemiIntensity: 0.88,
+        sunHex: 0xe6f3ff,
+        sunIntensity: 1.66,
         sunPos: [-32, 54, 38],
         fillHex: 0x60a5fa,
-        fillIntensity: 0.58,
-        exposure: 1.06,
+        fillIntensity: 0.56,
+        exposure: 1.01,
       };
     case 'breeze':
       return {
-        skyHex: 0x9bd3f8,
-        fogHex: 0xc8e7f8,
-        fogDensity: 0.0026,
-        hemiSkyHex: 0xbfe8ff,
-        hemiGroundHex: 0xb59c72,
-        hemiIntensity: 1.02,
-        sunHex: 0xfff7dc,
-        sunIntensity: 2.38,
+        skyHex: 0x93cbf2,
+        fogHex: 0xbddff4,
+        fogDensity: 0.0036,
+        hemiSkyHex: 0xbce6ff,
+        hemiGroundHex: 0x8f7a58,
+        hemiIntensity: 0.86,
+        sunHex: 0xfff5d8,
+        sunIntensity: 1.94,
         sunPos: [42, 70, 28],
         fillHex: 0x38bdf8,
         fillIntensity: 0.46,
-        exposure: 1.1,
+        exposure: 1.03,
       };
     case 'fracture':
       return {
-        skyHex: 0xd8cdb8,
-        fogHex: 0xe3d2b9,
-        fogDensity: 0.0034,
-        hemiSkyHex: 0xd4e6f8,
-        hemiGroundHex: 0x946b4c,
-        hemiIntensity: 0.94,
+        skyHex: 0xcfc3ae,
+        fogHex: 0xdac8af,
+        fogDensity: 0.0044,
+        hemiSkyHex: 0xcee2f5,
+        hemiGroundHex: 0x76543c,
+        hemiIntensity: 0.84,
         sunHex: 0xffebd0,
-        sunIntensity: 2.2,
+        sunIntensity: 1.86,
         sunPos: [40, 62, -26],
         fillHex: 0x34d399,
         fillIntensity: 0.42,
-        exposure: 1.08,
+        exposure: 1.02,
       };
     case 'pearl':
       return {
-        skyHex: 0x2a769c,
-        fogHex: 0x3d89ab,
-        fogDensity: 0.0036,
-        hemiSkyHex: 0x8be2ff,
-        hemiGroundHex: 0x6e5f52,
-        hemiIntensity: 0.96,
+        skyHex: 0x266d91,
+        fogHex: 0x357e9f,
+        fogDensity: 0.0046,
+        hemiSkyHex: 0x84dcff,
+        hemiGroundHex: 0x564b42,
+        hemiIntensity: 0.88,
         sunHex: 0xdff7ff,
-        sunIntensity: 1.95,
+        sunIntensity: 1.72,
         sunPos: [26, 64, 32],
         fillHex: 0x22d3ee,
-        fillIntensity: 0.62,
-        exposure: 1.12,
+        fillIntensity: 0.58,
+        exposure: 1.05,
       };
     case 'lotus':
       return {
-        skyHex: 0xc8d8d0,
-        fogHex: 0xd8dfd0,
-        fogDensity: 0.0035,
-        hemiSkyHex: 0xd6f0e4,
-        hemiGroundHex: 0x8a644e,
-        hemiIntensity: 0.95,
+        skyHex: 0xbdcfc7,
+        fogHex: 0xcdd7c8,
+        fogDensity: 0.0044,
+        hemiSkyHex: 0xd0ece0,
+        hemiGroundHex: 0x6d4f3d,
+        hemiIntensity: 0.84,
         sunHex: 0xffe8c2,
-        sunIntensity: 2.15,
+        sunIntensity: 1.84,
         sunPos: [36, 60, 28],
         fillHex: 0x2dd4bf,
         fillIntensity: 0.48,
-        exposure: 1.09,
+        exposure: 1.03,
       };
     case 'sunset':
       return {
-        skyHex: 0xdf977a,
-        fogHex: 0xe8a582,
-        fogDensity: 0.0035,
-        hemiSkyHex: 0xffc6a8,
-        hemiGroundHex: 0x6f4a54,
-        hemiIntensity: 0.92,
-        sunHex: 0xffc478,
-        sunIntensity: 2.35,
+        skyHex: 0xd48c70,
+        fogHex: 0xde9a78,
+        fogDensity: 0.0044,
+        hemiSkyHex: 0xffbfa0,
+        hemiGroundHex: 0x563943,
+        hemiIntensity: 0.82,
+        sunHex: 0xffc074,
+        sunIntensity: 1.94,
         sunPos: [56, 36, 22],
         fillHex: 0xa78bfa,
-        fillIntensity: 0.56,
-        exposure: 1.1,
+        fillIntensity: 0.54,
+        exposure: 1.02,
       };
     case 'abyss':
       return {
-        skyHex: 0x385478,
-        fogHex: 0x3f5b7d,
-        fogDensity: 0.0044,
-        hemiSkyHex: 0x9ec5f0,
-        hemiGroundHex: 0x2c3645,
-        hemiIntensity: 0.88,
+        skyHex: 0x314a6b,
+        fogHex: 0x385273,
+        fogDensity: 0.0052,
+        hemiSkyHex: 0x98c2ef,
+        hemiGroundHex: 0x242d3b,
+        hemiIntensity: 0.84,
         sunHex: 0xdceeff,
-        sunIntensity: 1.95,
+        sunIntensity: 1.76,
         sunPos: [-36, 56, 30],
         fillHex: 0x38bdf8,
-        fillIntensity: 0.64,
-        exposure: 1.14,
+        fillIntensity: 0.6,
+        exposure: 1.07,
       };
     case 'corrode':
       return {
-        skyHex: 0xbcccd9,
-        fogHex: 0xcad6df,
-        fogDensity: 0.0038,
-        hemiSkyHex: 0xd6e6f5,
-        hemiGroundHex: 0x6b6459,
-        hemiIntensity: 0.95,
+        skyHex: 0xb1c3d1,
+        fogHex: 0xc0cdd7,
+        fogDensity: 0.0046,
+        hemiSkyHex: 0xcfe1f2,
+        hemiGroundHex: 0x554f47,
+        hemiIntensity: 0.85,
         sunHex: 0xfff0d6,
-        sunIntensity: 1.95,
+        sunIntensity: 1.76,
         sunPos: [32, 56, 34],
         fillHex: 0x6ee7b7,
         fillIntensity: 0.46,
-        exposure: 1.08,
+        exposure: 1.02,
       };
     case 'summit':
       return {
-        skyHex: 0xbdd8f0,
-        fogHex: 0xd2e4f2,
-        fogDensity: 0.0034,
-        hemiSkyHex: 0xe0f2fe,
-        hemiGroundHex: 0x64748b,
-        hemiIntensity: 0.98,
-        sunHex: 0xfff8e8,
-        sunIntensity: 2.15,
+        skyHex: 0xb2cfe8,
+        fogHex: 0xc6daeb,
+        fogDensity: 0.0043,
+        hemiSkyHex: 0xdaf0fe,
+        hemiGroundHex: 0x505e73,
+        hemiIntensity: 0.86,
+        sunHex: 0xfff6e4,
+        sunIntensity: 1.84,
         sunPos: [38, 64, 24],
         fillHex: 0x7dd3fc,
-        fillIntensity: 0.52,
-        exposure: 1.08,
+        fillIntensity: 0.5,
+        exposure: 1.02,
       };
-    default: // ascent (Venetian Mediterranean golden daylight)
+    default: // ascent (Venetian Mediterranean daylight calibrated for crisp enemy silhouettes)
       return {
-        skyHex: 0xbcd9f5,
-        fogHex: 0xc9dff5,
-        fogDensity: 0.0032,
-        hemiSkyHex: 0xcbe8ff,
-        hemiGroundHex: 0x876f58,
-        hemiIntensity: 0.94,
-        sunHex: 0xfff2d6,
-        sunIntensity: 2.2,
+        skyHex: 0xb2d1ee,
+        fogHex: 0xc0d8ef,
+        fogDensity: 0.0042,
+        hemiSkyHex: 0xc6e4ff,
+        hemiGroundHex: 0x6d5946,
+        hemiIntensity: 0.84,
+        sunHex: 0xfff0d2,
+        sunIntensity: 1.88,
         sunPos: [38, 62, 30],
         fillHex: 0x8ec5fc,
         fillIntensity: 0.46,
-        exposure: 1.1,
+        exposure: 1.03,
       };
   }
 }
@@ -591,7 +594,12 @@ function buildValorantPhotoGradedTriplet(
   maxAniso: number,
   size: number,
   mapId = 'ascent'
-): { albedo: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+): {
+  albedo: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -739,6 +747,7 @@ function buildValorantPhotoGradedTriplet(
   return {
     albedo,
     normalMap: synth ? synth.normalMap : albedo,
+    bumpMap: synth ? synth.bumpMap : albedo,
     roughnessMap: synth ? synth.roughnessMap : albedo,
   };
 }
@@ -922,7 +931,7 @@ export function synthesizeNormalAndRoughnessFromImage(
   bumpStrength = 2.4,
   baseRoughness = 0.78,
   targetSize = 256
-): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } | null {
+): { normalMap: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } | null {
   if (typeof document === 'undefined') return null;
   try {
     const srcCanvas = document.createElement('canvas');
@@ -941,6 +950,12 @@ export function synthesizeNormalAndRoughnessFromImage(
     const rCtx = roughCanvas.getContext('2d')!;
     const rImg = rCtx.createImageData(targetSize, targetSize);
 
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = targetSize;
+    bumpCanvas.height = targetSize;
+    const bCtx = bumpCanvas.getContext('2d')!;
+    const bImg = bCtx.createImageData(targetSize, targetSize);
+
     for (let i = 0; i < total; i++) {
       const p = i * 4;
       const lum = (data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114) / 255;
@@ -952,12 +967,20 @@ export function synthesizeNormalAndRoughnessFromImage(
       rImg.data[p + 1] = rByte;
       rImg.data[p + 2] = rByte;
       rImg.data[p + 3] = 255;
+
+      const bByte = Math.round(THREE.MathUtils.clamp(lum, 0, 1) * 255);
+      bImg.data[p] = bByte;
+      bImg.data[p + 1] = bByte;
+      bImg.data[p + 2] = bByte;
+      bImg.data[p + 3] = 255;
     }
     rCtx.putImageData(rImg, 0, 0);
+    bCtx.putImageData(bImg, 0, 0);
 
     const normalCanvas = buildNormalCanvasFromHeight(height, targetSize, bumpStrength);
     return {
       normalMap: configurePbrTexture(normalCanvas, maxAniso, false, 1, 1),
+      bumpMap: configurePbrTexture(bumpCanvas, maxAniso, false, 1, 1),
       roughnessMap: configurePbrTexture(roughCanvas, maxAniso, false, 1, 1),
     };
   } catch {
@@ -1007,7 +1030,12 @@ function buildDetailedArchitecturalTriplet(
   maxAniso: number,
   size: number,
   seed: number
-): { albedo: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+): {
+  albedo: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
   const baseCol = new THREE.Color(baseHex);
   const accCol = new THREE.Color(accentHex);
   const br = baseCol.r * 255;
@@ -1032,6 +1060,12 @@ function buildDetailedArchitecturalTriplet(
   const rCtx = roughCanvas.getContext('2d')!;
   const rImg = rCtx.createImageData(size, size);
 
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d')!;
+  const bImg = bCtx.createImageData(size, size);
+
   const scale = size / 512;
 
   for (let y = 0; y < size; y++) {
@@ -1053,7 +1087,7 @@ function buildDetailedArchitecturalTriplet(
       let ao = 1.0;
 
       if (pattern === 'travertine' || pattern === 'sandstone') {
-        // Large staggered courtyard limestone/sandstone flagstones with beveled joints & wear
+        // High-detail staggered limestone / sandstone flagstones with beveled mortar joints, micro pitting & wear
         const tileH = Math.max(16, Math.round(128 * scale));
         const tileW = Math.max(32, Math.round(256 * scale));
         const row = Math.floor(y / tileH);
@@ -1061,44 +1095,57 @@ function buildDetailedArchitecturalTriplet(
         const lx = (x + ox) % tileW;
         const ly = y % tileH;
         const blockHash = hash2D(Math.floor((x + ox) / tileW), row, seed + 29);
-        const tone = 0.91 + blockHash * 0.18;
+        const tone = 0.89 + blockHash * 0.21;
         cr *= tone;
         cg *= tone * 0.99;
-        cb *= tone * 0.97;
-        const border = Math.max(2, Math.round(4 * scale));
-        const bevel = Math.max(4, Math.round(9 * scale));
-        if (lx < border || ly < border) {
-          h -= 0.42;
-          ao = 0.54;
-          rVal = 0.96;
-        } else if (lx < bevel || ly < bevel) {
-          h += 0.08;
-          ao = 1.05;
-          rVal = 0.72;
+        cb *= tone * 0.96;
+        const border = Math.max(2, Math.round(5 * scale));
+        const bevel = Math.max(5, Math.round(12 * scale));
+        const edgeDist = Math.min(lx, ly, tileW - 1 - lx, tileH - 1 - ly);
+        if (edgeDist < border) {
+          h = 0.09 + (nFine - 0.5) * 0.04;
+          ao = 0.46;
+          rVal = 0.97;
+        } else if (edgeDist < bevel) {
+          const t = (edgeDist - border) / Math.max(1, bevel - border);
+          h = 0.42 + t * 0.26 + (nMed - 0.5) * 0.08;
+          ao = 0.82 + t * 0.22;
+          rVal = 0.72 + (1 - t) * 0.14;
         } else {
-          rVal = 0.76 + blockHash * 0.12 + (nMed - 0.5) * 0.08;
+          // Travertine pores / sandstone mineral strata
+          const strata = Math.sin(v * Math.PI * 18 + nMacro * 4.5) * 0.05;
+          h = 0.64 + strata + (nMed - 0.5) * 0.14 + (nFine - 0.5) * 0.06;
+          rVal = 0.74 + blockHash * 0.14 + (nMed - 0.5) * 0.1;
         }
       } else if (pattern === 'cobble' || pattern === 'ashlar') {
-        // Ashlar stonework / castle masonry blocks with chiseled faces & mortar
-        const tileH = Math.max(12, Math.round(64 * scale));
-        const tileW = Math.max(24, Math.round(128 * scale));
+        // High-detail European cobblestone / chiseled ashlar masonry with rounded stone crowns & deep mortar troughs
+        const tileH = Math.max(14, Math.round(64 * scale));
+        const tileW = Math.max(24, Math.round(112 * scale));
         const row = Math.floor(y / tileH);
-        const ox = (row % 2) * (tileW >> 1);
+        const ox = (row % 2) * (tileW >> 1) + Math.round(hash2D(0, row, seed + 37) * tileW * 0.18);
         const lx = (x + ox) % tileW;
         const ly = y % tileH;
-        const blockHash = hash2D(Math.floor((x + ox) / tileW), row, seed + 41);
-        const tone = 0.84 + blockHash * 0.28;
-        cr *= tone;
-        cg *= tone;
-        cb *= tone * 0.98;
-        h = 0.54 + (blockHash - 0.5) * 0.2 + (nMed - 0.5) * 0.22 + (nFine - 0.5) * 0.08;
-        const border = Math.max(2, Math.round(5 * scale));
-        if (lx < border || ly < border) {
-          h = 0.1;
-          ao = 0.48;
-          rVal = 0.97;
+        const colIdx = Math.floor((x + ox) / tileW);
+        const blockHash = hash2D(colIdx, row, seed + 41);
+        const warmShift = (hash2D(colIdx, row, seed + 47) - 0.5) * 16;
+        const tone = 0.82 + blockHash * 0.30;
+        cr = cr * tone + warmShift;
+        cg = cg * tone + warmShift * 0.65;
+        cb = cb * tone * 0.97 - warmShift * 0.2;
+        const fx = lx / tileW;
+        const fy = ly / tileH;
+        const dx = Math.min(fx, 1 - fx) * 2;
+        const dy = Math.min(fy, 1 - fy) * 2;
+        const mortarW = pattern === 'cobble' ? 0.14 : 0.09;
+        const dome = Math.sin(Math.min(1, dx / 0.55) * Math.PI * 0.5) * Math.sin(Math.min(1, dy / 0.55) * Math.PI * 0.5);
+        if (dx < mortarW || dy < mortarW) {
+          h = 0.08 + nFine * 0.05;
+          ao = 0.42;
+          rVal = 0.98;
         } else {
-          rVal = 0.8 + (0.5 - nMed) * 0.16;
+          h = 0.36 + dome * 0.42 + (blockHash - 0.5) * 0.14 + (nMed - 0.5) * 0.18 + (nFine - 0.5) * 0.06;
+          ao = 0.78 + dome * 0.26;
+          rVal = 0.66 + (1 - dome) * 0.24 + (0.5 - nMed) * 0.12;
         }
       } else if (pattern === 'slate' || pattern === 'basalt') {
         // Dark honed slate / architectural volcanic tiles with gold/bronze inlay accents
@@ -1201,54 +1248,72 @@ function buildDetailedArchitecturalTriplet(
           rVal = 0.36;
         }
       } else if (pattern === 'stucco' || pattern === 'monastery' || pattern === 'terracotta') {
-        // Layered architectural plaster wall: smooth sunlit upper stucco + decorative dado band + heavy stone lower plinth
+        // High-detail Venetian stucco + exposed running-bond brick patches + dado molding + stone base plinth
         if (v < 0.72) {
-          // Textured hand-troweled Mediterranean/Monastery stucco with subtle exposed stone patches
-          const patch = nMacro > 0.68 ? 1 : 0;
+          // Hand-troweled Mediterranean stucco with organic plaster sweeps & weathered exposed brick patches
+          const patch = nMacro > 0.65 ? 1 : 0;
           if (patch) {
-            const bRow = Math.floor(y / Math.max(8, Math.round(26 * scale)));
-            const bCol = Math.floor((x + (bRow % 2) * 24) / Math.max(16, Math.round(52 * scale)));
-            const brickTone = 0.8 + hash2D(bCol, bRow, seed + 91) * 0.25;
-            cr = (cr * 0.78 + 148 * 0.22) * brickTone;
-            cg = (cg * 0.75 + 102 * 0.25) * brickTone;
-            cb = (cb * 0.72 + 82 * 0.28) * brickTone;
-            h -= 0.14;
-            rVal = 0.9;
+            const brickH = Math.max(8, Math.round(24 * scale));
+            const brickW = Math.max(16, Math.round(54 * scale));
+            const bRow = Math.floor(y / brickH);
+            const bOx = (bRow % 2) * (brickW >> 1);
+            const bLx = (x + bOx) % brickW;
+            const bLy = y % brickH;
+            const bCol = Math.floor((x + bOx) / brickW);
+            const brickTone = 0.76 + hash2D(bCol, bRow, seed + 91) * 0.30;
+            const mortar = Math.max(2, Math.round(3.5 * scale));
+            if (bLx < mortar || bLy < mortar) {
+              cr = cr * 0.55 + 64 * 0.45;
+              cg = cg * 0.55 + 58 * 0.45;
+              cb = cb * 0.55 + 52 * 0.45;
+              h = 0.22;
+              ao = 0.58;
+              rVal = 0.96;
+            } else {
+              cr = (cr * 0.54 + 158 * 0.46) * brickTone;
+              cg = (cg * 0.52 + 92 * 0.48) * brickTone;
+              cb = (cb * 0.50 + 72 * 0.50) * brickTone;
+              h = 0.44 + (nMed - 0.5) * 0.14 + (nFine - 0.5) * 0.05;
+              ao = 0.88;
+              rVal = 0.88 + (nFine - 0.5) * 0.08;
+            }
           } else {
-            h = 0.62 + (nMacro - 0.5) * 0.12 + (nMed - 0.5) * 0.1 + (nFine - 0.5) * 0.05;
-            rVal = 0.84;
+            const trowel = Math.sin(u * Math.PI * 10 + v * Math.PI * 6 + nMacro * 5.0) * 0.05;
+            h = 0.66 + trowel + (nMacro - 0.5) * 0.14 + (nMed - 0.5) * 0.11 + (nFine - 0.5) * 0.05;
+            rVal = 0.80 + (nMed - 0.5) * 0.12;
           }
           // Vertical architectural plaster panel groove
           if (Math.abs(u - 0.5) < 0.008 || u < 0.008 || u > 0.992) {
-            h -= 0.2;
-            ao = 0.74;
+            h -= 0.22;
+            ao = 0.70;
           }
         } else if (v < 0.77) {
-          // Decorative accent wainscoting cornice strip
+          // Decorative accent wainscoting cornice strip with crisp underside shadow
           cr = ar * 0.62 + cr * 0.38;
           cg = ag * 0.62 + cg * 0.38;
           cb = ab * 0.62 + cb * 0.38;
-          h = 0.82;
-          ao = 1.08;
-          rVal = 0.58;
+          h = 0.86;
+          ao = v > 0.755 ? 0.72 : 1.08;
+          rVal = 0.56;
         } else {
-          // Grounded stone masonry plinth at lower wall
+          // Grounded stone masonry plinth at lower wall with subtle dampness & contact darkening
           const bh = Math.max(10, Math.round(36 * scale));
           const bw = Math.max(20, Math.round(80 * scale));
           const row = Math.floor(y / bh);
           const ox = (row % 2) * (bw >> 1);
           const lx = (x + ox) % bw;
           const ly = y % bh;
-          cr *= 0.62;
-          cg *= 0.61;
-          cb *= 0.60;
+          const footDarken = 1.0 - Math.max(0, (v - 0.88) / 0.12) * 0.22;
+          cr *= 0.62 * footDarken;
+          cg *= 0.61 * footDarken;
+          cb *= 0.60 * footDarken;
           if (lx < 3 || ly < 3) {
-            h = 0.12;
-            ao = 0.5;
-            rVal = 0.96;
+            h = 0.10;
+            ao = 0.46;
+            rVal = 0.97;
           } else {
-            h = 0.54 + (nMed - 0.5) * 0.2;
-            rVal = 0.9;
+            h = 0.54 + (nMed - 0.5) * 0.22;
+            rVal = 0.88;
           }
         }
       } else if (pattern === 'roof') {
@@ -1289,17 +1354,25 @@ function buildDetailedArchitecturalTriplet(
       rImg.data[p + 1] = rByte;
       rImg.data[p + 2] = rByte;
       rImg.data[p + 3] = 255;
+
+      const bByte = Math.round(height[idx] * 255);
+      bImg.data[p] = bByte;
+      bImg.data[p + 1] = bByte;
+      bImg.data[p + 2] = bByte;
+      bImg.data[p + 3] = 255;
     }
   }
 
   aCtx.putImageData(aImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
-  const bumpStrength = pattern === 'steel' || pattern === 'metal' ? 2.4 : 3.6;
+  bCtx.putImageData(bImg, 0, 0);
+  const bumpStrength = pattern === 'steel' || pattern === 'metal' ? 2.4 : 3.8;
   const normalCanvas = buildNormalCanvasFromHeight(height, size, bumpStrength);
 
   return {
     albedo: configurePbrTexture(albedoCanvas, maxAniso, true, 1, 1),
     normalMap: configurePbrTexture(normalCanvas, maxAniso, false, 1, 1),
+    bumpMap: configurePbrTexture(bumpCanvas, maxAniso, false, 1, 1),
     roughnessMap: configurePbrTexture(roughCanvas, maxAniso, false, 1, 1),
   };
 }
@@ -1517,10 +1590,20 @@ export function buildBiomePbrMaterialSet(
   const materials: THREE.Material[] = [];
   let disposed = false;
 
-  const track = <T extends { albedo: THREE.Texture; normalMap: THREE.Texture; roughnessMap: THREE.Texture }>(
+  const track = <
+    T extends {
+      albedo: THREE.Texture;
+      normalMap: THREE.Texture;
+      bumpMap?: THREE.Texture;
+      roughnessMap: THREE.Texture;
+    },
+  >(
     bundle: T
   ): T => {
     textures.push(bundle.albedo, bundle.normalMap, bundle.roughnessMap);
+    if (bundle.bumpMap && bundle.bumpMap !== bundle.albedo) {
+      textures.push(bundle.bumpMap);
+    }
     return bundle;
   };
 
@@ -1568,10 +1651,12 @@ export function buildBiomePbrMaterialSet(
       map: floorMaps.albedo,
       normalMap: floorMaps.normalMap,
       normalScale: new THREE.Vector2(0.88, 0.88),
+      bumpMap: floorMaps.bumpMap,
+      bumpScale: 0.04,
       roughnessMap: floorMaps.roughnessMap,
       roughness: 0.92,
       metalness: spec.floorKind === 'steel' ? 0.28 : 0.04,
-      envMapIntensity: 0.68,
+      envMapIntensity: 0.64,
     })
   );
 
@@ -1580,10 +1665,12 @@ export function buildBiomePbrMaterialSet(
       map: wallMaps.albedo,
       normalMap: wallMaps.normalMap,
       normalScale: new THREE.Vector2(0.95, 0.95),
+      bumpMap: wallMaps.bumpMap,
+      bumpScale: 0.048,
       roughnessMap: wallMaps.roughnessMap,
       roughness: 0.9,
       metalness: spec.wallKind === 'shipyard' ? 0.28 : 0.04,
-      envMapIntensity: 0.66,
+      envMapIntensity: 0.62,
     })
   );
 
@@ -1593,10 +1680,12 @@ export function buildBiomePbrMaterialSet(
       map: wallMaps.albedo,
       normalMap: wallMaps.normalMap,
       normalScale: new THREE.Vector2(1.0, 1.0),
+      bumpMap: wallMaps.bumpMap,
+      bumpScale: 0.052,
       roughnessMap: wallMaps.roughnessMap,
       roughness: 0.92,
       metalness: spec.wallKind === 'shipyard' ? 0.3 : 0.06,
-      envMapIntensity: 0.64,
+      envMapIntensity: 0.6,
     })
   );
 
@@ -1605,10 +1694,12 @@ export function buildBiomePbrMaterialSet(
       map: trimMaps.albedo,
       normalMap: trimMaps.normalMap,
       normalScale: new THREE.Vector2(0.78, 0.78),
+      bumpMap: trimMaps.bumpMap,
+      bumpScale: 0.036,
       roughnessMap: trimMaps.roughnessMap,
       roughness: 0.76,
       metalness: 0.14,
-      envMapIntensity: 0.74,
+      envMapIntensity: 0.72,
     })
   );
 
@@ -1776,6 +1867,9 @@ export function buildBiomePbrMaterialSet(
         for (const m of targetMats) {
           m.map = upgraded.albedo;
           m.normalMap = upgraded.normalMap;
+          if ('bumpMap' in m) {
+            m.bumpMap = upgraded.bumpMap;
+          }
           m.roughnessMap = upgraded.roughnessMap;
           m.needsUpdate = true;
         }
@@ -1928,6 +2022,8 @@ export function buildArchitectural3DDressing(
   const glassMatrices: THREE.Matrix4[] = [];
   const glowMatrices: THREE.Matrix4[] = [];
   const roofMatrices: THREE.Matrix4[] = [];
+  const groundAoSkirtMatrices: THREE.Matrix4[] = [];
+  const wallFootAoMatrices: THREE.Matrix4[] = [];
 
   const m4 = new THREE.Matrix4();
   const pos = new THREE.Vector3();
@@ -1962,24 +2058,32 @@ export function buildArchitectural3DDressing(
     const cz = (b.minZ + b.maxZ) * 0.5;
     const rotY = b.rotY ?? 0;
 
+    // Ground-contact Ambient Occlusion dark skirt on floor-seated structures (eliminates floating box feel!)
+    if (b.minY <= 0.08 && h >= 0.45 && (w >= 0.35 || d >= 0.35)) {
+      pushBox(groundAoSkirtMatrices, cx, b.minY + 0.012, cz, w + 0.56, 0.018, d + 0.56, rotY);
+      pushBox(wallFootAoMatrices, cx, b.minY + 0.14, cz, w + 0.19, 0.28, d + 0.19, rotY);
+    }
+
     if (b.surf === 'wall') {
-      // 1. Molded base plinth + projecting crown cornice ledge
-      if (h >= 1.8) {
+      // 1. Molded lower baseboard plinth + dark scuff kick-strip + projecting upper crown cornice ledge
+      if (h >= 1.4) {
         pushBox(trimMatrices, cx, b.minY + 0.16, cz, w + 0.14, 0.32, d + 0.14, rotY);
+        pushBox(metalMatrices, cx, b.minY + 0.045, cz, w + 0.17, 0.09, d + 0.17, rotY);
         pushBox(trimMatrices, cx, b.maxY + 0.11, cz, w + 0.24, 0.22, d + 0.24, rotY);
-        // Secondary stepped fascia molding under roof line
-        if (h >= 3.2) {
-          pushBox(wallDetailMatrices, cx, b.maxY - 0.18, cz, w + 0.12, 0.16, d + 0.12, rotY);
+        // Secondary stepped fascia molding under crown cornice
+        if (h >= 2.6) {
+          pushBox(wallDetailMatrices, cx, b.maxY - 0.18, cz, w + 0.13, 0.18, d + 0.13, rotY);
         }
       }
 
-      // 2. Vertical structural pilasters/columns + recessed framed windows along long facades
+      // 2. Corner pilasters/columns on EVERY wall (breaks box corners!) + intermediate bays on long facades
       const longAlongX = w >= d;
       const majorLen = longAlongX ? w : d;
       const minorLen = longAlongX ? d : w;
 
-      if (h >= 2.6 && majorLen >= 3.4) {
-        const bayCount = Math.min(8, Math.max(2, Math.floor(majorLen / 4.2)));
+      if (h >= 1.8 && majorLen >= 1.6) {
+        const bayCount =
+          majorLen >= 3.8 ? Math.min(8, Math.max(2, Math.floor(majorLen / 4.2))) : 1;
         const cosR = Math.cos(rotY);
         const sinR = Math.sin(rotY);
 
@@ -1989,13 +2093,15 @@ export function buildArchitectural3DDressing(
           const lz = longAlongX ? 0 : offset;
           const wx = cx + lx * cosR + lz * sinR;
           const wz = cz - lx * sinR + lz * cosR;
-          const pw = longAlongX ? 0.36 : minorLen + 0.22;
-          const pd = longAlongX ? minorLen + 0.22 : 0.36;
+          const isCorner = k === 0 || k === bayCount;
+          const colThick = isCorner ? 0.42 : 0.34;
+          const pw = longAlongX ? colThick : minorLen + (isCorner ? 0.26 : 0.20);
+          const pd = longAlongX ? minorLen + (isCorner ? 0.26 : 0.20) : colThick;
           // Pilaster shaft
           pushBox(wallDetailMatrices, wx, b.minY + h * 0.5, wz, pw, h, pd, rotY);
           // Pilaster capital & pedestal
-          pushBox(trimMatrices, wx, b.maxY - 0.14, wz, pw + 0.1, 0.24, pd + 0.1, rotY);
-          pushBox(trimMatrices, wx, b.minY + 0.2, wz, pw + 0.1, 0.4, pd + 0.1, rotY);
+          pushBox(trimMatrices, wx, b.maxY - 0.14, wz, pw + 0.12, 0.26, pd + 0.12, rotY);
+          pushBox(trimMatrices, wx, b.minY + 0.2, wz, pw + 0.12, 0.4, pd + 0.12, rotY);
         }
 
         // Architectural framed upper windows & subtle glowing sconces between pilasters on tall buildings
@@ -2059,9 +2165,23 @@ export function buildArchitectural3DDressing(
       pushBox(glowMatrices, cx, b.minY + h * 0.5, cz, w + 0.04, Math.min(0.14, h * 0.08), d + 0.04, rotY);
     } else if (b.surf === 'wood') {
       // Heavy timber corner posts & iron corner strap bands
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
       pushBox(trimMatrices, cx, b.maxY - 0.07, cz, w + 0.06, 0.14, d + 0.06, rotY);
       pushBox(trimMatrices, cx, b.minY + 0.07, cz, w + 0.06, 0.14, d + 0.06, rotY);
       pushBox(metalMatrices, cx, b.minY + h * 0.5, cz, w + 0.04, 0.08, d + 0.04, rotY);
+      const hx = Math.max(0.05, w * 0.5 - 0.02);
+      const hz = Math.max(0.05, d * 0.5 - 0.02);
+      for (const [sx, sz] of [
+        [-hx, -hz],
+        [hx, -hz],
+        [-hx, hz],
+        [hx, hz],
+      ]) {
+        const wx = cx + sx * cosR + sz * sinR;
+        const wz = cz - sx * sinR + sz * cosR;
+        pushBox(trimMatrices, wx, b.minY + h * 0.5, wz, 0.11, h + 0.01, 0.11, rotY);
+      }
     } else if (b.surf === 'elevated') {
       // Beveled steel/stone edge coping lip around elevated walkways & Heaven decks
       pushBox(metalMatrices, cx, b.maxY - 0.06, cz, w + 0.12, 0.13, d + 0.12, rotY);
@@ -2127,14 +2247,15 @@ export function buildArchitectural3DDressing(
     }
   }
 
-  // Build compact InstancedMesh batches (only ~6 draw calls for hundreds of 3D architectural details!)
+  // Build compact InstancedMesh batches (~8 draw calls for hundreds of 3D architectural details + AO skirts!)
   const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
 
   const emitBatch = (
     name: string,
     matrices: THREE.Matrix4[],
     mat: THREE.Material,
-    castShadow: boolean
+    castShadow: boolean,
+    receiveShadow = true
   ) => {
     if (matrices.length === 0) return;
     const im = new THREE.InstancedMesh(unitBoxGeo, mat, matrices.length);
@@ -2146,11 +2267,30 @@ export function buildArchitectural3DDressing(
     im.computeBoundingSphere();
     im.userData.__isCollidable = false;
     im.castShadow = !isSoftwareGl && castShadow;
-    im.receiveShadow = !isSoftwareGl;
+    im.receiveShadow = !isSoftwareGl && receiveShadow;
     im.matrixAutoUpdate = false;
     im.updateMatrix();
     dressing.add(im);
   };
+
+  const groundAoSkirtMat = new THREE.MeshBasicMaterial({
+    color: 0x060910,
+    transparent: true,
+    opacity: 0.32,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const wallFootAoMat = new THREE.MeshBasicMaterial({
+    color: 0x080c14,
+    transparent: true,
+    opacity: 0.22,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
 
   emitBatch('ArchTrimBatch', trimMatrices, mats.trim, true);
   emitBatch('ArchMetalBatch', metalMatrices, mats.metal, true);
@@ -2158,6 +2298,8 @@ export function buildArchitectural3DDressing(
   emitBatch('ArchWindowGlassBatch', glassMatrices, mats.glass, false);
   emitBatch('ArchGlowBatch', glowMatrices, mats.accentGlow, false);
   emitBatch('ArchRoofBatch', roofMatrices, mats.roof, true);
+  emitBatch('ArchGroundAoSkirtBatch', groundAoSkirtMatrices, groundAoSkirtMat, false, false);
+  emitBatch('ArchWallFootAoBatch', wallFootAoMatrices, wallFootAoMat, false, false);
 
   // Add biome-specific iconic overhead & perimeter 3D structures (non-collidable)
   if (spec.skylineStyle === 'underwater') {
@@ -2273,6 +2415,81 @@ float alGameRamp(float x) {
 }
 `;
 
+/** Standing VALORANT/AimPro head-center elevation above floor in meters */
+export const AIMPRO_HEAD_LEVEL_HEIGHT_M = 1.58;
+
+/**
+ * Shared reactive shader uniforms for AimPro's world-space visual training guides:
+ * - Cyan horizontal head-level wall guide line (at floorY + 1.58m on vertical walls)
+ * - Tactical 1m/4m ground grid projected onto horizontal floors & elevated platforms
+ */
+export const AIMPRO_VISUAL_GUIDE_UNIFORMS = {
+  uRpHeadLineEnabled: { value: 0.0 },
+  uRpGroundGridEnabled: { value: 0.0 },
+  uRpFloorY: { value: 0.0 },
+  uRpHeadLineOffset: { value: AIMPRO_HEAD_LEVEL_HEIGHT_M },
+};
+
+export function setAimProVisualGuides(opts: {
+  headLevelGuideLines?: boolean;
+  groundGridOverlay?: boolean;
+  floorY?: number;
+}): void {
+  if (typeof opts.headLevelGuideLines === 'boolean') {
+    AIMPRO_VISUAL_GUIDE_UNIFORMS.uRpHeadLineEnabled.value = opts.headLevelGuideLines ? 1.0 : 0.0;
+  }
+  if (typeof opts.groundGridOverlay === 'boolean') {
+    AIMPRO_VISUAL_GUIDE_UNIFORMS.uRpGroundGridEnabled.value = opts.groundGridOverlay ? 1.0 : 0.0;
+  }
+  if (typeof opts.floorY === 'number' && Number.isFinite(opts.floorY)) {
+    AIMPRO_VISUAL_GUIDE_UNIFORMS.uRpFloorY.value = opts.floorY;
+  }
+}
+
+const AIMPRO_WORLD_GUIDES_GLSL = `
+uniform float uRpHeadLineEnabled;
+uniform float uRpGroundGridEnabled;
+uniform float uRpFloorY;
+uniform float uRpHeadLineOffset;
+`;
+
+const AIMPRO_WORLD_GUIDES_EMISSIVE_GLSL = `
+{
+  // 1) World-space Cyan Head-Level Horizontal Guide Line on vertical walls (floorY + 1.58m)
+  if (uRpHeadLineEnabled > 0.5) {
+    float alVertWall = smoothstep(0.42, 0.16, abs(vAlWorldNormal.y));
+    if (alVertWall > 0.01) {
+      float alRelY = vAlSurfacePos.y - (uRpFloorY + uRpHeadLineOffset);
+      float alFwY = max(fwidth(vAlSurfacePos.y), 0.008);
+      float alCore = 1.0 - smoothstep(0.016, 0.016 + alFwY * 1.4, abs(alRelY));
+      float alHalo = 1.0 - smoothstep(0.025, 0.075 + alFwY * 1.6, abs(alRelY));
+      // Subtle 2m horizontal tick hash along the head-level line
+      float alHorizCoord = abs(vAlWorldNormal.x) > abs(vAlWorldNormal.z) ? vAlSurfacePos.z : vAlSurfacePos.x;
+      float alTickDist = abs(fract(alHorizCoord * 0.5 + 0.5) - 0.5) * 2.0;
+      float alTick = (1.0 - smoothstep(0.014, 0.028, alTickDist)) * (1.0 - smoothstep(0.065, 0.085, abs(alRelY)));
+      float alGuideAlpha = clamp(alCore * 0.96 + alHalo * 0.28 + alTick * 0.45, 0.0, 1.0) * alVertWall;
+      totalEmissiveRadiance += vec3(0.08, 0.94, 1.0) * alGuideAlpha * 1.35;
+    }
+  }
+  // 2) World-space Tactical Floor Grid (1m minor + 4m cyan-tinted major lines)
+  if (uRpGroundGridEnabled > 0.5) {
+    float alHorizFloor = smoothstep(0.68, 0.88, vAlWorldNormal.y);
+    if (alHorizFloor > 0.01) {
+      vec2 alGp = vAlSurfacePos.xz;
+      vec2 alFw = max(fwidth(alGp), vec2(0.012));
+      vec2 alG1 = abs(fract(alGp - 0.5) - 0.5) / alFw;
+      float alMinor = 1.0 - min(min(alG1.x, alG1.y), 1.0);
+      vec2 alG4 = abs(fract(alGp * 0.25 - 0.5) - 0.5) / (alFw * 0.25);
+      float alMajor = 1.0 - min(min(alG4.x, alG4.y), 1.0);
+      float alDistFade = 1.0 - smoothstep(32.0, 68.0, length(vViewPosition));
+      vec3 alGridCol = mix(vec3(0.62, 0.78, 0.88) * 0.34, vec3(0.12, 0.90, 0.98) * 0.85, alMajor);
+      float alGridMask = max(alMinor * 0.42, alMajor * 0.88) * alHorizFloor * alDistFade;
+      totalEmissiveRadiance += alGridCol * alGridMask;
+    }
+  }
+}
+`;
+
 export interface AimProSurfaceShaderOptions {
   pattern: 'tile' | 'stone';
   tileMeters?: number;
@@ -2284,6 +2501,7 @@ export interface AimProSurfaceShaderOptions {
 /**
  * Attaches AimPro's anti-aliased screen-derivative world-space triplanar architectural shader
  * (`tile` tactical concrete slab seams or `stone` Voronoi ashlar masonry) + stylized contrast ramp
+ * + ground-contact ambient occlusion band + live toggleable cyan head-level guide & ground grid
  * onto a MeshStandardMaterial while preserving base albedo/normal maps and InstancedMesh matrices.
  */
 export function attachAimProSurfaceShader(
@@ -2304,11 +2522,16 @@ export function attachAimProSurfaceShader(
     derivatives: true,
   };
   mat.customProgramCacheKey = () =>
-    `aimpro_surf_${pattern}_${tileMeters.toFixed(2)}_${patternBlend.toFixed(2)}_${rampStrength.toFixed(2)}`;
+    `aimpro_surf_v2_${pattern}_${tileMeters.toFixed(2)}_${patternBlend.toFixed(2)}_${rampStrength.toFixed(2)}`;
 
   const prevCompile = mat.onBeforeCompile;
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) prevCompile(shader, renderer);
+
+    shader.uniforms.uRpHeadLineEnabled = AIMPRO_VISUAL_GUIDE_UNIFORMS.uRpHeadLineEnabled;
+    shader.uniforms.uRpGroundGridEnabled = AIMPRO_VISUAL_GUIDE_UNIFORMS.uRpGroundGridEnabled;
+    shader.uniforms.uRpFloorY = AIMPRO_VISUAL_GUIDE_UNIFORMS.uRpFloorY;
+    shader.uniforms.uRpHeadLineOffset = AIMPRO_VISUAL_GUIDE_UNIFORMS.uRpHeadLineOffset;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -2339,6 +2562,7 @@ vAlWorldNormal = normalize(mat3(modelMatrix) * alWn);`
         `#include <common>
 varying vec3 vAlSurfacePos;
 varying vec3 vAlWorldNormal;
+${AIMPRO_WORLD_GUIDES_GLSL}
 ${AIMPRO_GAME_RAMP_GLSL}
 float alHash1(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -2392,7 +2616,16 @@ float alStoneMask(vec2 p, float px, float scale, out float cellShade) {
   float alSeam = ${pattern === 'stone' ? `alStoneMask(alUv, alPx, ${tileMeters.toFixed(3)}, alShade)` : `alTileMask(alUv, alPx, ${tileMeters.toFixed(3)}, alShade)`};
   vec3 alPatCol = diffuseColor.rgb * alShade * (1.0 - alSeam * ${seamDarken.toFixed(3)});
   diffuseColor.rgb = mix(diffuseColor.rgb, alPatCol, ${patternBlend.toFixed(3)});
+  // Ground-contact Ambient Occlusion dark band along bottom 0.58m of vertical walls/covers
+  float alWallFactor = smoothstep(0.25, 0.72, 1.0 - abs(vAlWorldNormal.y));
+  float alGroundAo = mix(0.70, 1.0, smoothstep(0.0, 0.58, max(0.0, vAlSurfacePos.y - uRpFloorY)));
+  diffuseColor.rgb *= mix(1.0, alGroundAo, alWallFactor);
 }`
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+${AIMPRO_WORLD_GUIDES_EMISSIVE_GLSL}`
       )
       .replace(
         '#include <lights_fragment_end>',
@@ -2486,23 +2719,34 @@ export function buildAimProBlockEdges(
 
 /**
  * Applies AimPro's crisp 32-step AL_GAME_RAMP diffuse contrast separation to opaque
- * materials (e.g. .glb map geometry) without overriding existing hand-painted textures.
+ * materials (e.g. .glb map geometry & 1P viewmodels). When `enableWorldGuides` is true
+ * (map architecture only), also projects live-toggleable cyan head-level wall guide lines,
+ * ground tactical grid, and subtle floor-contact AO directly onto .glb meshes!
  */
 export function attachAimProGameContrastShader(
   mat: THREE.MeshStandardMaterial,
-  rampStrength = 0.62
+  rampStrength = 0.62,
+  opts?: { enableWorldGuides?: boolean }
 ): THREE.MeshStandardMaterial {
   if (mat.userData.__alAimProRampAttached) return mat;
   mat.userData.__alAimProRampAttached = true;
   const s = THREE.MathUtils.clamp(rampStrength, 0.0, 1.0);
+  const enableWorldGuides = Boolean(opts?.enableWorldGuides);
   const hasOwnCacheKey = Object.prototype.hasOwnProperty.call(mat, 'customProgramCacheKey');
   const prevCacheKey = hasOwnCacheKey ? mat.customProgramCacheKey.bind(mat) : null;
   const hasOwnCompile = Object.prototype.hasOwnProperty.call(mat, 'onBeforeCompile');
   const prevCompile = hasOwnCompile ? mat.onBeforeCompile : null;
 
+  if (enableWorldGuides) {
+    (mat as unknown as { extensions?: Record<string, boolean> }).extensions = {
+      ...((mat as unknown as { extensions?: Record<string, boolean> }).extensions ?? {}),
+      derivatives: true,
+    };
+  }
+
   mat.customProgramCacheKey = () => {
     const base = prevCacheKey ? prevCacheKey() : '';
-    const tag = `aimpro_ramp_${s.toFixed(2)}`;
+    const tag = `aimpro_ramp_${s.toFixed(2)}${enableWorldGuides ? '_wg1' : ''}`;
     return base ? `${base}_${tag}` : tag;
   };
   mat.onBeforeCompile = (shader, renderer) => {
@@ -2514,6 +2758,53 @@ export function attachAimProGameContrastShader(
         `#include <common>\n${AIMPRO_GAME_RAMP_GLSL}`
       );
     }
+
+    if (enableWorldGuides && shader.fragmentShader.includes('#include <emissivemap_fragment>')) {
+      shader.uniforms.uRpHeadLineEnabled = AIMPRO_VISUAL_GUIDE_UNIFORMS.uRpHeadLineEnabled;
+      shader.uniforms.uRpGroundGridEnabled = AIMPRO_VISUAL_GUIDE_UNIFORMS.uRpGroundGridEnabled;
+      shader.uniforms.uRpFloorY = AIMPRO_VISUAL_GUIDE_UNIFORMS.uRpFloorY;
+      shader.uniforms.uRpHeadLineOffset = AIMPRO_VISUAL_GUIDE_UNIFORMS.uRpHeadLineOffset;
+
+      if (!shader.vertexShader.includes('vAlSurfacePos')) {
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+varying vec3 vAlSurfacePos;
+varying vec3 vAlWorldNormal;`
+          )
+          .replace(
+            '#include <project_vertex>',
+            `#include <project_vertex>
+vec4 alWp = vec4(transformed, 1.0);
+#ifdef USE_INSTANCING
+  alWp = instanceMatrix * alWp;
+#endif
+alWp = modelMatrix * alWp;
+vAlSurfacePos = alWp.xyz;
+vec3 alWn = objectNormal;
+#ifdef USE_INSTANCING
+  alWn = mat3(instanceMatrix) * alWn;
+#endif
+vAlWorldNormal = normalize(mat3(modelMatrix) * alWn);`
+          );
+      }
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vAlSurfacePos;
+varying vec3 vAlWorldNormal;
+${AIMPRO_WORLD_GUIDES_GLSL}`
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+${AIMPRO_WORLD_GUIDES_EMISSIVE_GLSL}`
+        );
+    }
+
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <lights_fragment_end>',
       `#include <lights_fragment_end>
@@ -2529,5 +2820,157 @@ export function attachAimProGameContrastShader(
   mat.needsUpdate = true;
   return mat;
 }
+
+export interface TacticalVisualGuides3D {
+  group: THREE.Group;
+  headLineGroup: THREE.Group;
+  groundGridGroup: THREE.Group;
+  setVisibility: (showHeadLine: boolean, showGroundGrid: boolean) => void;
+  dispose: () => void;
+}
+
+/**
+ * Builds crisp pure-Three.js 3D tactical reference overlays (non-collidable):
+ * 1) Cyan horizontal head-level guide bands on walls & tall covers (y = floorY + 1.58m)
+ * 2) Tactical 1m minor / 4m major cyan-accented ground grid across arena bounds
+ * Guarantees full support on both procedural maps and software WebGL fallback!
+ */
+export function buildTacticalVisualGuides3D(
+  boxes: WorldBoxInput[],
+  bounds: { minX: number; maxX: number; minZ: number; maxZ: number; floorY: number }
+): TacticalVisualGuides3D {
+  const root = new THREE.Group();
+  root.name = 'AimProTacticalVisualGuides3D';
+  root.userData.__isCollidable = false;
+
+  const headLineGroup = new THREE.Group();
+  headLineGroup.name = 'AimProHeadLevelGuide3D';
+  headLineGroup.userData.__isCollidable = false;
+  headLineGroup.visible = false;
+
+  const groundGridGroup = new THREE.Group();
+  groundGridGroup.name = 'AimProGroundGrid3D';
+  groundGridGroup.userData.__isCollidable = false;
+  groundGridGroup.visible = false;
+
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  // 1) 3D Cyan Head-Level Horizontal Wall Ribbons (y = floorY + 1.58m)
+  const headY = bounds.floorY + AIMPRO_HEAD_LEVEL_HEIGHT_M;
+  const bandMatrices: THREE.Matrix4[] = [];
+  const m4 = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scl = new THREE.Vector3();
+  const yAxis = new THREE.Vector3(0, 1, 0);
+
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    if (b.surf !== 'wall' && b.surf !== 'cover') continue;
+    if (b.minY > headY - 0.1 || b.maxY < headY + 0.1) continue;
+    const w = Math.max(0.1, b.maxX - b.minX);
+    const d = Math.max(0.1, b.maxZ - b.minZ);
+    const cx = (b.minX + b.maxX) * 0.5;
+    const cz = (b.minZ + b.maxZ) * 0.5;
+    pos.set(cx, headY, cz);
+    quat.setFromAxisAngle(yAxis, b.rotY ?? 0);
+    scl.set(w + 0.045, 0.032, d + 0.045);
+    m4.compose(pos, quat, scl);
+    bandMatrices.push(m4.clone());
+  }
+
+  if (bandMatrices.length > 0) {
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const cyanBandMat = new THREE.MeshBasicMaterial({
+      color: 0x22e8ff,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const inst = new THREE.InstancedMesh(unitBoxGeo, cyanBandMat, bandMatrices.length);
+    for (let i = 0; i < bandMatrices.length; i++) {
+      inst.setMatrixAt(i, bandMatrices[i]);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
+    inst.userData.__isCollidable = false;
+    inst.matrixAutoUpdate = false;
+    inst.updateMatrix();
+    headLineGroup.add(inst);
+    disposables.push(unitBoxGeo, cyanBandMat);
+  }
+
+  // 2) 3D Tactical Ground Grid (1m minor + 4m cyan major lines at floorY + 0.022m)
+  const minX = Math.floor(bounds.minX);
+  const maxX = Math.ceil(bounds.maxX);
+  const minZ = Math.floor(bounds.minZ);
+  const maxZ = Math.ceil(bounds.maxZ);
+  const gy = bounds.floorY + 0.022;
+
+  const minorVerts: number[] = [];
+  const majorVerts: number[] = [];
+
+  for (let x = minX; x <= maxX; x += 1) {
+    const target = x % 4 === 0 ? majorVerts : minorVerts;
+    target.push(x, gy, minZ, x, gy, maxZ);
+  }
+  for (let z = minZ; z <= maxZ; z += 1) {
+    const target = z % 4 === 0 ? majorVerts : minorVerts;
+    target.push(minX, gy, z, maxX, gy, z);
+  }
+
+  if (minorVerts.length > 0) {
+    const minorGeo = new THREE.BufferGeometry();
+    minorGeo.setAttribute('position', new THREE.Float32BufferAttribute(minorVerts, 3));
+    const minorMat = new THREE.LineBasicMaterial({
+      color: 0x94b8cc,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+    });
+    const minorLines = new THREE.LineSegments(minorGeo, minorMat);
+    minorLines.userData.__isCollidable = false;
+    minorLines.matrixAutoUpdate = false;
+    minorLines.updateMatrix();
+    groundGridGroup.add(minorLines);
+    disposables.push(minorGeo, minorMat);
+  }
+
+  if (majorVerts.length > 0) {
+    const majorGeo = new THREE.BufferGeometry();
+    majorGeo.setAttribute('position', new THREE.Float32BufferAttribute(majorVerts, 3));
+    const majorMat = new THREE.LineBasicMaterial({
+      color: 0x22e8ff,
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+    });
+    const majorLines = new THREE.LineSegments(majorGeo, majorMat);
+    majorLines.userData.__isCollidable = false;
+    majorLines.matrixAutoUpdate = false;
+    majorLines.updateMatrix();
+    groundGridGroup.add(majorLines);
+    disposables.push(majorGeo, majorMat);
+  }
+
+  root.add(headLineGroup, groundGridGroup);
+
+  return {
+    group: root,
+    headLineGroup,
+    groundGridGroup,
+    setVisibility: (showHeadLine: boolean, showGroundGrid: boolean) => {
+      headLineGroup.visible = showHeadLine;
+      groundGridGroup.visible = showGroundGrid;
+    },
+    dispose: () => {
+      disposables.forEach((d) => d.dispose());
+    },
+  };
+}
+
 
 
