@@ -41,6 +41,7 @@ import {
 } from './constants';
 import { CUSTOM_ABILITY_CONFIG, CustomAbilityManager } from './customAbilities';
 import {
+  ALL_DRIVE_GLB_MAP_IDS,
   buildCustomGlbCombatArena,
   DRIVE_GLB_MAP_IDS,
   DriveMapArena,
@@ -48,6 +49,7 @@ import {
   loadDriveMapArena,
   loadValTrainerCombatArena,
 } from './driveMapArena';
+import { getAimProMapEntry } from './aimProMaps';
 import {
   buildTacticalMap,
   isPointInPlayableProceduralMap,
@@ -452,7 +454,15 @@ export class TacticalGameEngine {
   private studioEnv: StudioEnvironmentHandle | null = null;
   private scene!: THREE.Scene;
   private camera!: THREE.PerspectiveCamera;
+  private viewModelScene!: THREE.Scene;
+  private viewModelCamera!: THREE.PerspectiveCamera;
+  private vmHemiLight: THREE.HemisphereLight | null = null;
+  private vmSunLight: THREE.DirectionalLight | null = null;
+  private vmFillLight: THREE.DirectionalLight | null = null;
   private weaponCameraGroup!: THREE.Group;
+  private vmAirAlpha = 0;
+  private vmLandDip = 0;
+  private wasPlayerGrounded = true;
   private textures!: ProceduralTextureSet;
   private map!: MapBuildResult;
   private isSoftwareGl = false;
@@ -1047,8 +1057,31 @@ export class TacticalGameEngine {
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
+    // AimPro Dual-Pass Viewmodel Scene & Dedicated Camera (prevents wall clipping & matches AimPro weapon FOV)
+    this.viewModelScene = new THREE.Scene();
+    this.viewModelScene.environment = this.studioEnv.envMap;
+    this.viewModelScene.environmentIntensity = 0.78 * qualityCfg.envIntensityMultiplier;
+    const vmBaseVFov = computeVerticalFovFromHorizontal(76, aspect);
+    this.viewModelCamera = new THREE.PerspectiveCamera(vmBaseVFov, aspect, 0.02, 16);
+    this.viewModelCamera.rotation.order = 'YXZ';
+    this.viewModelScene.add(this.viewModelCamera);
+
     this.weaponCameraGroup = new THREE.Group();
-    this.camera.add(this.weaponCameraGroup);
+    this.viewModelCamera.add(this.weaponCameraGroup);
+
+    const vmHemi = new THREE.HemisphereLight(0xcbe8ff, 0x7c6854, 1.05);
+    this.vmHemiLight = vmHemi;
+    this.viewModelScene.add(vmHemi);
+
+    const vmSun = new THREE.DirectionalLight(0xfff3db, 2.0);
+    vmSun.position.set(24, 42, 22);
+    this.vmSunLight = vmSun;
+    this.viewModelScene.add(vmSun);
+
+    const vmFill = new THREE.DirectionalLight(0x8ec5fc, 0.55);
+    vmFill.position.set(-22, 18, -18);
+    this.vmFillLight = vmFill;
+    this.viewModelScene.add(vmFill);
 
     // VALORANT Ascent-Grade 3-Point Mediterranean Outdoor Lighting:
     // Crisp sky/terracotta bounce + Golden Directional Sunlight with Soft Shadows + Cool Azure Rim Fill
@@ -1192,6 +1225,9 @@ export class TacticalGameEngine {
     this.studioEnv = createStudioEnvironment(this.renderer);
     if (this.scene) {
       this.scene.environment = this.studioEnv.envMap;
+      if (this.viewModelScene) {
+        this.viewModelScene.environment = this.studioEnv.envMap;
+      }
       this.textures?.markNeedsUpdate();
       markScopedTextureCacheNeedsUpdate('match');
       markWeaponSkinScopeTexturesNeedsUpdate('match');
@@ -1269,7 +1305,7 @@ export class TacticalGameEngine {
 
       // Immediately redraw after any buffer resize so no cleared black frame is ever presented
       if (pixelRatioChanged && !this.renderPaused && this.scene && this.camera) {
-        this.renderer.render(this.scene, this.camera);
+        this.renderSceneWithViewModel();
       }
     }
 
@@ -1410,9 +1446,34 @@ export class TacticalGameEngine {
     }
   }
 
+  private renderSceneWithViewModel() {
+    if (!this.renderer || !this.scene || !this.camera) return;
+    this.renderer.autoClear = true;
+    this.renderer.render(this.scene, this.camera);
+
+    const showVm =
+      Boolean(this.viewModelScene && this.viewModelCamera) &&
+      this.playerAlive &&
+      this.myRole === 'player' &&
+      !this.isSpectating() &&
+      !this.isScoped &&
+      Boolean(this.activeViewModel?.group.visible);
+
+    if (showVm) {
+      this.viewModelCamera.position.copy(this.camera.position);
+      this.viewModelCamera.quaternion.copy(this.camera.quaternion);
+      this.viewModelCamera.updateMatrixWorld();
+      this.renderer.autoClear = false;
+      this.renderer.clearDepth();
+      this.renderer.render(this.viewModelScene, this.viewModelCamera);
+      this.renderer.autoClear = true;
+    }
+  }
+
   private applyBiomeLightingForMap(mapId: string) {
     if (!this.scene) return;
     const spec = getValorantLightingSpec(mapId);
+    const aimProEntry = getAimProMapEntry(mapId);
     this.scene.background = new THREE.Color(spec.skyHex);
     this.scene.fog = new THREE.FogExp2(spec.fogHex, spec.fogDensity);
     if (this.hemiLight) {
@@ -1429,8 +1490,23 @@ export class TacticalGameEngine {
       this.fillLight.color.setHex(spec.fillHex);
       this.fillLight.intensity = spec.fillIntensity;
     }
+    // Keep 1P Viewmodel scene lights harmonized with current AimPro map biome
+    if (this.vmHemiLight) {
+      this.vmHemiLight.color.setHex(spec.hemiSkyHex);
+      this.vmHemiLight.groundColor.setHex(spec.hemiGroundHex);
+      this.vmHemiLight.intensity = Math.max(0.95, spec.hemiIntensity * 1.08);
+    }
+    if (this.vmSunLight) {
+      this.vmSunLight.color.setHex(spec.sunHex);
+      this.vmSunLight.intensity = Math.max(1.8, spec.sunIntensity * 0.94);
+      this.vmSunLight.position.set(spec.sunPos[0], spec.sunPos[1], spec.sunPos[2]);
+    }
+    if (this.vmFillLight) {
+      this.vmFillLight.color.setHex(spec.fillHex);
+      this.vmFillLight.intensity = Math.max(0.48, spec.fillIntensity * 1.12);
+    }
     if (this.renderer) {
-      this.renderer.toneMappingExposure = spec.exposure;
+      this.renderer.toneMappingExposure = aimProEntry ? aimProEntry.exposure : spec.exposure;
     }
   }
 
@@ -1734,12 +1810,13 @@ export class TacticalGameEngine {
     const token = ++this.driveMapLoadToken;
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     const hasBundledGlb = DRIVE_GLB_MAP_IDS.has(mapId);
+    const hasOnDemandGlb = ALL_DRIVE_GLB_MAP_IDS.has(mapId);
     const isValTrainerMap = !hasBundledGlb && VALTRAINER_MAP_CATALOG.some((m) => m.key === mapId);
 
     this.driveMapError = null;
 
     if (hasBundledGlb) {
-      // Keep procedural box fallback hidden until the authentic .glb finishes loading (never escape early!)
+      // Pre-bundled .glb maps (Ascent, Bind): load directly with full progress bar
       if (this.map) this.map.group.visible = false;
       this.driveMapLoadingProgress = 0;
       this.driveMapLoadingStatus = `3Dマップ (${mapId.toUpperCase()}) を読み込み中... 0%`;
@@ -1772,38 +1849,43 @@ export class TacticalGameEngine {
       return;
     }
 
-    if (isValTrainerMap) {
-      if (this.map) this.map.group.visible = false;
-      this.driveMapLoadingProgress = 10;
-      this.driveMapLoadingStatus = `実寸3Dマップ (${mapId.toUpperCase()}) を読み込み中...`;
-      this.emitHud();
+    // All other AimPro / VALORANT 3D maps (Split, Haven, Lotus, Sunset, Abyss, Corrode, Summit, Icebox, Breeze, Fracture, Pearl):
+    // 1) Make the fast 3D arena immediately playable (ValTrainer or upgraded procedural map) so gameplay never stalls.
+    // 2) Simultaneously stream/compile the full textured 3D .glb map in the background and hot-swap seamlessly once ready!
+    let fullGlbApplied = false;
 
-      loadValTrainerCombatArena(mapId, maxAniso, this.isSoftwareGl, (msg) => {
-        if (token !== this.driveMapLoadToken || this.disposed) return;
-        this.driveMapLoadingStatus = msg;
-        this.driveMapLoadingProgress = 65;
-        this.emitHud();
-      }).then((arena) => {
-        if (token !== this.driveMapLoadToken || this.disposed) {
+    if (isValTrainerMap) {
+      if (this.map) this.map.group.visible = true;
+      loadValTrainerCombatArena(mapId, maxAniso, this.isSoftwareGl).then((arena) => {
+        if (token !== this.driveMapLoadToken || this.disposed || fullGlbApplied) {
           arena?.dispose();
           return;
         }
         if (arena) {
           this.applyDriveArenaToMap(arena);
-        } else {
-          this.driveMapLoadingStatus = null;
-          this.driveMapLoadingProgress = null;
-          if (this.map) this.map.group.visible = true;
-          this.emitHud();
         }
       });
-      return;
+    } else if (this.map) {
+      this.map.group.visible = true;
     }
 
+    // Keep gameplay immediately active without blocking loading overlay while full .glb streams/compiles in background
     this.driveMapLoadingStatus = null;
     this.driveMapLoadingProgress = null;
-    if (this.map) this.map.group.visible = true;
     this.emitHud();
+
+    if (hasOnDemandGlb) {
+      loadDriveMapArena(mapId, maxAniso, this.isSoftwareGl).then(({ arena }) => {
+        if (token !== this.driveMapLoadToken || this.disposed) {
+          arena?.dispose();
+          return;
+        }
+        if (arena) {
+          fullGlbApplied = true;
+          this.applyDriveArenaToMap(arena);
+        }
+      });
+    }
   }
 
   public retryDriveMapLoad() {
@@ -3291,6 +3373,13 @@ export class TacticalGameEngine {
     const effectiveH = this.getEffectiveHorizontalFov();
     this.camera.fov = computeVerticalFovFromHorizontal(effectiveH, this.camera.aspect);
     this.camera.updateProjectionMatrix();
+    if (this.viewModelCamera) {
+      this.viewModelCamera.aspect = this.camera.aspect;
+      // AimPro dedicated 1P weapon FOV (76° hipfire -> ~64° ADS) prevents distortion & wall clipping
+      const vmHFov = THREE.MathUtils.lerp(76, 64, this.adsBlend);
+      this.viewModelCamera.fov = computeVerticalFovFromHorizontal(vmHFov, this.viewModelCamera.aspect);
+      this.viewModelCamera.updateProjectionMatrix();
+    }
   }
 
   public resumeGame() {
@@ -6743,7 +6832,8 @@ export class TacticalGameEngine {
     _vecA.set(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
 
     _raycaster.set(_vecA, _dir);
-    _raycaster.far = 2.6;
+    // AimPro melee reach (light slightly longer than heavy)
+    _raycaster.far = meleeDamage >= 75 ? 1.85 : 2.05;
 
     const enemyMeshes: THREE.Object3D[] = [];
     this.actors.forEach((b) => {
@@ -6755,6 +6845,13 @@ export class TacticalGameEngine {
     if (hits.length > 0) {
       const hitActor = this.findActorFromObject(hits[0].object);
       if (hitActor) {
+        // AimPro backstab 2x multiplier (light 50->100, heavy 75->150) when striking from behind
+        const targetFwdX = -Math.sin(hitActor.yaw);
+        const targetFwdZ = -Math.cos(hitActor.yaw);
+        const strikeDot = _dir.x * targetFwdX + _dir.z * targetFwdZ;
+        const isBackstab = strikeDot > 0.35;
+        const finalDamage = isBackstab ? meleeDamage * 2 : meleeDamage;
+
         if (this.isMultiplayer) {
           this.netClient?.send({
             type: 'player:shoot',
@@ -6762,11 +6859,18 @@ export class TacticalGameEngine {
             origin: { x: _vecA.x, y: _vecA.y, z: _vecA.z },
             endPoint: { x: hits[0].point.x, y: hits[0].point.y, z: hits[0].point.z },
             hitTargetId: hitActor.id,
-            hitZone: 'body',
+            hitZone: isBackstab ? 'head' : 'body',
             distance: hits[0].distance,
           });
         } else {
-          this.applyDamageToActor(hitActor, meleeDamage, false, 'YOU', this.playerTeam, 'knife');
+          this.applyDamageToActor(
+            hitActor,
+            finalDamage,
+            isBackstab,
+            'YOU',
+            this.playerTeam,
+            'knife'
+          );
         }
       }
     }
@@ -8336,7 +8440,7 @@ export class TacticalGameEngine {
 
       this.update(dt);
       if (shouldRender && this.renderer && this.scene && this.camera) {
-        this.renderer.render(this.scene, this.camera);
+        this.renderSceneWithViewModel();
         assetManager.reportFrameTime(rawMs);
         const autoNext = this.perfController.recordFrame(rawMs, this.isSoftwareGl, now);
         if (autoNext) {
@@ -9445,6 +9549,11 @@ export class TacticalGameEngine {
       'YXZ'
     );
     this.camera.quaternion.setFromEuler(_euler);
+    if (this.viewModelCamera) {
+      this.viewModelCamera.position.copy(this.camera.position);
+      this.viewModelCamera.quaternion.copy(this.camera.quaternion);
+      this.viewModelCamera.updateMatrixWorld();
+    }
   }
 
   private constrainTeleportDestination(
@@ -9846,9 +9955,20 @@ export class TacticalGameEngine {
       const bobY = Math.sin(this.weaponBobPhase * 2) * 0.0068 * bobMult;
       const bobRoll = Math.sin(this.weaponBobPhase) * 0.016 * bobMult;
 
-      // AimPro crouched arm compression & subtle air drop
+      // AimPro crouched arm compression + airborne jump/landing dip kinematics
+      if (!this.wasPlayerGrounded && this.playerGrounded) {
+        this.vmLandDip = Math.min(0.032, this.vmLandDip + 0.024);
+      }
+      this.wasPlayerGrounded = this.playerGrounded;
+      this.vmAirAlpha = THREE.MathUtils.damp(this.vmAirAlpha, this.playerGrounded ? 0 : 1, 14, dt);
+      this.vmLandDip = THREE.MathUtils.damp(this.vmLandDip, 0, 18, dt);
+
       const crouchCompressionY = -this.vmCrouchAlpha * 0.018 * (1 - this.adsBlend * 0.85);
       const crouchRollTilt = this.vmCrouchAlpha * 0.025 * (1 - this.adsBlend);
+      const airOffsetY =
+        (THREE.MathUtils.clamp(-this.playerVel.y * 0.0024, -0.024, 0.018) * this.vmAirAlpha - this.vmLandDip) *
+        (1 - this.adsBlend * 0.78);
+      const airPitchTilt = this.vmAirAlpha * -0.032 * (1 - this.adsBlend * 0.8);
 
       // RK4 spring mouse-look offset + secondary lag
       const springX = THREE.MathUtils.clamp(-this.vmSpringPrimary.yaw * 0.0022, -0.026, 0.026) * (1 - this.adsBlend * 0.72);
@@ -10003,12 +10123,12 @@ export class TacticalGameEngine {
 
       vm.group.position.set(
         baseX + bobX + springX + inspectShiftX + relShiftX + meleeX + this.viewModelSwayX + this.mouseSwayX + this.vmNoiseX,
-        baseY + bobY + crouchCompressionY + springY + equipDropY + inspectShiftY + relShiftY + meleeY + this.viewModelSwayY + this.mouseSwayY + this.vmNoiseY,
+        baseY + bobY + crouchCompressionY + airOffsetY + springY + equipDropY + inspectShiftY + relShiftY + meleeY + this.viewModelSwayY + this.mouseSwayY + this.vmNoiseY,
         baseZ + recoilKickZ + this.vmNoiseZ + meleeZ
       );
       vm.group.rotation.x = THREE.MathUtils.damp(
         vm.group.rotation.x,
-        baseRotX + equipPitch + relRotX + recoilKickPitch + springPitchRot + inspProgress * 0.18 + meleeRotX,
+        baseRotX + equipPitch + airPitchTilt + relRotX + recoilKickPitch + springPitchRot + inspProgress * 0.18 + meleeRotX,
         22,
         dt
       );

@@ -152,8 +152,14 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
   const leftScore = myTeam === 'attackers' ? hud.attackersScore : hud.defendersScore;
   const rightScore = enemyTeam === 'attackers' ? hud.attackersScore : hud.defendersScore;
 
-  const formatTimer = (sec: number) => {
-    const s = Math.max(0, Math.ceil(sec));
+  const formatTimer = (sec: number, showCentiseconds = false) => {
+    const clamped = Math.max(0, sec);
+    if (showCentiseconds && clamped < 15) {
+      const whole = Math.floor(clamped);
+      const centis = Math.floor((clamped - whole) * 100);
+      return `${whole.toString().padStart(2, '0')}.${centis.toString().padStart(2, '0')}`;
+    }
+    const s = Math.ceil(clamped);
     const m = Math.floor(s / 60);
     const r = s % 60;
     return `${m}:${r.toString().padStart(2, '0')}`;
@@ -503,12 +509,12 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   ) : (
                     <span
                       className={`font-valorant text-[26px] font-bold leading-none tracking-[0.04em] tabular-nums ${
-                        hud.phaseTimer <= 10 && hud.phase === 'combat'
+                        hud.phaseTimer < 15 && hud.phase === 'combat'
                           ? 'text-[#FF4655]'
                           : 'text-white'
                       }`}
                     >
-                      {formatTimer(hud.phaseTimer)}
+                      {formatTimer(hud.phaseTimer, hud.phase === 'combat')}
                     </span>
                   )}
                 </div>
@@ -581,8 +587,9 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             hud.myRole === 'spectator'
               ? entry.victimTeam === 'attackers'
               : entry.victimTeam === hud.playerTeam;
-          const leftBg = killerIsAlly ? 'rgba(20, 148, 128, 0.76)' : 'rgba(196, 46, 62, 0.78)';
-          const rightBg = victimIsAlly ? 'rgba(20, 148, 128, 0.76)' : 'rgba(196, 46, 62, 0.78)';
+          const leftBg = killerIsAlly ? 'rgba(102, 195, 169, 0.80)' : 'rgba(241, 91, 86, 0.82)';
+          const rightBg = victimIsAlly ? 'rgba(102, 195, 169, 0.80)' : 'rgba(241, 91, 86, 0.82)';
+          const isSelfKill = entry.killerName === 'YOU';
           const killerAgent = findAgentByName(entry.killerName);
           const victimAgent = findAgentByName(entry.victimName);
 
@@ -592,6 +599,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               className="val-killfeed-enter flex h-7 items-center gap-2 px-1.5 text-[11px] val-text-shadow"
               style={{
                 background: `linear-gradient(108deg, ${leftBg} 0%, ${leftBg} 49%, ${rightBg} 51%, ${rightBg} 100%)`,
+                border: isSelfKill ? '1px solid rgba(231, 236, 119, 0.88)' : undefined,
               }}
             >
               {/* Killer Portrait + Name + Optional Assist / First Blood */}
@@ -1388,8 +1396,18 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         <>
           {/* Bottom-Center Floating Cluster: [Shield + HP]  /  [C Q E X Abilities]  /  [Ammo + Stance] */}
           <div className="fixed bottom-4 left-1/2 flex -translate-x-1/2 items-end gap-5 val-text-shadow">
-            {/* LEFT: Hex Shield + Oversized White HP */}
-            <div className="flex items-end gap-2.5 pb-1">
+            {/* LEFT: Hex Shield + Oversized White HP with AimPro Low-HP Alert Glow */}
+            <div
+              className="flex items-end gap-2.5 px-2.5 py-1"
+              style={
+                hud.hp <= 25
+                  ? {
+                      background:
+                        'linear-gradient(90deg, rgba(255, 70, 85, 0.0) 0%, rgba(255, 70, 85, 0.36) 55%, rgba(255, 70, 85, 0.0) 100%)',
+                    }
+                  : undefined
+              }
+            >
               <div className="relative flex h-9 w-9 items-center justify-center val-icon-shadow">
                 <ShieldCrestSvg
                   active={hud.shield > 0}
@@ -1405,7 +1423,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               </div>
               <span
                 className={`font-valorant text-[54px] font-bold leading-[0.8] tracking-tight tabular-nums ${
-                  hud.hp <= 30 ? 'text-[#FF4655]' : 'text-white'
+                  hud.hp <= 25 ? 'text-[#FF4655]' : 'text-white'
                 }`}
               >
                 {hud.hp}
@@ -1533,7 +1551,17 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             <div className="mb-2 h-8 w-px -rotate-[22deg] bg-white/30" />
 
             {/* RIGHT: Oversized White Mag Ammo + Vertical Segmented Bars + Reserve + Stance Silhouette */}
-            <div className="flex items-end gap-2.5 pb-1">
+            <div
+              className="flex items-end gap-2.5 px-2.5 py-1"
+              style={
+                weapon.magSize > 0 && hud.ammoInMag <= Math.ceil(weapon.magSize * 0.25)
+                  ? {
+                      background:
+                        'linear-gradient(90deg, rgba(255, 70, 85, 0.0) 0%, rgba(255, 70, 85, 0.34) 45%, rgba(255, 70, 85, 0.0) 100%)',
+                    }
+                  : undefined
+              }
+            >
               {weapon.magSize > 0 ? (
                 <div className="flex items-end gap-1.5">
                   <span

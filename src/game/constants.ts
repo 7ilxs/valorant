@@ -663,7 +663,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     magSize: 0,
     reserveAmmo: 0,
     reloadTime: 0,
-    equipTime: 0.25,
+    equipTime: 0.6,
     damageHead: 75,
     damageBody: 50,
     damageLeg: 50,

@@ -33,6 +33,7 @@ import {
   LoadedGlbAgentAsset,
   resolvePublicAssetUrl,
 } from './assetManager';
+import { attachAimProGameContrastShader } from './mapVisualUpgrade';
 import {
   attachAimProCharacterShaderToHierarchy,
   attachAimProCharacterShaderToMaterial,
@@ -1290,6 +1291,20 @@ export function buildWeaponViewModel(
     roughness: 0.66,
     metalness: 0.04,
   });
+
+  // Apply AimPro's 32-step AL_GAME_RAMP contrast curve (gunSkin shader behavior)
+  // to 1P viewmodel receivers, grips, sleeves, and gloves for crisp tactical readability
+  for (const vmMat of [
+    gunMetal,
+    darkAlloy,
+    polymer,
+    woodGripMat,
+    rightSleeveMat,
+    leftSleeveMat,
+    gloveMat,
+  ]) {
+    attachAimProGameContrastShader(vmMat, 0.42);
+  }
 
   const isSidearm =
     weaponId === 'classic' ||

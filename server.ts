@@ -145,22 +145,61 @@ interface DriveMapMetaDisk {
 }
 
 const DRIVE_MAPS_DIR = path.join(__dirname, 'public', 'models', 'maps');
+const DRIVE_MAPS_CACHE_DIR = path.join('/tmp', 'val_drive_maps_cache');
 const driveMetaCache = new Map<string, DriveMapMetaDisk | null>();
 const compilingDriveMaps = new Map<string, Promise<DriveMapMetaDisk>>();
+const compilingDriveProgress = new Map<
+  string,
+  { stage: string; percent: number; detail: string; updatedAt: number }
+>();
+
+const AIMPRO_CODENAME_ALIAS: Record<string, string> = {
+  ascent: 'ascent',
+  bonsai: 'split',
+  duality: 'bind',
+  triad: 'haven',
+  jam: 'lotus',
+  juliett: 'sunset',
+  infinity: 'abyss',
+  rook: 'corrode',
+  plummet: 'summit',
+  port: 'icebox',
+  foxtrot: 'breeze',
+  canyon: 'fracture',
+  pitt: 'pearl',
+};
+
+function resolveCatalogMapId(rawId: string): string {
+  const key = String(rawId || '').toLowerCase().trim();
+  return AIMPRO_CODENAME_ALIAS[key] || key;
+}
+
+function findDriveMapAssetPaths(mapId: string): { metaPath: string; glbPath: string } | null {
+  const cleanId = resolveCatalogMapId(mapId);
+  if (!/^[a-z0-9_]+$/.test(cleanId)) return null;
+  for (const dir of [DRIVE_MAPS_DIR, DRIVE_MAPS_CACHE_DIR]) {
+    const metaPath = path.join(dir, `drive_${cleanId}.meta.json`);
+    const glbPath = path.join(dir, `drive_${cleanId}.glb`);
+    if (fs.existsSync(metaPath) && fs.existsSync(glbPath)) {
+      return { metaPath, glbPath };
+    }
+  }
+  return null;
+}
 
 function getDriveMapMeta(mapId: string): DriveMapMetaDisk | null {
-  if (driveMetaCache.has(mapId)) {
-    return driveMetaCache.get(mapId) ?? null;
+  const cleanId = resolveCatalogMapId(mapId);
+  if (driveMetaCache.has(cleanId)) {
+    return driveMetaCache.get(cleanId) ?? null;
   }
-  const metaPath = path.join(DRIVE_MAPS_DIR, `drive_${mapId}.meta.json`);
-  const glbPath = path.join(DRIVE_MAPS_DIR, `drive_${mapId}.glb`);
-  if (fs.existsSync(metaPath) && fs.existsSync(glbPath)) {
+  const found = findDriveMapAssetPaths(cleanId);
+  if (found) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as DriveMapMetaDisk;
-      driveMetaCache.set(mapId, parsed);
+      const parsed = JSON.parse(fs.readFileSync(found.metaPath, 'utf-8')) as DriveMapMetaDisk;
+      driveMetaCache.set(cleanId, parsed);
       return parsed;
     } catch {
-      driveMetaCache.set(mapId, null);
+      driveMetaCache.set(cleanId, null);
       return null;
     }
   }
@@ -351,10 +390,25 @@ function hasServerObstacleLos(
   return true;
 }
 
-function runSubprocess(cmd: string, args: string[], timeoutMs = 240_000): Promise<void> {
+function runSubprocess(
+  cmd: string,
+  args: string[],
+  timeoutMs = 240_000,
+  onStdoutLine?: (line: string) => void
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let stderr = '';
+    let stdoutBuf = '';
+    child.stdout.on('data', (chunk) => {
+      if (!onStdoutLine) return;
+      stdoutBuf += String(chunk);
+      const lines = stdoutBuf.split(/\r?\n/);
+      stdoutBuf = lines.pop() ?? '';
+      for (const line of lines) {
+        if (line.trim()) onStdoutLine(line.trim());
+      }
+    });
     child.stderr.on('data', (chunk) => {
       stderr += String(chunk);
       if (stderr.length > 4000) stderr = stderr.slice(-4000);
@@ -369,13 +423,15 @@ function runSubprocess(cmd: string, args: string[], timeoutMs = 240_000): Promis
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      if (stdoutBuf.trim() && onStdoutLine) onStdoutLine(stdoutBuf.trim());
       if (code === 0) resolve();
       else reject(new Error(`${cmd} exited with code ${code}: ${stderr.trim().slice(-300)}`));
     });
   });
 }
 
-async function compileDriveMapOnDemand(mapId: string): Promise<DriveMapMetaDisk> {
+async function compileDriveMapOnDemand(rawMapId: string): Promise<DriveMapMetaDisk> {
+  const mapId = resolveCatalogMapId(rawMapId);
   const existing = getDriveMapMeta(mapId);
   if (existing) return existing;
 
@@ -388,25 +444,44 @@ async function compileDriveMapOnDemand(mapId: string): Promise<DriveMapMetaDisk>
   }
 
   const job = (async () => {
-    fs.mkdirSync(DRIVE_MAPS_DIR, { recursive: true });
-    const tmpBlend = `/tmp/drive_${mapId}_${Date.now()}.blend`;
-    const outGlb = path.join(DRIVE_MAPS_DIR, `drive_${mapId}.glb`);
-    const outMeta = path.join(DRIVE_MAPS_DIR, `drive_${mapId}.meta.json`);
+    fs.mkdirSync(DRIVE_MAPS_CACHE_DIR, { recursive: true });
+    const tmpBlend = path.join('/tmp', `drive_${mapId}_${Date.now()}.blend`);
+    const outGlb = path.join(DRIVE_MAPS_CACHE_DIR, `drive_${mapId}.glb`);
+    const outMeta = path.join(DRIVE_MAPS_CACHE_DIR, `drive_${mapId}.meta.json`);
     const scriptPath = path.join(__dirname, 'scripts', 'compile_drive_map.py');
 
+    const setProgress = (stage: string, percent: number, detail: string) => {
+      compilingDriveProgress.set(mapId, { stage, percent, detail, updatedAt: Date.now() });
+    };
+
     try {
+      setProgress('downloading', 12, `3Dマップ (${mapId.toUpperCase()}) ソースをダウンロード中...`);
       const dlUrl = `https://drive.usercontent.google.com/download?id=${entry.fileId}&export=download&confirm=t`;
       await runSubprocess('curl', ['-fsSL', '-o', tmpBlend, dlUrl], 180_000);
+
+      setProgress('compiling', 40, `3Dマップ (${mapId.toUpperCase()}) メッシュ解析中...`);
       await runSubprocess(
         'python3',
         [scriptPath, tmpBlend, outGlb, outMeta, mapId],
-        240_000
+        240_000,
+        (line) => {
+          if (line.includes('Candidate mesh')) {
+            setProgress('compiling', 54, `3Dマップ (${mapId.toUpperCase()}) 建築ジオメトリ抽出中...`);
+          } else if (line.includes('Parsed unique meshes')) {
+            setProgress('compiling', 70, `3Dマップ (${mapId.toUpperCase()}) インスタンス構築中...`);
+          } else if (line.includes('Converting')) {
+            setProgress('textures', 84, `3Dマップ (${mapId.toUpperCase()}) PBRテクスチャ最適化中...`);
+          } else if (line.includes('DONE')) {
+            setProgress('finalizing', 96, `3Dマップ (${mapId.toUpperCase()}) GLB生成完了`);
+          }
+        }
       );
       driveMetaCache.delete(mapId);
       const compiled = getDriveMapMeta(mapId);
       if (!compiled) {
         throw new Error('Compiled metadata file missing after build');
       }
+      setProgress('ready', 100, `3Dマップ (${mapId.toUpperCase()}) 準備完了`);
       return compiled;
     } finally {
       try {
@@ -415,6 +490,7 @@ async function compileDriveMapOnDemand(mapId: string): Promise<DriveMapMetaDisk>
         // ignore cleanup error
       }
       compilingDriveMaps.delete(mapId);
+      setTimeout(() => compilingDriveProgress.delete(mapId), 15_000);
     }
   })();
 
@@ -2046,8 +2122,53 @@ async function bootstrap() {
     res.json({ maps: status });
   });
 
+  // Serve both pre-bundled public/models/maps and runtime-compiled /tmp/val_drive_maps_cache maps cleanly
+  app.get('/models/maps/:filename', (req, res, next) => {
+    const filename = String(req.params.filename || '');
+    const m = /^drive_([a-z0-9_]+)\.(glb|meta\.json)$/.exec(filename);
+    if (!m) {
+      next();
+      return;
+    }
+    const cleanId = resolveCatalogMapId(m[1]);
+    const ext = m[2];
+    const safeName = `drive_${cleanId}.${ext}`;
+    for (const dir of [DRIVE_MAPS_DIR, DRIVE_MAPS_CACHE_DIR]) {
+      const fullPath = path.join(dir, safeName);
+      if (fs.existsSync(fullPath)) {
+        res.setHeader(
+          'Content-Type',
+          ext === 'glb' ? 'model/gltf-binary' : 'application/json; charset=utf-8'
+        );
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.sendFile(fullPath);
+        return;
+      }
+    }
+    res.status(404).json({ ok: false, error: `Map asset not yet compiled: ${safeName}` });
+  });
+
+  app.get('/api/drive-maps/progress/:mapId', (req, res) => {
+    const mapId = resolveCatalogMapId(req.params.mapId || '');
+    if (!DRIVE_MAP_CATALOG[mapId]) {
+      res.status(404).json({ ok: false, error: `Unknown map: ${mapId}` });
+      return;
+    }
+    const ready = Boolean(getDriveMapMeta(mapId));
+    const prog = compilingDriveProgress.get(mapId);
+    res.json({
+      ok: true,
+      mapId,
+      ready,
+      compiling: compilingDriveMaps.has(mapId),
+      stage: ready ? 'ready' : prog?.stage ?? 'idle',
+      percent: ready ? 100 : prog?.percent ?? 0,
+      detail: ready ? `3Dマップ (${mapId.toUpperCase()}) 準備完了` : prog?.detail ?? '',
+    });
+  });
+
   app.post('/api/drive-maps/compile/:mapId', async (req, res) => {
-    const mapId = String(req.params.mapId || '').toLowerCase().trim();
+    const mapId = resolveCatalogMapId(req.params.mapId || '');
     if (!DRIVE_MAP_CATALOG[mapId]) {
       res.status(404).json({ ok: false, error: `Unknown Google Drive map: ${mapId}` });
       return;

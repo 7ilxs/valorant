@@ -164,7 +164,7 @@ export const CHARACTER_IDENTITY_MAT4 = new THREE.Matrix4();
 export const CROUCH_HIP_DROP_M = 0.42;
 export const CROUCH_THIGH_BEND_RAD = 1.15; // +X rotation swings downward leg forward (-Z)
 export const CROUCH_SHIN_BEND_RAD = 2.05;  // -X relative knee rotation folds shin backward (+Z)
-export const CROUCH_TRANSITION_SEC = 0.15;
+export const CROUCH_TRANSITION_SEC = 0.275;
 
 interface WeaponStanceSpec {
   /** Right palm (weapon pistol-grip center) relative to chest pivot (0, 1.24, 0) */
@@ -990,11 +990,11 @@ if (uRpHighlightStrength > 0.001) {
   float rpHlNdotV = clamp(abs(dot(rpHlN, rpHlViewDir)), 0.0, 1.0);
   float rpHlFresnel = 1.0 - rpHlNdotV;
   float rpHlDist = length(vViewPosition);
-  float rpHlDistBoost = clamp((rpHlDist - 6.0) / 36.0, 0.0, 1.0);
-  float rpHlOuter = smoothstep(mix(0.60, 0.42, rpHlDistBoost), mix(0.84, 0.70, rpHlDistBoost), rpHlFresnel);
-  float rpHlInner = pow(rpHlFresnel, mix(3.8, 2.3, rpHlDistBoost)) * 0.34;
-  float rpHlMask = clamp(rpHlOuter * 1.28 + rpHlInner, 0.0, 1.55) * uRpHighlightStrength;
-  totalEmissiveRadiance += uRpHighlightColor * rpHlMask * mix(1.45, 2.10, rpHlDistBoost);
+  float rpHlDistBoost = clamp((rpHlDist - 5.0) / 34.0, 0.0, 1.0);
+  float rpHlOuter = smoothstep(mix(0.58, 0.36, rpHlDistBoost), mix(0.82, 0.66, rpHlDistBoost), rpHlFresnel);
+  float rpHlInner = pow(rpHlFresnel, mix(3.6, 2.1, rpHlDistBoost)) * 0.38;
+  float rpHlMask = clamp(rpHlOuter * 1.32 + rpHlInner, 0.0, 1.62) * uRpHighlightStrength;
+  totalEmissiveRadiance += uRpHighlightColor * rpHlMask * mix(1.48, 2.18, rpHlDistBoost);
 }`
       );
   };

@@ -17,8 +17,12 @@ import {
   synthesizeNormalAndRoughnessFromImage,
 } from './mapVisualUpgrade';
 
-/** Maps that ship real pre-compiled .glb + .meta.json files under public/models/maps/ */
+import { PLAYABLE_3D_GLB_MAP_IDS, resolveAimProMapId } from './aimProMaps';
+
+/** Maps that ship pre-compiled .glb + .meta.json files under public/models/maps/ */
 export const DRIVE_GLB_MAP_IDS: ReadonlySet<string> = new Set(['ascent', 'bind']);
+/** All 9 AimPro maps + 4 classic VALORANT maps supported via instant cache or on-demand 3D GLB build */
+export const ALL_DRIVE_GLB_MAP_IDS: ReadonlySet<string> = PLAYABLE_3D_GLB_MAP_IDS;
 
 export interface DriveMapErrorInfo {
   url: string;
@@ -3404,12 +3408,14 @@ async function fetchBinaryWithProgress(
  * Reports 0–100% progress and returns concrete error metadata (URL, HTTP status, detail) on failure.
  */
 export async function loadDriveMapArena(
-  mapId: MapId | string,
+  rawMapId: MapId | string,
   maxAniso: number,
   isSoftwareGl: boolean,
   onProgress?: (status: string, percent: number) => void
 ): Promise<DriveMapLoadResult> {
+  const mapId = resolveAimProMapId(String(rawMapId)) ?? String(rawMapId).toLowerCase().trim();
   let draco: DRACOLoader | null = null;
+  let progressPollTimer: number | null = null;
   const metaUrl = withBaseUrl(`models/maps/drive_${mapId}.meta.json`);
   let activeUrl = metaUrl;
 
@@ -3421,12 +3427,39 @@ export async function loadDriveMapArena(
     const metaCt = (metaRes.headers.get('content-type') || '').toLowerCase();
     if (metaRes.ok && !metaCt.includes('text/html')) {
       meta = (await metaRes.json()) as DriveMapMeta;
-    } else if (!DRIVE_GLB_MAP_IDS.has(mapId)) {
-      // Optional on-demand backend compilation when running local Express server
-      onProgress?.(`3Dマップ (${mapId.toUpperCase()}) の変換を確認中...`, 8);
+    } else if (ALL_DRIVE_GLB_MAP_IDS.has(mapId)) {
+      // On-demand server-side compilation into runtime cache with live progress polling
+      onProgress?.(`3Dマップ (${mapId.toUpperCase()}) ソース取得＆変換を開始中...`, 8);
       const compUrl = withBaseUrl(`api/drive-maps/compile/${encodeURIComponent(mapId)}`);
+      const progUrl = withBaseUrl(`api/drive-maps/progress/${encodeURIComponent(mapId)}`);
       activeUrl = compUrl;
+
+      if (typeof window !== 'undefined') {
+        progressPollTimer = window.setInterval(async () => {
+          try {
+            const pr = await fetch(progUrl, { cache: 'no-store' });
+            if (!pr.ok) return;
+            const pj = (await pr.json()) as {
+              ok?: boolean;
+              percent?: number;
+              detail?: string;
+            };
+            if (pj.ok && typeof pj.percent === 'number' && pj.percent > 0) {
+              // Scale server compile 0..100% into 8..60% of overall load bar
+              const scaled = 8 + Math.round(Math.min(100, pj.percent) * 0.52);
+              onProgress?.(pj.detail || `3Dマップ (${mapId.toUpperCase()}) を構築中...`, scaled);
+            }
+          } catch {
+            // ignore transient poll error
+          }
+        }, 1200);
+      }
+
       const compRes = await fetch(compUrl, { method: 'POST' });
+      if (progressPollTimer !== null) {
+        window.clearInterval(progressPollTimer);
+        progressPollTimer = null;
+      }
       if (!compRes.ok) {
         const detail = `メタデータが見つかりません (${metaUrl}: HTTP ${metaRes.status})`;
         console.error('[driveMapArena] Meta fetch failed:', { mapId, url: metaUrl, status: metaRes.status, detail });
@@ -3452,7 +3485,7 @@ export async function loadDriveMapArena(
 
     const glbUrl = withBaseUrl(meta.glbUrl || `models/maps/drive_${mapId}.glb`);
     activeUrl = glbUrl;
-    onProgress?.(`3Dマップ (${mapId.toUpperCase()}) GLBモデルをダウンロード中...`, 10);
+    onProgress?.(`3Dマップ (${mapId.toUpperCase()}) GLBモデルをダウンロード中...`, 62);
 
     // Preload real high-res VALORANT PBR base textures in parallel with GLB download (zero extra wait)
     const baseTexPromise = preloadValorantBaseTextures().catch(() => undefined);
@@ -3585,6 +3618,10 @@ export async function loadDriveMapArena(
       error: { url, status, detail },
     };
   } finally {
+    if (progressPollTimer !== null) {
+      window.clearInterval(progressPollTimer);
+      progressPollTimer = null;
+    }
     draco?.dispose();
   }
 }
