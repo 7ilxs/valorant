@@ -6,6 +6,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BootSplashOverlay } from './components/BootSplashOverlay';
 import { HudOverlay } from './components/HudOverlay';
+import { LobbyBgmPlayer } from './components/LobbyBgmPlayer';
 import { MatchFoundOverlay } from './components/MatchFoundOverlay';
 import { MenuOverlay } from './components/MenuOverlay';
 import { PerformanceOverlay } from './components/PerformanceOverlay';
@@ -2742,6 +2743,17 @@ export default function App() {
           />
         </Suspense>
       )}
+
+      {/* Lobby YouTube BGM Player (plays in Home / Lobby / Matchmaking, pauses in-match) */}
+      <LobbyBgmPlayer
+        active={
+          screenState === 'HOME' ||
+          screenState === 'LOBBY' ||
+          screenState === 'MATCHMAKING' ||
+          screenState === 'MATCH_FOUND'
+        }
+        volume={(settings.volume ?? 0.7) * (settings.bgmVolume ?? 0.55)}
+      />
     </div>
   );
 }
