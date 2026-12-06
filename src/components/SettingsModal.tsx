@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { audioEngine } from '../game/audio';
 import { getWeaponFireSlotId } from '../game/soundStore';
 import {
+  AUDIO_SOURCE_MODE_OPTIONS,
+  BOT_MODEL_STYLE_OPTIONS,
   BULLET_IMPACT_STYLE_OPTIONS,
   DEFAULT_SETTINGS,
   ENEMY_HIGHLIGHT_OPTIONS,
@@ -14,6 +16,7 @@ import {
 import { GRAPHICS_QUALITY_LABELS_JA } from '../game/webglUtils';
 import {
   BotDifficulty,
+  BotModelStyle,
   BulletImpactStyle,
   CrosshairSettings,
   FlashScreenMode,
@@ -566,6 +569,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const viewModelFov = settings.viewModelFov ?? 70;
   const viewModelHand = settings.viewModelHand ?? 'right';
   const viewModelVisible = settings.viewModelVisible !== false;
+  const useLegacyWeaponVmesh = settings.useLegacyWeaponVmesh !== false;
 
   const renderViewModelControls = () => (
     <>
@@ -607,6 +611,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <SegmentedBool
           value={viewModelVisible}
           onChange={(v) => onUpdateSettings({ viewModelVisible: v })}
+        />
+      </SettingRow>
+      <SettingRow
+        label="実3D銃モデル (.vmesh) を優先使用"
+        hint="標準ON: 実3D銃メッシュ (.vmesh) にスキン・テクスチャ・発光を反映して表示"
+      >
+        <SegmentedBool
+          value={useLegacyWeaponVmesh}
+          onChange={(v) => onUpdateSettings({ useLegacyWeaponVmesh: v })}
         />
       </SettingRow>
     </>
@@ -722,6 +735,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }`}
                     >
                       {b}
+                    </button>
+                  ))}
+                </div>
+              </SettingRow>
+              <SettingRow
+                label="キャラクター / ボット外観モデル"
+                hint="標準: 各エージェントの実3Dモデル（.vmesh / カスタムGLB）を表示"
+              >
+                <div className="grid w-full grid-cols-2 gap-1">
+                  {BOT_MODEL_STYLE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.descJa}
+                      onClick={() => onUpdateSettings({ botModelStyle: opt.id as BotModelStyle })}
+                      className={`h-8 cursor-pointer border px-2 text-[11px] font-bold ${
+                        (settings.botModelStyle ?? 'agent') === opt.id
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5] hover:text-white'
+                      }`}
+                    >
+                      {opt.id === 'training_bot' ? 'Training Bot' : 'エージェントモデル (.vmesh)'}
                     </button>
                   ))}
                 </div>
@@ -1862,6 +1897,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(v) => onUpdateSettings({ spatialAudioEnabled: v })}
                 />
               </SettingRow>
+              <SettingRow
+                label="音源モード"
+                hint="処理強化WAVサンプルとAimPro Target風のWeb Audio合成音を切り替えます"
+              >
+                <div className="grid w-full grid-cols-2 gap-1.5">
+                  {AUDIO_SOURCE_MODE_OPTIONS.map((opt) => {
+                    const active = (settings.audioSourceMode ?? 'processed_wav') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        title={opt.descJa}
+                        onClick={() => {
+                          onUpdateSettings({ audioSourceMode: opt.id });
+                          audioEngine.setChannelSettings({ audioSourceMode: opt.id });
+                          audioEngine.previewSlot(getWeaponFireSlotId('vandal'));
+                        }}
+                        className={`h-8 cursor-pointer border px-2 text-[10px] font-bold transition-colors ${
+                          active
+                            ? 'border-white/55 bg-[#4a5968] text-white'
+                            : 'border-white/10 bg-[#25313e] text-[#9fb2c5] hover:border-white/30 hover:text-white'
+                        }`}
+                      >
+                        {opt.labelJa}
+                      </button>
+                    );
+                  })}
+                </div>
+              </SettingRow>
 
               <SectionHeading title="チャンネル別音量" />
               {(
@@ -1911,7 +1975,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => {
                           onUpdateSettings({ gunSoundPreset: opt.id });
                           audioEngine.setChannelSettings({ gunSoundPreset: opt.id });
-                          audioEngine.previewSlot(getWeaponFireSlotId('vandal'));
+                          audioEngine.previewSlot(getWeaponFireSlotId('vandal'), {
+                            forceMode: 'synth_aimpro',
+                          });
                         }}
                         className={`h-8 cursor-pointer border px-1 text-[10px] font-bold transition-colors ${
                           active
@@ -1940,7 +2006,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => {
                           onUpdateSettings({ killSoundPreset: opt.id });
                           audioEngine.setChannelSettings({ killSoundPreset: opt.id });
-                          audioEngine.previewSlot('kill_3');
+                          audioEngine.previewSlot('kill_3', { forceMode: 'synth_aimpro' });
                         }}
                         className={`h-8 cursor-pointer border px-1 text-[10px] font-bold transition-colors ${
                           active
@@ -2191,6 +2257,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="space-y-1">
               <SectionHeading title="色覚サポート・敵ハイライト" />
               {renderEnemyHighlightControls(true)}
+              <SettingRow
+                label="ボット外観モデル (Bot Model)"
+                hint="関節分離された高視認Training Botと通常エージェントモデルを切替（カスタムGLBは維持）"
+              >
+                <div className="grid w-full grid-cols-2 gap-1">
+                  {BOT_MODEL_STYLE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.descJa}
+                      onClick={() => onUpdateSettings({ botModelStyle: opt.id as BotModelStyle })}
+                      className={`h-8 cursor-pointer border px-2 text-[11px] font-bold ${
+                        (settings.botModelStyle ?? 'agent') === opt.id
+                          ? 'border-white/55 bg-[#4a5968] text-white'
+                          : 'border-white/10 bg-[#25313e] text-[#9fb2c5] hover:text-white'
+                      }`}
+                    >
+                      {opt.id === 'training_bot' ? 'Training Bot' : 'エージェントモデル'}
+                    </button>
+                  ))}
+                </div>
+              </SettingRow>
 
               <SectionHeading title="被弾・撃破フィードバック演出" />
               <SettingRow label="被弾時ヒットフラッシュ（色反転演出）">

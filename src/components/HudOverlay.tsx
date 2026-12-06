@@ -1196,7 +1196,13 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 <ValorantKillMedallionSvg
                   count={kb.count}
                   headshot={kb.headshot}
-                  className={isAce ? 'relative z-10 h-24 w-32' : 'relative z-10 h-20 w-24'}
+                  className={
+                    isAce
+                      ? 'relative z-10 h-28 w-36'
+                      : kb.headshot
+                        ? 'relative z-10 h-24 w-28'
+                        : 'relative z-10 h-20 w-24'
+                  }
                 />
 
                 {/* Right Geometric Expanding Wing */}
@@ -1247,7 +1253,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   {tier.label}
                 </span>
                 {kb.headshot && (
-                  <span className="font-mono text-[9px] font-black tracking-widest text-[#FF4655]">
+                  <span className="border border-[#FF4655]/75 bg-[#FF4655]/25 px-1.5 py-0.5 font-mono text-[10px] font-black tracking-widest text-[#FACC15] shadow-[0_0_10px_rgba(255,70,85,0.45)]">
                     HEADSHOT
                   </span>
                 )}

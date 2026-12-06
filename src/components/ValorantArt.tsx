@@ -519,8 +519,10 @@ export const ValorantKillMedallionSvg: React.FC<{
       {/* Headshot / ACE Crown Spike */}
       {(headshot || isAce) && (
         <polygon
-          points="62,16 80,2 98,16 89,20 80,11 71,20"
-          fill={hsMarkColor}
+          points="60,17 80,1 100,17 89,21 80,11 71,21"
+          fill={headshot ? '#fbbf24' : hsMarkColor}
+          stroke={headshot ? '#ff2a3c' : 'none'}
+          strokeWidth={headshot ? '1.2' : '0'}
         />
       )}
 
@@ -538,13 +540,14 @@ export const ValorantKillMedallionSvg: React.FC<{
 
       {/* Dedicated Headshot Precision Target Crosshair Mark */}
       {headshot && (
-        <g stroke={hsMarkColor} strokeWidth="2.2" strokeLinecap="square">
-          <circle cx="80" cy="57" r="24" strokeOpacity="0.88" strokeDasharray="10 6" />
-          <line x1="80" y1="25" x2="80" y2="35" />
-          <line x1="80" y1="79" x2="80" y2="89" />
-          <line x1="48" y1="57" x2="58" y2="57" />
-          <line x1="102" y1="57" x2="112" y2="57" />
-          <circle cx="80" cy="46" r="2.6" fill={hsMarkColor} stroke="none" />
+        <g stroke={hsMarkColor} strokeWidth="2.6" strokeLinecap="square">
+          <circle cx="80" cy="57" r="26" stroke="#facc15" strokeWidth="1.4" strokeOpacity="0.85" />
+          <circle cx="80" cy="57" r="24" strokeOpacity="0.95" strokeDasharray="10 5" />
+          <line x1="80" y1="22" x2="80" y2="35" />
+          <line x1="80" y1="79" x2="80" y2="92" />
+          <line x1="45" y1="57" x2="58" y2="57" />
+          <line x1="102" y1="57" x2="115" y2="57" />
+          <circle cx="80" cy="46" r="3.2" fill="#facc15" stroke={hsMarkColor} strokeWidth="1.2" />
         </g>
       )}
 

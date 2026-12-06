@@ -1137,3 +1137,50 @@ export function markWeaponSkinTexturesNeedsUpdate(): void {
     entry.bumpMap.needsUpdate = true;
   }
 }
+
+function blendHex(baseHex: number, mixHex: number, ratio: number): number {
+  const c1 = new THREE.Color(baseHex);
+  const c2 = new THREE.Color(mixHex);
+  c1.lerp(c2, THREE.MathUtils.clamp(ratio, 0, 1));
+  return c1.getHex();
+}
+
+/**
+ * Resolves skin-matched tracer color for non-standard weapon skins (including chromas).
+ */
+export function getWeaponSkinTracerColor(
+  weaponId: string,
+  skinIdOverride?: string
+): { hex: number; isCustomSkin: boolean } {
+  const theme = getWeaponSkinTheme(weaponId, skinIdOverride);
+  if (theme.pattern === 'standard') {
+    return { hex: 0xffd180, isCustomSkin: false };
+  }
+  const baseGlow = theme.emissiveColor !== 0 ? theme.emissiveColor : theme.accentColor;
+  const blended = blendHex(baseGlow, theme.accentColor, 0.35);
+  const brightHex = blendHex(blended, 0xffffff, 0.16);
+  return { hex: brightHex, isCustomSkin: true };
+}
+
+/**
+ * Resolves skin-matched muzzle flash & dynamic light accent colors for non-standard skins.
+ */
+export function getWeaponSkinMuzzleFlashColors(
+  weaponId: string,
+  skinIdOverride?: string
+): { flashColorHex: number; lightColorHex: number; coreColorHex: number } | null {
+  const theme = getWeaponSkinTheme(weaponId, skinIdOverride);
+  if (theme.pattern === 'standard') {
+    return null;
+  }
+  const primaryGlow = theme.emissiveColor !== 0 ? theme.emissiveColor : theme.accentColor;
+  const flashColorHex = blendHex(theme.accentColor, primaryGlow, 0.45);
+  const lightColorHex = blendHex(primaryGlow, theme.accentColor, 0.5);
+  const coreColorHex = blendHex(flashColorHex, 0xffffff, 0.62);
+  return {
+    flashColorHex,
+    lightColorHex,
+    coreColorHex,
+  };
+}
+

@@ -55,24 +55,24 @@ export function getWeaponMuzzleFlashProfile(weaponId: WeaponId): WeaponMuzzleFla
   if (cfg.silenced) {
     return {
       silenced: true,
-      scale: weaponId === 'ghost' ? 0.48 : 0.58,
-      durationSec: 0.028,
-      lightIntensity: weaponId === 'ghost' ? 0.42 : 0.58,
-      lightDistance: 3.4,
+      scale: weaponId === 'ghost' ? 0.54 : 0.64,
+      durationSec: 0.035,
+      lightIntensity: weaponId === 'ghost' ? 0.68 : 0.85,
+      lightDistance: 3.8,
       flashColorHex: 0xdbeafe,
       lightColorHex: 0xcbe7ff,
       coreColorHex: 0xf0f9ff,
-      coreOpacity: 0.58,
+      coreOpacity: 0.64,
     };
   }
   if (cfg.category === 'sniper') {
     const isOp = weaponId === 'operator';
     return {
       silenced: false,
-      scale: isOp ? 1.62 : 1.42,
-      durationSec: isOp ? 0.058 : 0.05,
-      lightIntensity: isOp ? 4.1 : 3.4,
-      lightDistance: isOp ? 9.0 : 7.8,
+      scale: isOp ? 1.66 : 1.46,
+      durationSec: isOp ? 0.055 : 0.05,
+      lightIntensity: isOp ? 4.6 : 3.9,
+      lightDistance: isOp ? 9.5 : 8.2,
       flashColorHex: 0xfff8de,
       lightColorHex: 0xffc971,
       coreColorHex: 0xffffff,
@@ -82,39 +82,39 @@ export function getWeaponMuzzleFlashProfile(weaponId: WeaponId): WeaponMuzzleFla
   if (cfg.category === 'heavy' || cfg.category === 'shotgun') {
     return {
       silenced: false,
-      scale: cfg.category === 'shotgun' ? 1.38 : 1.24,
+      scale: cfg.category === 'shotgun' ? 1.42 : 1.28,
       durationSec: 0.048,
-      lightIntensity: cfg.category === 'shotgun' ? 3.3 : 2.9,
-      lightDistance: 7.4,
+      lightIntensity: cfg.category === 'shotgun' ? 3.6 : 3.2,
+      lightDistance: 7.8,
       flashColorHex: 0xffdf99,
       lightColorHex: 0xffa940,
       coreColorHex: 0xfffbeb,
-      coreOpacity: 0.96,
+      coreOpacity: 0.98,
     };
   }
   if (cfg.category === 'rifle' || weaponId === 'sheriff') {
     return {
       silenced: false,
-      scale: weaponId === 'sheriff' ? 1.18 : 1.12,
+      scale: weaponId === 'sheriff' ? 1.24 : 1.18,
       durationSec: 0.044,
-      lightIntensity: weaponId === 'sheriff' ? 2.85 : 2.65,
-      lightDistance: 6.4,
+      lightIntensity: weaponId === 'sheriff' ? 3.3 : 3.1,
+      lightDistance: 6.8,
       flashColorHex: 0xfff0c2,
       lightColorHex: 0xffb854,
       coreColorHex: 0xffffff,
-      coreOpacity: 0.94,
+      coreOpacity: 0.96,
     };
   }
   return {
     silenced: false,
-    scale: 0.84,
-    durationSec: 0.036,
-    lightIntensity: 1.85,
-    lightDistance: 4.8,
+    scale: 0.9,
+    durationSec: 0.038,
+    lightIntensity: 2.25,
+    lightDistance: 5.2,
     flashColorHex: 0xffe9b5,
     lightColorHex: 0xffb85c,
     coreColorHex: 0xfffdf2,
-    coreOpacity: 0.84,
+    coreOpacity: 0.88,
   };
 }
 
@@ -494,22 +494,22 @@ export class BallisticEffectsManager {
       side: THREE.DoubleSide,
     });
 
-    this.critRingGeo = new THREE.PlaneGeometry(0.46, 0.46);
+    this.critRingGeo = new THREE.PlaneGeometry(0.52, 0.52);
     this.critRingTex = createCritRingTexture();
     this.critRingMatBlood = new THREE.MeshBasicMaterial({
       map: this.critRingTex,
-      color: 0xff5a67,
+      color: 0xffb830,
       transparent: true,
-      opacity: 0.96,
+      opacity: 0.98,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
     this.critRingMatNoBlood = new THREE.MeshBasicMaterial({
       map: this.critRingTex,
-      color: 0xfff08a,
+      color: 0xfff07a,
       transparent: true,
-      opacity: 0.96,
+      opacity: 0.98,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -525,29 +525,29 @@ export class BallisticEffectsManager {
     this.decalMatConcrete = new THREE.MeshBasicMaterial({
       map: this.decalTexConcrete,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     this.decalMatWood = new THREE.MeshBasicMaterial({
       map: this.decalTexWood,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     this.decalMatMetal = new THREE.MeshBasicMaterial({
       map: this.decalTexMetal,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.96,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     this.decalMatVibrant = new THREE.MeshBasicMaterial({
       map: this.decalTexVibrant,
@@ -555,8 +555,8 @@ export class BallisticEffectsManager {
       opacity: 0.98,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -3,
-      polygonOffsetUnits: -3,
+      polygonOffsetFactor: -5,
+      polygonOffsetUnits: -5,
     });
   }
 
@@ -819,17 +819,19 @@ export class BallisticEffectsManager {
 
     if (this.hitEffectMode === 'blood') {
       const count = headshot
-        ? Math.min(20, this.particlesPerImpact + 12)
+        ? Math.min(22, this.particlesPerImpact + 14)
         : Math.max(4, this.particlesPerImpact);
       for (let i = 0; i < count; i++) {
         const mat = headshot
-          ? i % 4 === 0
-            ? this.sparkMats.metal
-            : i % 4 === 1
+          ? i % 5 === 0
+            ? this.noBloodSparkGoldMat
+            : i % 5 === 1
               ? this.sparkMats.concrete
-              : i % 4 === 2
-                ? this.sparkMats.flesh
-                : this.bloodDropMat
+              : i % 5 === 2
+                ? this.sparkMats.metal
+                : i % 5 === 3
+                  ? this.sparkMats.flesh
+                  : this.bloodDropMat
           : i % 2 === 0
             ? this.bloodDropMat
             : this.sparkMats.flesh;
@@ -837,16 +839,16 @@ export class BallisticEffectsManager {
         p.mesh.position.copy(pos);
         const angle = (i / count) * Math.PI * 2 + Math.random() * 0.4;
         const elev = (Math.random() - 0.2) * Math.PI * (headshot ? 0.8 : 0.55);
-        const spd = headshot ? 6.8 + Math.random() * 5.6 : 4.2 + Math.random() * 2.8;
+        const spd = headshot ? 7.2 + Math.random() * 5.8 : 4.2 + Math.random() * 2.8;
         p.vel.set(
           nx * spd * 0.4 + Math.cos(angle) * Math.cos(elev) * spd,
-          ny * spd * 0.4 + Math.sin(elev) * spd + (headshot ? 2.1 : 0.9),
+          ny * spd * 0.4 + Math.sin(elev) * spd + (headshot ? 2.2 : 0.9),
           nz * spd * 0.4 + Math.sin(angle) * Math.cos(elev) * spd
         );
         _velDir.copy(p.vel).normalize();
         p.mesh.lookAt(pos.x + _velDir.x, pos.y + _velDir.y, pos.z + _velDir.z);
-        const w = headshot ? 1.35 : 0.92;
-        const l = headshot ? 1.45 + Math.random() * 0.95 : 0.65 + Math.random() * 0.55;
+        const w = headshot ? 1.48 : 0.92;
+        const l = headshot ? 1.65 + Math.random() * 1.0 : 0.65 + Math.random() * 0.55;
         p.baseScale = l;
         p.mesh.scale.set(w, w, l);
         p.maxLife = headshot ? 0.3 : 0.22;
@@ -883,17 +885,17 @@ export class BallisticEffectsManager {
       return;
     }
 
-    // 'no_blood' competitive high-visibility spark mode (zero red blood)
+    // 'no_blood' competitive high-visibility spark mode (vivid yellow/orange starburst on headshot)
     const count = headshot
-      ? Math.min(20, this.particlesPerImpact + 12)
+      ? Math.min(22, this.particlesPerImpact + 14)
       : Math.max(4, this.particlesPerImpact);
     for (let i = 0; i < count; i++) {
       const mat = headshot
         ? i % 3 === 0
-          ? this.sparkMats.metal
+          ? this.noBloodSparkGoldMat
           : i % 3 === 1
-            ? this.noBloodSparkGoldMat
-            : this.noBloodSparkCyanMat
+            ? this.sparkMats.concrete
+            : this.sparkMats.metal
         : i % 2 === 0
           ? this.noBloodSparkCyanMat
           : this.noBloodSparkGoldMat;
@@ -901,16 +903,16 @@ export class BallisticEffectsManager {
       p.mesh.position.copy(pos);
       const angle = (i / count) * Math.PI * 2 + Math.random() * 0.35;
       const elev = (Math.random() - 0.18) * Math.PI * (headshot ? 0.82 : 0.55);
-      const spd = headshot ? 7.4 + Math.random() * 5.2 : 4.8 + Math.random() * 3.0;
+      const spd = headshot ? 7.6 + Math.random() * 5.4 : 4.8 + Math.random() * 3.0;
       p.vel.set(
         nx * spd * 0.38 + Math.cos(angle) * Math.cos(elev) * spd,
-        ny * spd * 0.38 + Math.sin(elev) * spd + (headshot ? 2.0 : 0.9),
+        ny * spd * 0.38 + Math.sin(elev) * spd + (headshot ? 2.1 : 0.9),
         nz * spd * 0.38 + Math.sin(angle) * Math.cos(elev) * spd
       );
       _velDir.copy(p.vel).normalize();
       p.mesh.lookAt(pos.x + _velDir.x, pos.y + _velDir.y, pos.z + _velDir.z);
-      const w = headshot ? 1.4 : 0.9;
-      const l = headshot ? 1.55 + Math.random() * 0.95 : 0.78 + Math.random() * 0.55;
+      const w = headshot ? 1.5 : 0.9;
+      const l = headshot ? 1.7 + Math.random() * 1.0 : 0.78 + Math.random() * 0.55;
       p.baseScale = l;
       p.mesh.scale.set(w, w, l);
       p.maxLife = headshot ? 0.3 : 0.2;
@@ -932,9 +934,9 @@ export class BallisticEffectsManager {
     ring.mesh.lookAt(cameraPos);
     ring.mesh.rotateZ(Math.random() * Math.PI);
     ring.vel.set(0, 0, 0);
-    ring.baseScale = 0.55;
+    ring.baseScale = 0.68;
     ring.mesh.scale.setScalar(ring.baseScale);
-    ring.maxLife = 0.2;
+    ring.maxLife = 0.19;
     ring.life = ring.maxLife;
     this.activeParticles.push(ring);
   }
@@ -1040,7 +1042,7 @@ export class BallisticEffectsManager {
     }
 
     _offset.copy(normal).normalize();
-    mesh.position.copy(pos).addScaledVector(_offset, 0.014);
+    mesh.position.copy(pos).addScaledVector(_offset, 0.022);
     _quat.setFromUnitVectors(_up, _offset);
     mesh.quaternion.copy(_quat);
     if (this.impactStyle !== 'vibrant') {

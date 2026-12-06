@@ -1,4 +1,4 @@
-import { KillSoundPresetId, SynthGunSoundPresetId, WeaponId } from './types';
+import { AudioSourceMode, KillSoundPresetId, SynthGunSoundPresetId, WeaponId } from './types';
 import {
   ALL_SOUND_SLOT_IDS,
   DiscoveredLocalSound,
@@ -77,6 +77,7 @@ export function shouldEmitActorFootstep(opts: {
 
 export type AudioCategory =
   | 'weapon'
+  | 'hit'
   | 'footstep'
   | 'ability'
   | 'ui'
@@ -87,6 +88,7 @@ export type AudioCategory =
 
 const AUDIO_CATEGORIES: readonly AudioCategory[] = [
   'weapon',
+  'hit',
   'footstep',
   'ability',
   'ui',
@@ -95,6 +97,202 @@ const AUDIO_CATEGORIES: readonly AudioCategory[] = [
   'announcer',
   'ambient',
 ];
+
+interface WeaponWavDspSpec {
+  lowShelfHz: number;
+  lowShelfDb: number;
+  attackHz: number;
+  attackQ: number;
+  attackDb: number;
+  airHz: number;
+  airDb: number;
+  compThreshold: number;
+  compRatio: number;
+  compAttack: number;
+  compRelease: number;
+  makeupGain: number;
+  pitchJitter: number;
+  gainJitter: number;
+}
+
+const WEAPON_WAV_DSP_SPECS: Record<WeaponAudioProfile['category'], WeaponWavDspSpec> = {
+  rifle: {
+    lowShelfHz: 125,
+    lowShelfDb: 4.5,
+    attackHz: 2850,
+    attackQ: 1.05,
+    attackDb: 4.2,
+    airHz: 6800,
+    airDb: 2.2,
+    compThreshold: -18,
+    compRatio: 4.5,
+    compAttack: 0.002,
+    compRelease: 0.085,
+    makeupGain: 1.24,
+    pitchJitter: 0.022,
+    gainJitter: 0.05,
+  },
+  sniper: {
+    lowShelfHz: 95,
+    lowShelfDb: 6.5,
+    attackHz: 3300,
+    attackQ: 0.9,
+    attackDb: 4.8,
+    airHz: 6200,
+    airDb: 2.4,
+    compThreshold: -19,
+    compRatio: 5.0,
+    compAttack: 0.0015,
+    compRelease: 0.14,
+    makeupGain: 1.32,
+    pitchJitter: 0.016,
+    gainJitter: 0.035,
+  },
+  shotgun: {
+    lowShelfHz: 110,
+    lowShelfDb: 5.8,
+    attackHz: 2450,
+    attackQ: 0.95,
+    attackDb: 3.8,
+    airHz: 5800,
+    airDb: 1.8,
+    compThreshold: -18,
+    compRatio: 4.6,
+    compAttack: 0.002,
+    compRelease: 0.1,
+    makeupGain: 1.26,
+    pitchJitter: 0.02,
+    gainJitter: 0.04,
+  },
+  heavy: {
+    lowShelfHz: 112,
+    lowShelfDb: 5.2,
+    attackHz: 2550,
+    attackQ: 1.0,
+    attackDb: 3.6,
+    airHz: 6000,
+    airDb: 1.6,
+    compThreshold: -17,
+    compRatio: 4.2,
+    compAttack: 0.0025,
+    compRelease: 0.09,
+    makeupGain: 1.22,
+    pitchJitter: 0.024,
+    gainJitter: 0.055,
+  },
+  marksman: {
+    lowShelfHz: 130,
+    lowShelfDb: 4.4,
+    attackHz: 3100,
+    attackQ: 1.1,
+    attackDb: 4.4,
+    airHz: 6800,
+    airDb: 2.0,
+    compThreshold: -18,
+    compRatio: 4.4,
+    compAttack: 0.002,
+    compRelease: 0.085,
+    makeupGain: 1.22,
+    pitchJitter: 0.018,
+    gainJitter: 0.04,
+  },
+  pistol: {
+    lowShelfHz: 145,
+    lowShelfDb: 3.6,
+    attackHz: 3150,
+    attackQ: 1.1,
+    attackDb: 4.0,
+    airHz: 7000,
+    airDb: 1.8,
+    compThreshold: -17,
+    compRatio: 4.0,
+    compAttack: 0.002,
+    compRelease: 0.075,
+    makeupGain: 1.18,
+    pitchJitter: 0.024,
+    gainJitter: 0.05,
+  },
+  smg: {
+    lowShelfHz: 140,
+    lowShelfDb: 3.2,
+    attackHz: 2950,
+    attackQ: 1.1,
+    attackDb: 3.6,
+    airHz: 7000,
+    airDb: 1.6,
+    compThreshold: -16,
+    compRatio: 3.8,
+    compAttack: 0.002,
+    compRelease: 0.068,
+    makeupGain: 1.16,
+    pitchJitter: 0.026,
+    gainJitter: 0.055,
+  },
+  silenced_rifle: {
+    lowShelfHz: 118,
+    lowShelfDb: 3.4,
+    attackHz: 3600,
+    attackQ: 1.3,
+    attackDb: 3.4,
+    airHz: 8600,
+    airDb: -2.4,
+    compThreshold: -16,
+    compRatio: 3.6,
+    compAttack: 0.002,
+    compRelease: 0.065,
+    makeupGain: 1.16,
+    pitchJitter: 0.02,
+    gainJitter: 0.045,
+  },
+  silenced_smg: {
+    lowShelfHz: 125,
+    lowShelfDb: 2.8,
+    attackHz: 3500,
+    attackQ: 1.3,
+    attackDb: 3.0,
+    airHz: 8400,
+    airDb: -2.6,
+    compThreshold: -15,
+    compRatio: 3.4,
+    compAttack: 0.002,
+    compRelease: 0.06,
+    makeupGain: 1.14,
+    pitchJitter: 0.024,
+    gainJitter: 0.05,
+  },
+  silenced_pistol: {
+    lowShelfHz: 132,
+    lowShelfDb: 2.8,
+    attackHz: 3750,
+    attackQ: 1.35,
+    attackDb: 3.2,
+    airHz: 8500,
+    airDb: -2.2,
+    compThreshold: -15,
+    compRatio: 3.4,
+    compAttack: 0.002,
+    compRelease: 0.06,
+    makeupGain: 1.14,
+    pitchJitter: 0.02,
+    gainJitter: 0.045,
+  },
+  knife: {
+    lowShelfHz: 180,
+    lowShelfDb: 1.2,
+    attackHz: 4200,
+    attackQ: 1.0,
+    attackDb: 3.0,
+    airHz: 7500,
+    airDb: 2.2,
+    compThreshold: -14,
+    compRatio: 2.5,
+    compAttack: 0.004,
+    compRelease: 0.07,
+    makeupGain: 1.08,
+    pitchJitter: 0.03,
+    gainJitter: 0.04,
+  },
+};
 
 interface WeaponAudioProfile {
   category: 'pistol' | 'silenced_pistol' | 'smg' | 'silenced_smg' | 'shotgun' | 'rifle' | 'silenced_rifle' | 'marksman' | 'sniper' | 'heavy' | 'knife';
@@ -510,6 +708,8 @@ class TacticalAudioEngine {
   private spatialAudioEnabled = true;
   private killSoundPreset: KillSoundPresetId = 'classic';
   private gunSoundPreset: SynthGunSoundPresetId = 'default';
+  private audioSourceMode: AudioSourceMode = 'processed_wav';
+  private forceSynthOverrideDepth = 0;
   private noiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
   private muzzleTransientBuffer: AudioBuffer | null = null;
@@ -520,6 +720,7 @@ class TacticalAudioEngine {
   private activeTransientNodes = new Set<AudioNode>();
   private activePreviewTimers = new Set<number>();
   private matchCategoryBuses: Partial<Record<AudioCategory, GainNode>> = {};
+  private matchBusExtraNodes: AudioNode[] = [];
   private uiCategoryBuses: Partial<Record<AudioCategory, GainNode>> = {};
   private lastListenerState: {
     px: number;
@@ -623,6 +824,7 @@ class TacticalAudioEngine {
     spatialAudioEnabled?: boolean;
     killSoundPreset?: KillSoundPresetId;
     gunSoundPreset?: SynthGunSoundPresetId;
+    audioSourceMode?: AudioSourceMode;
   }) {
     if (opts.volume !== undefined) this.volume = Math.max(0, Math.min(1, opts.volume));
     if (opts.masterMuted !== undefined) this.masterMuted = Boolean(opts.masterMuted);
@@ -637,6 +839,7 @@ class TacticalAudioEngine {
     if (opts.spatialAudioEnabled !== undefined) this.spatialAudioEnabled = Boolean(opts.spatialAudioEnabled);
     if (opts.killSoundPreset !== undefined) this.killSoundPreset = opts.killSoundPreset;
     if (opts.gunSoundPreset !== undefined) this.gunSoundPreset = opts.gunSoundPreset;
+    if (opts.audioSourceMode !== undefined) this.audioSourceMode = opts.audioSourceMode;
 
     if (this.masterGain && this.ctx) {
       const effective = this.masterMuted ? 0 : this.volume;
@@ -651,6 +854,10 @@ class TacticalAudioEngine {
 
   public getGunSoundPreset(): SynthGunSoundPresetId {
     return this.gunSoundPreset;
+  }
+
+  public getAudioSourceMode(): AudioSourceMode {
+    return this.audioSourceMode;
   }
 
   /**
@@ -767,13 +974,15 @@ class TacticalAudioEngine {
     }
   }
 
-  private getCategoryScale(
-    cat: 'weapon' | 'footstep' | 'ability' | 'ui' | 'bgm' | 'kill' | 'announcer' | 'ambient'
-  ): number {
+  private getCategoryScale(cat: AudioCategory): number {
     if (this.masterMuted) return 0;
     switch (cat) {
       case 'weapon':
         return this.weaponVolume;
+      case 'hit': {
+        const base = Math.max(this.weaponVolume, this.killSoundVolume * 0.92);
+        return base <= 0.001 ? 0 : Math.min(1.08, base * 1.06);
+      }
       case 'footstep':
         return this.footstepVolume;
       case 'ability':
@@ -850,6 +1059,14 @@ class TacticalAudioEngine {
       }
     }
     this.matchCategoryBuses = {};
+    for (const extra of this.matchBusExtraNodes) {
+      try {
+        extra.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.matchBusExtraNodes = [];
     try {
       this.matchBus?.disconnect();
     } catch {
@@ -874,7 +1091,44 @@ class TacticalAudioEngine {
     for (const cat of AUDIO_CATEGORIES) {
       const g = ctx.createGain();
       g.gain.value = this.getCategoryScale(cat);
-      g.connect(matchBus);
+      if (cat === 'weapon' && typeof ctx.createDynamicsCompressor === 'function') {
+        // Dedicated weapon glue/ceiling compressor keeps full-auto fire punchy without drowning hits or kills
+        const weaponBusComp = ctx.createDynamicsCompressor();
+        weaponBusComp.threshold.value = -13;
+        weaponBusComp.knee.value = 8;
+        weaponBusComp.ratio.value = 2.8;
+        weaponBusComp.attack.value = 0.004;
+        weaponBusComp.release.value = 0.075;
+        g.connect(weaponBusComp);
+        weaponBusComp.connect(matchBus);
+        this.matchBusExtraNodes.push(weaponBusComp);
+      } else if (cat === 'hit' && typeof ctx.createBiquadFilter === 'function') {
+        // Dedicated hit clarity bus: cuts metallic HS crack cleanly above weapon fire
+        const hitShelf = ctx.createBiquadFilter();
+        hitShelf.type = 'highshelf';
+        hitShelf.frequency.value = 2500;
+        hitShelf.gain.value = 3.2;
+        g.connect(hitShelf);
+        hitShelf.connect(matchBus);
+        this.matchBusExtraNodes.push(hitShelf);
+      } else if (cat === 'kill' && typeof ctx.createBiquadFilter === 'function') {
+        // Dedicated kill banner clarity bus: 1K–5K presence boost so kills sing clearly over gunfire
+        const killPeak = ctx.createBiquadFilter();
+        killPeak.type = 'peaking';
+        killPeak.frequency.value = 2450;
+        killPeak.Q.value = 0.85;
+        killPeak.gain.value = 3.2;
+        const killAir = ctx.createBiquadFilter();
+        killAir.type = 'highshelf';
+        killAir.frequency.value = 4200;
+        killAir.gain.value = 2.5;
+        g.connect(killPeak);
+        killPeak.connect(killAir);
+        killAir.connect(matchBus);
+        this.matchBusExtraNodes.push(killPeak, killAir);
+      } else {
+        g.connect(matchBus);
+      }
       this.matchCategoryBuses[cat] = g;
     }
 
@@ -1727,6 +1981,9 @@ class TacticalAudioEngine {
       reverbSend?: number;
       lowpassHz?: number;
       delaySec?: number;
+      dspCategory?: WeaponAudioProfile['category'];
+      killStreakIndex?: number;
+      headshot?: boolean;
     }
   ): boolean {
     const buffer = this.decodedBuffers.get(slotId);
@@ -1745,8 +2002,9 @@ class TacticalAudioEngine {
         ? Math.min(trim.durationSec, remainingSec)
         : null;
 
+    const dspSpec = opts?.dspCategory ? WEAPON_WAV_DSP_SPECS[opts.dspCategory] : null;
     const gainNode = ctx.createGain();
-    const targetGain = opts?.gain ?? 1.0;
+    const targetGain = (opts?.gain ?? 1.0) * (dspSpec ? dspSpec.makeupGain : 1.0);
     gainNode.gain.setValueAtTime(targetGain, startAt);
 
     const rate = opts?.playbackRate && Math.abs(opts.playbackRate - 1) > 0.001 ? opts.playbackRate : 1;
@@ -1775,17 +2033,86 @@ class TacticalAudioEngine {
       src.playbackRate.setValueAtTime(rate, startAt);
     }
 
-    if (opts?.lowpassHz && opts.lowpassHz < 17500) {
+    let tailNode: AudioNode = src;
+
+    if (dspSpec) {
+      if (typeof ctx.createBiquadFilter === 'function') {
+        const lowShelf = ctx.createBiquadFilter();
+        lowShelf.type = 'lowshelf';
+        lowShelf.frequency.setValueAtTime(dspSpec.lowShelfHz, startAt);
+        lowShelf.gain.setValueAtTime(dspSpec.lowShelfDb, startAt);
+
+        const attackPeak = ctx.createBiquadFilter();
+        attackPeak.type = 'peaking';
+        attackPeak.frequency.setValueAtTime(dspSpec.attackHz, startAt);
+        attackPeak.Q.setValueAtTime(dspSpec.attackQ, startAt);
+        attackPeak.gain.setValueAtTime(dspSpec.attackDb, startAt);
+
+        const airShelf = ctx.createBiquadFilter();
+        airShelf.type = 'highshelf';
+        airShelf.frequency.setValueAtTime(dspSpec.airHz, startAt);
+        airShelf.gain.setValueAtTime(dspSpec.airDb, startAt);
+
+        tailNode.connect(lowShelf);
+        lowShelf.connect(attackPeak);
+        attackPeak.connect(airShelf);
+        tailNode = airShelf;
+        transientNodes.push(lowShelf, attackPeak, airShelf);
+      }
+      if (typeof ctx.createDynamicsCompressor === 'function') {
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.setValueAtTime(dspSpec.compThreshold, startAt);
+        comp.knee.setValueAtTime(10, startAt);
+        comp.ratio.setValueAtTime(dspSpec.compRatio, startAt);
+        comp.attack.setValueAtTime(dspSpec.compAttack, startAt);
+        comp.release.setValueAtTime(dspSpec.compRelease, startAt);
+        tailNode.connect(comp);
+        tailNode = comp;
+        transientNodes.push(comp);
+      }
+    } else if (isKillSlot || opts?.killStreakIndex !== undefined) {
+      const streak = Math.min(5, Math.max(1, opts?.killStreakIndex ?? 1));
+      if (typeof ctx.createBiquadFilter === 'function') {
+        // 1K–5K escalating kill banner lift so streak tiers cut clearly through gunfire
+        const killPeak = ctx.createBiquadFilter();
+        killPeak.type = 'peaking';
+        killPeak.frequency.setValueAtTime(1750 + (streak - 1) * 460, startAt);
+        killPeak.Q.setValueAtTime(0.9, startAt);
+        killPeak.gain.setValueAtTime(2.6 + (streak - 1) * 0.75 + (opts?.headshot ? 0.9 : 0), startAt);
+
+        const killAir = ctx.createBiquadFilter();
+        killAir.type = 'highshelf';
+        killAir.frequency.setValueAtTime(4200, startAt);
+        killAir.gain.setValueAtTime(1.4 + (streak - 1) * 0.55, startAt);
+
+        tailNode.connect(killPeak);
+        killPeak.connect(killAir);
+        tailNode = killAir;
+        transientNodes.push(killPeak, killAir);
+      }
+      if (typeof ctx.createDynamicsCompressor === 'function') {
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.setValueAtTime(-15, startAt);
+        comp.knee.setValueAtTime(9, startAt);
+        comp.ratio.setValueAtTime(3.2, startAt);
+        comp.attack.setValueAtTime(0.002, startAt);
+        comp.release.setValueAtTime(0.11, startAt);
+        tailNode.connect(comp);
+        tailNode = comp;
+        transientNodes.push(comp);
+      }
+    }
+
+    if (opts?.lowpassHz && opts.lowpassHz < 17500 && typeof ctx.createBiquadFilter === 'function') {
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
       lp.frequency.setValueAtTime(Math.max(700, opts.lowpassHz), startAt);
-      src.connect(lp);
-      lp.connect(gainNode);
+      tailNode.connect(lp);
+      tailNode = lp;
       transientNodes.push(lp);
-    } else {
-      src.connect(gainNode);
     }
 
+    tailNode.connect(gainNode);
     gainNode.connect(spatial.node);
 
     if (opts?.reverbSend && opts.reverbSend > 0.02 && this.reverbNode) {
@@ -1812,9 +2139,11 @@ class TacticalAudioEngine {
    * Soundboard one-click preview for any slot (uses real AudioBuffer when loaded,
    * automatically falling back to the built-in Web Audio synthesizer otherwise).
    */
-  public previewSlot(slotId: SoundSlotId) {
+  public previewSlot(slotId: SoundSlotId, opts?: { forceMode?: AudioSourceMode }) {
     this.unlock();
     this.previewBypassDepth++;
+    const forceSynth = opts?.forceMode === 'synth_aimpro';
+    if (forceSynth) this.forceSynthOverrideDepth++;
     try {
       const weaponSlot = parseWeaponSoundSlot(slotId);
       if (weaponSlot) {
@@ -1837,6 +2166,7 @@ class TacticalAudioEngine {
         this.playKillChime(5, true, true);
       }
     } finally {
+      if (forceSynth) this.forceSynthOverrideDepth = Math.max(0, this.forceSynthOverrideDepth - 1);
       this.previewBypassDepth = Math.max(0, this.previewBypassDepth - 1);
     }
   }
@@ -2208,11 +2538,15 @@ class TacticalAudioEngine {
     const maxDistance = baseSilenced ? 36 : profile.category === 'sniper' ? 92 : 68;
     const rolloffFactor = baseSilenced ? 1.32 : profile.category === 'sniper' ? 0.65 : 0.95;
 
-    // 1) Per-weapon decoded IndexedDB / local static AudioBuffer (zero-latency polyphonic, synth disabled)
+    // 1) Per-weapon decoded IndexedDB / local static AudioBuffer with real-time studio DSP chain
+    const useProcessedWav =
+      this.forceSynthOverrideDepth === 0 && this.audioSourceMode !== 'synth_aimpro';
     const fireSlot = getWeaponFireSlotId(weaponId);
-    if (this.isSlotRegistered(fireSlot)) {
+    if (useProcessedWav && this.isSlotRegistered(fireSlot)) {
       if (this.decodedBuffers.has(fireSlot)) {
-        const microJitter = 0.985 + Math.random() * 0.03;
+        const dspSpec = WEAPON_WAV_DSP_SPECS[profile.category];
+        const microRateJitter = 1 + (Math.random() - 0.5) * dspSpec.pitchJitter * 2;
+        const microGainJitter = 1 + (Math.random() - 0.5) * dspSpec.gainJitter * 2;
         const willUseHrtf = Boolean(
           this.spatialAudioEnabled && spatialWorldPos && typeof ctx.createPanner === 'function'
         );
@@ -2221,13 +2555,15 @@ class TacticalAudioEngine {
           (profile.category === 'knife'
             ? 0.92
             : baseSilenced
-            ? 0.85
+            ? 0.86
             : profile.category === 'sniper'
             ? 1.08
-            : 0.98) * gainAtten;
+            : 1.0) *
+          microGainJitter *
+          gainAtten;
         const lowpassHz =
           distance > 1
-            ? Math.max(1200, (baseSilenced ? 5000 : 16500) / (1 + distance * 0.04))
+            ? Math.max(1150, (baseSilenced ? 5200 : 17000) / (1 + distance * 0.042))
             : 20000;
         const revSend = profile.reverbSend * (indoor ? 1.3 : 0.65) * atten;
         this.playBufferSlot(fireSlot, {
@@ -2237,9 +2573,10 @@ class TacticalAudioEngine {
           refDistance,
           maxDistance,
           rolloffFactor,
-          playbackRate: microJitter,
+          playbackRate: microRateJitter,
           reverbSend: revSend,
           lowpassHz,
+          dspCategory: profile.category,
         });
       } else if (this.pendingRawBuffers.has(fireSlot)) {
         void this.flushPendingDecodes();
@@ -2733,17 +3070,18 @@ class TacticalAudioEngine {
    * vs tight weighty body armor impact thud.
    */
   public playHitmarker(headshot: boolean) {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'hit');
     if (!ready || !this.noiseBuffer) return;
     const { ctx, out } = ready;
     const now = ctx.currentTime;
 
     if (headshot) {
       // Iconic 3-layer VALORANT helmet-shatter crunch + crystalline metallic dink ("バチッ／キーン")
-      // Layer A: Dual-band helmet shatter crack (2350Hz + 4850Hz)
+      // Layer A: Multi-band helmet shatter crack (2450Hz + 5100Hz + 7400Hz crisp ceramic snap)
       for (const band of [
-        { freq: 2350, q: 1.85, amp: 0.5, dur: 0.056 },
-        { freq: 4850, q: 2.5, amp: 0.4, dur: 0.044 },
+        { freq: 2450, q: 1.65, amp: 0.58, dur: 0.052 },
+        { freq: 5100, q: 2.25, amp: 0.46, dur: 0.04 },
+        { freq: 7400, q: 2.8, amp: 0.24, dur: 0.025 },
       ]) {
         const crunch = ctx.createBufferSource();
         crunch.buffer = this.noiseBuffer;
@@ -2760,13 +3098,13 @@ class TacticalAudioEngine {
         crunch.stop(now + band.dur + 0.012);
       }
 
-      // Layer B: Snappy helmet crack impact (460Hz -> 115Hz)
+      // Layer B: Snappy helmet crack impact (490Hz -> 108Hz)
       const crackLow = ctx.createOscillator();
       crackLow.type = 'triangle';
-      crackLow.frequency.setValueAtTime(460, now);
-      crackLow.frequency.exponentialRampToValueAtTime(115, now + 0.048);
+      crackLow.frequency.setValueAtTime(490, now);
+      crackLow.frequency.exponentialRampToValueAtTime(108, now + 0.048);
       const clG = ctx.createGain();
-      clG.gain.setValueAtTime(0.44, now);
+      clG.gain.setValueAtTime(0.48, now);
       clG.gain.exponentialRampToValueAtTime(0.001, now + 0.056);
       crackLow.connect(clG).connect(out);
       this.trackSource(crackLow, [clG]);
@@ -2780,7 +3118,7 @@ class TacticalAudioEngine {
       const busCleanup: AudioNode[] = [dinkBus];
       if (this.reverbNode) {
         const revS = ctx.createGain();
-        revS.gain.value = 0.44;
+        revS.gain.value = 0.42;
         dinkBus.connect(revS);
         revS.connect(this.reverbNode);
         busCleanup.push(revS);
@@ -2788,10 +3126,10 @@ class TacticalAudioEngine {
 
       const ping1 = ctx.createOscillator();
       ping1.type = 'triangle';
-      ping1.frequency.setValueAtTime(2860, now);
-      ping1.frequency.exponentialRampToValueAtTime(2080, now + 0.13);
+      ping1.frequency.setValueAtTime(2920, now);
+      ping1.frequency.exponentialRampToValueAtTime(2120, now + 0.13);
       const g1 = ctx.createGain();
-      g1.gain.setValueAtTime(0.58, now);
+      g1.gain.setValueAtTime(0.62, now);
       g1.gain.exponentialRampToValueAtTime(0.001, now + 0.145);
       ping1.connect(g1).connect(dinkBus);
       this.trackSource(ping1, [g1, ...busCleanup]);
@@ -2800,10 +3138,10 @@ class TacticalAudioEngine {
 
       const ping2 = ctx.createOscillator();
       ping2.type = 'sine';
-      ping2.frequency.setValueAtTime(4560, now);
-      ping2.frequency.exponentialRampToValueAtTime(3620, now + 0.105);
+      ping2.frequency.setValueAtTime(4620, now);
+      ping2.frequency.exponentialRampToValueAtTime(3680, now + 0.105);
       const g2 = ctx.createGain();
-      g2.gain.setValueAtTime(0.36, now);
+      g2.gain.setValueAtTime(0.4, now);
       g2.gain.exponentialRampToValueAtTime(0.001, now + 0.115);
       ping2.connect(g2).connect(dinkBus);
       this.trackSource(ping2, [g2]);
@@ -2812,23 +3150,23 @@ class TacticalAudioEngine {
 
       const shimmer = ctx.createOscillator();
       shimmer.type = 'sine';
-      shimmer.frequency.setValueAtTime(6450, now);
-      shimmer.frequency.exponentialRampToValueAtTime(5500, now + 0.068);
+      shimmer.frequency.setValueAtTime(6650, now);
+      shimmer.frequency.exponentialRampToValueAtTime(5600, now + 0.072);
       const sg = ctx.createGain();
-      sg.gain.setValueAtTime(0.2, now);
-      sg.gain.exponentialRampToValueAtTime(0.0008, now + 0.078);
+      sg.gain.setValueAtTime(0.24, now);
+      sg.gain.exponentialRampToValueAtTime(0.0008, now + 0.082);
       shimmer.connect(sg).connect(dinkBus);
       this.trackSource(shimmer, [sg]);
       shimmer.start(now);
-      shimmer.stop(now + 0.085);
+      shimmer.stop(now + 0.09);
     } else {
       // Tight weighty kevlar/armor body thud (clearly distinct low-mid thump, zero metallic ring)
       const thud = ctx.createOscillator();
       thud.type = 'sine';
-      thud.frequency.setValueAtTime(215, now);
-      thud.frequency.exponentialRampToValueAtTime(64, now + 0.055);
+      thud.frequency.setValueAtTime(220, now);
+      thud.frequency.exponentialRampToValueAtTime(62, now + 0.055);
       const thudG = ctx.createGain();
-      thudG.gain.setValueAtTime(0.38, now);
+      thudG.gain.setValueAtTime(0.4, now);
       thudG.gain.exponentialRampToValueAtTime(0.001, now + 0.066);
       thud.connect(thudG).connect(out);
       this.trackSource(thud, [thudG]);
@@ -2839,31 +3177,38 @@ class TacticalAudioEngine {
       slap.buffer = this.noiseBuffer;
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.Q.value = 1.6;
-      bp.frequency.setValueAtTime(1120, now);
+      bp.Q.value = 1.65;
+      bp.frequency.setValueAtTime(1180, now);
       const tg = ctx.createGain();
-      tg.gain.setValueAtTime(0.22, now);
-      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.034);
+      tg.gain.setValueAtTime(0.26, now);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.036);
       slap.connect(bp).connect(tg).connect(out);
       this.trackSource(slap, [bp, tg]);
       slap.start(now, Math.random() * 0.3);
-      slap.stop(now + 0.042);
+      slap.stop(now + 0.044);
     }
   }
 
   /**
    * Multi-kill musical chime progression (1K -> 2K -> 3K -> 4K -> 5K ACE).
-   * Always prioritizes registered user custom sound slots first; when unassigned,
-   * uses the selected default kill sound preset (classic / crisp_chime / heavy_bass / electronic).
+   * In 'processed_wav' mode, plays registered WAV slots through the 1K-5K presence DSP chain;
+   * in 'synth_aimpro' mode (or when unassigned), synthesizes the selected kill preset.
    */
   public playKillChime(streakCount: number, headshot: boolean, isFinalKill = false) {
     const clampedKill = Math.min(5, Math.max(1, Math.round(streakCount)));
     const killSlot = `kill_${clampedKill}` as SoundSlotId;
-    const hsDelay = headshot ? 0.035 : 0;
-    if (this.isSlotRegistered(killSlot)) {
+    const hsDelay = headshot ? 0.026 : 0;
+    const useProcessedWav =
+      this.forceSynthOverrideDepth === 0 && this.audioSourceMode !== 'synth_aimpro';
+    if (useProcessedWav && this.isSlotRegistered(killSlot)) {
       if (this.decodedBuffers.has(killSlot)) {
-        const killGain = clampedKill >= 5 || isFinalKill ? 1.1 : 1.0;
-        this.playBufferSlot(killSlot, { gain: killGain, delaySec: hsDelay });
+        const killGain = (clampedKill >= 5 || isFinalKill ? 1.14 : 1.02 + (clampedKill - 1) * 0.03);
+        this.playBufferSlot(killSlot, {
+          gain: killGain,
+          delaySec: hsDelay,
+          killStreakIndex: clampedKill,
+          headshot,
+        });
       } else if (this.pendingRawBuffers.has(killSlot)) {
         void this.flushPendingDecodes();
       }
@@ -3255,7 +3600,9 @@ class TacticalAudioEngine {
 
     const reloadSlot = getWeaponReloadSlotId(weaponId);
     if (!reloadSlot) return;
-    if (this.isSlotRegistered(reloadSlot)) {
+    const useProcessedWav =
+      this.forceSynthOverrideDepth === 0 && this.audioSourceMode !== 'synth_aimpro';
+    if (useProcessedWav && this.isSlotRegistered(reloadSlot)) {
       if (this.decodedBuffers.has(reloadSlot)) {
         const willUseHrtf = Boolean(
           this.spatialAudioEnabled &&

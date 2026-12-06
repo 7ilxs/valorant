@@ -14,6 +14,7 @@ export { sanitizeAccountUserId, sanitizeGameSettings } from './settingsSanitizer
 
 const ACCOUNT_SETTINGS_PREFIX = 'rp_account_settings_v1:';
 const LEGACY_MIGRATION_DONE_KEY = 'rp_account_settings_migrated_v1';
+const RESTORED_VMESH_DEFAULTS_KEY = 'rp_restored_vmesh_defaults_v1';
 const KNOWN_ACCOUNTS_KEY = 'rp_known_local_accounts_v1';
 
 // Legacy global storage keys (kept mirrored for the active account so internal modules stay synced)
@@ -122,6 +123,32 @@ export function applyActiveAccountSettingsToLocalMirrors(settings: GameSettings)
   }
 }
 
+function applyOneTimeVmeshRestoreMigration(settings: GameSettings): {
+  settings: GameSettings;
+  migrated: boolean;
+} {
+  if (!hasLocalStorage()) return { settings, migrated: false };
+  try {
+    if (window.localStorage.getItem(RESTORED_VMESH_DEFAULTS_KEY) === '1') {
+      return { settings, migrated: false };
+    }
+    window.localStorage.setItem(RESTORED_VMESH_DEFAULTS_KEY, '1');
+    if (settings.botModelStyle === 'training_bot' || settings.useLegacyWeaponVmesh === false) {
+      return {
+        settings: {
+          ...settings,
+          botModelStyle: 'agent',
+          useLegacyWeaponVmesh: true,
+        },
+        migrated: true,
+      };
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return { settings, migrated: false };
+}
+
 export function loadLocalAccountSettings(
   identity: AccountIdentityRef,
   options: { allowLegacyMigration?: boolean } = {}
@@ -135,13 +162,20 @@ export function loadLocalAccountSettings(
     const raw = window.localStorage.getItem(storageKey);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<AccountSettingsRecord>;
-      return {
+      const sanitized = sanitizeGameSettings(parsed.settings);
+      const { settings: upgraded, migrated } = applyOneTimeVmeshRestoreMigration(sanitized);
+      const rec: AccountSettingsRecord = {
         userId: cleanId,
         displayTag:
           normalizeAccountDisplayTag(parsed.displayTag) || resolveIdentityDisplayTag(identity),
-        settings: sanitizeGameSettings(parsed.settings),
+        settings: upgraded,
         updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
       };
+      if (migrated) {
+        rec.updatedAt = Math.max(rec.updatedAt, Date.now());
+        window.localStorage.setItem(storageKey, JSON.stringify(rec));
+      }
+      return rec;
     }
   } catch {
     // ignore corrupted local record
@@ -376,6 +410,17 @@ export async function fetchAccountSettingsFromDb(
         settings: localRec.settings,
         updatedAt: localRec.updatedAt,
         fromDb: false,
+      };
+    }
+    const { settings: dbUpgraded, migrated } = applyOneTimeVmeshRestoreMigration(newestDb.settings);
+    if (migrated) {
+      const nowTs = Date.now();
+      saveLocalAccountSettings(identity, dbUpgraded, nowTs);
+      void saveAccountSettingsToDb(identity, dbUpgraded);
+      return {
+        settings: dbUpgraded,
+        updatedAt: nowTs,
+        fromDb: true,
       };
     }
     saveLocalAccountSettings(identity, newestDb.settings, newestDb.updatedAt || Date.now());

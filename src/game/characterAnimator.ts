@@ -10,7 +10,8 @@ export type CharacterAnimState =
   | 'jump'
   | 'fall'
   | 'action'
-  | 'damage';
+  | 'damage'
+  | 'death';
 
 export type CharacterActionKind = 'shoot' | 'ability' | 'inspect';
 
@@ -81,6 +82,12 @@ export interface CharacterAnimInput {
   damagePulse?: number;
   /** -1 or +1 lateral recoil twist direction on hit */
   damageDir?: number;
+  /** True during sharp counter-strafe braking/reversal into firing stance */
+  isCounterStrafe?: boolean;
+  /** True when eliminated — triggers articulated knee-buckle & slump death collapse */
+  isDead?: boolean;
+  /** -1 or +1 fall side direction on elimination */
+  deathDir?: number;
   /** Optional explicit state override (for showcase / testing) */
   forceState?: CharacterAnimState;
 }
@@ -167,6 +174,11 @@ export interface CharacterAnimPoseResult {
   headCenterLocal: THREE.Vector3;
   headTiltZ: number;
   torsoCenterLocal: THREE.Vector3;
+  /** Pelvis vertical bob offset (m) and death collapse progress (0..1) */
+  hipBobY: number;
+  counterStrafeSnap: number;
+  deathProgress: number;
+  deathDir: number;
 }
 
 export const CHARACTER_IDENTITY_MAT4 = new THREE.Matrix4();
@@ -1188,10 +1200,10 @@ export function attachAimProCharacterShaderToMaterial(
       `#include <lights_fragment_end>
 {
   float alCharLuma = max(dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114)), 1e-4);
-  float alCharRamped = alGameRamp(clamp(alCharLuma * 0.72 + 0.20, 0.0, 1.0));
-  float alCharRatio = mix(1.0, alCharRamped / max(alCharLuma, 0.16), ${(s * 0.36).toFixed(3)});
-  reflectedLight.directDiffuse *= clamp(alCharRatio, 0.76, 1.24);
-  reflectedLight.indirectDiffuse *= 0.96;
+  float alCharRamped = alGameRamp(clamp(alCharLuma * 0.72 + 0.22, 0.0, 1.0));
+  float alCharRatio = mix(1.0, alCharRamped / max(alCharLuma, 0.16), ${(s * 0.34).toFixed(3)});
+  reflectedLight.directDiffuse *= clamp(alCharRatio, 0.86, 1.32);
+  reflectedLight.indirectDiffuse = reflectedLight.indirectDiffuse * 1.14 + diffuseColor.rgb * 0.045;
 }`
     );
   };
@@ -1296,6 +1308,7 @@ function extractHumanoidBones(root: THREE.Object3D): Partial<Record<HumanoidBone
 // ============================================================================
 
 const CLIP_STATE_PATTERNS: Array<{ state: CharacterAnimState; regex: RegExp }> = [
+  { state: 'death', regex: /(death|die|dead|knockdown|collapse|\bko\b)/i },
   { state: 'damage', regex: /(hit|damage|hurt|flinch|stagger|react|pain)/i },
   { state: 'action', regex: /(shoot|fire|attack|cast|ability|skill|slash|punch|reload|action|emote|flourish)/i },
   { state: 'jump', regex: /(jump|leap|hop|air_?up|takeoff)/i },
@@ -1362,11 +1375,13 @@ export class CharacterAnimationController {
   private currentState: CharacterAnimState = 'idle';
   private backendMode: AnimationBackendMode = 'vertex-shader';
 
-  // Tier 1: Embedded AnimationMixer
+  // Tier 1: Embedded AnimationMixer (future rigged SkinnedMesh .glb clips)
   private mixer: THREE.AnimationMixer | null = null;
   private clipActions: Partial<Record<CharacterAnimState, THREE.AnimationAction>> = {};
   private activeAction: THREE.AnimationAction | null = null;
   private activeActionState: CharacterAnimState | null = null;
+  private hasSkinnedMeshFlag = false;
+  private availableClipStates: CharacterAnimState[] = [];
 
   // Tier 2: Skeletal Bone Procedural Controller
   private bones: Partial<Record<HumanoidBoneSlot, CapturedBone>> = {};
@@ -1392,6 +1407,11 @@ export class CharacterAnimationController {
   private smoothDamageDir = 1;
   private smoothBreath = 0;
   private smoothAdsWeight = 0;
+  private smoothDeathProgress = 0;
+  private smoothDeathDir = 1;
+  private prevInputMoveX = 0;
+  private prevInputSpeedRatio = 0;
+  private smoothCounterStrafe = 0;
 
   // Smoothly blended weapon stance offsets (prevents snapping when switching Rifle <-> Pistol <-> Knife)
   private curRightHandLocal = new THREE.Vector3(0.115, -0.015, -0.265);
@@ -1435,9 +1455,21 @@ export class CharacterAnimationController {
     return this.bones[slot]?.bone ?? null;
   }
 
+  public hasSkinnedMesh(): boolean {
+    return this.hasSkinnedMeshFlag;
+  }
+
+  public getAvailableClipStates(): CharacterAnimState[] {
+    return this.availableClipStates.slice();
+  }
+
+  public getMixer(): THREE.AnimationMixer | null {
+    return this.mixer;
+  }
+
   /**
    * Inspects a mounted 3D model hierarchy for embedded clips and/or skeletal bones,
-   * automatically wiring Tier 1 (AnimationMixer), Tier 2 (Bone rig), or Tier 3 (GPU shader).
+   * automatically wiring Tier 1 (AnimationMixer for rigged SkinnedMesh .glb), Tier 2 (Bone rig), or Tier 3 (GPU shader).
    */
   public bindModel(
     root: THREE.Group,
@@ -1448,6 +1480,13 @@ export class CharacterAnimationController {
     this.bones = {};
     this.hasProceduralBones = false;
     this.hipScaleFactor = 1.0;
+    let foundSkinned = false;
+    visualGroup.traverse((obj) => {
+      if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+        foundSkinned = true;
+      }
+    });
+    this.hasSkinnedMeshFlag = foundSkinned;
 
     const validClips = (embeddedClips || []).filter((c) => c && c.tracks && c.tracks.length > 0);
     if (validClips.length > 0) {
@@ -1463,12 +1502,16 @@ export class CharacterAnimationController {
         'fall',
         'action',
         'damage',
+        'death',
       ];
       for (const st of states) {
         const clip = mapped[st];
         if (!clip) continue;
         const action = this.mixer.clipAction(clip);
-        if (st === 'action' || st === 'damage') {
+        if (st === 'death') {
+          action.setLoop(THREE.LoopOnce, 1);
+          action.clampWhenFinished = true;
+        } else if (st === 'action' || st === 'damage') {
           action.setLoop(THREE.LoopOnce, 1);
           action.clampWhenFinished = false;
         } else {
@@ -1476,6 +1519,7 @@ export class CharacterAnimationController {
         }
         this.clipActions[st] = action;
       }
+      this.availableClipStates = Object.keys(this.clipActions) as CharacterAnimState[];
       const startAction = this.clipActions.idle ?? Object.values(this.clipActions)[0] ?? null;
       if (startAction) {
         startAction.reset();
@@ -1528,6 +1572,7 @@ export class CharacterAnimationController {
    */
   public resolveState(input: CharacterAnimInput): CharacterAnimState {
     if (input.forceState) return input.forceState;
+    if (input.isDead) return 'death';
     if ((input.damagePulse ?? 0) > 0.12) return 'damage';
     if ((input.actionPulse ?? 0) > 0.12) return 'action';
     if (input.isAirborne) {
@@ -1551,24 +1596,51 @@ export class CharacterAnimationController {
     const nextState = this.resolveState(input);
     this.currentState = nextState;
 
-    const clampedSpeed = THREE.MathUtils.clamp(input.speedRatio, 0, 1.3);
-    const targetAir = input.isAirborne ? 1 : 0;
-    const targetAirVelY = input.isAirborne
-      ? THREE.MathUtils.clamp((input.velY ?? 0) / 7.0, -1, 1)
-      : 0;
-    const targetCrouch = input.isCrouching && !input.isAirborne ? 1 : 0;
+    const clampedSpeed = nextState === 'death' ? 0 : THREE.MathUtils.clamp(input.speedRatio, 0, 1.3);
+    const targetAir = input.isAirborne && nextState !== 'death' ? 1 : 0;
+    const targetAirVelY =
+      input.isAirborne && nextState !== 'death'
+        ? THREE.MathUtils.clamp((input.velY ?? 0) / 7.0, -1, 1)
+        : 0;
+    const targetCrouch = input.isCrouching && !input.isAirborne && nextState !== 'death' ? 1 : 0;
     const targetRun =
-      !input.isAirborne && !input.isCrouching && (input.isRunning || clampedSpeed >= 0.88 || nextState === 'run')
+      !input.isAirborne &&
+      !input.isCrouching &&
+      nextState !== 'death' &&
+      (input.isRunning || clampedSpeed >= 0.88 || nextState === 'run')
         ? THREE.MathUtils.clamp((clampedSpeed - 0.55) / 0.45, 0.35, 1)
         : 0;
-    const targetAction = THREE.MathUtils.clamp(input.actionPulse ?? 0, 0, 1);
+    const targetAction = nextState === 'death' ? 0 : THREE.MathUtils.clamp(input.actionPulse ?? 0, 0, 1);
     const targetDamage = THREE.MathUtils.clamp(input.damagePulse ?? 0, 0, 1);
-    const targetRelaxArm = input.isAirborne ? 0.15 : 1.0;
-    const targetPitch = THREE.MathUtils.clamp(input.aimPitch ?? 0, -1.12, 1.12);
+    const targetRelaxArm = input.isAirborne || nextState === 'death' ? 0.15 : 1.0;
+    const targetPitch = nextState === 'death' ? 0 : THREE.MathUtils.clamp(input.aimPitch ?? 0, -1.12, 1.12);
     const category: CharacterWeaponCategory = input.weaponCategory ?? 'rifle';
     const targetWepPose = category === 'unarmed' ? 0 : 1;
 
-    // Exact 0.15s smoothstep transition between standing and crouching (VALORANT crispness, zero snap)
+    if (nextState === 'death' || input.isDead) {
+      this.smoothDeathProgress = Math.min(1, this.smoothDeathProgress + dt / 0.34);
+      if (typeof input.deathDir === 'number' && Math.abs(input.deathDir) > 0.01) {
+        this.smoothDeathDir = Math.sign(input.deathDir);
+      }
+    } else {
+      this.smoothDeathProgress = 0;
+    }
+
+    // Counter-strafe braking/reversal detection for crisp stop-to-shoot upright snap
+    const reversedStrafe =
+      Math.abs(this.prevInputMoveX) > 0.28 &&
+      Math.abs(input.localMoveX) > 0.28 &&
+      input.localMoveX * this.prevInputMoveX < -0.05;
+    const hardStop = this.prevInputSpeedRatio > 0.32 && clampedSpeed < 0.08;
+    if (input.isCounterStrafe || reversedStrafe || hardStop) {
+      this.smoothCounterStrafe = 1.0;
+    } else {
+      this.smoothCounterStrafe = THREE.MathUtils.damp(this.smoothCounterStrafe, 0, 14, dt);
+    }
+    this.prevInputMoveX = input.localMoveX;
+    this.prevInputSpeedRatio = clampedSpeed;
+
+    // Exact smoothstep transition between standing and crouching (zero snap, zero scale distortion)
     const crouchStep = dt / CROUCH_TRANSITION_SEC;
     if (targetCrouch > this.crouchLinear) {
       this.crouchLinear = Math.min(1, this.crouchLinear + crouchStep);
@@ -1578,22 +1650,22 @@ export class CharacterAnimationController {
     this.smoothCrouchWeight =
       this.crouchLinear * this.crouchLinear * (3 - 2 * this.crouchLinear);
 
-    // Asymmetric counter-strafe stride damping: fast crisp stop decay (22), responsive launch (12)
-    const ampRate = clampedSpeed < this.smoothAmp ? 22 : 12;
+    // Asymmetric counter-strafe stride damping: ultra-crisp stop decay (28), responsive launch (13)
+    const ampRate = clampedSpeed < this.smoothAmp ? 28 : 13;
     this.smoothAmp = THREE.MathUtils.damp(this.smoothAmp, clampedSpeed, ampRate, dt);
     if (clampedSpeed > 0.04) {
-      this.smoothMoveX = THREE.MathUtils.damp(this.smoothMoveX, input.localMoveX, 13, dt);
-      this.smoothMoveZ = THREE.MathUtils.damp(this.smoothMoveZ, input.localMoveZ, 13, dt);
+      this.smoothMoveX = THREE.MathUtils.damp(this.smoothMoveX, input.localMoveX, 15, dt);
+      this.smoothMoveZ = THREE.MathUtils.damp(this.smoothMoveZ, input.localMoveZ, 15, dt);
     } else {
-      this.smoothMoveX = THREE.MathUtils.damp(this.smoothMoveX, 0, 14, dt);
-      this.smoothMoveZ = THREE.MathUtils.damp(this.smoothMoveZ, -1, 14, dt);
+      this.smoothMoveX = THREE.MathUtils.damp(this.smoothMoveX, 0, 22, dt);
+      this.smoothMoveZ = THREE.MathUtils.damp(this.smoothMoveZ, -1, 18, dt);
     }
 
     this.smoothRelaxArm = THREE.MathUtils.damp(this.smoothRelaxArm, targetRelaxArm, 10, dt);
     this.smoothRunWeight = THREE.MathUtils.damp(
       this.smoothRunWeight,
       targetRun,
-      targetRun < this.smoothRunWeight ? 18 : 10,
+      targetRun < this.smoothRunWeight ? 22 : 11,
       dt
     );
     this.smoothAimPitch = THREE.MathUtils.damp(this.smoothAimPitch, targetPitch, 18, dt);
@@ -1603,7 +1675,7 @@ export class CharacterAnimationController {
     this.smoothActionWeight = THREE.MathUtils.damp(
       this.smoothActionWeight,
       targetAction,
-      targetAction > this.smoothActionWeight ? 22 : 10,
+      targetAction > this.smoothActionWeight ? 26 : 11,
       dt
     );
     if (targetAction > 0.05 && input.actionKind) {
@@ -1613,7 +1685,7 @@ export class CharacterAnimationController {
     this.smoothDamageWeight = THREE.MathUtils.damp(
       this.smoothDamageWeight,
       targetDamage,
-      targetDamage > this.smoothDamageWeight ? 26 : 11,
+      targetDamage > this.smoothDamageWeight ? 30 : 12,
       dt
     );
     if (typeof input.damageDir === 'number' && Math.abs(input.damageDir) > 0.01) {
@@ -1627,7 +1699,7 @@ export class CharacterAnimationController {
       category === 'shotgun' ||
       category === 'heavy';
     const targetAds =
-      category === 'unarmed' || category === 'knife'
+      category === 'unarmed' || category === 'knife' || nextState === 'death'
         ? 0
         : input.isAiming
           ? 1.0
@@ -1676,13 +1748,14 @@ export class CharacterAnimationController {
     );
 
     // =========================================================================
-    // Solve Exact Upper-Body, Aim Pitch, Crouch Drop & 2-Bone Arm IK Kinematics
+    // Solve Exact Upper-Body, Aim Pitch, Crouch Drop, Hit Flinch & Death Collapse Kinematics
     // =========================================================================
+    const deathEased = 1 - Math.pow(1 - this.smoothDeathProgress, 2.5);
     const grounded = 1 - this.smoothAirWeight;
-    const groundedAmp = this.smoothAmp * grounded;
-    const crouch = this.smoothCrouchWeight * grounded;
+    const groundedAmp = this.smoothAmp * grounded * (1 - deathEased);
+    const crouch = this.smoothCrouchWeight * grounded * (1 - deathEased);
     const stand = 1 - crouch;
-    const hipDropY = CROUCH_HIP_DROP_M * crouch;
+    let hipDropY = CROUCH_HIP_DROP_M * crouch;
 
     const s = Math.sin(input.walkPhase);
     const c = Math.cos(input.walkPhase);
@@ -1690,49 +1763,75 @@ export class CharacterAnimationController {
     const isShootAct = this.smoothActionKind < 0.5 ? 1 : 0;
     const isAbilityAct = this.smoothActionKind >= 0.5 && this.smoothActionKind < 1.5 ? 1 : 0;
 
-    // Articulated leg angles (positive +X swings downward leg FORWARD toward -Z; negative folds shin BACK)
-    const standStride = (0.48 + 0.30 * this.smoothRunWeight) * groundedAmp * stand;
-    const crouchStride = 0.34 * groundedAmp * crouch;
-    const thighAngleL =
+    // Articulated leg angles (pronounced stride, dynamic knee lift & athletic stance flex)
+    const standStride = (0.58 + 0.36 * this.smoothRunWeight) * groundedAmp * stand;
+    const crouchStride = 0.38 * groundedAmp * crouch;
+    let thighAngleL =
       CROUCH_THIGH_BEND_RAD * crouch +
       s * (standStride + crouchStride) * fwdSign +
-      0.52 * this.smoothAirWeight;
-    const thighAngleR =
+      0.56 * this.smoothAirWeight;
+    let thighAngleR =
       CROUCH_THIGH_BEND_RAD * crouch -
       s * (standStride + crouchStride) * fwdSign +
-      0.34 * this.smoothAirWeight;
-    const strideKneeL = Math.max(0, c * fwdSign) * (0.48 + 0.32 * this.smoothRunWeight) * groundedAmp * stand;
-    const strideKneeR = Math.max(0, -c * fwdSign) * (0.48 + 0.32 * this.smoothRunWeight) * groundedAmp * stand;
-    const crouchWalkKneeL = Math.max(0, c * fwdSign) * 0.22 * groundedAmp * crouch;
-    const crouchWalkKneeR = Math.max(0, -c * fwdSign) * 0.22 * groundedAmp * crouch;
-    const kneeAngleL =
-      -(CROUCH_SHIN_BEND_RAD * crouch + strideKneeL + crouchWalkKneeL + 0.78 * this.smoothAirWeight);
-    const kneeAngleR =
-      -(CROUCH_SHIN_BEND_RAD * crouch + strideKneeR + crouchWalkKneeR + 0.55 * this.smoothAirWeight);
+      0.38 * this.smoothAirWeight;
+    const strideKneeL =
+      Math.max(0, c * fwdSign) * (0.64 + 0.42 * this.smoothRunWeight) * groundedAmp * stand +
+      0.11 * groundedAmp * stand;
+    const strideKneeR =
+      Math.max(0, -c * fwdSign) * (0.64 + 0.42 * this.smoothRunWeight) * groundedAmp * stand +
+      0.11 * groundedAmp * stand;
+    const crouchWalkKneeL = Math.max(0, c * fwdSign) * 0.25 * groundedAmp * crouch;
+    const crouchWalkKneeR = Math.max(0, -c * fwdSign) * 0.25 * groundedAmp * crouch;
+    let kneeAngleL =
+      -(CROUCH_SHIN_BEND_RAD * crouch + strideKneeL + crouchWalkKneeL + 0.82 * this.smoothAirWeight);
+    let kneeAngleR =
+      -(CROUCH_SHIN_BEND_RAD * crouch + strideKneeR + crouchWalkKneeR + 0.58 * this.smoothAirWeight);
 
-    // Pelvis vertical bob + crouch drop (ZERO scale.y!)
+    // Distinct pelvis vertical bob + breathing + damage drop + death knee-buckle collapse
     const bobY =
-      (Math.abs(c) - 0.45) *
-        (stand * (0.036 + 0.028 * this.smoothRunWeight) + crouch * 0.015) *
+      ((Math.abs(c) - 0.42) *
+        (stand * (0.052 + 0.044 * this.smoothRunWeight) + crouch * 0.02) *
         groundedAmp +
-      this.smoothBreath * 0.008 * (1 - groundedAmp * 0.4) -
-      this.smoothDamageWeight * 0.028;
-    const swayX = s * (stand * 0.022 + crouch * 0.016) * groundedAmp;
+        this.smoothBreath * 0.01 * (1 - groundedAmp * 0.4) -
+        this.smoothDamageWeight * 0.036) *
+      (1 - deathEased);
+    const swayX = s * (stand * 0.028 + crouch * 0.018) * groundedAmp;
+
+    if (deathEased > 0.001) {
+      thighAngleL = THREE.MathUtils.lerp(thighAngleL, 0.92, deathEased);
+      thighAngleR = THREE.MathUtils.lerp(thighAngleR, 0.58, deathEased);
+      kneeAngleL = THREE.MathUtils.lerp(kneeAngleL, -1.82, deathEased);
+      kneeAngleR = THREE.MathUtils.lerp(kneeAngleR, -1.48, deathEased);
+      hipDropY = THREE.MathUtils.lerp(hipDropY, 0.62, deathEased);
+    }
 
     // Spine pivot in character space
     _spinePivot.set(swayX, 1.08 - hipDropY + bobY, -0.025 * crouch);
 
-    // Aim pitch rotation applied smoothly around spine pivot + tactical stance yaw
-    const spinePitchX =
+    // Aim pitch + unmistakable sprint forward lean + counter-strafe upright snap + hit-flinch knockback + death slump
+    let spinePitchX =
       this.smoothAimPitch * 0.55 +
-      this.smoothMoveZ * (0.05 + 0.07 * this.smoothRunWeight) * groundedAmp * stand +
-      this.smoothDamageWeight * 0.16;
+      this.smoothMoveZ * (0.085 + 0.125 * this.smoothRunWeight) * groundedAmp * stand +
+      this.smoothActionWeight * isShootAct * 0.055 +
+      this.smoothDamageWeight * 0.28 +
+      deathEased * 0.48;
     const chestTwistY =
-      this.curTorsoStanceYaw * this.smoothWeaponPoseWeight +
-      s * (0.07 + 0.045 * this.smoothRunWeight) * groundedAmp * stand +
+      (this.curTorsoStanceYaw * this.smoothWeaponPoseWeight +
+        s * (0.09 + 0.055 * this.smoothRunWeight) * groundedAmp * stand +
+        this.smoothDamageWeight * 0.26 * this.smoothDamageDir +
+        this.smoothActionWeight * (isShootAct * 0.08 - isAbilityAct * 0.24)) *
+      (1 - deathEased * 0.5);
+    let spineLeanRoll =
+      -this.smoothMoveX *
+        (0.115 + 0.055 * this.smoothRunWeight) *
+        groundedAmp *
+        stand *
+        (1 - this.smoothCounterStrafe * 0.72) +
       this.smoothDamageWeight * 0.20 * this.smoothDamageDir +
-      this.smoothActionWeight * (isShootAct * 0.06 - isAbilityAct * 0.22);
-    const spineLeanRoll = -this.smoothMoveX * 0.045 * groundedAmp * stand;
+      deathEased * 0.34 * this.smoothDeathDir;
+
+    // Clamp extreme combined pitch safely
+    spinePitchX = THREE.MathUtils.clamp(spinePitchX, -0.85, 0.95);
 
     // Shoulder positions rotated by spinePitchX + chestTwistY around _spinePivot
     _boneEuler.set(spinePitchX * 0.75, chestTwistY * 0.7, spineLeanRoll, 'YXZ');
@@ -1747,20 +1846,22 @@ export class CharacterAnimationController {
       .applyQuaternion(_pitchQuat)
       .add(_spinePivot);
 
-    // Weapon & RightHand orientation follows FULL real-time aimPitch + subtle tactical cant + recoil
+    // Weapon & RightHand orientation follows FULL real-time aimPitch + tactile recoil + counter-strafe cant
     const recoilPitch =
-      this.smoothActionWeight * isShootAct * 0.14 +
-      this.smoothDamageWeight * 0.18 +
-      this.smoothBreath * 0.012;
+      this.smoothActionWeight * isShootAct * 0.20 +
+      this.smoothDamageWeight * 0.22 +
+      this.smoothBreath * 0.014 -
+      deathEased * 0.55;
     const weaponPitch = THREE.MathUtils.clamp(this.smoothAimPitch + recoilPitch, -1.25, 1.25);
     const weaponYaw =
       this.curWeaponYaw +
-      s * (0.045 + 0.03 * this.smoothRunWeight) * groundedAmp * stand +
-      this.smoothDamageWeight * 0.16 * this.smoothDamageDir;
+      s * (0.055 + 0.035 * this.smoothRunWeight) * groundedAmp * stand +
+      this.smoothDamageWeight * 0.20 * this.smoothDamageDir;
     const weaponRoll =
       this.curWeaponRoll -
-      this.smoothMoveX * 0.05 * groundedAmp -
-      this.smoothAirWeight * 0.06;
+      this.smoothMoveX * 0.075 * groundedAmp * (1 - this.smoothCounterStrafe * 0.7) -
+      this.smoothAirWeight * 0.08 +
+      deathEased * 0.45 * this.smoothDeathDir;
 
     _weaponEuler.set(weaponPitch, weaponYaw, weaponRoll, 'YXZ');
     _weaponAimQuat.setFromEuler(_weaponEuler);
@@ -1769,20 +1870,20 @@ export class CharacterAnimationController {
     // RightHand target in character space: chest pivot (0, 1.24 - hipDropY + bobY, 0) + aimPitch-rotated grip offset!
     const chestCenterY = 1.24 - hipDropY + bobY;
     _tmpTargetR.copy(this.curRightHandLocal);
-    // Subtle recoil kickback (+Z) & slight stride sway
-    _tmpTargetR.x += s * (0.014 + 0.01 * this.smoothRunWeight) * groundedAmp * stand;
-    _tmpTargetR.y += this.smoothActionWeight * isShootAct * 0.022 + this.smoothAirWeight * 0.03;
+    _tmpTargetR.x += s * (0.016 + 0.012 * this.smoothRunWeight) * groundedAmp * stand;
+    _tmpTargetR.y += this.smoothActionWeight * isShootAct * 0.032 + this.smoothAirWeight * 0.035;
     _tmpTargetR.z +=
-      this.smoothActionWeight * isShootAct * 0.055 +
-      this.smoothDamageWeight * 0.06 -
+      this.smoothActionWeight * isShootAct * 0.085 +
+      this.smoothDamageWeight * 0.08 -
       0.02 * crouch;
 
-    // Rotate right-hand grip around shoulder-level pitch pivot so aiming UP lifts weapon naturally and aiming DOWN lowers it!
+    // Rotate right-hand grip around shoulder-level pitch pivot so aiming UP/DOWN & firing recoil look crisp
     _boneEuler.set(weaponPitch, chestTwistY * 0.45, 0, 'YXZ');
     _pitchQuat.setFromEuler(_boneEuler);
     _tmpTargetR.applyQuaternion(_pitchQuat);
-    _tmpTargetR.x += swayX;
-    _tmpTargetR.y += chestCenterY;
+    _tmpTargetR.x += swayX + deathEased * 0.12 * this.smoothDeathDir;
+    _tmpTargetR.y += chestCenterY - deathEased * 0.32;
+    _tmpTargetR.z += deathEased * 0.14;
 
     // Solve Right Arm 2-Bone IK (shoulder -> elbow -> rightHand)
     const upperArmLen = 0.285;
@@ -1798,24 +1899,20 @@ export class CharacterAnimationController {
       this.outRHand
     );
 
-    // LeftHand target: either locked to weapon handguard/foregrip (Rifle/SMG/Shotgun/Sniper/Pistol)
-    // OR tucked close to chest/ribs for agile knife combat balance (or ability cast thrust!)
+    // LeftHand target locked to foregrip/handguard (or melee/ability guard), dropping naturally on elimination
     _tmpOffset.copy(this.curLeftTargetLocal).applyQuaternion(_weaponAimQuat).add(this.outRHand);
-    _tmpTargetL
-      .copy(this.curLeftGuardChest)
-      .applyQuaternion(_pitchQuat)
-      .add(_spinePivot)
-      .setY(this.curLeftGuardChest.y + chestCenterY);
-    // Re-apply pitch accurately around chestCenterY for guard offset
     _tmpTargetL.copy(this.curLeftGuardChest).applyQuaternion(_pitchQuat);
     _tmpTargetL.x += swayX;
     _tmpTargetL.y += chestCenterY;
 
-    // Blend smoothly between weapon-tracking foregrip & independent melee guard
-    _tmpTargetL.lerp(_tmpOffset, this.curLeftTrackWeight);
+    _tmpTargetL.lerp(_tmpOffset, this.curLeftTrackWeight * (1 - deathEased));
+    if (deathEased > 0.001) {
+      _tmpTargetL.y -= deathEased * 0.36;
+      _tmpTargetL.x -= deathEased * 0.14 * this.smoothDeathDir;
+    }
 
     // Ability cast: thrust left hand forward & up during ability activation
-    if (this.smoothActionWeight > 0.01 && isAbilityAct > 0.5) {
+    if (this.smoothActionWeight > 0.01 && isAbilityAct > 0.5 && deathEased < 0.1) {
       const castBlend = this.smoothActionWeight;
       _tmpTargetL.z -= 0.16 * castBlend;
       _tmpTargetL.y += 0.11 * castBlend;
@@ -1833,9 +1930,9 @@ export class CharacterAnimationController {
       this.outLHand
     );
 
-    // Compute exact posture-synced head & torso hitbox centers matching GPU vertex shader / bones
-    const leanZCoef = THREE.MathUtils.lerp(0.085, 0.185, this.smoothRunWeight);
-    const leanXCoef = THREE.MathUtils.lerp(0.068, 0.105, this.smoothRunWeight);
+    // Compute exact posture-synced head & torso hitbox centers matching GPU vertex shader / bones / articulated rig
+    const leanZCoef = THREE.MathUtils.lerp(0.11, 0.23, this.smoothRunWeight);
+    const leanXCoef = THREE.MathUtils.lerp(0.095, 0.145, this.smoothRunWeight);
     const standGait = groundedAmp * stand;
     const headAboveHip = 0.70;
     const torsoAboveHip = 0.29;
@@ -1843,29 +1940,32 @@ export class CharacterAnimationController {
     const headLeanZ = this.smoothMoveZ * leanZCoef * standGait * headAboveHip;
     const torsoLeanX = this.smoothMoveX * leanXCoef * standGait * torsoAboveHip;
     const torsoLeanZ = this.smoothMoveZ * leanZCoef * standGait * torsoAboveHip;
-    const headTiltZ = -0.095 * this.smoothAdsWeight * this.smoothWeaponPoseWeight;
+    const headTiltZ =
+      -0.095 * this.smoothAdsWeight * this.smoothWeaponPoseWeight +
+      this.smoothDamageWeight * 0.18 * this.smoothDamageDir +
+      deathEased * 0.26 * this.smoothDeathDir;
     const adsHeadShiftX = 0.018 * this.smoothAdsWeight * this.smoothWeaponPoseWeight;
     const adsHeadShiftY = -0.008 * this.smoothAdsWeight * this.smoothWeaponPoseWeight;
     const adsHeadShiftZ = -0.022 * this.smoothAdsWeight * this.smoothWeaponPoseWeight;
     const headPitchDy = (Math.cos(this.smoothAimPitch * 0.72) - 1) * 0.48;
     const headPitchDz = Math.sin(this.smoothAimPitch * 0.72) * 0.14;
-    const headFlinchZ = this.smoothDamageWeight * 0.14;
+    const headFlinchZ = this.smoothDamageWeight * 0.16;
     const crouchHeadHunchZ = -0.04 * crouch * headAboveHip;
 
     this.outHeadCenterLocal.set(
-      swayX + headLeanX + adsHeadShiftX,
-      1.56 - hipDropY + bobY + headPitchDy + adsHeadShiftY,
-      headPitchDz + crouchHeadHunchZ + headLeanZ + headFlinchZ + adsHeadShiftZ
+      swayX + headLeanX + adsHeadShiftX + deathEased * 0.08 * this.smoothDeathDir,
+      1.56 - hipDropY + bobY + headPitchDy + adsHeadShiftY - deathEased * 0.06,
+      headPitchDz + crouchHeadHunchZ + headLeanZ + headFlinchZ + adsHeadShiftZ + deathEased * 0.12
     );
     this.outTorsoCenterLocal.set(
       swayX + torsoLeanX,
       1.15 - hipDropY + bobY,
-      -0.025 * crouch + torsoLeanZ + this.smoothDamageWeight * 0.06
+      -0.025 * crouch + torsoLeanZ + this.smoothDamageWeight * 0.08 + deathEased * 0.06
     );
 
     // Push smooth weights & exact IK joints into GPU vertex-shader uniforms (Tier 3)
     this.uniforms.uRpWalkPhase.value = input.walkPhase;
-    this.uniforms.uRpWalkAmp.value = this.smoothAmp;
+    this.uniforms.uRpWalkAmp.value = this.smoothAmp * (1 - deathEased);
     this.uniforms.uRpMoveX.value = this.smoothMoveX;
     this.uniforms.uRpMoveZ.value = this.smoothMoveZ;
     this.uniforms.uRpIdleTime.value = input.idleTime;
@@ -1873,7 +1973,7 @@ export class CharacterAnimationController {
     this.uniforms.uRpRunWeight.value = this.smoothRunWeight;
     this.uniforms.uRpCrouchWeight.value = crouch;
     this.uniforms.uRpAimPitch.value = this.smoothAimPitch;
-    this.uniforms.uRpWeaponPoseWeight.value = this.smoothWeaponPoseWeight;
+    this.uniforms.uRpWeaponPoseWeight.value = this.smoothWeaponPoseWeight * (1 - deathEased);
     this.uniforms.uRpRShoulder.value.copy(this.outRShoulder);
     this.uniforms.uRpRElbow.value.copy(this.outRElbow);
     this.uniforms.uRpRHand.value.copy(this.outRHand);
@@ -1884,7 +1984,7 @@ export class CharacterAnimationController {
     this.uniforms.uRpAirVelY.value = this.smoothAirVelY;
     this.uniforms.uRpActionWeight.value = this.smoothActionWeight;
     this.uniforms.uRpActionKind.value = this.smoothActionKind;
-    this.uniforms.uRpDamageWeight.value = this.smoothDamageWeight;
+    this.uniforms.uRpDamageWeight.value = Math.max(this.smoothDamageWeight, deathEased * 0.65);
     this.uniforms.uRpDamageDir.value = this.smoothDamageDir;
     this.uniforms.uRpAdsWeight.value = this.smoothAdsWeight;
 
@@ -1893,7 +1993,7 @@ export class CharacterAnimationController {
       this.updateEmbeddedClips(nextState, dt);
     }
 
-    // Tier 2: Update procedural humanoid skeletal bones with exact crouch + pitch + weapon stance
+    // Tier 2: Update procedural humanoid skeletal bones with exact crouch + pitch + weapon stance + death collapse
     if (this.hasProceduralBones) {
       this.updateProceduralBones(
         input,
@@ -1941,6 +2041,10 @@ export class CharacterAnimationController {
       headCenterLocal: this.outHeadCenterLocal,
       headTiltZ,
       torsoCenterLocal: this.outTorsoCenterLocal,
+      hipBobY: bobY,
+      counterStrafeSnap: this.smoothCounterStrafe,
+      deathProgress: deathEased,
+      deathDir: this.smoothDeathDir,
     };
   }
 
@@ -1952,18 +2056,21 @@ export class CharacterAnimationController {
       (targetState === 'crouch' ? this.clipActions.idle : undefined) ??
       (targetState === 'run' ? this.clipActions.walk : undefined) ??
       (targetState === 'fall' ? this.clipActions.jump : undefined) ??
+      (targetState === 'death' ? this.clipActions.damage ?? this.clipActions.idle : undefined) ??
       this.clipActions.idle ??
       this.activeAction;
 
     if (desired && desired !== this.activeAction) {
       const fadeTime =
-        targetState === 'damage' || targetState === 'action'
-          ? 0.10
-          : targetState === 'crouch' || targetState === 'crouch_walk'
-            ? CROUCH_TRANSITION_SEC
-            : targetState === 'jump' || targetState === 'fall'
-              ? 0.14
-              : 0.22;
+        targetState === 'death'
+          ? 0.12
+          : targetState === 'damage' || targetState === 'action'
+            ? 0.10
+            : targetState === 'crouch' || targetState === 'crouch_walk'
+              ? CROUCH_TRANSITION_SEC
+              : targetState === 'jump' || targetState === 'fall'
+                ? 0.14
+                : 0.22;
       desired.reset();
       desired.enabled = true;
       desired.setEffectiveWeight(1);
@@ -2095,6 +2202,8 @@ export class CharacterAnimationController {
       this.mixer = null;
     }
     this.clipActions = {};
+    this.availableClipStates = [];
+    this.hasSkinnedMeshFlag = false;
     this.activeAction = null;
     this.activeActionState = null;
   }

@@ -251,6 +251,7 @@ export default function App() {
       spatialAudioEnabled: clean.spatialAudioEnabled,
       killSoundPreset: clean.killSoundPreset,
       gunSoundPreset: clean.gunSoundPreset,
+      audioSourceMode: clean.audioSourceMode,
     });
     engineRef.current?.updateSettings(clean);
   }, []);
@@ -1708,6 +1709,7 @@ export default function App() {
         spatialAudioEnabled: next.spatialAudioEnabled,
         killSoundPreset: next.killSoundPreset,
         gunSoundPreset: next.gunSoundPreset,
+        audioSourceMode: next.audioSourceMode,
       });
       engineRef.current?.updateSettings(next);
 

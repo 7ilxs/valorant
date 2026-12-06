@@ -12,9 +12,46 @@ export interface VmeshData {
   triangleCount: number;
 }
 
+export interface WeaponGlbAsset {
+  scene: THREE.Group;
+  boundingBox: THREE.Box3;
+}
+
 const agentVmeshResolved = new Map<string, VmeshData>();
 const weaponVmeshResolved = new Map<string, THREE.BufferGeometry>();
+const weaponGlbResolved = new Map<string, WeaponGlbAsset>();
+const weaponGlbUnavailable = new Set<string>();
 const stlCache = new Map<string, Promise<THREE.BufferGeometry | null>>();
+
+export function getCachedWeaponGlbSync(meshSlug: string): WeaponGlbAsset | null {
+  const resolvedSlug = resolveWeaponVmeshSlug(meshSlug);
+  return (
+    weaponGlbResolved.get(resolvedSlug) ??
+    assetManager.getCachedSync<WeaponGlbAsset>(`weapon:glb:${resolvedSlug}`) ??
+    null
+  );
+}
+
+export function isWeaponGlbKnownUnavailable(meshSlug: string): boolean {
+  return weaponGlbUnavailable.has(resolveWeaponVmeshSlug(meshSlug));
+}
+
+export function cloneWeaponGlbScene(asset: WeaponGlbAsset): THREE.Group {
+  const cloned = asset.scene.clone(true);
+  cloned.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      if (obj.geometry) {
+        obj.geometry.userData.sharedVmesh = true;
+      }
+      if (Array.isArray(obj.material)) {
+        obj.material = obj.material.map((m) => m.clone());
+      } else if (obj.material) {
+        obj.material = obj.material.clone();
+      }
+    }
+  });
+  return cloned;
+}
 
 export function getCachedAgentVmeshSync(agentId: string): VmeshData | null {
   const slug = getAgentVmeshSlug(agentId);
@@ -404,6 +441,96 @@ export function loadWeaponVmesh(
         weaponVmeshResolved.set(resolvedSlug, geo);
       }
       return geo;
+    },
+  });
+}
+
+/**
+ * Loads optional custom GLB weapon asset from /models/weapons/<slug>.glb.
+ * Safely ignores missing assets (including Vite SPA HTML fallbacks) via negative caching
+ * and GLB binary magic header check ('glTF').
+ */
+export function loadWeaponGlb(
+  meshSlug: string,
+  priority: AssetPriority = AssetPriority.HIGH,
+  signal?: AbortSignal
+): Promise<WeaponGlbAsset | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  const resolvedSlug = resolveWeaponVmeshSlug(meshSlug);
+  const resolved = weaponGlbResolved.get(resolvedSlug);
+  if (resolved) return Promise.resolve(resolved);
+  if (weaponGlbUnavailable.has(resolvedSlug)) return Promise.resolve(null);
+
+  const effectivePriority =
+    priority > AssetPriority.HIGH ? AssetPriority.HIGH : priority;
+
+  return assetManager.load<WeaponGlbAsset>({
+    key: `weapon:glb:${resolvedSlug}`,
+    kind: 'weapon-vmesh',
+    priority: effectivePriority,
+    estimatedBytes: 1.5 * 1024 * 1024,
+    signal,
+    cancelInFlightOnLastWaiter: Boolean(signal),
+    loader: async (taskSignal) => {
+      if (weaponGlbUnavailable.has(resolvedSlug)) return null;
+      const res = await fetch(resolvePublicAssetUrl(`/models/weapons/${resolvedSlug}.glb`), {
+        signal: taskSignal,
+      });
+      if (!res.ok || taskSignal.aborted) {
+        if (res.status === 404) weaponGlbUnavailable.add(resolvedSlug);
+        return null;
+      }
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (ctype.includes('text/html') || ctype.includes('text/plain')) {
+        weaponGlbUnavailable.add(resolvedSlug);
+        return null;
+      }
+      const buf = await res.arrayBuffer();
+      if (taskSignal.aborted || buf.byteLength < 12) return null;
+      const header = new Uint8Array(buf, 0, 4);
+      // Standard GLB binary magic: 0x67 0x6C 0x54 0x46 ('glTF')
+      const isGlb =
+        header[0] === 0x67 &&
+        header[1] === 0x6c &&
+        header[2] === 0x54 &&
+        header[3] === 0x46;
+      if (!isGlb) {
+        weaponGlbUnavailable.add(resolvedSlug);
+        return null;
+      }
+
+      const [{ GLTFLoader }, { DRACOLoader }, { MeshoptDecoder }] = await Promise.all([
+        import('three/addons/loaders/GLTFLoader.js'),
+        import('three/addons/loaders/DRACOLoader.js'),
+        import('three/addons/libs/meshopt_decoder.module.js'),
+      ]);
+      if (taskSignal.aborted) return null;
+
+      await MeshoptDecoder.ready;
+      const loader = new GLTFLoader();
+      const draco = new DRACOLoader();
+      draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+      loader.setDRACOLoader(draco);
+      loader.setMeshoptDecoder(MeshoptDecoder);
+
+      try {
+        const gltf = await loader.parseAsync(buf, '');
+        if (taskSignal.aborted) return null;
+        gltf.scene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh && obj.geometry) {
+            obj.geometry.userData.sharedVmesh = true;
+          }
+        });
+        const boundingBox = new THREE.Box3().setFromObject(gltf.scene);
+        const asset: WeaponGlbAsset = { scene: gltf.scene, boundingBox };
+        weaponGlbResolved.set(resolvedSlug, asset);
+        return asset;
+      } catch {
+        weaponGlbUnavailable.add(resolvedSlug);
+        return null;
+      } finally {
+        draco.dispose();
+      }
     },
   });
 }

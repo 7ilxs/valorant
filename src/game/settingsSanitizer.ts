@@ -1,7 +1,9 @@
 import { DEFAULT_SETTINGS } from './constants';
 import { DEFAULT_KEYBINDS, type KeybindActionId, type KeybindMap } from './keybinds';
 import type {
+  AudioSourceMode,
   BotDifficulty,
+  BotModelStyle,
   BulletImpactStyle,
   CrosshairSettings,
   EnemyHighlightColorId,
@@ -72,6 +74,7 @@ const VALID_GUN_SOUND_PRESETS = new Set<SynthGunSoundPresetId>([
 const VALID_BULLET_IMPACT_STYLES = new Set<BulletImpactStyle>(['off', 'default', 'vibrant']);
 const VALID_HIT_EFFECT_MODES = new Set<HitEffectMode>(['blood', 'no_blood', 'off']);
 const VALID_FLASH_SCREEN_MODES = new Set<FlashScreenMode>(['full', 'soft', 'gray']);
+const VALID_AUDIO_SOURCE_MODES = new Set<AudioSourceMode>(['processed_wav', 'synth_aimpro']);
 
 export function sanitizeAccountUserId(raw: unknown): string {
   const cleaned = String(raw ?? '')
@@ -292,6 +295,12 @@ export function sanitizeGameSettings(
       obj.enemyHighlightWidenAtDistance,
       fallback.enemyHighlightWidenAtDistance ?? true
     ),
+    botModelStyle:
+      obj.botModelStyle === 'agent'
+        ? 'agent'
+        : obj.botModelStyle === 'training_bot'
+          ? 'training_bot'
+          : ((fallback.botModelStyle ?? 'agent') as BotModelStyle),
     hitFlashEnabled: boolOr(obj.hitFlashEnabled, fallback.hitFlashEnabled ?? true),
     deathMarkerEnabled: boolOr(obj.deathMarkerEnabled, fallback.deathMarkerEnabled ?? true),
     weaponTracersEnabled: boolOr(obj.weaponTracersEnabled, fallback.weaponTracersEnabled ?? true),
@@ -333,6 +342,10 @@ export function sanitizeGameSettings(
           ? 'right'
           : ((fallback.viewModelHand ?? 'right') as ViewModelHand),
     viewModelVisible: boolOr(obj.viewModelVisible, fallback.viewModelVisible ?? true),
+    useLegacyWeaponVmesh: boolOr(
+      obj.useLegacyWeaponVmesh,
+      fallback.useLegacyWeaponVmesh ?? true
+    ),
     volume: clampFinite(obj.volume, fallback.volume, 0, 1),
     masterMuted: boolOr(obj.masterMuted, fallback.masterMuted ?? false),
     weaponVolume: clampFinite(obj.weaponVolume, fallback.weaponVolume ?? 0.85, 0, 1),
@@ -354,6 +367,11 @@ export function sanitizeGameSettings(
       VALID_GUN_SOUND_PRESETS.has(obj.gunSoundPreset as SynthGunSoundPresetId)
         ? (obj.gunSoundPreset as SynthGunSoundPresetId)
         : (fallback.gunSoundPreset ?? 'default'),
+    audioSourceMode:
+      typeof obj.audioSourceMode === 'string' &&
+      VALID_AUDIO_SOURCE_MODES.has(obj.audioSourceMode as AudioSourceMode)
+        ? (obj.audioSourceMode as AudioSourceMode)
+        : (fallback.audioSourceMode ?? 'processed_wav'),
     crosshair,
     ...(adsCrosshair ? { adsCrosshair } : {}),
     ...(sniperCrosshair ? { sniperCrosshair } : {}),

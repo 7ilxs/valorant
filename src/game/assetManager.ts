@@ -1089,7 +1089,7 @@ function normalizeGlbAgentScene(
       const tuneMat = (m: THREE.Material): THREE.Material => {
         if (m instanceof THREE.MeshStandardMaterial) {
           m.side = THREE.DoubleSide;
-          m.envMapIntensity = 0.42;
+          m.envMapIntensity = 0.68;
           if (m.map) {
             m.map.colorSpace = THREE.SRGBColorSpace;
             m.map.anisotropy = 8;

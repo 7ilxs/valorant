@@ -16,6 +16,8 @@ import {
   FLASH_SCREEN_MODE_OPTIONS,
   GUN_SOUND_PRESET_OPTIONS,
   KILL_SOUND_PRESET_OPTIONS,
+  BOT_MODEL_STYLE_OPTIONS,
+  AUDIO_SOURCE_MODE_OPTIONS,
   resolveEnemyHighlightHex,
 } from '../src/game/constants.ts';
 import { getWeaponMuzzleFlashProfile } from '../src/game/ballisticEffects.ts';
@@ -53,6 +55,17 @@ import {
   getValorantLightingSpec,
   setAimProVisualGuides,
 } from '../src/game/mapVisualUpgrade.ts';
+import {
+  DriveMapPhysics,
+  getDriveGlbLightingConfig,
+  sanitizeDriveMapMaterial,
+} from '../src/game/driveMapArena.ts';
+import { buildAgentModel, buildWeaponViewModel, updateWeaponViewModelSkinAnimation } from '../src/game/models.ts';
+import {
+  getWeaponSkinMuzzleFlashColors,
+  getWeaponSkinTracerColor,
+  WEAPON_SKIN_THEMES,
+} from '../src/game/weaponSkinsData.ts';
 
 describe('AimPro Maps Catalog & Gameplay Parity Constants', () => {
   it('registers all 9 AimPro maps and maps every AimPro internal codename cleanly', () => {
@@ -699,6 +712,624 @@ describe('Phase 6: VALORANT Crosshair Codec, Sensitivity Calculator & Aim Trajec
     assert.equal(summary.segments[summary.segments.length - 1].id, 20);
   });
 });
+
+describe('Fix A: Drive GLB Map Lighting, Matte Materials & Multi-Level Visual Guides', () => {
+  it('provides bright, crisp, glare-free AimPro lighting configs for GLB arenas', () => {
+    for (const id of ['ascent', 'bind', 'split', 'haven']) {
+      const cfg = getDriveGlbLightingConfig(id);
+      assert.ok(cfg.hemiIntensity >= 1.12 && cfg.hemiIntensity <= 1.26, `${id} hemiIntensity`);
+      assert.ok(cfg.sunIntensity >= 1.48 && cfg.sunIntensity <= 1.72, `${id} sunIntensity`);
+      assert.ok(cfg.environmentIntensity >= 0.24 && cfg.environmentIntensity <= 0.36, `${id} env`);
+      assert.ok(cfg.exposure >= 1.08 && cfg.exposure <= 1.16, `${id} exposure`);
+      assert.ok(cfg.fogDensity >= 0.002 && cfg.fogDensity <= 0.0032, `${id} fogDensity`);
+      assert.ok(cfg.shadowRadius >= 2.8);
+    }
+  });
+
+  it('clamps architectural GLB wall/floor materials to matte roughness 0.75-0.92 and suppresses plastic glare', () => {
+    const wallMat = new THREE.MeshStandardMaterial({
+      name: 'Venetian_Stucco_Wall_MI',
+      color: 0xd8cbb8,
+      roughness: 0.42,
+      metalness: 0.35,
+      aoMapIntensity: 1.0,
+    });
+    sanitizeDriveMapMaterial(wallMat, 'wall_mesh', 4, undefined, false, undefined, 'ascent');
+    assert.ok(wallMat.roughness >= 0.75 && wallMat.roughness <= 0.92, `wall roughness=${wallMat.roughness}`);
+    assert.ok(wallMat.metalness <= 0.03, `wall metalness=${wallMat.metalness}`);
+    assert.ok(wallMat.envMapIntensity <= 0.25, `wall envMapIntensity=${wallMat.envMapIntensity}`);
+    assert.ok(wallMat.aoMapIntensity <= 0.42, `wall aoMapIntensity=${wallMat.aoMapIntensity}`);
+    assert.equal(wallMat.userData.__driveGlbAimProAttached, true);
+    wallMat.dispose();
+
+    const floorMat = new THREE.MeshStandardMaterial({
+      name: 'Courtyard_Stone_Floor_MI',
+      color: 0xc2b59c,
+      roughness: 0.5,
+      metalness: 0.2,
+    });
+    sanitizeDriveMapMaterial(floorMat, 'floor_mesh', 4, undefined, true, undefined, 'bind');
+    assert.ok(floorMat.roughness >= 0.75 && floorMat.roughness <= 0.92);
+    assert.ok(floorMat.metalness <= 0.03);
+    assert.equal(floorMat.userData.__driveGlbAimProAttached, true);
+    floorMat.dispose();
+  });
+
+  it('builds non-collidable multi-level 3D head-level ribbons and height-conforming ground grid from DriveMapPhysics', () => {
+    const root = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({ color: 0xccbbaa });
+
+    const lowerFloor = new THREE.Mesh(new THREE.BoxGeometry(10, 0.4, 10), mat);
+    lowerFloor.position.set(0, -0.2, 0);
+    root.add(lowerFloor);
+
+    const upperFloor = new THREE.Mesh(new THREE.BoxGeometry(10, 0.4, 4), mat);
+    upperFloor.position.set(0, 3.3, -3);
+    root.add(upperFloor);
+
+    const tallWall = new THREE.Mesh(new THREE.BoxGeometry(10, 6.5, 0.4), mat);
+    tallWall.position.set(0, 3.25, -4.8);
+    root.add(tallWall);
+
+    const physics = new DriveMapPhysics(
+      root,
+      { minX: -6, maxX: 6, minZ: -6, maxZ: 6, floorY: 0 },
+      'ascent'
+    );
+    const guides = physics.buildTacticalVisualGuides3D();
+
+    assert.equal(guides.group.userData.__isCollidable, false);
+    assert.equal(guides.headLineGroup.visible, false);
+    assert.equal(guides.groundGridGroup.visible, false);
+    assert.ok(guides.headLineGroup.children.length > 0, 'head-level wall ribbon mesh should be generated');
+    assert.ok(guides.groundGridGroup.children.length >= 2, 'ground grid lines/strips should be generated');
+
+    guides.setVisibility(true, true);
+    assert.equal(guides.headLineGroup.visible, true);
+    assert.equal(guides.groundGridGroup.visible, true);
+
+    guides.dispose();
+    lowerFloor.geometry.dispose();
+    upperFloor.geometry.dispose();
+    tallWall.geometry.dispose();
+    mat.dispose();
+  });
+});
+
+describe('Fix B: Restored Real .vmesh 1P Weapon Viewmodels & Multi-Part Fallback Toggle', () => {
+  it('defaults useLegacyWeaponVmesh to true and sanitizes boolean toggle cleanly', () => {
+    assert.equal(DEFAULT_SETTINGS.useLegacyWeaponVmesh, true);
+    assert.equal(sanitizeGameSettings({}).useLegacyWeaponVmesh, true);
+    assert.equal(sanitizeGameSettings({ useLegacyWeaponVmesh: false }).useLegacyWeaponVmesh, false);
+    assert.equal(
+      sanitizeGameSettings({ useLegacyWeaponVmesh: 'yes' as unknown as boolean }).useLegacyWeaponVmesh,
+      true
+    );
+  });
+
+  it('builds real-.vmesh-ready viewmodels by default and multi-part procedural fallback when useLegacyVmesh is false', () => {
+    for (const wId of ['vandal', 'phantom', 'sheriff', 'operator', 'classic'] as const) {
+      const defaultVm = buildWeaponViewModel(wId, 'jett');
+      assert.ok(defaultVm.skinCacheKey, `${wId} should expose skinCacheKey for chroma/skin cache invalidation`);
+
+      const vm = buildWeaponViewModel(wId, 'jett', undefined, undefined, undefined, undefined, 'match', false);
+      assert.equal(vm.hasRealVmesh, false);
+      const visibleBodyMeshes = vm.weaponBodyGroup.children.filter(
+        (c) => c.userData.isProceduralWeaponFallback && c.visible
+      );
+      const realMagParts = vm.magazineGroup.children.filter(
+        (c) => c.userData.isProceduralMagPart && c.visible && !c.userData.isReloadMag
+      );
+      const realBoltParts = vm.boltGroup.children.filter(
+        (c) => c.userData.isProceduralBoltPart && c.visible
+      );
+      assert.ok(visibleBodyMeshes.length >= 4, `${wId} should have detailed body parts`);
+      assert.ok(realMagParts.length >= 1, `${wId} magazineGroup should contain real visible magazine`);
+      assert.ok(realBoltParts.length >= 1, `${wId} boltGroup should contain real visible bolt/slide`);
+    }
+
+    const knifeVm = buildWeaponViewModel('knife', 'jett', undefined, undefined, undefined, undefined, 'match', false);
+    assert.equal(knifeVm.hasRealVmesh, false);
+    const knifeParts = knifeVm.weaponBodyGroup.children.filter(
+      (c) => c.userData.isProceduralWeaponFallback && c.visible
+    );
+    assert.ok(knifeParts.length >= 5, 'knife should have multi-part handle, bolster, blade & glowing edge');
+  });
+});
+
+describe('Fix C: Restored Agent .vmesh/.glb Default Models & Opt-In Training Bot Rig', () => {
+  it('defaults botModelStyle to agent and sanitizes setting options cleanly', () => {
+    assert.equal(BOT_MODEL_STYLE_OPTIONS.length, 2);
+    assert.equal(BOT_MODEL_STYLE_OPTIONS[0]?.id, 'agent');
+    assert.equal(DEFAULT_SETTINGS.botModelStyle, 'agent');
+    assert.equal(sanitizeGameSettings({}).botModelStyle, 'agent');
+    assert.equal(sanitizeGameSettings({ botModelStyle: 'agent' }).botModelStyle, 'agent');
+    assert.equal(sanitizeGameSettings({ botModelStyle: 'training_bot' }).botModelStyle, 'training_bot');
+    assert.equal(
+      sanitizeGameSettings({ botModelStyle: 'unknown_style' as any }).botModelStyle,
+      'agent'
+    );
+  });
+
+  it('uses authentic agent model by default and builds Training Bot rig only when explicitly opted in', () => {
+    const defaultAgent = buildAgentModel('defenders', 'yoru');
+    assert.equal(defaultAgent.root.userData.isTrainingBot, undefined);
+    assert.equal(defaultAgent.root.getObjectByName('trainingBotRig'), undefined);
+
+    const bot = buildAgentModel('defenders', 'phoenix', undefined, {
+      useTrainingBot: true,
+      initialWeaponId: 'vandal',
+      enemyHighlightConfig: {
+        enabled: true,
+        colorHex: '#ff2a55',
+        width: 1.4,
+        intensity: 1.5,
+        widenAtDistance: true,
+      },
+    });
+    assert.equal(bot.root.userData.isTrainingBot, true);
+    assert.ok(bot.root.getObjectByName('trainingBotRig'));
+    assert.ok(bot.root.getObjectByName('trainingBotHips'));
+    assert.ok(bot.root.getObjectByName('trainingBotTorso'));
+    assert.ok(bot.root.getObjectByName('trainingBotHead'));
+    assert.equal(bot.headMesh.userData.hitZone, 'head');
+    assert.equal(bot.torsoMesh.userData.hitZone, 'body');
+    assert.equal(bot.leftLeg.userData.hitZone, 'limb');
+    assert.equal(bot.rightLeg.userData.hitZone, 'limb');
+
+    // Verify Enemy Edge Glow shader is attached to Training Bot armor materials & updates cleanly
+    let edgeGlowMatCount = 0;
+    bot.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && !Array.isArray(obj.material) && obj.material?.userData?.__rpEnemyHighlightAttached) {
+        edgeGlowMatCount++;
+      }
+    });
+    assert.ok(edgeGlowMatCount >= 3, 'Training Bot armor/plates should carry Enemy Edge Glow shader');
+
+    bot.setTeamPerspective?.(false, '#facc15', {
+      enabled: true,
+      colorHex: '#facc15',
+      width: 1.8,
+      intensity: 1.7,
+      widenAtDistance: true,
+    });
+    bot.triggerHitFlash?.(0.95);
+    bot.updateHitFlash?.(0.016);
+
+    // Standing vs Crouch world Y sync check
+    bot.updateLocomotion?.({
+      walkPhase: 0,
+      speedRatio: 0,
+      localMoveX: 0,
+      localMoveZ: -1,
+      idleTime: 0,
+      dt: 0.2,
+      isCrouching: false,
+      isAiming: true,
+      weaponCategory: 'rifle',
+    });
+    bot.root.updateMatrixWorld(true);
+    const standHeadPos = new THREE.Vector3();
+    bot.headMesh.getWorldPosition(standHeadPos);
+
+    for (let i = 0; i < 16; i++) {
+      bot.updateLocomotion?.({
+        walkPhase: 0,
+        speedRatio: 0,
+        localMoveX: 0,
+        localMoveZ: -1,
+        idleTime: i * 0.03,
+        dt: 0.03,
+        isCrouching: true,
+        isAiming: true,
+        weaponCategory: 'rifle',
+      });
+    }
+    bot.root.updateMatrixWorld(true);
+    const crouchHeadPos = new THREE.Vector3();
+    bot.headMesh.getWorldPosition(crouchHeadPos);
+    assert.ok(
+      standHeadPos.y - crouchHeadPos.y > 0.35,
+      `Training Bot head mesh should drop cleanly with crouch (stand=${standHeadPos.y}, crouch=${crouchHeadPos.y})`
+    );
+
+    // Custom GLB agent (oishi) must never be replaced by Training Bot even when useTrainingBot is true
+    const customGlb = buildAgentModel('defenders', 'oishi', undefined, {
+      useTrainingBot: true,
+    });
+    assert.notEqual(customGlb.root.userData.isTrainingBot, true);
+  });
+
+  it('produces counter-strafe snap, gait bob, hit flinch & articulated death collapse + supports future SkinnedMesh GLB clips', () => {
+    const ctrl = new CharacterAnimationController();
+
+    // Lateral sprint strafe -> counter-strafe reversal -> upright snap
+    const strafeRes = ctrl.update({
+      walkPhase: 1.1,
+      speedRatio: 1.0,
+      localMoveX: 1.0,
+      localMoveZ: 0,
+      idleTime: 1.0,
+      dt: 0.08,
+      isRunning: true,
+      weaponCategory: 'rifle',
+    });
+    assert.ok(Math.abs(strafeRes.spineLeanRoll) > 0.05);
+
+    const counterRes = ctrl.update({
+      walkPhase: 1.2,
+      speedRatio: 0.12,
+      localMoveX: -0.9,
+      localMoveZ: 0,
+      idleTime: 1.1,
+      dt: 0.05,
+      isCounterStrafe: true,
+      weaponCategory: 'rifle',
+    });
+    assert.ok(counterRes.counterStrafeSnap > 0.5);
+
+    // Hit flinch response
+    const flinchRes = ctrl.update({
+      walkPhase: 1.2,
+      speedRatio: 0,
+      localMoveX: 0,
+      localMoveZ: -1,
+      idleTime: 1.2,
+      dt: 0.04,
+      damagePulse: 0.9,
+      damageDir: -1,
+      weaponCategory: 'rifle',
+    });
+    assert.equal(flinchRes.state, 'damage');
+    assert.ok(flinchRes.smoothDamageWeight > 0.35);
+
+    // Articulated death collapse progression & respawn reset
+    let deathRes = flinchRes;
+    for (let i = 0; i < 12; i++) {
+      deathRes = ctrl.update({
+        walkPhase: 1.2,
+        speedRatio: 0,
+        localMoveX: 0,
+        localMoveZ: -1,
+        idleTime: 1.3 + i * 0.04,
+        dt: 0.04,
+        isDead: true,
+        deathDir: 1,
+        weaponCategory: 'rifle',
+      });
+    }
+    assert.equal(deathRes.state, 'death');
+    assert.ok(deathRes.deathProgress > 0.85);
+    assert.ok(deathRes.hipDropY > 0.25);
+    assert.ok(deathRes.kneeAngleL < -0.5);
+
+    const respawnRes = ctrl.update({
+      walkPhase: 0,
+      speedRatio: 0,
+      localMoveX: 0,
+      localMoveZ: -1,
+      idleTime: 2.0,
+      dt: 0.016,
+      isDead: false,
+      weaponCategory: 'rifle',
+    });
+    assert.equal(respawnRes.state, 'idle');
+    assert.equal(respawnRes.deathProgress, 0);
+    ctrl.dispose();
+
+    // Rigged SkinnedMesh + AnimationClip extension hook verification
+    const riggedCtrl = new CharacterAnimationController();
+    const root = new THREE.Group();
+    const visual = new THREE.Group();
+    const hipsBone = new THREE.Bone();
+    hipsBone.name = 'mixamorigHips';
+    const spineBone = new THREE.Bone();
+    spineBone.name = 'mixamorigSpine';
+    hipsBone.add(spineBone);
+    const skeleton = new THREE.Skeleton([hipsBone, spineBone]);
+    const geom = new THREE.BoxGeometry(0.4, 1.6, 0.3);
+    const vCount = geom.attributes.position.count;
+    geom.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(vCount * 4), 4));
+    const weights = new Float32Array(vCount * 4);
+    for (let i = 0; i < vCount; i++) weights[i * 4] = 1;
+    geom.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+    const skinned = new THREE.SkinnedMesh(geom, new THREE.MeshStandardMaterial());
+    skinned.add(hipsBone);
+    skinned.bind(skeleton);
+    visual.add(skinned);
+    root.add(visual);
+
+    const makeClip = (name: string) =>
+      new THREE.AnimationClip(name, 1.0, [
+        new THREE.VectorKeyframeTrack('.position', [0, 0.5, 1.0], [0, 0, 0, 0, 0.05, 0, 0, 0, 0]),
+      ]);
+    const clips = [makeClip('Idle'), makeClip('Walk'), makeClip('Run'), makeClip('Fire'), makeClip('Death')];
+    const mode = riggedCtrl.bindModel(root, visual, clips);
+
+    assert.equal(mode, 'embedded-clips');
+    assert.equal(riggedCtrl.hasSkinnedMesh(), true);
+    assert.ok(riggedCtrl.getMixer() !== null);
+    assert.ok(riggedCtrl.getAvailableClipStates().includes('idle'));
+    assert.ok(riggedCtrl.getAvailableClipStates().includes('walk'));
+    assert.ok(riggedCtrl.getAvailableClipStates().includes('run'));
+    assert.ok(riggedCtrl.getAvailableClipStates().includes('action'));
+    assert.ok(riggedCtrl.getAvailableClipStates().includes('death'));
+
+    const deathClipRes = riggedCtrl.update({
+      walkPhase: 0,
+      speedRatio: 0,
+      localMoveX: 0,
+      localMoveZ: -1,
+      idleTime: 0,
+      dt: 0.1,
+      isDead: true,
+      weaponCategory: 'rifle',
+    });
+    assert.equal(deathClipRes.state, 'death');
+
+    riggedCtrl.dispose();
+    geom.dispose();
+    (skinned.material as THREE.Material).dispose();
+  });
+});
+
+describe('Fix D: Audio DSP Mode, 35-55ms Muzzle Flash Profiles & Drive GLB Surface Normal Decals', () => {
+  it('defaults audioSourceMode to processed_wav and sanitizes mode options cleanly', () => {
+    assert.equal(AUDIO_SOURCE_MODE_OPTIONS.length, 2);
+    assert.equal(DEFAULT_SETTINGS.audioSourceMode, 'processed_wav');
+    assert.equal(sanitizeGameSettings({}).audioSourceMode, 'processed_wav');
+    assert.equal(sanitizeGameSettings({ audioSourceMode: 'synth_aimpro' }).audioSourceMode, 'synth_aimpro');
+    assert.equal(sanitizeGameSettings({ audioSourceMode: 'processed_wav' }).audioSourceMode, 'processed_wav');
+    assert.equal(
+      sanitizeGameSettings({ audioSourceMode: 'invalid_mode' as any }).audioSourceMode,
+      'processed_wav'
+    );
+  });
+
+  it('switches audioEngine audioSourceMode between processed_wav and synth_aimpro safely', () => {
+    const prevMode = audioEngine.getAudioSourceMode();
+    try {
+      audioEngine.setChannelSettings({ audioSourceMode: 'synth_aimpro' });
+      assert.equal(audioEngine.getAudioSourceMode(), 'synth_aimpro');
+      assert.doesNotThrow(() => {
+        audioEngine.playGunshot('vandal', 0, 0, false);
+        audioEngine.playHitmarker(true);
+        audioEngine.playKillChime(3, true, false);
+      });
+
+      audioEngine.setChannelSettings({ audioSourceMode: 'processed_wav' });
+      assert.equal(audioEngine.getAudioSourceMode(), 'processed_wav');
+      assert.doesNotThrow(() => {
+        audioEngine.playGunshot('phantom', 4, 0.3, false, { x: 2, y: 1.5, z: -3 });
+        audioEngine.playHitmarker(false);
+        audioEngine.playKillChime(5, true, true);
+      });
+    } finally {
+      audioEngine.setChannelSettings({ audioSourceMode: prevMode });
+    }
+  });
+
+  it('configures 35-55ms firearm muzzle flashes with distinct silenced vs rifle/sniper profiles', () => {
+    for (const wId of ['vandal', 'phantom', 'ghost', 'sheriff', 'operator', 'classic', 'spectre'] as const) {
+      const prof = getWeaponMuzzleFlashProfile(wId);
+      assert.ok(
+        prof.durationSec >= 0.035 && prof.durationSec <= 0.055,
+        `${wId} muzzle flash duration (${prof.durationSec}s) should be within 35-55ms`
+      );
+    }
+    const phantomProf = getWeaponMuzzleFlashProfile('phantom');
+    const vandalProf = getWeaponMuzzleFlashProfile('vandal');
+    const opProf = getWeaponMuzzleFlashProfile('operator');
+    assert.equal(phantomProf.silenced, true);
+    assert.ok(phantomProf.lightIntensity < vandalProf.lightIntensity);
+    assert.ok(opProf.lightIntensity > vandalProf.lightIntensity);
+  });
+
+  it('returns accurate outward triangle surface normals from DriveMapPhysics.raycast for anti-Z-fighting decals', () => {
+    const root = new THREE.Group();
+    // Create a 45-degree slanted wall slab centered at (0, 2, -6)
+    const wallGeo = new THREE.BoxGeometry(8, 5, 0.6);
+    const wallMat = new THREE.MeshStandardMaterial();
+    const wallMesh = new THREE.Mesh(wallGeo, wallMat);
+    wallMesh.name = 'test_slanted_wall';
+    wallMesh.userData.__isCollidable = true;
+    wallMesh.position.set(0, 2.5, -6);
+    wallMesh.rotation.y = Math.PI / 4; // 45 degrees angled
+    root.add(wallMesh);
+    root.updateMatrixWorld(true);
+
+    const physics = new DriveMapPhysics(
+      root,
+      { minX: -20, maxX: 20, minZ: -20, maxZ: 20, floorY: 0 },
+      'ascent'
+    );
+    const origin = new THREE.Vector3(0, 1.6, 0);
+    const dir = new THREE.Vector3(0, 0, -1).normalize();
+    const hit = physics.raycast(origin, dir, 25);
+    assert.ok(hit, 'Raycast should hit slanted Drive wall');
+    assert.ok(hit.normal, 'Hit should include surface normal');
+
+    // Expected normal of a 45-degree Y-rotated Z-facing plane pointing back toward +Z/+X
+    const expectedNormal = new THREE.Vector3(Math.SQRT1_2, 0, Math.SQRT1_2);
+    const dot = hit.normal.clone().normalize().dot(expectedNormal);
+    assert.ok(
+      dot > 0.98,
+      `Raycast hit normal (${hit.normal.toArray().map((n) => n.toFixed(3)).join(',')}) should match slanted wall face normal`
+    );
+
+    wallGeo.dispose();
+    wallMat.dispose();
+  });
+});
+
+describe('Fix 1: Skin-Specific 3D Silhouettes, Animated Cores & Tracer/Muzzle Color Sync', () => {
+  it('builds distinct 3D geometry silhouettes for all 9 skin themes across rifles, sidearms, snipers, and knife', () => {
+    assert.equal(WEAPON_SKIN_THEMES.length, 9);
+
+    const standardVm = buildWeaponViewModel('vandal', 'jett', undefined, undefined, undefined, 'standard');
+    assert.equal(standardVm.skinId, 'standard');
+    assert.equal(standardVm.skinPattern, 'standard');
+    const stdCount = standardVm.weaponBodyGroup.children.length;
+
+    const expectedPrefixByPattern: Record<string, string> = {
+      luxury_gold: 'skinDecor_prime_',
+      fantasy_fire: 'skinDecor_elderflame_',
+      kuronami: 'skinDecor_kuronami_',
+      reaver: 'skinDecor_reaver_',
+      iceland: 'skinDecor_iceland_',
+      araxys: 'skinDecor_araxys_',
+      blastx: 'skinDecor_blastx_',
+      recon_camo: 'skinDecor_recon_',
+    };
+
+    for (const skin of WEAPON_SKIN_THEMES) {
+      if (skin.pattern === 'standard') continue;
+      const prefix = expectedPrefixByPattern[skin.pattern];
+      assert.ok(prefix, `Missing prefix mapping for pattern ${skin.pattern}`);
+
+      for (const wId of ['vandal', 'ghost', 'operator', 'knife'] as const) {
+        const vm = buildWeaponViewModel(wId, 'jett', undefined, undefined, undefined, skin.id);
+        assert.equal(vm.skinId, skin.id);
+        assert.equal(vm.skinPattern, skin.pattern);
+
+        const skinDecorNames: string[] = [];
+        vm.group.traverse((obj) => {
+          if (obj.name.startsWith(prefix)) {
+            skinDecorNames.push(obj.name);
+          }
+        });
+        assert.ok(
+          skinDecorNames.length >= 3,
+          `${skin.id} (${wId}) should generate >= 3 dedicated 3D skin parts (got ${skinDecorNames.length})`
+        );
+
+        if (wId === 'vandal') {
+          assert.ok(
+            vm.weaponBodyGroup.children.length > stdCount,
+            `${skin.id} rifle should add distinct silhouette parts beyond standard`
+          );
+          if (skin.pattern === 'recon_camo') {
+            assert.ok(skinDecorNames.includes('skinDecor_recon_peqLaser'));
+            assert.ok(skinDecorNames.includes('skinDecor_recon_foregrip'));
+          }
+          if (skin.pattern === 'luxury_gold') {
+            assert.ok(skinDecorNames.includes('skinDecor_prime_crystalCore'));
+          }
+          if (skin.pattern === 'reaver') {
+            assert.ok(skinDecorNames.includes('skinDecor_reaver_gothicBladeL'));
+          }
+          if (skin.pattern === 'blastx') {
+            assert.ok(skinDecorNames.includes('skinDecor_blastx_energyOrb'));
+          }
+        }
+
+        // Animated floating cores / rings / hover plates advance cleanly without errors
+        assert.doesNotThrow(() => {
+          updateWeaponViewModelSkinAnimation(vm, 1.25, 0.6);
+        });
+      }
+    }
+  });
+
+  it('resolves skin-matched tracer and muzzle flash colors for custom skins while keeping standard default', () => {
+    const stdTracer = getWeaponSkinTracerColor('vandal', 'standard');
+    assert.equal(stdTracer.isCustomSkin, false);
+    assert.equal(getWeaponSkinMuzzleFlashColors('vandal', 'standard'), null);
+
+    for (const skin of WEAPON_SKIN_THEMES) {
+      if (skin.pattern === 'standard') continue;
+      const tracer = getWeaponSkinTracerColor('vandal', skin.id);
+      const flash = getWeaponSkinMuzzleFlashColors('vandal', skin.id);
+      assert.equal(tracer.isCustomSkin, true);
+      assert.notEqual(tracer.hex, 0);
+      assert.ok(flash !== null);
+      assert.notEqual(flash.flashColorHex, 0);
+      assert.notEqual(flash.lightColorHex, 0);
+    }
+  });
+});
+
+describe('Fix 2: DriveMapPhysics Underside Rejection, Seam Bridging, 0.65m Step-Up & Sunk Recovery', () => {
+  it('prioritizes upward floors over underside faces, bridges narrow polygon seams, and recovers sunk capsules safely', () => {
+    const root = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial();
+
+    // Thick floor slab at y = [-0.45, 0.0] with a narrow 0.14m seam gap at z in [-0.07, +0.07]
+    const slabNorth = new THREE.Mesh(new THREE.BoxGeometry(10, 0.45, 4.93), mat);
+    slabNorth.position.set(0, -0.225, -2.535);
+    const slabSouth = new THREE.Mesh(new THREE.BoxGeometry(10, 0.45, 4.93), mat);
+    slabSouth.position.set(0, -0.225, 2.535);
+
+    // Lower sub-deck basement at y = -3.0 under the seam
+    const basement = new THREE.Mesh(new THREE.BoxGeometry(10, 0.3, 10), mat);
+    basement.position.set(0, -3.15, 0);
+
+    // A 0.60m step block at x = 3.0..4.5, z = 1.5..3.0
+    const stepBlock = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.6, 1.5), mat);
+    stepBlock.position.set(3.75, 0.3, 2.25);
+
+    // A second-floor bridge at z = -4.0, y = [2.4, 2.7] over a valid ground tunnel floor at y = 0
+    const highBridge = new THREE.Mesh(new THREE.BoxGeometry(4, 0.3, 2), mat);
+    highBridge.position.set(-2.5, 2.55, -4.0);
+
+    // A 1.20m tall cover wall at x = -4.5..-3.5, z = 1.5..3.0
+    const tallWall = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.2, 1.5), mat);
+    tallWall.position.set(-4.0, 0.6, 2.25);
+
+    root.add(slabNorth, slabSouth, basement, stepBlock, highBridge, tallWall);
+    root.updateMatrixWorld(true);
+
+    const physics = new DriveMapPhysics(
+      root,
+      { minX: -12, maxX: 12, minZ: -12, maxZ: 12, floorY: 0 },
+      'ascent'
+    );
+
+    // 1. Stepping onto the 0.14m seam at (0, 0) must stay at y ~= 0.0 (NOT drop to -3.0 basement or slab bottom -0.45)
+    const seamY = physics.getGroundHeight(0, 0, 0.05, 0.66);
+    assert.ok(seamY !== null && Math.abs(seamY) < 0.05, `Expected floor near y=0 across seam, got ${seamY}`);
+
+    // 2. Capsule slide advances smoothly onto the 0.60m step without getting wedged, and getGroundHeight resolves y = 0.60
+    const pos = new THREE.Vector3(2.55, 0.0, 2.25);
+    const slideRes = physics.resolveCapsuleSlide(pos, 0.75, 0, 0.35, 1.75, 0.66);
+    assert.equal(slideRes.hitWall, false);
+    const stepTopY = physics.getGroundHeight(pos.x, pos.z, pos.y, 0.66);
+    assert.ok(
+      pos.x > 2.95 && stepTopY !== null && Math.abs(stepTopY - 0.6) < 0.05,
+      `Expected capsule to step onto 0.60m block, got pos.x=${pos.x.toFixed(2)}, stepTopY=${stepTopY}`
+    );
+
+    // 2b. Tall 1.20m wall must block horizontal capsule movement
+    const wallPos = new THREE.Vector3(-2.8, 0.0, 2.25);
+    const wallRes = physics.resolveCapsuleSlide(wallPos, -1.2, 0, 0.35, 1.75, 0.66);
+    assert.equal(wallRes.hitWall, true);
+    assert.ok(wallPos.x >= -3.16, `Expected 1.20m wall to block capsule, got wallPos.x=${wallPos.x.toFixed(2)}`);
+
+    // 3. Player sunk under slab thickness (footY = -0.75 at x=0, z=2.0) recovers upward onto y = 0.0
+    const recoveredY = physics.recoverSunkSurfaceY(0, 2.0, -0.75, 1.75);
+    assert.ok(
+      recoveredY !== null && Math.abs(recoveredY - 0.0) < 0.06,
+      `Expected sunk player recovery to y=0.0, got ${recoveredY}`
+    );
+
+    // 4. Player standing validly under highBridge at (-2.5, 0.0, -4.0) must NOT falsely teleport up onto bridge
+    const tunnelCheck = physics.recoverSunkSurfaceY(-2.5, -4.0, 0.0, 1.75);
+    assert.equal(tunnelCheck, null);
+
+    slabNorth.geometry.dispose();
+    slabSouth.geometry.dispose();
+    basement.geometry.dispose();
+    stepBlock.geometry.dispose();
+    highBridge.geometry.dispose();
+    tallWall.geometry.dispose();
+    mat.dispose();
+  });
+});
+
+
+
+
+
 
 
 

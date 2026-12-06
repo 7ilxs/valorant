@@ -241,8 +241,10 @@ export type EnemyHighlightColorId =
   | 'custom';
 
 export type ViewModelHand = 'right' | 'left';
+export type BotModelStyle = 'training_bot' | 'agent';
 export type KillSoundPresetId = 'classic' | 'crisp_chime' | 'heavy_bass' | 'electronic';
 export type SynthGunSoundPresetId = 'default' | 'crisp' | 'heavy' | 'suppressed' | 'electronic';
+export type AudioSourceMode = 'processed_wav' | 'synth_aimpro';
 export type BulletImpactStyle = 'off' | 'default' | 'vibrant';
 export type HitEffectMode = 'blood' | 'no_blood' | 'off';
 export type FlashScreenMode = 'full' | 'soft' | 'gray';
@@ -264,6 +266,7 @@ export interface GameSettings {
   enemyHighlightWidth?: number; // 0.3..2.2 outline thickness multiplier (1.0 = default)
   enemyHighlightIntensity?: number; // 0.2..2.5 emissive glow strength multiplier (1.0 = default)
   enemyHighlightWidenAtDistance?: boolean; // Boost outline width & intensity at long range
+  botModelStyle?: BotModelStyle; // 'training_bot' (articulated high-vis rig) | 'agent' (official .vmesh)
   hitFlashEnabled?: boolean; // Momentary hit flash / color-invert feedback on damaged bots
   deathMarkerEnabled?: boolean; // Spawn ground dog-tag + light pillar ~2s after elimination
   weaponTracersEnabled?: boolean; // Show high-visibility additive bullet tracers
@@ -277,6 +280,7 @@ export interface GameSettings {
   viewModelFov?: number; // First-person weapon/arms horizontal FOV (60..85 deg, default 70)
   viewModelHand?: ViewModelHand; // Dominant hand for first-person viewmodel ('right' | 'left')
   viewModelVisible?: boolean; // Show/hide first-person weapon & arms viewmodel
+  useLegacyWeaponVmesh?: boolean; // Optional toggle to override multi-part procedural weapons with legacy single-STL .vmesh
   volume: number;
   masterMuted?: boolean;
   weaponVolume?: number; // 0..1
@@ -290,6 +294,7 @@ export interface GameSettings {
   spatialAudioEnabled?: boolean;
   killSoundPreset?: KillSoundPresetId; // Selectable default synthesized kill banner sound preset (when no custom slot)
   gunSoundPreset?: SynthGunSoundPresetId; // Selectable default synthesized gunshot sound texture (when no custom slot)
+  audioSourceMode?: AudioSourceMode; // 'processed_wav' (DSP-enhanced WAVs) | 'synth_aimpro' (AimPro Target-style Web Audio synth)
   crosshair: CrosshairSettings;
   adsCrosshair?: CrosshairSettings;
   sniperCrosshair?: CrosshairSettings;

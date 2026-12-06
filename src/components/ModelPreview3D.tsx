@@ -6,7 +6,12 @@ import {
   getCachedCustomGlbAgentSync,
   isCustomGlbAgent,
 } from '../game/assetManager';
-import { buildAgentModel, buildWeaponViewModel } from '../game/models';
+import {
+  buildAgentModel,
+  buildWeaponViewModel,
+  updateWeaponViewModelSkinAnimation,
+  WeaponViewModel,
+} from '../game/models';
 import { AgentId, WeaponId } from '../game/types';
 import { getCachedAgentVmeshSync } from '../game/vmeshLoader';
 import {
@@ -85,6 +90,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
   const subjectPivotRef = useRef<THREE.Group | null>(null);
   const stageGroupRef = useRef<THREE.Group | null>(null);
   const agentPartsRef = useRef<ReturnType<typeof buildAgentModel> | null>(null);
+  const weaponViewModelRef = useRef<WeaponViewModel | null>(null);
   const isSoftwareGlRef = useRef<boolean>(false);
 
   const orbitStateRef = useRef({
@@ -100,7 +106,11 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
     assetManager.resetPrefetchPause();
     const onDriveUpdated = () => setDriveSyncTick((t) => t + 1);
     window.addEventListener('val-drive-models-updated', onDriveUpdated);
-    return () => window.removeEventListener('val-drive-models-updated', onDriveUpdated);
+    window.addEventListener('val-weapon-skin-changed', onDriveUpdated);
+    return () => {
+      window.removeEventListener('val-drive-models-updated', onDriveUpdated);
+      window.removeEventListener('val-weapon-skin-changed', onDriveUpdated);
+    };
   }, []);
 
   const inspectRemainingRef = useRef<number>(0);
@@ -291,6 +301,14 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
         }
       }
 
+      const weaponVm = weaponViewModelRef.current;
+      if (weaponVm) {
+        const inspectPulse = isInspecting
+          ? Math.sin(THREE.MathUtils.clamp(inspectRemainingRef.current / 2.2, 0, 1) * Math.PI)
+          : 0;
+        updateWeaponViewModelSkinAnimation(weaponVm, nowMs * 0.001, inspectPulse);
+      }
+
       const targetY = modeRef.current === 'agent' ? 0.98 : 0.0;
       const dist = orbitStateRef.current.distance;
       const pitch = orbitStateRef.current.pitch;
@@ -442,6 +460,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
       disposeObject3D(child);
     }
     agentPartsRef.current = null;
+    weaponViewModelRef.current = null;
 
     if (stageGroup) {
       stageGroup.visible = mode === 'agent';
@@ -505,6 +524,7 @@ const ModelPreview3DInner: React.FC<ModelPreview3DProps> = ({
       vm.group.position.set(-0.22, -0.18, 0.36);
       vm.group.scale.setScalar(1.38);
       subjectPivot.add(vm.group);
+      weaponViewModelRef.current = vm;
     }
 
     if (wireframeRef.current) {

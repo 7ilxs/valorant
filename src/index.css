@@ -161,12 +161,12 @@ input[type="range"].val-range-diamond::-moz-range-thumb {
 
 @keyframes valKillBannerPop {
   0% {
-    opacity: 0;
-    transform: translate(-50%, 16px) scale(0.72);
+    opacity: 0.94;
+    transform: translate(-50%, 6px) scale(0.84);
   }
-  28% {
+  26% {
     opacity: 1;
-    transform: translate(-50%, -2px) scale(1.07);
+    transform: translate(-50%, -2px) scale(1.1);
   }
   100% {
     opacity: 1;
@@ -175,13 +175,13 @@ input[type="range"].val-range-diamond::-moz-range-thumb {
 }
 
 .val-killbanner-enter {
-  animation: valKillBannerPop 280ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: valKillBannerPop 195ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @keyframes valKillRingSpin {
   0% {
-    transform: rotate(-42deg) scale(0.74);
-    opacity: 0.3;
+    transform: rotate(-36deg) scale(0.82);
+    opacity: 0.85;
   }
   100% {
     transform: rotate(0deg) scale(1);
@@ -190,7 +190,7 @@ input[type="range"].val-range-diamond::-moz-range-thumb {
 }
 
 .val-killring-enter {
-  animation: valKillRingSpin 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: valKillRingSpin 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @keyframes valWingSpreadL {

@@ -10,9 +10,12 @@ import {
 } from './valTrainerLoader';
 import { disposeObject3D } from './webglUtils';
 import {
-  attachAimProGameContrastShader,
+  AIMPRO_GAME_RAMP_GLSL,
+  AIMPRO_HEAD_LEVEL_HEIGHT_M,
+  TacticalVisualGuides3D,
   buildValorantGlbFallbackTriplet,
   createAtmosphericSkyDome,
+  getValorantLightingSpec,
   preloadValorantBaseTextures,
   synthesizeNormalAndRoughnessFromImage,
 } from './mapVisualUpgrade';
@@ -23,6 +26,121 @@ import { PLAYABLE_3D_GLB_MAP_IDS, resolveAimProMapId } from './aimProMaps';
 export const DRIVE_GLB_MAP_IDS: ReadonlySet<string> = new Set(['ascent', 'bind']);
 /** All 9 AimPro maps + 4 classic VALORANT maps supported via instant cache or on-demand 3D GLB build */
 export const ALL_DRIVE_GLB_MAP_IDS: ReadonlySet<string> = PLAYABLE_3D_GLB_MAP_IDS;
+
+export interface DriveGlbLightingConfig {
+  skyHex: number;
+  fogHex: number;
+  fogDensity: number;
+  hemiSkyHex: number;
+  hemiGroundHex: number;
+  hemiIntensity: number;
+  sunHex: number;
+  sunIntensity: number;
+  sunPos: [number, number, number];
+  fillHex: number;
+  fillIntensity: number;
+  environmentIntensity: number;
+  exposure: number;
+  shadowRadius: number;
+  shadowBias: number;
+  shadowNormalBias: number;
+}
+
+/**
+ * Bright, high-readability AimPro / VALORANT lighting configuration tuned specifically
+ * for real 3D .glb arenas (`drive_ascent.glb`, `drive_bind.glb`, custom GLBs):
+ * - Strong sky + warm ground-bounce HemisphereLight eliminates shadow crush in corners
+ * - Controlled directional sun + soft shadow radius preserves clean architectural depth
+ * - Low environmentIntensity prevents RoomEnvironment from glazing matte walls/floors
+ * - Thin distance fog separates far sightlines without graying out enemy silhouettes
+ */
+export function getDriveGlbLightingConfig(mapId: string): DriveGlbLightingConfig {
+  const key = (mapId || 'ascent').toLowerCase();
+  const base = getValorantLightingSpec(key);
+
+  if (key === 'bind') {
+    return {
+      skyHex: 0xd9c9b2,
+      fogHex: 0xe3d4bc,
+      fogDensity: 0.0024,
+      hemiSkyHex: 0xdcf0ff,
+      hemiGroundHex: 0x9b7a54,
+      hemiIntensity: 1.22,
+      sunHex: 0xffe8c4,
+      sunIntensity: 1.62,
+      sunPos: [44, 66, 26],
+      fillHex: 0x8bd8fc,
+      fillIntensity: 0.48,
+      environmentIntensity: 0.30,
+      exposure: 1.12,
+      shadowRadius: 3.2,
+      shadowBias: -0.00045,
+      shadowNormalBias: 0.03,
+    };
+  }
+
+  if (key === 'split') {
+    return {
+      skyHex: 0xc2d8ec,
+      fogHex: 0xcaddec,
+      fogDensity: 0.0025,
+      hemiSkyHex: 0xd8edff,
+      hemiGroundHex: 0x6c7585,
+      hemiIntensity: 1.16,
+      sunHex: 0xfff5e4,
+      sunIntensity: 1.58,
+      sunPos: [30, 68, 24],
+      fillHex: 0x67d2ff,
+      fillIntensity: 0.54,
+      environmentIntensity: 0.32,
+      exposure: 1.13,
+      shadowRadius: 3.2,
+      shadowBias: -0.00045,
+      shadowNormalBias: 0.03,
+    };
+  }
+
+  if (key === 'ascent') {
+    return {
+      skyHex: 0xbedaf4,
+      fogHex: 0xcae0f4,
+      fogDensity: 0.0023,
+      hemiSkyHex: 0xd4ecff,
+      hemiGroundHex: 0x8f765d,
+      hemiIntensity: 1.18,
+      sunHex: 0xfff2d8,
+      sunIntensity: 1.60,
+      sunPos: [38, 62, 30],
+      fillHex: 0x93cbff,
+      fillIntensity: 0.50,
+      environmentIntensity: 0.30,
+      exposure: 1.12,
+      shadowRadius: 3.2,
+      shadowBias: -0.00045,
+      shadowNormalBias: 0.03,
+    };
+  }
+
+  const hemiCol = new THREE.Color(base.hemiGroundHex).lerp(new THREE.Color(0x9b8f80), 0.25).getHex();
+  return {
+    skyHex: base.skyHex,
+    fogHex: base.fogHex,
+    fogDensity: THREE.MathUtils.clamp(base.fogDensity * 0.62, 0.0022, 0.0032),
+    hemiSkyHex: new THREE.Color(base.hemiSkyHex).lerp(new THREE.Color(0xffffff), 0.14).getHex(),
+    hemiGroundHex: hemiCol,
+    hemiIntensity: THREE.MathUtils.clamp(base.hemiIntensity * 1.38, 1.12, 1.26),
+    sunHex: base.sunHex,
+    sunIntensity: THREE.MathUtils.clamp(base.sunIntensity * 0.86, 1.48, 1.72),
+    sunPos: base.sunPos,
+    fillHex: base.fillHex,
+    fillIntensity: THREE.MathUtils.clamp(base.fillIntensity * 1.08, 0.44, 0.60),
+    environmentIntensity: 0.30,
+    exposure: THREE.MathUtils.clamp(base.exposure * 1.09, 1.08, 1.16),
+    shadowRadius: 3.2,
+    shadowBias: -0.00045,
+    shadowNormalBias: 0.03,
+  };
+}
 
 export interface DriveMapErrorInfo {
   url: string;
@@ -356,10 +474,10 @@ export class DriveMapPhysics {
       if (maxCx - minCx > 120 || maxCz - minCz > 120) continue;
 
       // Strict non-overlapping floor/wall partition:
-      // Walkable floors, stair treads & ramps (<= ~56 deg slope) NEVER enter wallCells,
+      // Walkable floors, stair treads & ramps (<= ~61 deg slope) NEVER enter wallCells,
       // eliminating backward wall-push snagging on sloped ramps & beveled 3D staircases.
-      const isFloor = absNy >= 0.55;
-      const isWall = absNy < 0.55;
+      const isFloor = absNy >= 0.48;
+      const isWall = absNy < 0.48;
 
       for (let gx = minCx; gx <= maxCx; gx++) {
         for (let gz = minCz; gz <= maxCz; gz++) {
@@ -496,90 +614,235 @@ export class DriveMapPhysics {
 
   /**
    * Samples exact walkable floor/ramp/grass surface height beneath (x, z) within [footY - 8, footY + stepUp].
-   * Includes a secondary fallback perimeter ring so seams between grass/stone/stairs never drop through.
+   * Prioritizes upward-facing walkable surfaces (ny >= 0.48) near footY before falling back to lower decks,
+   * outer seam-bridging rings, or inverted-winding faces so players never lock onto undersides or drop through seams.
    */
-  public getGroundHeight(x: number, z: number, footY: number, stepUp = 0.58): number | null {
+  public getGroundHeight(x: number, z: number, footY: number, stepUp = 0.66): number | null {
     const maxYAllowed = footY + stepUp;
     const minYAllowed = footY - 8.0;
-    let bestY = -Infinity;
+    const nearFloorCutoff = footY - 0.95;
 
-    const sampleRing = (offsets: ReadonlyArray< readonly [number, number] >) => {
-      for (let s = 0; s < offsets.length; s++) {
-        const sx = x + offsets[s][0];
-        const sz = z + offsets[s][1];
-        const gx = Math.floor(sx / CELL_SIZE);
-        const gz = Math.floor(sz / CELL_SIZE);
-        const arr = this.floorCells.get(cellKey(gx, gz));
-        if (!arr) continue;
+    const samplePoint = (sx: number, sz: number) => {
+      let upNear = -Infinity;
+      let upDeep = -Infinity;
+      let anyNear = -Infinity;
+      let anyDeep = -Infinity;
 
-        for (let i = 0; i < arr.length; i++) {
-          const o = arr[i] * TRI_STRIDE;
-          if (this.tris[o + 12] > maxYAllowed || this.tris[o + 13] < minYAllowed) continue;
+      const gx = Math.floor(sx / CELL_SIZE);
+      const gz = Math.floor(sz / CELL_SIZE);
+      const arr = this.floorCells.get(cellKey(gx, gz));
+      if (!arr) {
+        return { upNear, upDeep, anyNear, anyDeep };
+      }
 
-          const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
-          const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
-          const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
+      for (let i = 0; i < arr.length; i++) {
+        const o = arr[i] * TRI_STRIDE;
+        if (this.tris[o + 12] > maxYAllowed || this.tris[o + 13] < minYAllowed) continue;
 
-          // 2D barycentric test in XZ plane
-          const v0x = cx - ax, v0z = cz - az;
-          const v1x = bx - ax, v1z = bz - az;
-          const v2x = sx - ax, v2z = sz - az;
+        const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+        const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+        const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
 
-          const dot00 = v0x * v0x + v0z * v0z;
-          const dot01 = v0x * v1x + v0z * v1z;
-          const dot02 = v0x * v2x + v0z * v2z;
-          const dot11 = v1x * v1x + v1z * v1z;
-          const dot12 = v1x * v2x + v1z * v2z;
-          const denom = dot00 * dot11 - dot01 * dot01;
-          if (Math.abs(denom) < 1e-8) continue;
+        // 2D barycentric test in XZ plane (with subtle seam tolerance)
+        const v0x = cx - ax, v0z = cz - az;
+        const v1x = bx - ax, v1z = bz - az;
+        const v2x = sx - ax, v2z = sz - az;
 
-          const invD = 1 / denom;
-          const u = (dot11 * dot02 - dot01 * dot12) * invD;
-          if (u < -0.025 || u > 1.025) continue;
-          const v = (dot00 * dot12 - dot01 * dot02) * invD;
-          if (v < -0.025 || u + v > 1.025) continue;
+        const dot00 = v0x * v0x + v0z * v0z;
+        const dot01 = v0x * v1x + v0z * v1z;
+        const dot02 = v0x * v2x + v0z * v2z;
+        const dot11 = v1x * v1x + v1z * v1z;
+        const dot12 = v1x * v2x + v1z * v2z;
+        const denom = dot00 * dot11 - dot01 * dot01;
+        if (Math.abs(denom) < 1e-8) continue;
 
-          const hy = ay + u * (cy - ay) + v * (by - ay);
-          if (hy <= maxYAllowed && hy >= minYAllowed && hy > bestY) {
-            if (!this.isWithinOfficialMapFootprint(sx, hy, sz, true)) continue;
-            bestY = hy;
-          }
+        const invD = 1 / denom;
+        const u = (dot11 * dot02 - dot01 * dot12) * invD;
+        if (u < -0.025 || u > 1.025) continue;
+        const v = (dot00 * dot12 - dot01 * dot02) * invD;
+        if (v < -0.025 || u + v > 1.025) continue;
+
+        const hy = ay + u * (cy - ay) + v * (by - ay);
+        if (hy > maxYAllowed || hy < minYAllowed) continue;
+        if (!this.isWithinOfficialMapFootprint(sx, hy, sz, true)) continue;
+
+        const isUpward = this.tris[o + 10] >= 0.48;
+        if (hy >= nearFloorCutoff) {
+          if (isUpward && hy > upNear) upNear = hy;
+          if (hy > anyNear) anyNear = hy;
+        } else {
+          if (isUpward && hy > upDeep) upDeep = hy;
+          if (hy > anyDeep) anyDeep = hy;
         }
       }
+
+      return { upNear, upDeep, anyNear, anyDeep };
     };
 
-    const primaryOffsets: ReadonlyArray<readonly [number, number]> = [
-      [0, 0],
-      [0.24, 0],
-      [-0.24, 0],
-      [0, 0.24],
-      [0, -0.24],
-      [0.17, 0.17],
-      [-0.17, 0.17],
-      [0.17, -0.17],
-      [-0.17, -0.17],
-    ];
-    sampleRing(primaryOffsets);
+    const center = samplePoint(x, z);
 
-    if (bestY === -Infinity) {
-      const fallbackOffsets: ReadonlyArray<readonly [number, number]> = [
-        [0.48, 0],
-        [-0.48, 0],
-        [0, 0.48],
-        [0, -0.48],
-        [0.34, 0.34],
-        [-0.34, 0.34],
-        [0.34, -0.34],
-        [-0.34, -0.34],
-        [0.75, 0],
-        [-0.75, 0],
-        [0, 0.75],
-        [0, -0.75],
-      ];
-      sampleRing(fallbackOffsets);
+    const innerOffsets: ReadonlyArray<readonly [number, number]> = [
+      [0.22, 0],
+      [-0.22, 0],
+      [0, 0.22],
+      [0, -0.22],
+      [0.16, 0.16],
+      [-0.16, 0.16],
+      [0.16, -0.16],
+      [-0.16, -0.16],
+    ];
+
+    let innerUpNear = -Infinity;
+    let innerUpDeep = -Infinity;
+    let innerAnyNear = -Infinity;
+    let innerAnyDeep = -Infinity;
+    for (let s = 0; s < innerOffsets.length; s++) {
+      const r = samplePoint(x + innerOffsets[s][0], z + innerOffsets[s][1]);
+      if (r.upNear > innerUpNear) innerUpNear = r.upNear;
+      if (r.upDeep > innerUpDeep) innerUpDeep = r.upDeep;
+      if (r.anyNear > innerAnyNear) innerAnyNear = r.anyNear;
+      if (r.anyDeep > innerAnyDeep) innerAnyDeep = r.anyDeep;
     }
 
-    return bestY > -Infinity ? bestY : null;
+    // Prefer exact center upward near floor; allow gentle seam/slope smoothing from inner ring (<= +0.24m),
+    // and bridge seamlessly if center lies over a tiny triangle gap
+    if (center.upNear > -Infinity) {
+      if (innerUpNear > center.upNear && innerUpNear - center.upNear <= 0.24) {
+        return innerUpNear;
+      }
+      return center.upNear;
+    }
+    if (innerUpNear > -Infinity) {
+      return innerUpNear;
+    }
+
+    // Secondary wider seam-bridge ring (only reached when neither center nor 0.22m ring hits a near floor)
+    const fallbackOffsets: ReadonlyArray<readonly [number, number]> = [
+      [0.44, 0],
+      [-0.44, 0],
+      [0, 0.44],
+      [0, -0.44],
+      [0.32, 0.32],
+      [-0.32, 0.32],
+      [0.32, -0.32],
+      [-0.32, -0.32],
+      [0.68, 0],
+      [-0.68, 0],
+      [0, 0.68],
+      [0, -0.68],
+    ];
+    let outerUpNear = -Infinity;
+    let outerUpDeep = -Infinity;
+    let outerAnyNear = -Infinity;
+    let outerAnyDeep = -Infinity;
+    for (let s = 0; s < fallbackOffsets.length; s++) {
+      const r = samplePoint(x + fallbackOffsets[s][0], z + fallbackOffsets[s][1]);
+      if (r.upNear > outerUpNear) outerUpNear = r.upNear;
+      if (r.upDeep > outerUpDeep) outerUpDeep = r.upDeep;
+      if (r.anyNear > outerAnyNear) outerAnyNear = r.anyNear;
+      if (r.anyDeep > outerAnyDeep) outerAnyDeep = r.anyDeep;
+    }
+
+    if (outerUpNear > -Infinity) return outerUpNear;
+    if (center.upDeep > -Infinity) return center.upDeep;
+    if (innerUpDeep > -Infinity) return innerUpDeep;
+    if (outerUpDeep > -Infinity) return outerUpDeep;
+
+    // Last resort for single-sided GLB faces with inverted triangle winding
+    if (center.anyNear > -Infinity) return center.anyNear;
+    if (innerAnyNear > -Infinity) return innerAnyNear;
+    if (outerAnyNear > -Infinity) return outerAnyNear;
+    if (center.anyDeep > -Infinity) return center.anyDeep;
+    if (innerAnyDeep > -Infinity) return innerAnyDeep;
+    if (outerAnyDeep > -Infinity) return outerAnyDeep;
+    return null;
+  }
+
+  /**
+   * Detects when a player capsule has dipped underneath a walkable floor slab (inside floor thickness
+   * where stepUp cannot reach the top face) and returns the safe floor top Y to lift onto.
+   * Returns null if player is already standing on a valid floor near footY (e.g. inside an underpass).
+   */
+  public recoverSunkSurfaceY(
+    x: number,
+    z: number,
+    footY: number,
+    playerHeight = 1.75
+  ): number | null {
+    // If already supported cleanly at current footY, player is NOT sunk (do not pull onto upper walkways)
+    const curFloor = this.getGroundHeight(x, z, footY + 0.14, 0.18);
+    if (curFloor !== null && Math.abs(curFloor - footY) <= 0.24) {
+      return null;
+    }
+
+    const minSearchY = footY + 0.04;
+    const maxSearchY = footY + Math.min(1.55, Math.max(0.95, playerHeight - 0.18));
+    const probeOffsets: ReadonlyArray<readonly [number, number]> = [
+      [0, 0],
+      [0.18, 0],
+      [-0.18, 0],
+      [0, 0.18],
+      [0, -0.18],
+    ];
+
+    const candidateHeights: number[] = [];
+    for (let s = 0; s < probeOffsets.length; s++) {
+      const sx = x + probeOffsets[s][0];
+      const sz = z + probeOffsets[s][1];
+      const gx = Math.floor(sx / CELL_SIZE);
+      const gz = Math.floor(sz / CELL_SIZE);
+      const arr = this.floorCells.get(cellKey(gx, gz));
+      if (!arr) continue;
+
+      for (let i = 0; i < arr.length; i++) {
+        const o = arr[i] * TRI_STRIDE;
+        if (this.tris[o + 10] < 0.48) continue;
+        if (this.tris[o + 12] > maxSearchY || this.tris[o + 13] < minSearchY) continue;
+
+        const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+        const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+        const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
+
+        const v0x = cx - ax, v0z = cz - az;
+        const v1x = bx - ax, v1z = bz - az;
+        const v2x = sx - ax, v2z = sz - az;
+        const dot00 = v0x * v0x + v0z * v0z;
+        const dot01 = v0x * v1x + v0z * v1z;
+        const dot02 = v0x * v2x + v0z * v2z;
+        const dot11 = v1x * v1x + v1z * v1z;
+        const dot12 = v1x * v2x + v1z * v2z;
+        const denom = dot00 * dot11 - dot01 * dot01;
+        if (Math.abs(denom) < 1e-8) continue;
+
+        const invD = 1 / denom;
+        const u = (dot11 * dot02 - dot01 * dot12) * invD;
+        if (u < -0.02 || u > 1.02) continue;
+        const v = (dot00 * dot12 - dot01 * dot02) * invD;
+        if (v < -0.02 || u + v > 1.02) continue;
+
+        const hy = ay + u * (cy - ay) + v * (by - ay);
+        if (hy >= minSearchY && hy <= maxSearchY && this.isWithinOfficialMapFootprint(sx, hy, sz, true)) {
+          candidateHeights.push(hy);
+        }
+      }
+      if (s === 0 && candidateHeights.length > 0) break;
+    }
+
+    if (candidateHeights.length === 0) return null;
+    candidateHeights.sort((a, b) => a - b);
+
+    const upOrig = _vA;
+    const upDir = _vB.set(0, 1, 0);
+    for (let i = 0; i < candidateHeights.length; i++) {
+      const candY = candidateHeights[i];
+      upOrig.set(x, candY + 0.25, z);
+      const ceilHit = this.raycast(upOrig, upDir, playerHeight - 0.24);
+      if (!ceilHit || ceilHit.dist >= playerHeight - 0.36) {
+        return candY;
+      }
+    }
+
+    return null;
   }
 
   /**
@@ -637,7 +900,7 @@ export class DriveMapPhysics {
         for (let si = 0; si < sweepYs.length; si++) {
           sweepOrig.set(prevX, sweepYs[si], prevZ);
           const hit = this.raycast(sweepOrig, sweepDir, probeRange);
-          if (hit && Math.abs(hit.normal.y) < 0.55 && hit.dist < nearestHitDist) {
+          if (hit && Math.abs(hit.normal.y) < 0.48 && hit.dist < nearestHitDist) {
             nearestHitDist = hit.dist;
             hitNx = hit.normal.x;
             hitNz = hit.normal.z;
@@ -801,7 +1064,7 @@ export class DriveMapPhysics {
         sweepDir.set(finalDx / finalDist, 0, finalDz / finalDist);
         sweepOrig.set(prevX, midProbeY, prevZ);
         const crossHit = this.raycast(sweepOrig, sweepDir, finalDist + 0.04);
-        if (crossHit && Math.abs(crossHit.normal.y) < 0.55 && crossHit.dist <= finalDist) {
+        if (crossHit && Math.abs(crossHit.normal.y) < 0.48 && crossHit.dist <= finalDist) {
           const safeBack = Math.max(0, crossHit.dist - 0.04);
           pos.x = prevX + sweepDir.x * safeBack;
           pos.z = prevZ + sweepDir.z * safeBack;
@@ -847,7 +1110,7 @@ export class DriveMapPhysics {
     dz: number,
     radius = 0.35,
     height = 1.75,
-    stepHeight = 0.54
+    stepHeight = 0.64
   ): CapsuleSlideResult {
     const startX = pos.x;
     const startY = pos.y;
@@ -880,7 +1143,7 @@ export class DriveMapPhysics {
     const stepMoved = Math.hypot(tryPos.x - startX, tryPos.z - startZ);
 
     if (stepMoved > baseMoved + 0.012) {
-      const landY = this.getGroundHeight(tryPos.x, tryPos.z, startY, maxLift + 0.12);
+      const landY = this.getGroundHeight(tryPos.x, tryPos.z, startY, maxLift + 0.14);
       if (landY !== null && landY <= startY + maxLift + 0.08 && landY >= startY - 0.25) {
         // Verify headroom at landing tread so player doesn't wedge under a low ceiling
         _vA.set(tryPos.x, landY + 0.5, tryPos.z);
@@ -908,7 +1171,7 @@ export class DriveMapPhysics {
    * Backward-compatible zero-displacement capsule resolution wrapper.
    */
   public resolveHorizontalCollision(pos: THREE.Vector3, radius: number, height = 1.75): void {
-    this.resolveCapsuleSlide(pos, 0, 0, radius, height, 0.54);
+    this.resolveCapsuleSlide(pos, 0, 0, radius, height, 0.64);
   }
 
   /**
@@ -1936,6 +2199,493 @@ export class DriveMapPhysics {
       })),
     };
   }
+
+  /**
+   * Builds multi-level height-conforming 3D tactical visual guides directly from the GLB collision triangles:
+   * 1) Cyan horizontal head-level guide ribbons (`localFloorY + 1.58m`) across every interior wall/cover
+   *    at multi-level elevations (Spawn, Mid, Heaven, Basement, Ramps)
+   * 2) Ground grid overlay (1m minor lines + 4m bold cyan lines) conforming to actual floor & ramp heights
+   */
+  public buildTacticalVisualGuides3D(): TacticalVisualGuides3D {
+    const root = new THREE.Group();
+    root.name = 'DriveArenaVisualGuides3D';
+    root.userData.__isCollidable = false;
+
+    const headLineGroup = new THREE.Group();
+    headLineGroup.name = 'DriveHeadLevelGuide3D';
+    headLineGroup.userData.__isCollidable = false;
+    headLineGroup.visible = false;
+
+    const groundGridGroup = new THREE.Group();
+    groundGridGroup.name = 'DriveGroundGrid3D';
+    groundGridGroup.userData.__isCollidable = false;
+    groundGridGroup.visible = false;
+
+    const disposables: Array<{ dispose: () => void }> = [];
+
+    const minX = Math.floor(this.bounds.minX);
+    const maxX = Math.ceil(this.bounds.maxX);
+    const minZ = Math.floor(this.bounds.minZ);
+    const maxZ = Math.ceil(this.bounds.maxZ);
+    const gridW = Math.max(1, Math.min(240, maxX - minX + 1));
+    const gridD = Math.max(1, Math.min(240, maxZ - minZ + 1));
+
+    const floorPrimary = new Float32Array(gridW * gridD);
+    floorPrimary.fill(NaN);
+    const floorUpper = new Float32Array(gridW * gridD);
+    floorUpper.fill(NaN);
+
+    const hasCeilingObstacle = (wx: number, wy: number, wz: number): boolean => {
+      const gx = Math.floor(wx / CELL_SIZE);
+      const gz = Math.floor(wz / CELL_SIZE);
+      const arr = this.allCells.get(cellKey(gx, gz));
+      if (!arr) return false;
+      const minBlockY = wy + 0.28;
+      const maxBlockY = wy + 1.62;
+      for (let i = 0; i < arr.length; i++) {
+        const o = arr[i] * TRI_STRIDE;
+        if (this.tris[o + 12] > maxBlockY || this.tris[o + 13] < minBlockY) continue;
+        const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+        const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+        const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
+
+        const v0x = cx - ax, v0z = cz - az;
+        const v1x = bx - ax, v1z = bz - az;
+        const v2x = wx - ax, v2z = wz - az;
+        const dot00 = v0x * v0x + v0z * v0z;
+        const dot01 = v0x * v1x + v0z * v1z;
+        const dot02 = v0x * v2x + v0z * v2z;
+        const dot11 = v1x * v1x + v1z * v1z;
+        const dot12 = v1x * v2x + v1z * v2z;
+        const denom = dot00 * dot11 - dot01 * dot01;
+        if (Math.abs(denom) < 1e-8) continue;
+        const invD = 1 / denom;
+        const u = (dot11 * dot02 - dot01 * dot12) * invD;
+        if (u < -0.01 || u > 1.01) continue;
+        const v = (dot00 * dot12 - dot01 * dot02) * invD;
+        if (v < -0.01 || u + v > 1.01) continue;
+
+        const hy = ay + u * (cy - ay) + v * (by - ay);
+        if (hy >= minBlockY && hy <= maxBlockY) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const sampleOffsets: ReadonlyArray<readonly [number, number]> = [
+      [0, 0],
+      [0.18, 0],
+      [-0.18, 0],
+      [0, 0.18],
+      [0, -0.18],
+    ];
+    const tmpLayers: number[] = [];
+
+    for (let iz = 0; iz < gridD; iz++) {
+      const wz = minZ + iz;
+      for (let ix = 0; ix < gridW; ix++) {
+        const wx = minX + ix;
+        tmpLayers.length = 0;
+
+        for (let si = 0; si < sampleOffsets.length; si++) {
+          const sx = wx + sampleOffsets[si][0];
+          const sz = wz + sampleOffsets[si][1];
+          const gx = Math.floor(sx / CELL_SIZE);
+          const gz = Math.floor(sz / CELL_SIZE);
+          const arr = this.floorCells.get(cellKey(gx, gz));
+          if (!arr) continue;
+
+          for (let i = 0; i < arr.length; i++) {
+            const o = arr[i] * TRI_STRIDE;
+            if (this.tris[o + 10] < 0.68) continue;
+            const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+            const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+            const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
+            if (
+              sx < Math.min(ax, bx, cx) - 0.05 ||
+              sx > Math.max(ax, bx, cx) + 0.05 ||
+              sz < Math.min(az, bz, cz) - 0.05 ||
+              sz > Math.max(az, bz, cz) + 0.05
+            ) {
+              continue;
+            }
+            const v0x = cx - ax, v0z = cz - az;
+            const v1x = bx - ax, v1z = bz - az;
+            const v2x = sx - ax, v2z = sz - az;
+            const dot00 = v0x * v0x + v0z * v0z;
+            const dot01 = v0x * v1x + v0z * v1z;
+            const dot02 = v0x * v2x + v0z * v2z;
+            const dot11 = v1x * v1x + v1z * v1z;
+            const dot12 = v1x * v2x + v1z * v2z;
+            const denom = dot00 * dot11 - dot01 * dot01;
+            if (Math.abs(denom) < 1e-8) continue;
+            const invD = 1 / denom;
+            const u = (dot11 * dot02 - dot01 * dot12) * invD;
+            if (u < -0.02 || u > 1.02) continue;
+            const v = (dot00 * dot12 - dot01 * dot02) * invD;
+            if (v < -0.02 || u + v > 1.02) continue;
+
+            const hy = ay + u * (cy - ay) + v * (by - ay);
+            if (!this.isWithinOfficialMapFootprint(sx, hy, sz, true)) continue;
+            if (hasCeilingObstacle(sx, hy, sz)) continue;
+
+            let merged = false;
+            for (let li = 0; li < tmpLayers.length; li++) {
+              if (Math.abs(tmpLayers[li] - hy) < 0.85) {
+                if (hy > tmpLayers[li]) tmpLayers[li] = hy;
+                merged = true;
+                break;
+              }
+            }
+            if (!merged) {
+              tmpLayers.push(hy);
+            }
+          }
+          if (tmpLayers.length > 0 && si === 0) break;
+        }
+
+        if (tmpLayers.length > 0) {
+          tmpLayers.sort((a, b) => a - b);
+          const idx = iz * gridW + ix;
+          floorPrimary[idx] = tmpLayers[0];
+          if (tmpLayers.length > 1 && tmpLayers[tmpLayers.length - 1] - tmpLayers[0] >= 2.0) {
+            floorUpper[idx] = tmpLayers[tmpLayers.length - 1];
+          }
+        }
+      }
+    }
+
+    // 1) Height-conforming Ground Grid Overlay (1m minor + 4m cyan major lines + major ribbon strips)
+    const minorVerts: number[] = [];
+    const majorVerts: number[] = [];
+    const majorStripPos: number[] = [];
+    const majorStripIdx: number[] = [];
+    const halfW = 0.022;
+    const gridOffset = 0.032;
+
+    const pushStrip = (
+      x0: number, y0: number, z0: number,
+      x1: number, y1: number, z1: number,
+      ox: number, oz: number
+    ) => {
+      const base = majorStripPos.length / 3;
+      majorStripPos.push(
+        x0 - ox, y0, z0 - oz,
+        x0 + ox, y0, z0 + oz,
+        x1 + ox, y1, z1 + oz,
+        x1 - ox, y1, z1 - oz
+      );
+      majorStripIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+
+    const layers = [floorPrimary, floorUpper];
+    for (let l = 0; l < layers.length; l++) {
+      const arr = layers[l];
+      // Horizontal segments along X
+      for (let iz = 0; iz < gridD; iz++) {
+        const wz = minZ + iz;
+        const isMajor = ((wz % 4) + 4) % 4 === 0;
+        const dst = isMajor ? majorVerts : minorVerts;
+        for (let ix = 0; ix < gridW - 1; ix++) {
+          const y0 = arr[iz * gridW + ix];
+          const y1 = arr[iz * gridW + ix + 1];
+          if (!Number.isFinite(y0) || !Number.isFinite(y1) || Math.abs(y1 - y0) > 0.72) continue;
+          const x0 = minX + ix;
+          const x1 = x0 + 1;
+          dst.push(x0, y0 + gridOffset, wz, x1, y1 + gridOffset, wz);
+          if (isMajor) {
+            pushStrip(x0, y0 + gridOffset, wz, x1, y1 + gridOffset, wz, 0, halfW);
+          }
+        }
+      }
+      // Horizontal segments along Z
+      for (let ix = 0; ix < gridW; ix++) {
+        const wx = minX + ix;
+        const isMajor = ((wx % 4) + 4) % 4 === 0;
+        const dst = isMajor ? majorVerts : minorVerts;
+        for (let iz = 0; iz < gridD - 1; iz++) {
+          const y0 = arr[iz * gridW + ix];
+          const y1 = arr[(iz + 1) * gridW + ix];
+          if (!Number.isFinite(y0) || !Number.isFinite(y1) || Math.abs(y1 - y0) > 0.72) continue;
+          const z0 = minZ + iz;
+          const z1 = z0 + 1;
+          dst.push(wx, y0 + gridOffset, z0, wx, y1 + gridOffset, z1);
+          if (isMajor) {
+            pushStrip(wx, y0 + gridOffset, z0, wx, y1 + gridOffset, z1, halfW, 0);
+          }
+        }
+      }
+    }
+
+    if (minorVerts.length > 0) {
+      const minorGeo = new THREE.BufferGeometry();
+      minorGeo.setAttribute('position', new THREE.Float32BufferAttribute(minorVerts, 3));
+      const minorMat = new THREE.LineBasicMaterial({
+        color: 0x9ec8dc,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      });
+      const minorLines = new THREE.LineSegments(minorGeo, minorMat);
+      minorLines.userData.__isCollidable = false;
+      minorLines.matrixAutoUpdate = false;
+      minorLines.updateMatrix();
+      groundGridGroup.add(minorLines);
+      disposables.push(minorGeo, minorMat);
+    }
+
+    if (majorVerts.length > 0) {
+      const majorGeo = new THREE.BufferGeometry();
+      majorGeo.setAttribute('position', new THREE.Float32BufferAttribute(majorVerts, 3));
+      const majorMat = new THREE.LineBasicMaterial({
+        color: 0x22e8ff,
+        transparent: true,
+        opacity: 0.68,
+        depthWrite: false,
+      });
+      const majorLines = new THREE.LineSegments(majorGeo, majorMat);
+      majorLines.userData.__isCollidable = false;
+      majorLines.matrixAutoUpdate = false;
+      majorLines.updateMatrix();
+      groundGridGroup.add(majorLines);
+      disposables.push(majorGeo, majorMat);
+    }
+
+    if (majorStripIdx.length > 0) {
+      const stripGeo = new THREE.BufferGeometry();
+      stripGeo.setAttribute('position', new THREE.Float32BufferAttribute(majorStripPos, 3));
+      stripGeo.setIndex(majorStripIdx);
+      stripGeo.computeBoundingSphere();
+      const stripMat = new THREE.MeshBasicMaterial({
+        color: 0x22e8ff,
+        transparent: true,
+        opacity: 0.48,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const stripMesh = new THREE.Mesh(stripGeo, stripMat);
+      stripMesh.userData.__isCollidable = false;
+      stripMesh.matrixAutoUpdate = false;
+      stripMesh.updateMatrix();
+      groundGridGroup.add(stripMesh);
+      disposables.push(stripGeo, stripMat);
+    }
+
+    // 2) Multi-level Cyan Head-Level Wall Ribbons (y = localFloorY + 1.58m)
+    const lookupFloorsNear = (wx: number, wz: number, out: number[]) => {
+      out.length = 0;
+      const cx = Math.round(wx - minX);
+      const cz = Math.round(wz - minZ);
+      const pushUnique = (yVal: number) => {
+        if (!Number.isFinite(yVal)) return;
+        for (let i = 0; i < out.length; i++) {
+          if (Math.abs(out[i] - yVal) < 0.25) return;
+        }
+        out.push(yVal);
+      };
+      for (let dz = -1; dz <= 1; dz++) {
+        const gz = cz + dz;
+        if (gz < 0 || gz >= gridD) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const gx = cx + dx;
+          if (gx < 0 || gx >= gridW) continue;
+          const idx = gz * gridW + gx;
+          pushUnique(floorPrimary[idx]);
+          pushUnique(floorUpper[idx]);
+        }
+      }
+    };
+
+    const intersectTriAtY = (
+      ax: number, ay: number, az: number,
+      bx: number, by: number, bz: number,
+      cx: number, cy: number, cz: number,
+      yPlane: number,
+      outPts: number[]
+    ): boolean => {
+      outPts.length = 0;
+      const edges = [
+        ax, ay, az, bx, by, bz,
+        bx, by, bz, cx, cy, cz,
+        cx, cy, cz, ax, ay, az,
+      ];
+      for (let e = 0; e < 18; e += 6) {
+        const x0 = edges[e], y0 = edges[e + 1], z0 = edges[e + 2];
+        const x1 = edges[e + 3], y1 = edges[e + 4], z1 = edges[e + 5];
+        if ((y0 < yPlane && y1 < yPlane) || (y0 > yPlane && y1 > yPlane)) continue;
+        const dy = y1 - y0;
+        if (Math.abs(dy) < 1e-6) continue;
+        const t = (yPlane - y0) / dy;
+        if (t < -1e-4 || t > 1 + 1e-4) continue;
+        const px = x0 + (x1 - x0) * t;
+        const pz = z0 + (z1 - z0) * t;
+        // Deduplicate vertex hits
+        if (
+          outPts.length === 0 ||
+          Math.hypot(px - outPts[0], pz - outPts[1]) > 1e-3
+        ) {
+          outPts.push(px, pz);
+          if (outPts.length >= 4) return true;
+        }
+      }
+      return outPts.length >= 4;
+    };
+
+    const headVerts: number[] = [];
+    const headIdx: number[] = [];
+    const ribbonHalfH = 0.019; // ~3.8cm crisp vertical ribbon
+    const sideOffset = 0.026;
+    const tmpFloorsPos: number[] = [];
+    const tmpFloorsNeg: number[] = [];
+    const candidateHeights: Array<{ yTarget: number; pushX: number; pushZ: number }> = [];
+    const segPts: number[] = [];
+
+    for (let t = 0; t < this.triCount; t++) {
+      const o = t * TRI_STRIDE;
+      const absNy = Math.abs(this.tris[o + 10]);
+      if (absNy >= 0.35) continue;
+      const triMinY = this.tris[o + 12];
+      const triMaxY = this.tris[o + 13];
+      if (triMaxY - triMinY < 0.45) continue;
+
+      const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+      const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+      const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
+      const midX = (ax + bx + cx) / 3;
+      const midZ = (az + bz + cz) / 3;
+
+      let hnx = this.tris[o + 9];
+      let hnz = this.tris[o + 11];
+      const hnLen = Math.hypot(hnx, hnz);
+      if (hnLen < 1e-4) continue;
+      hnx /= hnLen;
+      hnz /= hnLen;
+
+      if (!this.isWithinOfficialMapFootprint(midX, (triMinY + triMaxY) * 0.5, midZ, false)) {
+        continue;
+      }
+
+      // Check floor elevations immediately on both sides of the wall triangle
+      lookupFloorsNear(midX + hnx * 0.65, midZ + hnz * 0.65, tmpFloorsPos);
+      lookupFloorsNear(midX - hnx * 0.65, midZ - hnz * 0.65, tmpFloorsNeg);
+
+      candidateHeights.length = 0;
+      const addFloorSide = (fy: number, sign: number) => {
+        const yTarget = fy + AIMPRO_HEAD_LEVEL_HEIGHT_M;
+        if (yTarget <= triMinY + 0.02 || yTarget >= triMaxY - 0.02) return;
+        for (let k = 0; k < candidateHeights.length; k++) {
+          if (
+            Math.abs(candidateHeights[k].yTarget - yTarget) < 0.14 &&
+            Math.sign(candidateHeights[k].pushX * hnx + candidateHeights[k].pushZ * hnz) === sign
+          ) {
+            return;
+          }
+        }
+        candidateHeights.push({ yTarget, pushX: hnx * sign * sideOffset, pushZ: hnz * sign * sideOffset });
+      };
+
+      for (let i = 0; i < tmpFloorsPos.length; i++) addFloorSide(tmpFloorsPos[i], 1);
+      for (let i = 0; i < tmpFloorsNeg.length; i++) addFloorSide(tmpFloorsNeg[i], -1);
+
+      for (let ci = 0; ci < candidateHeights.length; ci++) {
+        const { yTarget, pushX, pushZ } = candidateHeights[ci];
+        if (!intersectTriAtY(ax, ay, az, bx, by, bz, cx, cy, cz, yTarget, segPts)) continue;
+        const x0 = segPts[0], z0 = segPts[1];
+        const x1 = segPts[2], z1 = segPts[3];
+        const segLen = Math.hypot(x1 - x0, z1 - z0);
+        if (segLen < 0.08) continue;
+
+        if (segLen <= 2.2) {
+          const base = headVerts.length / 3;
+          headVerts.push(
+            x0 + pushX, yTarget - ribbonHalfH, z0 + pushZ,
+            x0 + pushX, yTarget + ribbonHalfH, z0 + pushZ,
+            x1 + pushX, yTarget + ribbonHalfH, z1 + pushZ,
+            x1 + pushX, yTarget - ribbonHalfH, z1 + pushZ
+          );
+          headIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+        } else {
+          // Subdivide long wall triangles across stairs/ramps so ribbon height tracks local floor elevation
+          const sign = Math.sign(pushX * hnx + pushZ * hnz) || 1;
+          const slices = Math.min(14, Math.ceil(segLen / 1.6));
+          const subFloors: number[] = [];
+          for (let s = 0; s < slices; s++) {
+            const f0 = s / slices;
+            const f1 = (s + 1) / slices;
+            const fm = (f0 + f1) * 0.5;
+            const sxm = x0 + (x1 - x0) * fm;
+            const szm = z0 + (z1 - z0) * fm;
+            lookupFloorsNear(sxm + hnx * sign * 0.65, szm + hnz * sign * 0.65, subFloors);
+            let localY = yTarget;
+            let bestDiff = Infinity;
+            for (let fi = 0; fi < subFloors.length; fi++) {
+              const candY = subFloors[fi] + AIMPRO_HEAD_LEVEL_HEIGHT_M;
+              if (candY <= triMinY + 0.02 || candY >= triMaxY - 0.02) continue;
+              const diff = Math.abs(candY - yTarget);
+              if (diff < 2.2 && diff < bestDiff) {
+                bestDiff = diff;
+                localY = candY;
+              }
+            }
+            const sx0 = x0 + (x1 - x0) * f0;
+            const sz0 = z0 + (z1 - z0) * f0;
+            const sx1 = x0 + (x1 - x0) * f1;
+            const sz1 = z0 + (z1 - z0) * f1;
+            const base = headVerts.length / 3;
+            headVerts.push(
+              sx0 + pushX, localY - ribbonHalfH, sz0 + pushZ,
+              sx0 + pushX, localY + ribbonHalfH, sz0 + pushZ,
+              sx1 + pushX, localY + ribbonHalfH, sz1 + pushZ,
+              sx1 + pushX, localY - ribbonHalfH, sz1 + pushZ
+            );
+            headIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+          }
+        }
+      }
+    }
+
+    if (headIdx.length > 0) {
+      const headGeo = new THREE.BufferGeometry();
+      headGeo.setAttribute('position', new THREE.Float32BufferAttribute(headVerts, 3));
+      headGeo.setIndex(headIdx);
+      headGeo.computeBoundingSphere();
+      const headMat = new THREE.MeshBasicMaterial({
+        color: 0x22e8ff,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const headMesh = new THREE.Mesh(headGeo, headMat);
+      headMesh.userData.__isCollidable = false;
+      headMesh.matrixAutoUpdate = false;
+      headMesh.updateMatrix();
+      headLineGroup.add(headMesh);
+      disposables.push(headGeo, headMat);
+    }
+
+    root.add(headLineGroup, groundGridGroup);
+
+    return {
+      group: root,
+      headLineGroup,
+      groundGridGroup,
+      setVisibility: (showHeadLine: boolean, showGroundGrid: boolean) => {
+        headLineGroup.visible = showHeadLine;
+        groundGridGroup.visible = showGroundGrid;
+      },
+      dispose: () => {
+        disposables.forEach((d) => d.dispose());
+      },
+    };
+  }
 }
 
 // Allocation-free scratch return for closestPointOnTriangle
@@ -2010,6 +2760,7 @@ export interface DriveMapArena {
   group: THREE.Group;
   physics: DriveMapPhysics;
   buyBarriersGroup?: THREE.Group;
+  setVisualGuides?: (headLevelGuideLines: boolean, groundGridOverlay: boolean) => void;
   radarMap?: {
     dataUrl: string;
     bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
@@ -2282,9 +3033,68 @@ function configureHighQualityTexture(
 }
 
 /**
+ * Attaches an AimPro / VALORANT lighting-calibration shader specifically for 3D .glb materials:
+ * - Lifts indirect ambient bounce to prevent dark shadow crush in corners
+ * - Applies crisp AimPro contrast ramp across lit midtones
+ * - Suppresses waxy/plastic specular glare on matte architectural walls & floors
+ */
+function attachDriveGlbAimProShader(
+  mat: THREE.MeshStandardMaterial,
+  opts: { isMatte: boolean }
+): THREE.MeshStandardMaterial {
+  if (mat.userData.__driveGlbAimProAttached) return mat;
+  mat.userData.__driveGlbAimProAttached = true;
+  mat.userData.__aimProRampAttached = true;
+
+  const isMatte = opts.isMatte;
+  const hasOwnCacheKey = Object.prototype.hasOwnProperty.call(mat, 'customProgramCacheKey');
+  const prevCacheKey = hasOwnCacheKey ? mat.customProgramCacheKey.bind(mat) : null;
+  const hasOwnCompile = Object.prototype.hasOwnProperty.call(mat, 'onBeforeCompile');
+  const prevCompile = hasOwnCompile ? mat.onBeforeCompile : null;
+
+  mat.customProgramCacheKey = () => {
+    const base = prevCacheKey ? prevCacheKey() : '';
+    const tag = `drive_glb_aimpro_v1_${isMatte ? 'matte' : 'metal'}`;
+    return base ? `${base}_${tag}` : tag;
+  };
+
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) prevCompile.call(mat, shader, renderer);
+    if (!shader.fragmentShader.includes('#include <lights_fragment_end>')) return;
+
+    if (!shader.fragmentShader.includes('alGameRamp(')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        `#include <common>\n${AIMPRO_GAME_RAMP_GLSL}`
+      );
+    }
+
+    const specMul = isMatte ? '0.26' : '0.68';
+    const envSpecMul = isMatte ? '0.22' : '0.64';
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_fragment_end>',
+      `#include <lights_fragment_end>
+{
+  float alLitLuma = max(dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114)), 1e-4);
+  float alRamped = alGameRamp(clamp(alLitLuma * 0.65 + 0.24, 0.0, 1.0));
+  float alRatio = mix(1.0, alRamped / max(alLitLuma, 0.20), 0.34);
+  reflectedLight.directDiffuse *= clamp(alRatio, 0.80, 1.22);
+  reflectedLight.indirectDiffuse = reflectedLight.indirectDiffuse * 1.18 + diffuseColor.rgb * 0.055;
+  reflectedLight.directSpecular *= ${specMul};
+  reflectedLight.indirectSpecular *= ${envSpecMul};
+}`
+    );
+  };
+  mat.needsUpdate = true;
+  return mat;
+}
+
+/**
  * Optimizes a loaded 3D map material for crisp VALORANT-grade PBR rendering:
  * - SRGBColorSpace on albedo (map) & emissiveMap; NoColorSpace on normal/roughness/metalness/ao maps
  * - Full hardware anisotropic filtering + LinearMipmapLinearFilter on ALL texture channels
+ * - Matte architectural roughness (0.75-0.92) & suppressed IBL/specular glare for clear enemy silhouettes
  * - Procedural architectural albedo + normalMap + roughnessMap fallback for untextured/flat materials
  * - Subtle procedural normalMap relief when embedded albedo lacks a normalMap
  */
@@ -2292,6 +3102,7 @@ interface PendingNormalJob {
   mat: THREE.MeshStandardMaterial;
   img: CanvasImageSource;
   sourceMap: THREE.Texture;
+  isMatte: boolean;
 }
 
 export function sanitizeDriveMapMaterial(
@@ -2328,10 +3139,15 @@ export function sanitizeDriveMapMaterial(
       mat.emissiveIntensity = 0;
     }
 
-    // Crisp IBL reflection intensity without washing out contrast
-    mat.envMapIntensity = 0.78;
-
     const style = pickArchitecturalFallbackStyle(mat.name || fallbackName);
+    const isMatte = style.kind !== 'metal';
+
+    // Suppress RoomEnvironment plastic sheen on matte architectural walls & floors
+    mat.envMapIntensity = isMatte ? 0.20 : 0.44;
+    if (typeof mat.aoMapIntensity === 'number') {
+      mat.aoMapIntensity = Math.min(mat.aoMapIntensity, 0.42);
+    }
+
     const procSize = isSoftwareGl ? 256 : 512;
     const getBundle = (): ProceduralArchPbrBundle | null => {
       if (!pbrBank) return null;
@@ -2362,7 +3178,7 @@ export function sanitizeDriveMapMaterial(
       if (!mat.normalMap) {
         const img = mat.map.image as CanvasImageSource | undefined;
         if (img && pendingNormals) {
-          pendingNormals.push({ mat, img, sourceMap: mat.map });
+          pendingNormals.push({ mat, img, sourceMap: mat.map, isMatte });
         } else if (img && embeddedNormalCache) {
           const cached = embeddedNormalCache.get(img);
           const synth =
@@ -2370,8 +3186,8 @@ export function sanitizeDriveMapMaterial(
             synthesizeNormalAndRoughnessFromImage(
               img,
               maxAniso,
-              2.45,
-              0.78,
+              2.2,
+              isMatte ? 0.88 : 0.58,
               isSoftwareGl ? 128 : 192
             );
           if (synth) {
@@ -2387,18 +3203,35 @@ export function sanitizeDriveMapMaterial(
               embeddedNormalCache.set(img, synth);
             }
             mat.normalMap = synth.normalMap;
-            mat.normalScale.set(0.76, 0.76);
+            mat.normalScale.set(0.72, 0.72);
             if (!mat.roughnessMap) mat.roughnessMap = synth.roughnessMap;
           }
         }
       }
 
-      if (mat.roughnessMap) {
-        mat.roughness = Math.max(0.58, Math.min(1.0, mat.roughness || 0.9));
+      if (isMatte) {
+        mat.roughness = THREE.MathUtils.clamp(
+          mat.roughness > 0 ? mat.roughness : 0.86,
+          mat.roughnessMap ? 0.80 : 0.75,
+          0.92
+        );
+        mat.metalness = THREE.MathUtils.clamp(
+          Number.isFinite(mat.metalness) ? mat.metalness : 0.0,
+          0.0,
+          0.03
+        );
       } else {
-        mat.roughness = Math.max(0.48, Math.min(0.92, mat.roughness > 0 ? mat.roughness : 0.78));
+        mat.roughness = THREE.MathUtils.clamp(
+          mat.roughness > 0 ? mat.roughness : 0.56,
+          0.45,
+          0.72
+        );
+        mat.metalness = THREE.MathUtils.clamp(
+          Number.isFinite(mat.metalness) ? mat.metalness : 0.24,
+          0.08,
+          0.46
+        );
       }
-      mat.metalness = Math.max(0, Math.min(0.62, Number.isFinite(mat.metalness) ? mat.metalness : 0.08));
     } else {
       // Preserve authentic artistic base color from GLB when it isn't Blender's flat white/gray default
       const origColor = mat.color.clone();
@@ -2415,31 +3248,38 @@ export function sanitizeDriveMapMaterial(
       if (bundle) {
         mat.map = bundle.albedo;
         mat.normalMap = bundle.normalMap;
-        mat.normalScale.set(0.85, 0.85);
+        mat.normalScale.set(0.76, 0.76);
         mat.roughnessMap = bundle.roughnessMap;
         if (hasCustomTint) {
-          mat.color.copy(origColor).lerp(new THREE.Color(0xffffff), 0.28);
+          const lifted =
+            origLum < 0.14
+              ? origColor.clone().lerp(new THREE.Color(0x6e6a63), 0.26)
+              : origColor;
+          mat.color.copy(lifted).lerp(new THREE.Color(0xffffff), 0.28);
         } else {
           mat.color.setHex(style.hex).lerp(new THREE.Color(0xffffff), 0.42);
         }
-        mat.roughness = style.kind === 'metal' ? 0.62 : 0.92;
-        mat.metalness = style.metalness;
+        mat.roughness = isMatte ? 0.88 : 0.60;
+        mat.metalness = isMatte ? 0.02 : style.metalness;
       } else {
         if (!hasCustomTint) {
           mat.color.setHex(style.hex);
+        } else if (origLum < 0.14) {
+          mat.color.copy(origColor).lerp(new THREE.Color(0x6e6a63), 0.26);
         }
-        mat.roughness = style.roughness;
-        mat.metalness = style.metalness;
+        mat.roughness = isMatte
+          ? THREE.MathUtils.clamp(style.roughness, 0.75, 0.92)
+          : style.roughness;
+        mat.metalness = isMatte ? 0.02 : style.metalness;
       }
     }
+
     if (
-      !isSoftwareGl &&
       !mat.transparent &&
       !(typeof mat.alphaTest === 'number' && mat.alphaTest > 0) &&
-      !mat.userData.__aimProRampAttached
+      !mat.userData.__driveGlbAimProAttached
     ) {
-      mat.userData.__aimProRampAttached = true;
-      attachAimProGameContrastShader(mat, 0.56, { enableWorldGuides: true });
+      attachDriveGlbAimProShader(mat, { isMatte });
     }
     mat.needsUpdate = true;
   } else if ('map' in mat && (mat as THREE.MeshBasicMaterial).map) {
@@ -2947,8 +3787,8 @@ function buildInstancedSceneGroup(
           const generated = synthesizeNormalAndRoughnessFromImage(
             job.img,
             maxAniso,
-            2.45,
-            0.78,
+            2.2,
+            job.isMatte ? 0.88 : 0.58,
             synthSize
           );
           if (generated) {
@@ -2987,7 +3827,7 @@ function buildInstancedSceneGroup(
           } else {
             job.mat.normalMap = synth.normalMap;
           }
-          job.mat.normalScale.set(0.76, 0.76);
+          job.mat.normalScale.set(0.72, 0.72);
           if (!job.mat.roughnessMap) {
             if (hasCustomUv) {
               const rTex = synth.roughnessMap.clone();
@@ -3004,6 +3844,9 @@ function buildInstancedSceneGroup(
               job.mat.roughnessMap = synth.roughnessMap;
             }
           }
+          job.mat.roughness = job.isMatte
+            ? THREE.MathUtils.clamp(job.mat.roughness > 0 ? job.mat.roughness : 0.88, 0.80, 0.92)
+            : THREE.MathUtils.clamp(job.mat.roughness > 0 ? job.mat.roughness : 0.58, 0.45, 0.72);
           job.mat.needsUpdate = true;
         }
       }
@@ -3557,6 +4400,9 @@ export async function loadDriveMapArena(
     const buyBarriersGroup = createDriveBuyBarriersGroup(groundedMeta, physics);
     instancedGroup.add(buyBarriersGroup);
 
+    const visualGuides = physics.buildTacticalVisualGuides3D();
+    instancedGroup.add(visualGuides.group);
+
     // Vivid 3D Atmospheric Sky Dome (strictly non-collidable, centered over playable map bounds)
     const skyDome = createAtmosphericSkyDome(mapId, 215);
     if (skyDome) {
@@ -3572,7 +4418,7 @@ export async function loadDriveMapArena(
     // Subtle safety floor beneath the map bounds so nothing ever looks like a dark void under cracks
     const safetyFloor = new THREE.Mesh(
       new THREE.PlaneGeometry(420, 420),
-      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.95, metalness: 0.02 })
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.92, metalness: 0.02 })
     );
     safetyFloor.userData.__isCollidable = false;
     safetyFloor.rotation.x = -Math.PI / 2;
@@ -3585,6 +4431,7 @@ export async function loadDriveMapArena(
       if (typeof instancedGroup.userData.__cancelAsyncPbr === 'function') {
         instancedGroup.userData.__cancelAsyncPbr();
       }
+      visualGuides.dispose();
       disposeObject3D(instancedGroup, { disposeShared: false });
     };
 
@@ -3597,6 +4444,9 @@ export async function loadDriveMapArena(
         group: instancedGroup,
         physics,
         buyBarriersGroup,
+        setVisualGuides: (headLevelGuideLines: boolean, groundGridOverlay: boolean) => {
+          visualGuides.setVisibility(headLevelGuideLines, groundGridOverlay);
+        },
         radarMap: physics.bakeTopDownRadarMap(groundedMeta),
         dispose,
       },
@@ -3747,6 +4597,8 @@ export async function buildCustomGlbCombatArena(
   addSiteMarkersToGroup(instancedGroup, meta, physics);
   const buyBarriersGroup = createDriveBuyBarriersGroup(meta, physics);
   instancedGroup.add(buyBarriersGroup);
+  const customVisualGuides = physics.buildTacticalVisualGuides3D();
+  instancedGroup.add(customVisualGuides.group);
   const customSkyDome = createAtmosphericSkyDome('ascent', 215);
   if (customSkyDome) {
     instancedGroup.add(customSkyDome);
@@ -3758,8 +4610,12 @@ export async function buildCustomGlbCombatArena(
     group: instancedGroup,
     physics,
     buyBarriersGroup,
+    setVisualGuides: (headLevelGuideLines: boolean, groundGridOverlay: boolean) => {
+      customVisualGuides.setVisibility(headLevelGuideLines, groundGridOverlay);
+    },
     radarMap: physics.bakeTopDownRadarMap(meta),
     dispose: () => {
+      customVisualGuides.dispose();
       disposeObject3D(instancedGroup, { disposeShared: true });
     },
   };
@@ -4086,6 +4942,8 @@ export async function loadValTrainerCombatArena(
     addSiteMarkersToGroup(arenaGroup, meta, physics);
     const buyBarriersGroup = createDriveBuyBarriersGroup(meta, physics);
     arenaGroup.add(buyBarriersGroup);
+    const vtVisualGuides = physics.buildTacticalVisualGuides3D();
+    arenaGroup.add(vtVisualGuides.group);
 
     // Subtle deep sub-floor under non-Abyss maps so nothing ever shows empty sky through cracks
     let safetyFloorGeo: THREE.PlaneGeometry | null = null;
@@ -4094,7 +4952,7 @@ export async function loadValTrainerCombatArena(
       safetyFloorGeo = new THREE.PlaneGeometry(360, 360);
       safetyFloorMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(data.palette.floor).multiplyScalar(0.55),
-        roughness: 0.96,
+        roughness: 0.92,
         metalness: 0.02,
       });
       const safetyFloor = new THREE.Mesh(safetyFloorGeo, safetyFloorMat);
@@ -4111,8 +4969,12 @@ export async function loadValTrainerCombatArena(
       group: arenaGroup,
       physics,
       buyBarriersGroup,
+      setVisualGuides: (headLevelGuideLines: boolean, groundGridOverlay: boolean) => {
+        vtVisualGuides.setVisibility(headLevelGuideLines, groundGridOverlay);
+      },
       radarMap: physics.bakeTopDownRadarMap(meta),
       dispose: () => {
+        vtVisualGuides.dispose();
         built.dispose();
         safetyFloorGeo?.dispose();
         safetyFloorMat?.dispose();

@@ -3,6 +3,8 @@ import { DEFAULT_KEYBINDS } from './keybinds';
 import {
   AgentConfig,
   AgentId,
+  AudioSourceMode,
+  BotModelStyle,
   BulletImpactStyle,
   EnemyHighlightColorId,
   FlashScreenMode,
@@ -928,6 +930,46 @@ export const FLASH_SCREEN_MODE_OPTIONS: Array<{
   { id: 'gray', labelJa: 'グレー画面 (Gray)', labelEn: 'Gray screen', descJa: '目に優しいダークグレーアウト表示' },
 ];
 
+export const BOT_MODEL_STYLE_OPTIONS: Array<{
+  id: BotModelStyle;
+  labelJa: string;
+  labelEn: string;
+  descJa: string;
+}> = [
+  {
+    id: 'agent',
+    labelJa: 'エージェントモデル（標準 .vmesh / GLB）',
+    labelEn: 'Agent Model (.vmesh / GLB)',
+    descJa: '各エージェント固有の実3Dモデル（.vmesh / カスタムGLB）を最優先表示（標準）',
+  },
+  {
+    id: 'training_bot',
+    labelJa: 'Training Bot（簡易リグ）',
+    labelEn: 'Training Bot',
+    descJa: '関節分離型の簡易人型ボット表示に切り替え（カスタムGLBは常に維持）',
+  },
+];
+
+export const AUDIO_SOURCE_MODE_OPTIONS: Array<{
+  id: AudioSourceMode;
+  labelJa: string;
+  labelEn: string;
+  descJa: string;
+}> = [
+  {
+    id: 'processed_wav',
+    labelJa: 'WAVサンプル（処理強化）',
+    labelEn: 'Processed WAV',
+    descJa: '登録WAV音源にコンプレッサー・武器種別EQ・揺らぎ・HRTF空間処理を適用',
+  },
+  {
+    id: 'synth_aimpro',
+    labelJa: '合成音（AimPro Target風）',
+    labelEn: 'AimPro Synth',
+    descJa: 'WAV登録の有無に関わらずキレのあるWeb Audio合成音（AimPro Target風）を再生',
+  },
+];
+
 export const DEFAULT_SETTINGS: GameSettings = {
   sensitivity: 0.3,
   adsSensitivityMultiplier: 1.0,
@@ -945,6 +987,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   enemyHighlightWidth: 1.0,
   enemyHighlightIntensity: 1.0,
   enemyHighlightWidenAtDistance: true,
+  botModelStyle: 'agent',
   hitFlashEnabled: true,
   deathMarkerEnabled: true,
   weaponTracersEnabled: true,
@@ -958,6 +1001,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   viewModelFov: 70,
   viewModelHand: 'right',
   viewModelVisible: true,
+  useLegacyWeaponVmesh: true,
   volume: 0.68,
   masterMuted: false,
   weaponVolume: 0.85,
@@ -971,6 +1015,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   spatialAudioEnabled: true,
   killSoundPreset: 'classic',
   gunSoundPreset: 'default',
+  audioSourceMode: 'processed_wav',
   crosshair: {
     color: '#00F5D4',
     size: 5,

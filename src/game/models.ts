@@ -5,17 +5,22 @@ import type { ProceduralTextureSet } from './textures';
 import { AgentId, Team, WeaponId } from './types';
 import { AGENT_PBR_MANIFEST, AgentSlotPbrTextures } from './agentTextureManifest';
 import {
+  cloneWeaponGlbScene,
   getAgentVmeshSlug,
   getCachedAgentVmeshSync,
+  getCachedWeaponGlbSync,
   getCachedWeaponVmeshSync,
   loadAgentVmesh,
+  loadWeaponGlb,
   loadWeaponVmesh,
   VmeshData,
+  WeaponGlbAsset,
 } from './vmeshLoader';
 import {
   getWeaponDetailMaps,
   getWeaponSkinTexture,
   getWeaponSkinTheme,
+  WeaponSkinTheme,
 } from './weaponSkinsData';
 import {
   cloneDriveModelForScene,
@@ -62,6 +67,15 @@ export type WeaponViewCategory =
   | 'sniper'
   | 'heavy';
 
+export interface SkinAnimatedPart {
+  obj: THREE.Object3D;
+  mode: 'spin_y' | 'spin_xyz' | 'orbit_ring' | 'bob_pulse';
+  basePos: THREE.Vector3;
+  speed: number;
+  amp: number;
+  phase: number;
+}
+
 export interface WeaponViewModel {
   group: THREE.Group;
   muzzleFlash: THREE.Mesh;
@@ -71,6 +85,10 @@ export interface WeaponViewModel {
   magazineGroup: THREE.Group;
   boltGroup: THREE.Group;
   weaponCategory: WeaponViewCategory;
+  skinId: string;
+  skinPattern: WeaponSkinTheme['pattern'];
+  skinCacheKey?: string;
+  skinAnimatedParts?: SkinAnimatedPart[];
   restPos: [number, number, number];
   restRot: [number, number, number];
   adsPos: [number, number, number];
@@ -696,9 +714,10 @@ let cachedMuzzleGeoSilenced: THREE.BufferGeometry | null = null;
 let cachedMuzzleCoreGeoStandard: THREE.BufferGeometry | null = null;
 let cachedMuzzleCoreGeoSilenced: THREE.BufferGeometry | null = null;
 
-function getMuzzleFlashTexture(silenced: boolean): THREE.CanvasTexture {
+function getMuzzleFlashTexture(silenced: boolean): THREE.CanvasTexture | null {
   if (silenced && cachedMuzzleTexSilenced) return cachedMuzzleTexSilenced;
   if (!silenced && cachedMuzzleTexStandard) return cachedMuzzleTexStandard;
+  if (typeof document === 'undefined') return null;
 
   const canvas = document.createElement('canvas');
   canvas.width = 128;
@@ -1203,6 +1222,983 @@ function createSculptedFirstPersonHand(
   return hand;
 }
 
+function makeSkinFinGeometry(
+  points: ReadonlyArray<readonly [number, number]>,
+  thickness = 0.005
+): THREE.ExtrudeGeometry {
+  const shape = new THREE.Shape();
+  points.forEach(([x, y], idx) => {
+    if (idx === 0) shape.moveTo(x, y);
+    else shape.lineTo(x, y);
+  });
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: thickness,
+    bevelEnabled: true,
+    bevelThickness: thickness * 0.35,
+    bevelSize: thickness * 0.3,
+    bevelSegments: 1,
+  });
+  geo.center();
+  geo.rotateY(Math.PI / 2);
+  return geo;
+}
+
+/**
+ * Updates animated floating cores, gyro rings, hanging tassels, and hovering plates on skinned weapons.
+ */
+export function updateWeaponViewModelSkinAnimation(
+  vm: WeaponViewModel | null | undefined,
+  timeSec: number,
+  inspectPulse = 0
+): void {
+  if (!vm?.skinAnimatedParts || vm.skinAnimatedParts.length === 0) return;
+  const boost = 1 + inspectPulse * 1.45;
+  for (let i = 0; i < vm.skinAnimatedParts.length; i++) {
+    const item = vm.skinAnimatedParts[i];
+    const t = timeSec * item.speed + item.phase;
+    if (item.mode === 'spin_y') {
+      item.obj.rotation.y = t * boost;
+      item.obj.position.y = item.basePos.y + Math.sin(timeSec * 3.1 + item.phase) * item.amp;
+    } else if (item.mode === 'spin_xyz') {
+      item.obj.rotation.x = t * 0.72 * boost;
+      item.obj.rotation.y = t * boost;
+      item.obj.rotation.z = t * 0.48;
+      item.obj.position.y = item.basePos.y + Math.sin(timeSec * 2.8 + item.phase) * item.amp;
+    } else if (item.mode === 'orbit_ring') {
+      item.obj.rotation.z = t * boost;
+      item.obj.rotation.x = Math.sin(t * 0.65) * 0.42;
+    } else if (item.mode === 'bob_pulse') {
+      const wave = Math.sin(t);
+      item.obj.position.y = item.basePos.y + wave * item.amp;
+      if (item.obj.userData.expandSign) {
+        item.obj.position.x =
+          item.basePos.x + (item.obj.userData.expandSign as number) * (0.5 + 0.5 * wave) * item.amp * 0.9;
+      }
+    }
+  }
+}
+
+interface SkinDecorContext {
+  weaponId: WeaponId;
+  weaponCategory: WeaponViewCategory;
+  skinTheme: WeaponSkinTheme;
+  muzzleZ: number;
+  muzzleY: number;
+  registerBodyPart: (...objs: THREE.Object3D[]) => void;
+  registerMagPart: (...objs: THREE.Object3D[]) => void;
+  registerBoltPart: (...objs: THREE.Object3D[]) => void;
+  skinAnimatedParts: SkinAnimatedPart[];
+}
+
+function attachSkinSilhouetteArchitecture(ctx: SkinDecorContext): void {
+  const {
+    weaponId,
+    weaponCategory,
+    skinTheme,
+    muzzleZ,
+    muzzleY,
+    registerBodyPart,
+    registerMagPart,
+    registerBoltPart,
+    skinAnimatedParts,
+  } = ctx;
+  const pattern = skinTheme.pattern;
+  if (pattern === 'standard') return;
+
+  const isMelee = weaponCategory === 'melee';
+  const isSidearm = weaponCategory === 'sidearm';
+  const isSniper = weaponCategory === 'sniper';
+  const isHeavy = weaponCategory === 'heavy';
+  const isSmg = weaponCategory === 'smg';
+  const isGhost = weaponId === 'ghost';
+  const isRev = weaponId === 'sheriff';
+  const isBulldog = weaponId === 'bulldog';
+
+  const glowColor = skinTheme.emissiveColor !== 0 ? skinTheme.emissiveColor : skinTheme.accentColor;
+  const glowMat = new THREE.MeshStandardMaterial({
+    color: skinTheme.accentColor,
+    emissive: glowColor,
+    emissiveIntensity: Math.max(1.25, skinTheme.emissiveIntensity * 2.2),
+    roughness: 0.14,
+    metalness: 0.35,
+  });
+
+  const addAnimated = (
+    obj: THREE.Object3D,
+    mode: SkinAnimatedPart['mode'],
+    speed = 2.0,
+    amp = 0.0028,
+    phase = 0
+  ) => {
+    skinAnimatedParts.push({
+      obj,
+      mode,
+      basePos: obj.position.clone(),
+      speed,
+      amp,
+      phase,
+    });
+  };
+
+  // Anchor coordinates tuned so center ADS sightlines stay completely clear
+  const recZ = isMelee ? -0.18 : isSidearm ? -0.14 : -0.22;
+  const frontZ = isMelee ? -0.26 : isSidearm ? -0.21 : isSmg ? -0.34 : -0.40;
+  const sideX = isMelee ? 0.015 : isHeavy ? 0.040 : isSidearm ? 0.025 : 0.032;
+  const magZ = isBulldog ? 0.05 : isSmg ? -0.23 : isSidearm ? -0.02 : -0.19;
+  const boltZ = isSidearm ? -0.13 : isBulldog ? -0.04 : weaponId === 'spectre' ? -0.31 : -0.13;
+
+  if (pattern === 'luxury_gold') {
+    const ivoryPlateMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf4f1ea,
+      roughness: 0.22,
+      metalness: 0.25,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.12,
+    });
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: skinTheme.primaryColor === 0xd4af37 ? 0xf3c64f : skinTheme.primaryColor,
+      roughness: 0.16,
+      metalness: 0.94,
+      emissive: 0x3b2a06,
+      emissiveIntensity: 0.18,
+    });
+    const crystalMat = new THREE.MeshPhysicalMaterial({
+      color: skinTheme.accentColor,
+      emissive: glowColor,
+      emissiveIntensity: 1.45,
+      roughness: 0.08,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.9,
+      clearcoat: 1.0,
+    });
+
+    const corePos: [number, number, number] = isMelee
+      ? [0, 0.024, -0.145]
+      : isSidearm
+      ? [0, 0.014, -0.175]
+      : [0, 0.026, -0.295];
+    const crystalCore = new THREE.Mesh(
+      new THREE.OctahedronGeometry(isMelee ? 0.014 : isSidearm ? 0.013 : 0.019, 0),
+      crystalMat
+    );
+    crystalCore.name = 'skinDecor_prime_crystalCore';
+    crystalCore.position.set(corePos[0], corePos[1], corePos[2]);
+    crystalCore.scale.set(0.82, 1.25, 0.95);
+    addAnimated(crystalCore, 'spin_y', 2.4, 0.0026);
+
+    const gyroRing = new THREE.Mesh(
+      new THREE.TorusGeometry(isMelee ? 0.019 : isSidearm ? 0.017 : 0.025, 0.0028, 8, 22),
+      goldMat
+    );
+    gyroRing.name = 'skinDecor_prime_gyroRing';
+    gyroRing.position.set(corePos[0], corePos[1], corePos[2]);
+    addAnimated(gyroRing, 'orbit_ring', 1.85, 0.001);
+    registerBodyPart(crystalCore, gyroRing);
+
+    const wingGeo = makeSkinFinGeometry(
+      [
+        [0, -0.016],
+        [isMelee ? 0.12 : isSidearm ? 0.11 : 0.21, -0.008],
+        [isMelee ? 0.14 : isSidearm ? 0.13 : 0.24, 0.015],
+        [0.02, 0.022],
+      ],
+      0.0055
+    );
+    const wingL = new THREE.Mesh(wingGeo, ivoryPlateMat);
+    wingL.name = 'skinDecor_prime_wingL';
+    wingL.position.set(-sideX, isMelee ? 0.026 : 0.014, frontZ + 0.05);
+    wingL.rotation.z = 0.18;
+    const wingR = wingL.clone();
+    wingR.name = 'skinDecor_prime_wingR';
+    wingR.position.x = sideX;
+    wingR.rotation.z = -0.18;
+    registerBodyPart(wingL, wingR);
+
+    if (isMelee) {
+      const goldSpine = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.009, 0.22), goldMat);
+      goldSpine.name = 'skinDecor_prime_bladeSpine';
+      goldSpine.position.set(0, 0.052, -0.245);
+      goldSpine.rotation.x = 0.16;
+      const goldGuard = new THREE.Mesh(new THREE.OctahedronGeometry(0.024, 0), goldMat);
+      goldGuard.name = 'skinDecor_prime_bolsterPrism';
+      goldGuard.scale.set(1.4, 0.9, 0.65);
+      goldGuard.position.set(0, 0.008, -0.114);
+      registerBodyPart(goldSpine, goldGuard);
+    } else {
+      const muzzleCrown = new THREE.Mesh(
+        new THREE.CylinderGeometry(isSidearm ? 0.02 : 0.024, isSidearm ? 0.018 : 0.02, 0.044, 6),
+        goldMat
+      );
+      muzzleCrown.name = 'skinDecor_prime_muzzleCrown';
+      muzzleCrown.rotation.x = Math.PI / 2;
+      muzzleCrown.position.set(0, muzzleY, muzzleZ + 0.02);
+      registerBodyPart(muzzleCrown);
+
+      if (!isSidearm && !isSniper) {
+        const opticWingGeo = new THREE.BoxGeometry(0.007, 0.026, 0.068);
+        const owL = new THREE.Mesh(opticWingGeo, goldMat);
+        owL.name = 'skinDecor_prime_opticWingL';
+        owL.position.set(-0.026, 0.082, -0.16);
+        owL.rotation.z = 0.24;
+        const owR = owL.clone();
+        owR.name = 'skinDecor_prime_opticWingR';
+        owR.position.x = 0.026;
+        owR.rotation.z = -0.24;
+        registerBodyPart(owL, owR);
+      }
+
+      const magCell = new THREE.Mesh(
+        new THREE.OctahedronGeometry(isSidearm ? 0.015 : 0.022, 0),
+        crystalMat
+      );
+      magCell.name = 'skinDecor_prime_magCore';
+      magCell.position.set(0, isSidearm ? -0.12 : -0.145, magZ);
+      const magGoldFrame = new THREE.Mesh(
+        new THREE.BoxGeometry(isSidearm ? 0.036 : 0.042, 0.024, isSidearm ? 0.046 : 0.062),
+        goldMat
+      );
+      magGoldFrame.name = 'skinDecor_prime_magFrame';
+      magGoldFrame.position.set(0, isSidearm ? -0.105 : -0.125, magZ);
+      registerMagPart(magGoldFrame, magCell);
+
+      const boltFin = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.012, 0.045), goldMat);
+      boltFin.name = 'skinDecor_prime_boltFin';
+      boltFin.position.set(isSidearm ? 0 : 0.028, isSidearm ? 0.056 : 0.036, boltZ);
+      registerBoltPart(boltFin);
+    }
+    return;
+  }
+
+  if (pattern === 'fantasy_fire') {
+    const obsidianMat = new THREE.MeshStandardMaterial({
+      color: 0x1b1114,
+      roughness: 0.56,
+      metalness: 0.36,
+      emissive: 0x260904,
+      emissiveIntensity: 0.3,
+    });
+    const hornMat = new THREE.MeshStandardMaterial({
+      color: 0xd9cbb5,
+      roughness: 0.34,
+      metalness: 0.14,
+    });
+
+    const hornCount = isMelee ? 2 : 2;
+    for (let s = 0; s < hornCount; s++) {
+      const sign = s === 0 ? -1 : 1;
+      const horn = new THREE.Mesh(
+        new THREE.ConeGeometry(isSidearm ? 0.01 : 0.013, isMelee ? 0.075 : 0.095, 6),
+        hornMat
+      );
+      horn.name = `skinDecor_elderflame_horn${sign < 0 ? 'L' : 'R'}`;
+      horn.position.set(
+        sign * (isMelee ? 0.024 : 0.032),
+        isMelee ? 0.025 : 0.055,
+        isMelee ? -0.11 : isSidearm ? -0.06 : -0.10
+      );
+      horn.rotation.x = -0.85;
+      horn.rotation.z = sign * -0.35;
+      registerBodyPart(horn);
+    }
+
+    const scaleCount = isMelee ? 4 : isSidearm ? 3 : 5;
+    for (let i = 0; i < scaleCount; i++) {
+      const tZ = (isMelee ? -0.16 : frontZ + 0.09) - i * (isMelee ? 0.038 : 0.046);
+      const scalePlate = new THREE.Mesh(
+        new THREE.ConeGeometry(isSidearm ? 0.016 : 0.022, 0.045, 5),
+        i % 2 === 0 ? obsidianMat : glowMat
+      );
+      scalePlate.name = `skinDecor_elderflame_scale_${i}`;
+      scalePlate.position.set(0, isMelee ? 0.048 : muzzleY + 0.026, tZ);
+      scalePlate.rotation.x = -0.58;
+      scalePlate.scale.set(1.15, 1, 0.65);
+      registerBodyPart(scalePlate);
+    }
+
+    const emberOrb = new THREE.Mesh(
+      new THREE.SphereGeometry(isMelee ? 0.013 : 0.017, 10, 10),
+      glowMat
+    );
+    emberOrb.name = 'skinDecor_elderflame_emberCore';
+    emberOrb.position.set(0, isMelee ? 0.022 : muzzleY, isMelee ? -0.15 : muzzleZ + 0.045);
+    addAnimated(emberOrb, 'bob_pulse', 4.6, 0.0022);
+    registerBodyPart(emberOrb);
+
+    if (!isMelee) {
+      const jawUpper = new THREE.Mesh(new THREE.ConeGeometry(0.012, 0.065, 5), obsidianMat);
+      jawUpper.name = 'skinDecor_elderflame_jawUpper';
+      jawUpper.rotation.x = -Math.PI / 2 - 0.16;
+      jawUpper.position.set(0, muzzleY + 0.02, muzzleZ);
+      const jawLower = new THREE.Mesh(new THREE.ConeGeometry(0.011, 0.058, 5), hornMat);
+      jawLower.name = 'skinDecor_elderflame_jawLower';
+      jawLower.rotation.x = -Math.PI / 2 + 0.18;
+      jawLower.position.set(0, muzzleY - 0.02, muzzleZ);
+      registerBodyPart(jawUpper, jawLower);
+
+      const magClaw = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.052, 5), obsidianMat);
+      magClaw.name = 'skinDecor_elderflame_magClaw';
+      magClaw.rotation.x = Math.PI + 0.22;
+      magClaw.position.set(0, isSidearm ? -0.13 : -0.175, magZ);
+      const magEmber = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.03, 0.044), glowMat);
+      magEmber.name = 'skinDecor_elderflame_magEmber';
+      magEmber.position.set(0, isSidearm ? -0.10 : -0.135, magZ);
+      registerMagPart(magClaw, magEmber);
+
+      const boltCrest = new THREE.Mesh(new THREE.ConeGeometry(0.01, 0.036, 4), obsidianMat);
+      boltCrest.name = 'skinDecor_elderflame_boltCrest';
+      boltCrest.rotation.z = -Math.PI / 2;
+      boltCrest.position.set(isSidearm ? 0 : 0.034, isSidearm ? 0.058 : 0.036, boltZ);
+      registerBoltPart(boltCrest);
+    }
+    return;
+  }
+
+  if (pattern === 'kuronami') {
+    const damascusMat = new THREE.MeshStandardMaterial({
+      color: 0x20263f,
+      metalness: 0.9,
+      roughness: 0.22,
+    });
+    const tsubaCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(isMelee ? 0.032 : 0.042, isMelee ? 0.032 : 0.042, 0.012, 8),
+      damascusMat
+    );
+    tsubaCollar.name = 'skinDecor_kuronami_tsuba';
+    tsubaCollar.rotation.x = Math.PI / 2;
+    tsubaCollar.position.set(0, isMelee ? 0.01 : muzzleY, isMelee ? -0.114 : frontZ + 0.09);
+    const tsubaTrim = new THREE.Mesh(
+      new THREE.TorusGeometry(isMelee ? 0.032 : 0.042, 0.0032, 6, 16),
+      glowMat
+    );
+    tsubaTrim.name = 'skinDecor_kuronami_tsubaRim';
+    tsubaTrim.position.copy(tsubaCollar.position);
+    registerBodyPart(tsubaCollar, tsubaTrim);
+
+    const katanaFinGeo = makeSkinFinGeometry(
+      [
+        [0, -0.012],
+        [isMelee ? 0.16 : isSidearm ? 0.14 : 0.26, -0.004],
+        [isMelee ? 0.19 : isSidearm ? 0.17 : 0.30, 0.016],
+        [0.04, 0.018],
+      ],
+      0.0045
+    );
+    const finL = new THREE.Mesh(katanaFinGeo, damascusMat);
+    finL.name = 'skinDecor_kuronami_finL';
+    finL.position.set(-sideX, isMelee ? 0.025 : 0.018, frontZ);
+    const finR = finL.clone();
+    finR.name = 'skinDecor_kuronami_finR';
+    finR.position.x = sideX;
+    registerBodyPart(finL, finR);
+
+    // Kusari chain links hanging cleanly off pommel / lower handguard lug
+    const chainAnchorZ = isMelee ? 0.024 : frontZ - 0.04;
+    const chainAnchorY = isMelee ? -0.056 : -0.028;
+    const chainGroup = new THREE.Group();
+    chainGroup.name = 'skinDecor_kuronami_chainTassel';
+    chainGroup.position.set(0, chainAnchorY, chainAnchorZ);
+    for (let c = 0; c < 3; c++) {
+      const link = new THREE.Mesh(new THREE.TorusGeometry(0.0085, 0.0022, 6, 12), damascusMat);
+      link.name = `skinDecor_kuronami_chainLink_${c}`;
+      link.position.set(0, -0.012 * c, 0);
+      link.rotation.y = (c % 2) * (Math.PI * 0.5);
+      chainGroup.add(link);
+    }
+    const charm = new THREE.Mesh(new THREE.OctahedronGeometry(0.011, 0), glowMat);
+    charm.name = 'skinDecor_kuronami_spiritCharm';
+    charm.position.set(0, -0.044, 0);
+    chainGroup.add(charm);
+    addAnimated(chainGroup, 'orbit_ring', 1.6, 0.001, 0.3);
+    registerBodyPart(chainGroup);
+
+    if (!isMelee) {
+      const crescentGeo = new THREE.TorusGeometry(isSidearm ? 0.022 : 0.029, 0.0038, 6, 14, Math.PI * 1.2);
+      const crescentMuzzle = new THREE.Mesh(crescentGeo, glowMat);
+      crescentMuzzle.name = 'skinDecor_kuronami_crescentMuzzle';
+      crescentMuzzle.position.set(0, muzzleY, muzzleZ + 0.015);
+      crescentMuzzle.rotation.z = -Math.PI * 0.1;
+      registerBodyPart(crescentMuzzle);
+
+      const magWrap = new THREE.Mesh(
+        new THREE.BoxGeometry(isSidearm ? 0.036 : 0.04, 0.045, isSidearm ? 0.044 : 0.062),
+        glowMat
+      );
+      magWrap.name = 'skinDecor_kuronami_magWrap';
+      magWrap.position.set(0, isSidearm ? -0.112 : -0.135, magZ);
+      registerMagPart(magWrap);
+
+      const boltLatch = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.01, 0.044), glowMat);
+      boltLatch.name = 'skinDecor_kuronami_boltLatch';
+      boltLatch.position.set(isSidearm ? 0 : 0.032, isSidearm ? 0.056 : 0.034, boltZ);
+      registerBoltPart(boltLatch);
+    }
+    return;
+  }
+
+  if (pattern === 'reaver') {
+    const forgedIronMat = new THREE.MeshStandardMaterial({
+      color: 0x1a1724,
+      metalness: 0.88,
+      roughness: 0.28,
+    });
+    const gothicBladeGeo = makeSkinFinGeometry(
+      [
+        [0, -0.018],
+        [isMelee ? 0.14 : isSidearm ? 0.12 : 0.22, -0.024],
+        [isMelee ? 0.18 : isSidearm ? 0.16 : 0.27, 0.012],
+        [0.05, 0.028],
+      ],
+      0.005
+    );
+    const bladeL = new THREE.Mesh(gothicBladeGeo, forgedIronMat);
+    bladeL.name = 'skinDecor_reaver_gothicBladeL';
+    bladeL.position.set(-sideX - 0.004, isMelee ? 0.025 : 0.022, frontZ + 0.03);
+    bladeL.rotation.z = -0.24;
+    const bladeR = bladeL.clone();
+    bladeR.name = 'skinDecor_reaver_gothicBladeR';
+    bladeR.position.x = sideX + 0.004;
+    bladeR.rotation.z = 0.24;
+
+    const runeSlitGeo = new THREE.BoxGeometry(0.006, 0.008, isMelee ? 0.14 : isSidearm ? 0.11 : 0.22);
+    const slitL = new THREE.Mesh(runeSlitGeo, glowMat);
+    slitL.name = 'skinDecor_reaver_runeSlitL';
+    slitL.position.set(-sideX, isMelee ? 0.024 : 0.018, frontZ + 0.02);
+    const slitR = slitL.clone();
+    slitR.name = 'skinDecor_reaver_runeSlitR';
+    slitR.position.x = sideX;
+
+    const wraithCore = new THREE.Mesh(
+      new THREE.OctahedronGeometry(isMelee ? 0.014 : 0.017, 0),
+      glowMat
+    );
+    wraithCore.name = 'skinDecor_reaver_wraithCore';
+    wraithCore.position.set(0, isMelee ? 0.006 : 0.036, isMelee ? -0.114 : recZ + 0.04);
+    wraithCore.scale.set(0.75, 1.35, 0.75);
+    addAnimated(wraithCore, 'spin_y', -2.2, 0.0024);
+
+    registerBodyPart(bladeL, bladeR, slitL, slitR, wraithCore);
+
+    if (!isMelee) {
+      const spikeGeo = new THREE.ConeGeometry(0.009, 0.068, 4);
+      const spikeL = new THREE.Mesh(spikeGeo, forgedIronMat);
+      spikeL.name = 'skinDecor_reaver_muzzleSpikeL';
+      spikeL.rotation.x = -Math.PI / 2;
+      spikeL.position.set(-0.02, muzzleY, muzzleZ);
+      const spikeR = spikeL.clone();
+      spikeR.name = 'skinDecor_reaver_muzzleSpikeR';
+      spikeR.position.x = 0.02;
+      registerBodyPart(spikeL, spikeR);
+
+      const fangMag = new THREE.Mesh(new THREE.ConeGeometry(0.019, 0.062, 4), forgedIronMat);
+      fangMag.name = 'skinDecor_reaver_magFang';
+      fangMag.rotation.x = Math.PI;
+      fangMag.position.set(0, isSidearm ? -0.135 : -0.18, magZ);
+      const magRune = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.026, 0.05), glowMat);
+      magRune.name = 'skinDecor_reaver_magRune';
+      magRune.position.set(0, isSidearm ? -0.105 : -0.138, magZ);
+      registerMagPart(fangMag, magRune);
+
+      const boltSpur = new THREE.Mesh(new THREE.ConeGeometry(0.01, 0.042, 4), glowMat);
+      boltSpur.name = 'skinDecor_reaver_boltSpur';
+      boltSpur.rotation.z = -Math.PI / 2;
+      boltSpur.position.set(isSidearm ? 0 : 0.036, isSidearm ? 0.056 : 0.036, boltZ);
+      registerBoltPart(boltSpur);
+    }
+    return;
+  }
+
+  if (pattern === 'iceland') {
+    const glacierMat = new THREE.MeshPhysicalMaterial({
+      color: 0xc2f0ff,
+      emissive: glowColor,
+      emissiveIntensity: 0.72,
+      roughness: 0.08,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.86,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+    });
+    const frostSteelMat = new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      metalness: 0.72,
+      roughness: 0.2,
+    });
+
+    const shardCoords: Array<[number, number, number, number, number]> = isMelee
+      ? [
+          [-0.018, 0.045, -0.16, -0.4, 0.35],
+          [0.018, 0.048, -0.21, -0.45, -0.35],
+          [0, 0.056, -0.28, -0.6, 0],
+        ]
+      : isSidearm
+      ? [
+          [-sideX, 0.038, -0.12, -0.5, 0.38],
+          [sideX, 0.038, -0.17, -0.52, -0.38],
+          [0, 0.01, -0.22, -0.7, 0],
+        ]
+      : [
+          [-sideX, 0.042, -0.28, -0.52, 0.36],
+          [sideX, 0.042, -0.34, -0.55, -0.36],
+          [-sideX, 0.036, -0.44, -0.62, 0.28],
+          [sideX, 0.036, -0.49, -0.64, -0.28],
+        ];
+    shardCoords.forEach(([sx, sy, sz, rx, rz], idx) => {
+      const shard = new THREE.Mesh(
+        new THREE.ConeGeometry(isMelee ? 0.013 : 0.016, isMelee ? 0.068 : 0.084, 4),
+        idx % 2 === 0 ? glacierMat : frostSteelMat
+      );
+      shard.name = `skinDecor_iceland_shard_${idx}`;
+      shard.position.set(sx, sy, sz);
+      shard.rotation.set(rx, 0, rz);
+      registerBodyPart(shard);
+    });
+
+    const icePrism = new THREE.Mesh(
+      new THREE.OctahedronGeometry(isMelee ? 0.014 : 0.018, 0),
+      glacierMat
+    );
+    icePrism.name = 'skinDecor_iceland_icePrism';
+    icePrism.position.set(0, isMelee ? 0.025 : 0.024, isMelee ? -0.125 : recZ);
+    icePrism.scale.set(0.85, 1.4, 0.85);
+    addAnimated(icePrism, 'spin_xyz', 1.8, 0.0022);
+    registerBodyPart(icePrism);
+
+    if (!isMelee) {
+      const muzzleIcicle = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.068, 4), glacierMat);
+      muzzleIcicle.name = 'skinDecor_iceland_muzzleIcicle';
+      muzzleIcicle.rotation.x = -Math.PI / 2;
+      muzzleIcicle.position.set(0, muzzleY - 0.015, muzzleZ - 0.01);
+      registerBodyPart(muzzleIcicle);
+
+      const magCrystal = new THREE.Mesh(new THREE.ConeGeometry(0.021, 0.056, 4), glacierMat);
+      magCrystal.name = 'skinDecor_iceland_magCrystal';
+      magCrystal.rotation.x = Math.PI;
+      magCrystal.position.set(0, isSidearm ? -0.13 : -0.175, magZ);
+      registerMagPart(magCrystal);
+
+      const boltCrystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.012, 0), glacierMat);
+      boltCrystal.name = 'skinDecor_iceland_boltCrystal';
+      boltCrystal.position.set(isSidearm ? 0 : 0.035, isSidearm ? 0.055 : 0.036, boltZ);
+      registerBoltPart(boltCrystal);
+    }
+    return;
+  }
+
+  if (pattern === 'araxys') {
+    const bronzePlateMat = new THREE.MeshStandardMaterial({
+      color: 0x3b2618,
+      metalness: 0.94,
+      roughness: 0.15,
+      emissive: 0x2a1406,
+      emissiveIntensity: 0.25,
+    });
+    const conduit = new THREE.Mesh(
+      new THREE.CylinderGeometry(
+        isMelee ? 0.007 : 0.009,
+        isMelee ? 0.007 : 0.009,
+        isMelee ? 0.22 : isSidearm ? 0.18 : 0.34,
+        8
+      ),
+      glowMat
+    );
+    conduit.name = 'skinDecor_araxys_energyConduit';
+    conduit.rotation.x = Math.PI / 2;
+    conduit.position.set(0, isMelee ? 0.026 : muzzleY - 0.006, isMelee ? -0.23 : frontZ);
+    registerBodyPart(conduit);
+
+    const plateCount = isMelee ? 2 : isSidearm ? 2 : 3;
+    for (let i = 0; i < plateCount; i++) {
+      const pz = (isMelee ? -0.17 : frontZ + 0.1) - i * (isMelee ? 0.06 : 0.09);
+      for (const sign of [-1, 1] as const) {
+        const plate = new THREE.Mesh(
+          new THREE.BoxGeometry(0.008, isMelee ? 0.022 : 0.03, isMelee ? 0.048 : 0.072),
+          bronzePlateMat
+        );
+        plate.name = `skinDecor_araxys_hoverPlate_${i}_${sign < 0 ? 'L' : 'R'}`;
+        plate.position.set(sign * (sideX + 0.01), isMelee ? 0.032 : 0.02, pz);
+        plate.rotation.y = sign * 0.12;
+        plate.rotation.z = sign * -0.14;
+        plate.userData.expandSign = sign;
+        addAnimated(plate, 'bob_pulse', 3.4, 0.0032, i * 0.8);
+        registerBodyPart(plate);
+      }
+    }
+
+    const forkProngGeo = new THREE.BoxGeometry(0.009, 0.012, isMelee ? 0.12 : 0.088);
+    const prongTop = new THREE.Mesh(forkProngGeo, bronzePlateMat);
+    prongTop.name = 'skinDecor_araxys_forkProngTop';
+    prongTop.position.set(0, isMelee ? 0.048 : muzzleY + 0.022, isMelee ? -0.32 : muzzleZ - 0.02);
+    const prongBot = new THREE.Mesh(forkProngGeo, bronzePlateMat);
+    prongBot.name = 'skinDecor_araxys_forkProngBot';
+    prongBot.position.set(0, isMelee ? 0.016 : muzzleY - 0.022, isMelee ? -0.32 : muzzleZ - 0.02);
+    registerBodyPart(prongTop, prongBot);
+
+    if (!isMelee) {
+      const magCoil = new THREE.Mesh(
+        new THREE.BoxGeometry(isSidearm ? 0.038 : 0.042, 0.036, isSidearm ? 0.048 : 0.064),
+        bronzePlateMat
+      );
+      magCoil.name = 'skinDecor_araxys_magCoil';
+      magCoil.position.set(0, isSidearm ? -0.118 : -0.15, magZ);
+      const magAmber = new THREE.Mesh(
+        new THREE.BoxGeometry(isSidearm ? 0.04 : 0.044, 0.012, isSidearm ? 0.05 : 0.066),
+        glowMat
+      );
+      magAmber.name = 'skinDecor_araxys_magAmber';
+      magAmber.position.set(0, isSidearm ? -0.118 : -0.15, magZ);
+      registerMagPart(magCoil, magAmber);
+
+      const boltAlien = new THREE.Mesh(new THREE.OctahedronGeometry(0.013, 0), glowMat);
+      boltAlien.name = 'skinDecor_araxys_boltRib';
+      boltAlien.position.set(isSidearm ? 0 : 0.034, isSidearm ? 0.056 : 0.034, boltZ);
+      registerBoltPart(boltAlien);
+    }
+    return;
+  }
+
+  if (pattern === 'blastx') {
+    const polymerOrangeMat = new THREE.MeshPhysicalMaterial({
+      color: skinTheme.primaryColor,
+      roughness: 0.24,
+      metalness: 0.18,
+      clearcoat: 0.85,
+    });
+    const polymerIndigoMat = new THREE.MeshPhysicalMaterial({
+      color: skinTheme.secondaryColor,
+      roughness: 0.28,
+      metalness: 0.22,
+      clearcoat: 0.72,
+    });
+
+    const ringCount = isMelee ? 2 : isSidearm ? 2 : 3;
+    for (let i = 0; i < ringCount; i++) {
+      const rz = (isMelee ? -0.14 : frontZ + 0.04) - i * (isMelee ? 0.075 : 0.088);
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(isMelee ? 0.023 : isSidearm ? 0.024 : 0.031, 0.0052, 8, 18),
+        i % 2 === 0 ? polymerOrangeMat : polymerIndigoMat
+      );
+      ring.name = `skinDecor_blastx_ring_${i}`;
+      ring.position.set(0, isMelee ? 0.025 : muzzleY, rz);
+      registerBodyPart(ring);
+    }
+
+    const orbPos: [number, number, number] = isMelee
+      ? [0, 0.022, -0.13]
+      : isSidearm
+      ? [0, 0.014, -0.16]
+      : [0, 0.022, -0.26];
+    const energyOrb = new THREE.Mesh(
+      new THREE.SphereGeometry(isMelee ? 0.013 : isSidearm ? 0.014 : 0.02, 14, 14),
+      glowMat
+    );
+    energyOrb.name = 'skinDecor_blastx_energyOrb';
+    energyOrb.position.set(orbPos[0], orbPos[1], orbPos[2]);
+    addAnimated(energyOrb, 'spin_xyz', 3.1, 0.0022);
+
+    const orbGyro = new THREE.Mesh(
+      new THREE.TorusGeometry(isMelee ? 0.018 : isSidearm ? 0.019 : 0.026, 0.003, 8, 20),
+      polymerOrangeMat
+    );
+    orbGyro.name = 'skinDecor_blastx_gyroRing';
+    orbGyro.position.set(orbPos[0], orbPos[1], orbPos[2]);
+    addAnimated(orbGyro, 'orbit_ring', 2.8, 0.001);
+    registerBodyPart(energyOrb, orbGyro);
+
+    if (!isMelee) {
+      const railBumper = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.014, 0.014, isSidearm ? 0.14 : 0.24, 12),
+        polymerOrangeMat
+      );
+      railBumper.name = 'skinDecor_blastx_railBumper';
+      railBumper.rotation.x = Math.PI / 2;
+      railBumper.position.set(0, -0.024, frontZ + 0.04);
+      registerBodyPart(railBumper);
+
+      const magBumper = new THREE.Mesh(
+        new THREE.CylinderGeometry(isSidearm ? 0.022 : 0.028, isSidearm ? 0.024 : 0.03, 0.042, 12),
+        polymerOrangeMat
+      );
+      magBumper.name = 'skinDecor_blastx_magBumper';
+      magBumper.position.set(0, isSidearm ? -0.125 : -0.165, magZ);
+      registerMagPart(magBumper);
+
+      const boltBlock = new THREE.Mesh(
+        new THREE.BoxGeometry(0.024, 0.018, 0.044),
+        polymerOrangeMat
+      );
+      boltBlock.name = 'skinDecor_blastx_boltBlock';
+      boltBlock.position.set(isSidearm ? 0 : 0.036, isSidearm ? 0.056 : 0.036, boltZ);
+      registerBoltPart(boltBlock);
+    }
+    return;
+  }
+
+  if (pattern === 'recon_camo') {
+    const oliveMetalMat = new THREE.MeshStandardMaterial({
+      color: skinTheme.primaryColor,
+      roughness: 0.56,
+      metalness: 0.58,
+    });
+    const darkRailMat = new THREE.MeshStandardMaterial({
+      color: 0x1a2028,
+      roughness: 0.48,
+      metalness: 0.45,
+    });
+    const laserLensMat = new THREE.MeshStandardMaterial({
+      color: 0x4ade80,
+      emissive: 0x22c55e,
+      emissiveIntensity: 2.1,
+      roughness: 0.1,
+    });
+
+    if (isMelee) {
+      for (let t = 0; t < 6; t++) {
+        const saw = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.01, 0.014), oliveMetalMat);
+        saw.name = `skinDecor_recon_sawTooth_${t}`;
+        saw.position.set(0, 0.052 + t * 0.0025, -0.15 - t * 0.022);
+        saw.rotation.x = 0.16;
+        registerBodyPart(saw);
+      }
+      const lanyardStud = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.022, 10), oliveMetalMat);
+      lanyardStud.name = 'skinDecor_recon_lanyardStud';
+      lanyardStud.rotation.z = Math.PI / 2;
+      lanyardStud.position.set(0, -0.042, 0.022);
+      registerBodyPart(lanyardStud);
+      return;
+    }
+
+    // Quad Picatinny side rail blocks
+    const railLen = isSidearm ? 0.11 : 0.24;
+    const railL = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.018, railLen), darkRailMat);
+    railL.name = 'skinDecor_recon_quadRailL';
+    railL.position.set(-sideX - 0.003, muzzleY - 0.004, frontZ);
+    const railR = railL.clone();
+    railR.name = 'skinDecor_recon_quadRailR';
+    railR.position.x = sideX + 0.003;
+    registerBodyPart(railL, railR);
+
+    // Side-mounted PEQ-15 Tactical Laser Sight Box + luminous emitter lens
+    const peqBox = new THREE.Mesh(
+      new THREE.BoxGeometry(0.022, 0.022, isSidearm ? 0.052 : 0.078),
+      oliveMetalMat
+    );
+    peqBox.name = 'skinDecor_recon_peqLaser';
+    peqBox.position.set(sideX + 0.014, isSidearm ? -0.014 : muzzleY + 0.012, frontZ - 0.02);
+
+    const laserLens = new THREE.Mesh(new THREE.CylinderGeometry(0.0048, 0.0048, 0.012, 10), laserLensMat);
+    laserLens.name = 'skinDecor_recon_laserLens';
+    laserLens.rotation.x = Math.PI / 2;
+    laserLens.position.set(
+      sideX + 0.016,
+      isSidearm ? -0.014 : muzzleY + 0.012,
+      frontZ - (isSidearm ? 0.048 : 0.062)
+    );
+
+    const laserBeamNub = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0014, 0.0014, isSidearm ? 0.08 : 0.14, 6),
+      laserLensMat
+    );
+    laserBeamNub.name = 'skinDecor_recon_laserBeam';
+    laserBeamNub.rotation.x = Math.PI / 2;
+    laserBeamNub.position.set(
+      sideX + 0.016,
+      isSidearm ? -0.014 : muzzleY + 0.012,
+      frontZ - (isSidearm ? 0.092 : 0.135)
+    );
+    registerBodyPart(peqBox, laserLens, laserBeamNub);
+
+    // Under-barrel tactical vertical foregrip (primaries) or tac-light mount (sidearms)
+    if (!isSidearm) {
+      const foregripBase = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.016, 0.044), darkRailMat);
+      foregripBase.name = 'skinDecor_recon_foregripBase';
+      foregripBase.position.set(0, -0.022, -0.37);
+      const foregripPost = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.017, 0.082, 12), oliveMetalMat);
+      foregripPost.name = 'skinDecor_recon_foregrip';
+      foregripPost.position.set(0, -0.065, -0.37);
+      foregripPost.rotation.x = -0.12;
+      registerBodyPart(foregripBase, foregripPost);
+
+      if (!isGhost) {
+        const flashHider = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.017, 0.055, 8), darkRailMat);
+        flashHider.name = 'skinDecor_recon_flashHider';
+        flashHider.rotation.x = Math.PI / 2;
+        flashHider.position.set(0, muzzleY, muzzleZ + 0.02);
+        registerBodyPart(flashHider);
+      }
+    } else if (!isRev) {
+      const tacLight = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.068, 10), darkRailMat);
+      tacLight.name = 'skinDecor_recon_foregrip';
+      tacLight.rotation.x = Math.PI / 2;
+      tacLight.position.set(0, -0.022, -0.185);
+      registerBodyPart(tacLight);
+    }
+
+    const magPullLoop = new THREE.Mesh(
+      new THREE.TorusGeometry(isSidearm ? 0.014 : 0.018, 0.0038, 6, 14),
+      oliveMetalMat
+    );
+    magPullLoop.name = 'skinDecor_recon_magPull';
+    magPullLoop.rotation.y = Math.PI / 2;
+    magPullLoop.position.set(0, isSidearm ? -0.138 : -0.182, magZ);
+    registerMagPart(magPullLoop);
+
+    const tacBoltKnob = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.026, 8), oliveMetalMat);
+    tacBoltKnob.name = 'skinDecor_recon_boltKnob';
+    tacBoltKnob.rotation.z = Math.PI / 2;
+    tacBoltKnob.position.set(isSidearm ? 0 : 0.042, isSidearm ? 0.056 : 0.036, boltZ);
+    registerBoltPart(tacBoltKnob);
+  }
+}
+
+/**
+ * Adds sleek, non-boxy floating skin visual effects (crystals, spirit charms, gyro rings, laser emitter)
+ * anchored off-center so real .vmesh silhouettes stay sharp and center ADS sightlines remain clear.
+ */
+function attachVmeshSkinEffects(
+  weaponId: WeaponId,
+  weaponCategory: WeaponViewCategory,
+  skinTheme: WeaponSkinTheme,
+  muzzleZ: number,
+  muzzleY: number,
+  registerEffectPart: (...objs: THREE.Object3D[]) => void,
+  skinAnimatedParts: SkinAnimatedPart[]
+): void {
+  const pattern = skinTheme.pattern;
+  if (pattern === 'standard') return;
+
+  const isMelee = weaponCategory === 'melee';
+  const isSidearm = weaponCategory === 'sidearm';
+  const glowColor = skinTheme.emissiveColor !== 0 ? skinTheme.emissiveColor : skinTheme.accentColor;
+
+  const fxGlowMat = new THREE.MeshStandardMaterial({
+    color: skinTheme.accentColor,
+    emissive: glowColor,
+    emissiveIntensity: Math.max(1.4, skinTheme.emissiveIntensity * 2.1),
+    roughness: 0.14,
+    metalness: 0.25,
+    transparent: true,
+    opacity: 0.92,
+  });
+
+  const addAnim = (
+    obj: THREE.Object3D,
+    mode: SkinAnimatedPart['mode'],
+    speed = 2.0,
+    amp = 0.0024,
+    phase = 0
+  ) => {
+    skinAnimatedParts.push({
+      obj,
+      mode,
+      basePos: obj.position.clone(),
+      speed,
+      amp,
+      phase,
+    });
+  };
+
+  if (pattern === 'luxury_gold') {
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.011, 0), fxGlowMat);
+    core.name = 'vmeshFx_prime_crystal';
+    core.position.set(-0.042, 0.022, isMelee ? -0.14 : isSidearm ? -0.17 : -0.27);
+    core.scale.set(0.8, 1.25, 0.9);
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.016, 0.0022, 8, 20),
+      new THREE.MeshStandardMaterial({ color: 0xf3c64f, metalness: 0.92, roughness: 0.18 })
+    );
+    ring.name = 'vmeshFx_prime_gyro';
+    ring.position.copy(core.position);
+    addAnim(core, 'spin_y', 2.4, 0.0022);
+    addAnim(ring, 'orbit_ring', 1.85, 0.001);
+    registerEffectPart(core, ring);
+  } else if (pattern === 'fantasy_fire') {
+    const ember = new THREE.Mesh(new THREE.SphereGeometry(0.011, 10, 10), fxGlowMat);
+    ember.name = 'vmeshFx_elderflame_ember';
+    ember.position.set(-0.036, isMelee ? 0.022 : muzzleY + 0.008, isMelee ? -0.15 : muzzleZ + 0.07);
+    addAnim(ember, 'bob_pulse', 4.4, 0.0022);
+    registerEffectPart(ember);
+  } else if (pattern === 'kuronami') {
+    const chainGroup = new THREE.Group();
+    chainGroup.name = 'vmeshFx_kuronami_charm';
+    chainGroup.position.set(-0.024, isMelee ? -0.05 : -0.034, isMelee ? -0.02 : -0.34);
+    for (let c = 0; c < 2; c++) {
+      const link = new THREE.Mesh(
+        new THREE.TorusGeometry(0.007, 0.0018, 6, 12),
+        new THREE.MeshStandardMaterial({ color: 0x20263f, metalness: 0.9, roughness: 0.22 })
+      );
+      link.position.set(0, -0.01 * c, 0);
+      link.rotation.y = (c % 2) * (Math.PI * 0.5);
+      chainGroup.add(link);
+    }
+    const charm = new THREE.Mesh(new THREE.OctahedronGeometry(0.009, 0), fxGlowMat);
+    charm.position.set(0, -0.026, 0);
+    chainGroup.add(charm);
+    addAnim(chainGroup, 'orbit_ring', 1.6, 0.001, 0.3);
+    registerEffectPart(chainGroup);
+  } else if (pattern === 'reaver') {
+    const soul = new THREE.Mesh(new THREE.OctahedronGeometry(0.012, 0), fxGlowMat);
+    soul.name = 'vmeshFx_reaver_soul';
+    soul.position.set(-0.04, isMelee ? 0.012 : 0.028, isMelee ? -0.12 : -0.19);
+    soul.scale.set(0.75, 1.35, 0.75);
+    addAnim(soul, 'spin_y', -2.2, 0.0024);
+    registerEffectPart(soul);
+  } else if (pattern === 'iceland') {
+    const prism = new THREE.Mesh(new THREE.OctahedronGeometry(0.012, 0), fxGlowMat);
+    prism.name = 'vmeshFx_iceland_prism';
+    prism.position.set(-0.04, 0.022, isMelee ? -0.13 : -0.22);
+    prism.scale.set(0.85, 1.35, 0.85);
+    addAnim(prism, 'spin_xyz', 1.8, 0.002);
+    registerEffectPart(prism);
+  } else if (pattern === 'araxys') {
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.011, 0), fxGlowMat);
+    core.name = 'vmeshFx_araxys_core';
+    core.position.set(-0.04, 0.02, isMelee ? -0.15 : -0.28);
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.016, 0.0022, 8, 18),
+      new THREE.MeshStandardMaterial({ color: 0x3b2618, metalness: 0.92, roughness: 0.18 })
+    );
+    ring.name = 'vmeshFx_araxys_ring';
+    ring.position.copy(core.position);
+    addAnim(core, 'spin_y', 2.8, 0.002);
+    addAnim(ring, 'orbit_ring', -2.1, 0.001);
+    registerEffectPart(core, ring);
+  } else if (pattern === 'blastx') {
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(0.011, 12, 12), fxGlowMat);
+    orb.name = 'vmeshFx_blastx_orb';
+    orb.position.set(-0.04, 0.02, isMelee ? -0.13 : -0.24);
+    const gyro = new THREE.Mesh(
+      new THREE.TorusGeometry(0.015, 0.0024, 8, 18),
+      new THREE.MeshStandardMaterial({ color: skinTheme.primaryColor, roughness: 0.24, metalness: 0.2 })
+    );
+    gyro.name = 'vmeshFx_blastx_gyro';
+    gyro.position.copy(orb.position);
+    addAnim(orb, 'spin_xyz', 3.1, 0.002);
+    addAnim(gyro, 'orbit_ring', 2.6, 0.001);
+    registerEffectPart(orb, gyro);
+  } else if (pattern === 'recon_camo' && !isMelee) {
+    const laserMat = new THREE.MeshStandardMaterial({
+      color: 0x4ade80,
+      emissive: 0x22c55e,
+      emissiveIntensity: 2.0,
+      roughness: 0.1,
+    });
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 8, 8), laserMat);
+    dot.name = 'vmeshFx_recon_laserDot';
+    dot.position.set(0.036, isSidearm ? -0.01 : muzzleY + 0.008, isSidearm ? -0.24 : -0.44);
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0012, 0.0012, isSidearm ? 0.09 : 0.16, 6),
+      laserMat
+    );
+    beam.name = 'vmeshFx_recon_laserBeam';
+    beam.rotation.x = Math.PI / 2;
+    beam.position.set(0.036, dot.position.y, dot.position.z - (isSidearm ? 0.05 : 0.085));
+    registerEffectPart(dot, beam);
+  }
+}
+
 export function buildWeaponViewModel(
   weaponId: WeaponId,
   agentId: AgentId = 'jett',
@@ -1210,7 +2206,8 @@ export function buildWeaponViewModel(
   priority: AssetPriority = AssetPriority.CRITICAL,
   signal?: AbortSignal,
   skinIdOverride?: string,
-  textureScope = 'match'
+  textureScope = 'match',
+  useLegacyVmesh = true
 ): WeaponViewModel {
   const group = new THREE.Group();
   const traits = AGENT_VISUAL_TRAITS[agentId] || AGENT_VISUAL_TRAITS.jett;
@@ -1493,6 +2490,14 @@ export function buildWeaponViewModel(
     group.add(leftArmGroup);
   }
 
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xd9a441,
+    roughness: 0.24,
+    metalness: 0.88,
+    emissive: 0x3a280a,
+    emissiveIntensity: 0.14,
+  });
+
   // Dedicated animatable weapon hierarchy (weaponBodyGroup + magazineGroup + boltGroup)
   const weaponBodyGroup = new THREE.Group();
   const magazineGroup = new THREE.Group();
@@ -1500,49 +2505,113 @@ export function buildWeaponViewModel(
   weaponBodyGroup.add(magazineGroup, boltGroup);
   group.add(weaponBodyGroup);
 
+  const proceduralFallbackParts: THREE.Object3D[] = [];
+  const registerBodyPart = (...objs: THREE.Object3D[]) => {
+    for (const o of objs) {
+      o.userData.isProceduralWeaponFallback = true;
+      weaponBodyGroup.add(o);
+      proceduralFallbackParts.push(o);
+    }
+  };
+  const registerMagPart = (...objs: THREE.Object3D[]) => {
+    for (const o of objs) {
+      o.userData.isProceduralWeaponFallback = true;
+      o.userData.isProceduralMagPart = true;
+      magazineGroup.add(o);
+      proceduralFallbackParts.push(o);
+    }
+  };
+  const registerBoltPart = (...objs: THREE.Object3D[]) => {
+    for (const o of objs) {
+      o.userData.isProceduralWeaponFallback = true;
+      o.userData.isProceduralBoltPart = true;
+      boltGroup.add(o);
+      proceduralFallbackParts.push(o);
+    }
+  };
+  const registerEffectPart = (...objs: THREE.Object3D[]) => {
+    for (const o of objs) {
+      o.userData.isSkinEffectPart = true;
+      weaponBodyGroup.add(o);
+    }
+  };
+
   let muzzleZ = -0.52;
   let muzzleY = 0.03;
 
   if (weaponId === 'knife') {
-    // Tapered VALORANT Tactical Blade with Beveled Extrusion & Karambit Ring
-    const pommelRing = new THREE.Mesh(new THREE.TorusGeometry(0.023, 0.006, 10, 18), chrome);
+    // High-detail VALORANT Tactical Combat Blade: cord pommel ring, contoured scale grip, machined bolster, chamfered blade, serrated spine & glowing edge
+    const pommelRing = new THREE.Mesh(new THREE.TorusGeometry(0.023, 0.0062, 10, 20), chrome);
     pommelRing.rotation.y = Math.PI / 2;
-    pommelRing.position.set(0, -0.04, 0.02);
+    pommelRing.position.set(0, -0.042, 0.022);
 
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.019, 0.135, 12), polymer);
-    handle.rotation.x = Math.PI / 2 - 0.35;
-    handle.position.set(0, -0.02, -0.05);
+    const handleCore = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.135, 14), polymer);
+    handleCore.rotation.x = Math.PI / 2 - 0.34;
+    handleCore.position.set(0, -0.02, -0.048);
 
-    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.058, 0.02), darkAlloy);
-    guard.position.set(0, 0.006, -0.115);
+    const gripWrapParts: THREE.Object3D[] = [];
+    for (let w = 0; w < 4; w++) {
+      const wrap = new THREE.Mesh(new THREE.TorusGeometry(0.0175, 0.0034, 6, 14), darkAlloy);
+      wrap.rotation.x = -0.34;
+      wrap.position.set(0, -0.031 + w * 0.0085, -0.018 - w * 0.021);
+      gripWrapParts.push(wrap);
+    }
+
+    const bolster = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.058, 0.024), darkAlloy);
+    bolster.position.set(0, 0.006, -0.114);
+    const guardPin = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 0.052, 8), accentMat);
+    guardPin.rotation.z = Math.PI / 2;
+    guardPin.position.set(0, 0.006, -0.114);
 
     const bladeShape = new THREE.Shape();
-    bladeShape.moveTo(0, -0.018);
-    bladeShape.lineTo(0.24, -0.006);
-    bladeShape.lineTo(0.30, 0.018);
-    bladeShape.lineTo(0.18, 0.026);
-    bladeShape.lineTo(0, 0.024);
+    bladeShape.moveTo(0, -0.019);
+    bladeShape.lineTo(0.24, -0.007);
+    bladeShape.lineTo(0.31, 0.018);
+    bladeShape.lineTo(0.20, 0.029);
+    bladeShape.lineTo(0, 0.026);
     bladeShape.closePath();
 
     const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, {
       depth: 0.006,
       bevelEnabled: true,
-      bevelThickness: 0.0025,
-      bevelSize: 0.0025,
+      bevelThickness: 0.003,
+      bevelSize: 0.0028,
       bevelSegments: 2,
     });
     bladeGeo.center();
     bladeGeo.rotateY(Math.PI / 2);
 
     const bladeBody = new THREE.Mesh(bladeGeo, chrome);
-    bladeBody.position.set(0, 0.034, -0.26);
+    bladeBody.position.set(0, 0.035, -0.262);
     bladeBody.rotation.x = 0.16;
 
-    const edgeGlow = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.007, 0.23), accentMat);
-    edgeGlow.position.set(0, 0.014, -0.24);
+    const fullerGroove = new THREE.Mesh(new THREE.BoxGeometry(0.013, 0.006, 0.16), darkAlloy);
+    fullerGroove.position.set(0, 0.038, -0.235);
+    fullerGroove.rotation.x = 0.16;
+
+    const spineTeeth: THREE.Object3D[] = [];
+    for (let t = 0; t < 4; t++) {
+      const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.008, 0.012), gunMetal);
+      tooth.position.set(0, 0.051 + t * 0.0028, -0.165 - t * 0.018);
+      tooth.rotation.x = 0.16;
+      spineTeeth.push(tooth);
+    }
+
+    const edgeGlow = new THREE.Mesh(new THREE.BoxGeometry(0.0095, 0.0065, 0.24), accentMat);
+    edgeGlow.position.set(0, 0.014, -0.245);
     edgeGlow.rotation.x = 0.16;
 
-    group.add(pommelRing, handle, guard, bladeBody, edgeGlow);
+    registerBodyPart(
+      pommelRing,
+      handleCore,
+      ...gripWrapParts,
+      bolster,
+      guardPin,
+      bladeBody,
+      fullerGroove,
+      ...spineTeeth,
+      edgeGlow
+    );
     muzzleZ = -0.38;
   } else if (isSidearm) {
     const isRev = weaponId === 'sheriff';
@@ -1550,98 +2619,200 @@ export function buildWeaponViewModel(
     const isGhost = weaponId === 'ghost';
     const isFrenzy = weaponId === 'frenzy';
 
+    const frameLen = isRev ? 0.28 : isShorty ? 0.26 : 0.225;
     const frame = new THREE.Mesh(
-      new THREE.BoxGeometry(isShorty ? 0.052 : 0.038, 0.04, isRev ? 0.28 : isShorty ? 0.26 : 0.22),
+      makeBeveledReceiverGeometry(frameLen, 0.038, isShorty ? 0.05 : 0.036),
       isRev ? darkAlloy : polymer
     );
-    frame.position.set(0, 0, -0.11);
+    frame.position.set(0, 0.002, -0.112);
 
     const grip = new THREE.Mesh(
-      new THREE.BoxGeometry(0.036, 0.115, 0.052),
+      makeBeveledReceiverGeometry(0.052, 0.118, 0.034),
       isRev || isShorty ? woodGripMat : polymer
     );
-    grip.position.set(0, -0.065, -0.02);
+    grip.position.set(0, -0.066, -0.022);
     grip.rotation.x = isShorty ? 0.36 : 0.28;
 
-    const triggerGuard = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.004, 6, 14), darkAlloy);
+    const gripPanelL = new THREE.Mesh(
+      new THREE.BoxGeometry(0.039, 0.088, 0.036),
+      isRev || isShorty ? darkAlloy : gunMetal
+    );
+    gripPanelL.position.set(0, -0.064, -0.021);
+    gripPanelL.rotation.x = isShorty ? 0.36 : 0.28;
+
+    const triggerGuard = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0042, 6, 16), darkAlloy);
     triggerGuard.rotation.y = Math.PI / 2;
     triggerGuard.position.set(0, -0.028, -0.072);
 
+    const trigger = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.018, 0.007), chrome);
+    trigger.position.set(0, -0.024, -0.068);
+    trigger.rotation.x = 0.35;
+
+    const underRail = new THREE.Mesh(
+      new THREE.BoxGeometry(0.028, 0.01, 0.095),
+      darkAlloy
+    );
+    underRail.position.set(0, -0.016, -0.175);
+
+    registerBodyPart(frame, grip, gripPanelL, triggerGuard, trigger, underRail);
+
     if (isShorty) {
-      // Sawed-off twin side-by-side double barrels + break hinge + wood forend
-      const barrelL = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.28, 14), gunMetal);
+      // Sawed-off twin side-by-side double barrels + walnut forend + break-action latch (boltGroup) + twin shells (magazineGroup)
+      const barrelL = new THREE.Mesh(new THREE.CylinderGeometry(0.0155, 0.0155, 0.29, 16), gunMetal);
       barrelL.rotation.x = Math.PI / 2;
-      barrelL.position.set(-0.016, 0.034, -0.17);
+      barrelL.position.set(-0.016, 0.034, -0.175);
       const barrelR = barrelL.clone();
       barrelR.position.x = 0.016;
-      const forend = new THREE.Mesh(new THREE.BoxGeometry(0.054, 0.032, 0.16), woodGripMat);
-      forend.position.set(0, 0.012, -0.17);
-      const topRib = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.008, 0.26), accentMat);
-      topRib.position.set(0, 0.05, -0.17);
-      group.add(barrelL, barrelR, forend, topRib);
-      muzzleZ = -0.32;
+
+      const forend = new THREE.Mesh(makeBeveledReceiverGeometry(0.165, 0.032, 0.052), woodGripMat);
+      forend.position.set(0, 0.012, -0.172);
+      const topRib = new THREE.Mesh(new THREE.BoxGeometry(0.013, 0.008, 0.27), accentMat);
+      topRib.position.set(0, 0.051, -0.175);
+      const frontBead = new THREE.Mesh(new THREE.SphereGeometry(0.0036, 8, 8), accentMat);
+      frontBead.position.set(0, 0.058, -0.305);
+      registerBodyPart(barrelL, barrelR, forend, topRib, frontBead);
+
+      const breakLever = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.012, 0.042), chrome);
+      breakLever.position.set(0, 0.048, -0.045);
+      registerBoltPart(breakLever);
+
+      for (const sx of [-0.015, 0.015]) {
+        const hull = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.058, 12), accentMat);
+        hull.rotation.x = Math.PI / 2;
+        hull.position.set(sx, 0.034, -0.068);
+        const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.014, 12), brassMat);
+        rim.rotation.x = Math.PI / 2;
+        rim.position.set(sx, 0.034, -0.036);
+        registerMagPart(hull, rim);
+      }
+      muzzleZ = -0.33;
       muzzleY = 0.036;
     } else {
-      const slideGeo = makeBeveledReceiverGeometry(isRev ? 0.34 : 0.24, 0.042, 0.04);
-      const slide = new THREE.Mesh(slideGeo, isRev ? chrome : gunMetal);
-      slide.position.set(0, 0.036, -0.135);
-
-      const magLen = isFrenzy ? 0.16 : 0.018;
-      const magPlate = new THREE.Mesh(
-        new THREE.BoxGeometry(0.034, magLen, 0.048),
-        isFrenzy ? accentMat : darkAlloy
-      );
-      magPlate.position.set(0, isFrenzy ? -0.145 : -0.12, isFrenzy ? -0.03 : -0.005);
-      magPlate.rotation.x = 0.28;
+      const railStripe = new THREE.Mesh(new THREE.BoxGeometry(0.043, 0.007, 0.155), accentMat);
+      railStripe.position.set(0, 0.018, -0.14);
+      registerBodyPart(railStripe);
 
       if (isRev) {
-        const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.031, 0.031, 0.072, 16), gunMetal);
+        // Sheriff: Heavy octagonal barrel + underlug shroud + swinging 6-shot cylinder (magazineGroup) + hammer (boltGroup)
+        const upperBarrel = new THREE.Mesh(
+          makeBeveledReceiverGeometry(0.32, 0.034, 0.034),
+          chrome
+        );
+        upperBarrel.position.set(0, 0.042, -0.175);
+        const barrelUnderlug = new THREE.Mesh(
+          makeBeveledReceiverGeometry(0.20, 0.028, 0.028),
+          gunMetal
+        );
+        barrelUnderlug.position.set(0, 0.014, -0.22);
+        const ventRib = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.008, 0.25), darkAlloy);
+        ventRib.position.set(0, 0.061, -0.195);
+        const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.014, 0.02), accentMat);
+        frontSight.position.set(0, 0.066, -0.295);
+        const rearSight = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.012, 0.014), darkAlloy);
+        rearSight.position.set(0, 0.064, -0.042);
+        registerBodyPart(upperBarrel, barrelUnderlug, ventRib, frontSight, rearSight);
+
+        // Real 6-shot cylinder + brass rims inside magazineGroup!
+        const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.074, 18), gunMetal);
         cyl.rotation.x = Math.PI / 2;
         cyl.position.set(0, 0.024, -0.105);
-        const barrelUnderlug = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.034, 0.18), chrome);
-        barrelUnderlug.position.set(0, 0.012, -0.22);
-        const hammer = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.02, 0.022), chrome);
-        hammer.position.set(0, 0.054, -0.018);
-        hammer.rotation.x = -0.35;
-        group.add(cyl, barrelUnderlug, hammer);
-      } else if (isGhost) {
-        // Long sleek cylindrical suppressor
-        const suppressor = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.018, 0.018, 0.21, 16),
+        const cylBand = new THREE.Mesh(new THREE.CylinderGeometry(0.0335, 0.0335, 0.012, 18), chrome);
+        cylBand.rotation.x = Math.PI / 2;
+        cylBand.position.set(0, 0.024, -0.078);
+        registerMagPart(cyl, cylBand);
+        for (let c = 0; c < 6; c++) {
+          const ang = (c / 6) * Math.PI * 2;
+          const brass = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.012, 8), brassMat);
+          brass.rotation.x = Math.PI / 2;
+          brass.position.set(Math.cos(ang) * 0.018, 0.024 + Math.sin(ang) * 0.018, -0.065);
+          registerMagPart(brass);
+        }
+
+        const hammer = new THREE.Mesh(new THREE.BoxGeometry(0.013, 0.022, 0.024), chrome);
+        hammer.position.set(0, 0.056, -0.018);
+        hammer.rotation.x = -0.36;
+        const cylLatch = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.014, 0.022), darkAlloy);
+        cylLatch.position.set(-0.02, 0.028, -0.055);
+        registerBoltPart(hammer, cylLatch);
+      } else {
+        // Classic / Ghost / Frenzy: Real reciprocating Upper Slide + Sights inside boltGroup, Real Magazine inside magazineGroup!
+        const innerBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.0085, 0.25, 12), chrome);
+        innerBarrel.rotation.x = Math.PI / 2;
+        innerBarrel.position.set(0, 0.034, -0.145);
+        registerBodyPart(innerBarrel);
+
+        const slideLen = isGhost ? 0.25 : 0.24;
+        const slide = new THREE.Mesh(
+          makeBeveledReceiverGeometry(slideLen, 0.038, 0.038),
+          isGhost ? gunMetal : gunMetal
+        );
+        slide.position.set(0, 0.038, -0.135);
+        const chamberBlock = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.016, 0.044), brassMat);
+        chamberBlock.position.set(0.008, 0.045, -0.125);
+        const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.012, 0.016), accentMat);
+        frontSight.position.set(0, 0.062, -0.238);
+        const rearSight = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.012, 0.014), darkAlloy);
+        rearSight.position.set(0, 0.062, -0.035);
+        registerBoltPart(slide, chamberBlock, frontSight, rearSight);
+
+        // Slide rear serration ribs
+        for (let r = 0; r < 4; r++) {
+          const rib = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.024, 0.006), darkAlloy);
+          rib.position.set(0, 0.038, -0.042 - r * 0.013);
+          registerBoltPart(rib);
+        }
+
+        // Actual Pistol Magazine seated in grip + bumper pad inside magazineGroup!
+        const magH = isFrenzy ? 0.165 : 0.112;
+        const magBody = new THREE.Mesh(
+          new THREE.BoxGeometry(0.025, magH, 0.038),
           darkAlloy
         );
-        suppressor.rotation.x = Math.PI / 2;
-        suppressor.position.set(0, 0.036, -0.35);
-        const suppRing = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.02, 0.02, 0.018, 16),
-          accentMat
+        magBody.position.set(0, isFrenzy ? -0.105 : -0.072, isFrenzy ? -0.025 : -0.018);
+        magBody.rotation.x = 0.28;
+        const magBumper = new THREE.Mesh(
+          new THREE.BoxGeometry(0.035, 0.02, 0.048),
+          isFrenzy || isGhost ? accentMat : gunMetal
         );
-        suppRing.rotation.x = Math.PI / 2;
-        suppRing.position.set(0, 0.036, -0.27);
-        group.add(suppressor, suppRing);
-      } else if (isFrenzy) {
-        // Compensator muzzle & mini fore-rail
-        const comp = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.044, 0.055), chrome);
-        comp.position.set(0, 0.034, -0.275);
-        const foreGrip = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.055, 0.028), polymer);
-        foreGrip.position.set(0, -0.028, -0.21);
-        foreGrip.rotation.x = -0.22;
-        group.add(comp, foreGrip);
+        magBumper.position.set(0, isFrenzy ? -0.184 : -0.126, isFrenzy ? 0.0 : -0.002);
+        magBumper.rotation.x = 0.28;
+        registerMagPart(magBody, magBumper);
+
+        if (isGhost) {
+          const suppressor = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.0185, 0.0185, 0.215, 16),
+            darkAlloy
+          );
+          suppressor.rotation.x = Math.PI / 2;
+          suppressor.position.set(0, 0.036, -0.352);
+          const suppCollar = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.021, 0.021, 0.024, 16),
+            gunMetal
+          );
+          suppCollar.rotation.x = Math.PI / 2;
+          suppCollar.position.set(0, 0.036, -0.255);
+          const suppRing = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.0205, 0.0205, 0.016, 16),
+            accentMat
+          );
+          suppRing.rotation.x = Math.PI / 2;
+          suppRing.position.set(0, 0.036, -0.282);
+          registerBodyPart(suppressor, suppCollar, suppRing);
+        } else if (isFrenzy) {
+          const comp = new THREE.Mesh(makeBeveledReceiverGeometry(0.06, 0.044, 0.038), chrome);
+          comp.position.set(0, 0.034, -0.278);
+          const compSlot = new THREE.Mesh(new THREE.BoxGeometry(0.041, 0.012, 0.022), accentMat);
+          compSlot.position.set(0, 0.048, -0.278);
+          const foreGrip = new THREE.Mesh(new THREE.BoxGeometry(0.027, 0.058, 0.03), polymer);
+          foreGrip.position.set(0, -0.03, -0.205);
+          foreGrip.rotation.x = -0.22;
+          registerBodyPart(comp, compSlot, foreGrip);
+        }
       }
 
-      const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.014, 0.018), accentMat);
-      frontSight.position.set(0, 0.064, isRev ? -0.29 : -0.24);
-      const rearSight = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.012, 0.014), darkAlloy);
-      rearSight.position.set(0, 0.062, -0.035);
-      const railStripe = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.007, 0.16), accentMat);
-      railStripe.position.set(0, 0.02, -0.14);
-
-      group.add(slide, magPlate, frontSight, rearSight, railStripe);
       muzzleZ = isGhost ? -0.46 : isRev ? -0.32 : isFrenzy ? -0.31 : -0.27;
       muzzleY = 0.04;
     }
-
-    group.add(frame, grip, triggerGuard);
   } else {
     // Primary Weapons: SMGs, Shotguns, Rifles, Snipers, Heavy LMGs
     const isOp = weaponId === 'operator';
@@ -1650,10 +2821,9 @@ export function buildWeaponViewModel(
     const isSniper = isOp || isMarshal || isOutlaw;
     const isBucky = weaponId === 'bucky';
     const isJudge = weaponId === 'judge';
-    const isShotgun = isBucky || isJudge;
+    const isSmg = weaponId === 'stinger' || weaponId === 'spectre';
     const isStinger = weaponId === 'stinger';
     const isSpectre = weaponId === 'spectre';
-    const isSmg = isStinger || isSpectre;
     const isBulldog = weaponId === 'bulldog';
     const isGuardian = weaponId === 'guardian';
     const isVandal = weaponId === 'vandal';
@@ -1671,31 +2841,47 @@ export function buildWeaponViewModel(
       : isSmg
       ? 0.34
       : 0.45;
+
+    // Upper & Lower Split Receiver for authentic depth and edge catchlights
     const recGeo = makeBeveledReceiverGeometry(
       bodyLen,
-      isHeavy ? 0.094 : 0.078,
-      isHeavy ? 0.068 : 0.052
+      isHeavy ? 0.088 : 0.072,
+      isHeavy ? 0.066 : 0.05
     );
     const receiver = new THREE.Mesh(
       recGeo,
       isSniper || isHeavy ? darkAlloy : gunMetal
     );
-    receiver.position.set(0, 0.01, -0.18);
+    receiver.position.set(0, 0.012, -0.18);
+
+    const lowerRec = new THREE.Mesh(
+      makeBeveledReceiverGeometry(bodyLen * 0.72, 0.038, isHeavy ? 0.06 : 0.046),
+      darkAlloy
+    );
+    lowerRec.position.set(0, -0.018, -0.15);
 
     const topRail = new THREE.Mesh(
-      new THREE.BoxGeometry(0.036, 0.014, bodyLen * 0.92),
+      new THREE.BoxGeometry(0.034, 0.014, bodyLen * 0.94),
       darkAlloy
     );
     topRail.position.set(0, isHeavy ? 0.062 : 0.056, -0.18);
 
-    const chargingHandle = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.014, 0.024), chrome);
-    chargingHandle.position.set(0.034, 0.034, -0.12);
+    const sideRailL = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.014, bodyLen * 0.46), darkAlloy);
+    sideRailL.position.set(-0.028, 0.016, -0.34);
+    const sideRailR = sideRailL.clone();
+    sideRailR.position.x = 0.028;
+
+    const magWell = new THREE.Mesh(
+      new THREE.BoxGeometry(isHeavy ? 0.072 : 0.042, 0.036, isHeavy ? 0.105 : 0.068),
+      darkAlloy
+    );
+    magWell.position.set(0, -0.03, isBulldog ? 0.05 : isSmg ? -0.225 : -0.19);
 
     const handguard = new THREE.Mesh(
-      new THREE.BoxGeometry(
-        isHeavy ? 0.062 : 0.046,
+      makeBeveledReceiverGeometry(
+        bodyLen * 0.62,
         isHeavy ? 0.068 : 0.056,
-        bodyLen * 0.62
+        isHeavy ? 0.062 : 0.048
       ),
       isVandal || isMarshal || isBucky ? woodGripMat : polymer
     );
@@ -1712,138 +2898,212 @@ export function buildWeaponViewModel(
       : isStinger
       ? 0.18
       : 0.26;
-    const barrelRadius = isPhantom || isSpectre ? 0.023 : isShotgun ? 0.018 : 0.013;
+    const barrelRadius = isPhantom || isSpectre ? 0.023 : isBucky || isJudge ? 0.018 : 0.013;
 
     if (isOutlaw) {
-      // Double-barrel over/under or side-by-side heavy sniper barrels
-      const bTop = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.014, 0.014, barrelLen, 14),
-        chrome
-      );
+      const bTop = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, barrelLen, 16), chrome);
       bTop.rotation.x = Math.PI / 2;
       bTop.position.set(0, 0.038, -0.44 - barrelLen * 0.45);
       const bBot = bTop.clone();
       bBot.position.y = 0.012;
-      group.add(bTop, bBot);
+      registerBodyPart(bTop, bBot);
     } else {
       const barrel = new THREE.Mesh(
         new THREE.CylinderGeometry(barrelRadius, barrelRadius, barrelLen, 16),
-        isPhantom || isSpectre ? polymer : chrome
+        isPhantom || isSpectre ? darkAlloy : chrome
       );
       barrel.rotation.x = Math.PI / 2;
       barrel.position.set(0, 0.026, -0.44 - barrelLen * 0.45);
-      group.add(barrel);
+      registerBodyPart(barrel);
+
+      if (isPhantom || isSpectre) {
+        const suppRing = new THREE.Mesh(
+          new THREE.CylinderGeometry(barrelRadius + 0.002, barrelRadius + 0.002, 0.018, 16),
+          accentMat
+        );
+        suppRing.rotation.x = Math.PI / 2;
+        suppRing.position.set(0, 0.026, -0.47);
+        registerBodyPart(suppRing);
+      }
     }
 
     if (isBucky) {
-      // Ribbed under-barrel pump action tube
+      const magTube = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.34, 12), gunMetal);
+      magTube.rotation.x = Math.PI / 2;
+      magTube.position.set(0, -0.004, -0.45);
+      registerBodyPart(magTube);
+      // Ribbed pump forend moves in boltGroup on shots & reload
       const pumpTube = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.022, 0.022, 0.22, 12),
+        new THREE.CylinderGeometry(0.023, 0.023, 0.22, 14),
         woodGripMat
       );
       pumpTube.rotation.x = Math.PI / 2;
       pumpTube.position.set(0, -0.012, -0.38);
-      group.add(pumpTube);
+      registerBoltPart(pumpTube);
     }
 
     if (isVandal) {
-      const gasTube = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.24, 10), gunMetal);
+      const gasTube = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.24, 12), gunMetal);
       gasTube.rotation.x = Math.PI / 2;
       gasTube.position.set(0, 0.044, -0.42);
-      group.add(gasTube);
+      const frontSightPost = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.032, 0.022), darkAlloy);
+      frontSightPost.position.set(0, 0.048, -0.58);
+      registerBodyPart(gasTube, frontSightPost);
     }
 
     if (isVandal || isOp || isGuardian || isOdin) {
       const muzzleBrake = new THREE.Mesh(
-        new THREE.BoxGeometry(isOp || isOdin ? 0.044 : 0.028, isOp || isOdin ? 0.036 : 0.024, 0.07),
+        new THREE.BoxGeometry(isOp || isOdin ? 0.046 : 0.028, isOp || isOdin ? 0.036 : 0.024, 0.072),
         darkAlloy
       );
       muzzleBrake.position.set(0, 0.026, isOp ? -0.96 : isGuardian ? -0.82 : isOdin ? -0.78 : -0.7);
-      group.add(muzzleBrake);
+      const muzzleSlot = new THREE.Mesh(
+        new THREE.BoxGeometry(isOp || isOdin ? 0.05 : 0.032, 0.012, 0.022),
+        accentMat
+      );
+      muzzleSlot.position.copy(muzzleBrake.position);
+      registerBodyPart(muzzleBrake, muzzleSlot);
     }
 
     if (isOp || isOdin || isAres) {
-      const bipodL = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.22, 8), gunMetal);
+      const bipodL = new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.0085, 0.24, 8), gunMetal);
       bipodL.rotation.x = Math.PI / 2;
-      bipodL.position.set(-0.034, -0.022, -0.52);
+      bipodL.position.set(-0.035, -0.024, -0.52);
       const bipodR = bipodL.clone();
-      bipodR.position.x = 0.034;
-      group.add(bipodL, bipodR);
+      bipodR.position.x = 0.035;
+      registerBodyPart(bipodL, bipodR);
     }
 
-    // Magazine / Drum / Box Cassette
+    // Real Ejection Bolt Carrier + Charging Handle inside boltGroup (visibly blows back & racks!)
+    const boltBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.014, 0.02, 0.078),
+      isSniper || isVandal ? chrome : brassMat
+    );
+    boltBody.position.set(0.024, 0.028, isBulldog ? -0.02 : -0.14);
+    const chargingHandle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.032, 0.013, 0.022),
+      chrome
+    );
+    chargingHandle.position.set(
+      isSpectre ? -0.034 : 0.038,
+      isSpectre ? 0.038 : 0.034,
+      isSpectre ? -0.32 : isBulldog ? -0.05 : -0.12
+    );
+    registerBoltPart(boltBody, chargingHandle);
+
+    // Real Weapon Magazines placed directly inside magazineGroup (so reload drops/inserts the ACTUAL mag!)
     if (isJudge) {
-      // Large cylindrical auto-shotgun drum magazine
       const drum = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.068, 0.068, 0.065, 18),
+        new THREE.CylinderGeometry(0.068, 0.068, 0.066, 20),
         darkAlloy
       );
       drum.rotation.x = Math.PI / 2;
-      drum.position.set(0, -0.075, -0.21);
+      drum.position.set(0, -0.076, -0.21);
       const drumHub = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.028, 0.028, 0.07, 12),
+        new THREE.CylinderGeometry(0.028, 0.028, 0.072, 14),
         accentMat
       );
       drumHub.rotation.x = Math.PI / 2;
-      drumHub.position.set(0, -0.075, -0.21);
-      group.add(drum, drumHub);
+      drumHub.position.set(0, -0.076, -0.21);
+      registerMagPart(drum, drumHub);
     } else if (isHeavy) {
-      // Heavy LMG box magazine + ammo feed belt cover
       const boxMag = new THREE.Mesh(
-        new THREE.BoxGeometry(isOdin ? 0.11 : 0.085, 0.12, 0.11),
+        makeBeveledReceiverGeometry(0.115, 0.12, isOdin ? 0.11 : 0.086),
         darkAlloy
       );
-      boxMag.position.set(0, -0.078, -0.2);
-      const beltCover = new THREE.Mesh(
-        new THREE.BoxGeometry(0.075, 0.022, 0.09),
+      boxMag.position.set(0, -0.082, -0.20);
+      const beltCover = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.02, 0.09), brassMat);
+      beltCover.position.set(0, 0.044, -0.20);
+      const boxLatch = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.016, 0.04), accentMat);
+      boxLatch.position.set(0, -0.12, -0.20);
+      registerMagPart(boxMag, beltCover, boxLatch);
+    } else if (isVandal) {
+      const magUpper = new THREE.Mesh(new THREE.BoxGeometry(0.033, 0.095, 0.054), darkAlloy);
+      magUpper.position.set(0, -0.064, -0.19);
+      magUpper.rotation.x = -0.14;
+      const magLower = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.098, 0.052), woodGripMat);
+      magLower.position.set(0, -0.142, -0.216);
+      magLower.rotation.x = -0.38;
+      const magFloor = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.014, 0.058), accentMat);
+      magFloor.position.set(0, -0.186, -0.236);
+      magFloor.rotation.x = -0.38;
+      registerMagPart(magUpper, magLower, magFloor);
+    } else if (isBucky) {
+      const shellCarrier = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.06, 10), accentMat);
+      shellCarrier.rotation.x = Math.PI / 2;
+      shellCarrier.position.set(0, -0.035, -0.18);
+      const shellBrass = new THREE.Mesh(new THREE.CylinderGeometry(0.0135, 0.0135, 0.015, 10), brassMat);
+      shellBrass.rotation.x = Math.PI / 2;
+      shellBrass.position.set(0, -0.035, -0.15);
+      registerMagPart(shellCarrier, shellBrass);
+    } else if (isOutlaw) {
+      for (const sy of [0.034, 0.014]) {
+        const sBody = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.075, 10), brassMat);
+        sBody.rotation.x = Math.PI / 2;
+        sBody.position.set(0, sy, -0.06);
+        registerMagPart(sBody);
+      }
+    } else {
+      // Phantom / Guardian / Bulldog / Spectre / Stinger / Marshal / Operator
+      const magZ = isBulldog ? 0.05 : isSmg ? -0.23 : -0.19;
+      const magH = isOp ? 0.125 : isMarshal ? 0.078 : isGuardian ? 0.115 : 0.158;
+      const magLen = isSmg ? 0.038 : isOp ? 0.076 : 0.056;
+      const magBody = new THREE.Mesh(
+        new THREE.BoxGeometry(0.033, magH, magLen),
+        isOp || isPhantom ? gunMetal : polymer
+      );
+      magBody.position.set(0, -0.088, magZ);
+      magBody.rotation.x = isSmg ? -0.26 : isBulldog ? 0.12 : -0.08;
+      const magFloorplate = new THREE.Mesh(
+        new THREE.BoxGeometry(0.038, 0.016, magLen + 0.008),
         accentMat
       );
-      beltCover.position.set(0, 0.052, -0.2);
-      group.add(boxMag, beltCover);
-    } else if (isVandal) {
-      const magUpper = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.095, 0.054), darkAlloy);
-      magUpper.position.set(0, -0.06, -0.19);
-      magUpper.rotation.x = -0.14;
-      const magLower = new THREE.Mesh(new THREE.BoxGeometry(0.033, 0.095, 0.052), darkAlloy);
-      magLower.position.set(0, -0.138, -0.215);
-      magLower.rotation.x = -0.38;
-      group.add(magUpper, magLower);
-    } else if (!isBucky && !isOutlaw) {
-      // Bulldog places magazine behind the grip (bullpup layout)
-      const magZ = isBulldog ? 0.05 : isSmg ? -0.23 : -0.19;
-      const mag = new THREE.Mesh(
-        new THREE.BoxGeometry(
-          0.034,
-          isSniper ? 0.075 : isGuardian ? 0.11 : 0.155,
-          isSmg ? 0.038 : 0.056
-        ),
-        polymer
-      );
-      mag.position.set(0, -0.085, magZ);
-      mag.rotation.x = isSmg ? -0.26 : isBulldog ? 0.12 : -0.08;
-      group.add(mag);
+      magFloorplate.position.set(0, -0.088 - magH * 0.52, magZ + (isSmg ? 0.018 : 0.006));
+      magFloorplate.rotation.x = magBody.rotation.x;
+      registerMagPart(magBody, magFloorplate);
     }
 
     const grip = new THREE.Mesh(
-      new THREE.BoxGeometry(0.036, 0.11, 0.048),
+      makeBeveledReceiverGeometry(0.048, 0.112, 0.035),
       isVandal || isMarshal || isBucky ? woodGripMat : polymer
     );
     grip.position.set(0, -0.068, isBulldog ? -0.12 : -0.03);
     grip.rotation.x = 0.28;
 
+    const triggerGuard = new THREE.Mesh(new THREE.TorusGeometry(0.019, 0.004, 6, 14), darkAlloy);
+    triggerGuard.rotation.y = Math.PI / 2;
+    triggerGuard.position.set(0, -0.032, isBulldog ? -0.165 : -0.075);
+
     const stock = new THREE.Mesh(
-      new THREE.BoxGeometry(0.042, 0.082, 0.19),
+      makeBeveledReceiverGeometry(0.20, 0.084, 0.04),
       isVandal || isMarshal || isBucky ? woodGripMat : polymer
     );
     stock.position.set(0, -0.006, 0.09);
 
+    const cheekRiser = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.022, 0.11), darkAlloy);
+    cheekRiser.position.set(0, 0.036, 0.07);
+
     const stripe = new THREE.Mesh(
-      new THREE.BoxGeometry(isHeavy ? 0.072 : 0.057, 0.01, bodyLen * 0.85),
+      new THREE.BoxGeometry(isHeavy ? 0.07 : 0.055, 0.009, bodyLen * 0.85),
       accentMat
     );
     stripe.position.set(0, 0.032, -0.19);
 
-    // Scope for Sniper Rifles or Holographic Reflex Ring for Rifles/SMGs/LMGs
+    registerBodyPart(
+      receiver,
+      lowerRec,
+      topRail,
+      sideRailL,
+      sideRailR,
+      magWell,
+      handguard,
+      grip,
+      triggerGuard,
+      stock,
+      cheekRiser,
+      stripe
+    );
+
     if (isSniper) {
       const scopeLen = isOp ? 0.26 : 0.21;
       const scopeTube = new THREE.Mesh(
@@ -1852,8 +3112,10 @@ export function buildWeaponViewModel(
       );
       scopeTube.rotation.x = Math.PI / 2;
       scopeTube.position.set(0, 0.084, -0.17);
+      const turretTop = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.018, 12), chrome);
+      turretTop.position.set(0, 0.108, -0.17);
       const scopeBell = new THREE.Mesh(
-        new THREE.CylinderGeometry(isOp ? 0.032 : 0.026, 0.021, 0.062, 16),
+        new THREE.CylinderGeometry(isOp ? 0.032 : 0.026, 0.021, 0.064, 16),
         gunMetal
       );
       scopeBell.rotation.x = Math.PI / 2;
@@ -1864,23 +3126,22 @@ export function buildWeaponViewModel(
       );
       lens.rotation.x = Math.PI / 2;
       lens.position.set(0, 0.084, -0.205 - scopeLen * 0.5);
-      group.add(scopeTube, scopeBell, lens);
+      registerBodyPart(scopeTube, turretTop, scopeBell, lens);
     } else {
       const holoHousing = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.018, 0.078), darkAlloy);
       holoHousing.position.set(0, isHeavy ? 0.074 : 0.068, -0.16);
-      const holoRing = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.0036, 10, 20), gunMetal);
-      holoRing.position.set(0, isHeavy ? 0.094 : 0.088, -0.16);
-      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.0034, 8, 8), accentMat);
-      dot.position.set(0, isHeavy ? 0.094 : 0.088, -0.16);
-      group.add(holoHousing, holoRing, dot);
+      const holoRing = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.0038, 10, 22), gunMetal);
+      holoRing.position.set(0, isHeavy ? 0.098 : 0.088, -0.16);
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.0032, 8, 8), accentMat);
+      dot.position.set(0, isHeavy ? 0.098 : 0.088, -0.16);
+      registerBodyPart(holoHousing, holoRing, dot);
     }
 
-    group.add(receiver, topRail, chargingHandle, handguard, grip, stock, stripe);
     muzzleZ = isOp ? -0.98 : isMarshal || isGuardian ? -0.84 : isOdin ? -0.8 : -0.7;
     muzzleY = 0.026;
   }
 
-  // Always-visible glowing holographic optic reticle / luminous sight lens + metallic slide accents
+  // Always-visible glowing holographic optic reticle / luminous sight lens
   const weaponCategory: WeaponViewCategory =
     weaponId === 'knife'
       ? 'melee'
@@ -1937,10 +3198,10 @@ export function buildWeaponViewModel(
       reticleRing.userData.isOpticGlow = true;
       weaponBodyGroup.add(lensDisc, reticleDot, reticleRing);
     } else if (weaponCategory === 'sidearm') {
-      // Glowing tritium iron sight front & rear dots on pistols
-      const frontTritium = new THREE.Mesh(new THREE.SphereGeometry(0.0026, 8, 8), reticleGlowMat);
+      // Glowing tritium iron sight dots attached directly to moving pistol slide (boltGroup)
+      const frontTritium = new THREE.Mesh(new THREE.SphereGeometry(0.0028, 8, 8), reticleGlowMat);
       frontTritium.position.set(0, 0.064, weaponId === 'sheriff' ? -0.285 : -0.235);
-      const rearL = new THREE.Mesh(new THREE.SphereGeometry(0.002, 8, 8), reticleGlowMat);
+      const rearL = new THREE.Mesh(new THREE.SphereGeometry(0.0021, 8, 8), reticleGlowMat);
       rearL.position.set(-0.009, 0.062, -0.036);
       const rearR = rearL.clone();
       rearR.position.x = 0.009;
@@ -1950,14 +3211,14 @@ export function buildWeaponViewModel(
       boltGroup.add(frontTritium, rearL, rearR);
     }
 
-    // Animatable procedural magazine & charging bolt inside dedicated sub-groups for reload/bolt-rack choreography
+    // Contoured detached magazine ONLY revealed when a single-piece .vmesh/.glb without split mag is active
     const animMag = new THREE.Mesh(
-      new THREE.BoxGeometry(
-        weaponCategory === 'heavy' ? 0.08 : 0.03,
+      makeBeveledReceiverGeometry(
+        weaponCategory === 'sidearm' ? 0.042 : 0.048,
         weaponCategory === 'sidearm' ? 0.095 : 0.135,
-        weaponCategory === 'sidearm' ? 0.042 : 0.048
+        weaponCategory === 'heavy' ? 0.075 : 0.030
       ),
-      darkAlloy
+      gunMetal
     );
     animMag.position.set(
       0,
@@ -1965,39 +3226,45 @@ export function buildWeaponViewModel(
       weaponCategory === 'sidearm' ? -0.025 : -0.195
     );
     animMag.rotation.x = weaponCategory === 'sidearm' ? 0.28 : -0.16;
-    animMag.visible = false; // Revealed dynamically during reload pull-out so mag visibly detaches!
+    animMag.visible = false;
     animMag.userData.isReloadMag = true;
     magazineGroup.add(animMag);
-
-    const animBolt = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.012, 0.032), chrome);
-    animBolt.position.set(0.03, 0.036, weaponCategory === 'sidearm' ? -0.11 : -0.14);
-    animBolt.userData.isBoltPart = true;
-    boltGroup.add(animBolt);
   }
+
+  const skinAnimatedParts: SkinAnimatedPart[] = [];
+  attachSkinSilhouetteArchitecture({
+    weaponId,
+    weaponCategory,
+    skinTheme,
+    muzzleZ,
+    muzzleY,
+    registerBodyPart,
+    registerMagPart,
+    registerBoltPart,
+    skinAnimatedParts,
+  });
+  attachVmeshSkinEffects(
+    weaponId,
+    weaponCategory,
+    skinTheme,
+    muzzleZ,
+    muzzleY,
+    registerEffectPart,
+    skinAnimatedParts
+  );
 
   const isSilenced = weaponId === 'phantom' || weaponId === 'spectre' || weaponId === 'ghost';
   const muzzleFlash = createMultiLayerMuzzleFlash(isSilenced);
   muzzleFlash.position.set(0, muzzleY, muzzleZ);
   weaponBodyGroup.add(muzzleFlash);
 
-  // Move styled skin-textured procedural weapon meshes into weaponBodyGroup.
-  // Keep them visible on frame 0 if .vmesh isn't synchronously cached yet so weapons NEVER appear blank/invisible,
-  // then swap seamlessly to the high-poly .vmesh the instant it finishes loading!
-  const proceduralFallbackParts: THREE.Object3D[] = [];
-  const rawChildren = [...group.children];
   const initialSlug = skinTheme.customMeshOverrides?.[weaponId] || weaponId;
-  const hasSyncVmeshReady =
-    typeof window !== 'undefined' && Boolean(getCachedWeaponVmeshSync(initialSlug));
-  for (const child of rawChildren) {
-    if (
-      !child.userData.isHandPart &&
-      !child.userData.isMuzzleFlash &&
-      child !== weaponBodyGroup
-    ) {
-      child.userData.isProceduralWeaponFallback = true;
-      child.visible = !hasSyncVmeshReady;
-      weaponBodyGroup.add(child);
-      proceduralFallbackParts.push(child);
+  const hasSyncGlbReady =
+    typeof window !== 'undefined' && Boolean(getCachedWeaponGlbSync(initialSlug));
+  // Hide procedural box fallback up front whenever real .vmesh or .glb loading is active on browser so boxy guns never flash
+  if (hasSyncGlbReady || (useLegacyVmesh && typeof window !== 'undefined')) {
+    for (const part of proceduralFallbackParts) {
+      part.visible = false;
     }
   }
 
@@ -2041,6 +3308,10 @@ export function buildWeaponViewModel(
     magazineGroup,
     boltGroup,
     weaponCategory,
+    skinId: skinTheme.id,
+    skinPattern: skinTheme.pattern,
+    skinCacheKey: `${skinTheme.id}:${skinTheme.primaryColor}:${skinTheme.accentColor}:${skinTheme.emissiveColor}`,
+    skinAnimatedParts,
     restPos,
     restRot,
     adsPos,
@@ -2050,16 +3321,49 @@ export function buildWeaponViewModel(
     hasRealVmesh: false,
   };
 
-  // Load real high-poly 3D weapon geometry (.vmesh compiled from VALORANT DAE pack) + PBR machined finish
+  // Optional external 3D asset loader:
+  // 1) Highest priority: future multi-part custom GLB at /models/weapons/<id>.glb
+  // 2) Legacy opt-in only (useLegacyVmesh === true): single-STL /models/weapons/<id>.vmesh
+  // Default (useLegacyVmesh === false & no .glb): keeps the crisp multi-part procedural weapon with real moving mag & bolt/slide!
   if (typeof window !== 'undefined') {
     const meshSlug = skinTheme.customMeshOverrides?.[weaponId] || weaponId;
     let loadInFlight = false;
+
+    const mountWeaponGlb = (glbAsset: WeaponGlbAsset | null): boolean => {
+      if (!glbAsset || group.userData.disposed || vmResult.hasRealVmesh) return false;
+      for (const part of proceduralFallbackParts) {
+        part.visible = false;
+      }
+      const glbRoot = cloneWeaponGlbScene(glbAsset);
+      glbRoot.name = 'realWeaponGlb';
+      glbRoot.position.set(fpPose.pos[0], fpPose.pos[1], fpPose.pos[2]);
+      glbRoot.rotation.set(fpPose.rot[0], fpPose.rot[1], fpPose.rot[2]);
+      glbRoot.scale.set(fpPose.scale[0], fpPose.scale[1], fpPose.scale[2]);
+      glbRoot.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+          disableRaycast(obj);
+        }
+      });
+      weaponBodyGroup.add(glbRoot);
+
+      // Snap muzzle flash to custom GLB barrel tip if available
+      if (weaponId !== 'knife' && !glbAsset.boundingBox.isEmpty()) {
+        const bb = glbAsset.boundingBox;
+        const tipZ = fpPose.pos[2] + bb.min.z * fpPose.scale[2] - 0.025;
+        const tipY =
+          fpPose.pos[1] + (bb.min.y + (bb.max.y - bb.min.y) * 0.64) * fpPose.scale[1];
+        muzzleFlash.position.set(fpPose.pos[0], tipY, tipZ);
+      }
+      vmResult.hasRealVmesh = true;
+      return true;
+    };
 
     const mountWeaponVmesh = (vmeshGeo: THREE.BufferGeometry | null) => {
       loadInFlight = false;
       if (group.userData.disposed) return;
       if (!vmeshGeo) {
-        // Only reveal procedural fallback if all retries genuinely failed
         if (!vmResult.hasRealVmesh) {
           for (const part of proceduralFallbackParts) {
             part.visible = true;
@@ -2079,19 +3383,24 @@ export function buildWeaponViewModel(
         roughnessMap: detailMaps?.roughnessMap ?? null,
         bumpMap: detailMaps?.bumpMap ?? textures?.gunMetalBump ?? null,
         bumpScale: 0.0028,
-        // Calibrated AimPro gunSkin PBR response: rich contrast + subtle self-illumination so dark metals never crush
-        roughness: detailMaps ? Math.min(0.80, skinTheme.roughness + 0.26) : Math.max(0.24, skinTheme.roughness),
-        metalness: skinTheme.id === 'standard' ? 0.62 : Math.min(0.82, skinTheme.metalness * 0.86),
-        clearcoat: skinTheme.id === 'standard' ? 0.28 : Math.min(0.75, Math.max(0.24, skinTheme.clearcoat)),
-        clearcoatRoughness: 0.20,
-        envMapIntensity: 1.32,
-        emissive: skinTheme.id === 'standard' ? 0x3b4454 : skinTheme.emissiveColor,
+        roughness: detailMaps ? Math.min(0.76, skinTheme.roughness + 0.22) : Math.max(0.22, skinTheme.roughness),
+        metalness: skinTheme.id === 'standard' ? 0.64 : Math.min(0.84, skinTheme.metalness * 0.88),
+        clearcoat: skinTheme.id === 'standard' ? 0.28 : Math.min(0.82, Math.max(0.26, skinTheme.clearcoat)),
+        clearcoatRoughness: 0.18,
+        envMapIntensity: skinTheme.id === 'standard' ? 1.28 : 1.48,
+        emissive:
+          skinTheme.id === 'standard'
+            ? 0x3b4454
+            : skinTheme.emissiveColor !== 0
+            ? skinTheme.emissiveColor
+            : skinTheme.accentColor,
         emissiveMap: skinTex ?? textures?.gunMetalTexture ?? null,
         emissiveIntensity:
           skinTheme.id === 'standard'
             ? 0.28
-            : Math.max(0.28, skinTheme.emissiveIntensity * 0.36),
+            : Math.max(0.42, skinTheme.emissiveIntensity * 0.85),
       });
+      attachAimProGameContrastShader(realWeaponMat, 0.36);
 
       const realMesh = new THREE.Mesh(vmeshGeo, realWeaponMat);
       realMesh.name = 'realWeaponVmesh';
@@ -2102,7 +3411,6 @@ export function buildWeaponViewModel(
       realMesh.scale.set(fpPose.scale[0], fpPose.scale[1], fpPose.scale[2]);
       weaponBodyGroup.add(realMesh);
 
-      // Snap muzzle flash precisely to the real .vmesh barrel tip
       if (weaponId !== 'knife' && vmeshGeo.boundingBox) {
         const bb = vmeshGeo.boundingBox;
         const tipZ = fpPose.pos[2] + bb.min.z * fpPose.scale[2] - 0.025;
@@ -2119,14 +3427,36 @@ export function buildWeaponViewModel(
       reqSignal?: AbortSignal
     ) => {
       if (vmResult.hasRealVmesh || group.userData.disposed) return;
-      const syncGeo = getCachedWeaponVmeshSync(meshSlug);
-      if (syncGeo) {
-        mountWeaponVmesh(syncGeo);
+
+      const syncGlb = getCachedWeaponGlbSync(meshSlug);
+      if (syncGlb && mountWeaponGlb(syncGlb)) return;
+
+      if (useLegacyVmesh) {
+        const syncGeo = getCachedWeaponVmeshSync(meshSlug);
+        if (syncGeo) {
+          mountWeaponVmesh(syncGeo);
+          return;
+        }
+        if (loadInFlight) return;
+        loadInFlight = true;
+        // Load public/models/weapons/*.vmesh directly without blocking on nonexistent .glb 404
+        loadWeaponVmesh(meshSlug, reqPriority, reqSignal).then(mountWeaponVmesh);
         return;
       }
+
       if (loadInFlight) return;
       loadInFlight = true;
-      loadWeaponVmesh(meshSlug, reqPriority, reqSignal).then(mountWeaponVmesh);
+      loadWeaponGlb(meshSlug, reqPriority, reqSignal).then((glbAsset) => {
+        if (group.userData.disposed) {
+          loadInFlight = false;
+          return;
+        }
+        if (glbAsset && mountWeaponGlb(glbAsset)) {
+          loadInFlight = false;
+          return;
+        }
+        loadInFlight = false;
+      });
     };
 
     vmResult.ensureVmeshLoaded = ensureVmeshLoaded;
@@ -3135,6 +4465,8 @@ export interface BuildAgentOptions {
   hideWeapon?: boolean;
   hideBadge?: boolean;
   isShowcase?: boolean;
+  /** Prefer AimPro's articulated high-visibility Training Bot rig over Y-sliced .vmesh STL */
+  useTrainingBot?: boolean;
   enemyHighlightColor?: string;
   enemyHighlightConfig?: Partial<EnemyHighlightConfig>;
   textureScope?: string;
@@ -3171,6 +4503,14 @@ export function buildAgentModel(
   const traits = AGENT_VISUAL_TRAITS[agentId] || AGENT_VISUAL_TRAITS.jett;
   const textureScope = options?.textureScope || 'match';
   const texAnisotropy = options?.anisotropy ?? 8;
+  const hasDriveOverride =
+    typeof window !== 'undefined' && Boolean(getAgentDriveModelOverride(agentId));
+  const isCustomGlb = isCustomGlbAgent(agentId);
+  const useTrainingBotRig =
+    Boolean(options?.useTrainingBot) &&
+    !hasDriveOverride &&
+    !isCustomGlb &&
+    !options?.isShowcase;
 
   const isEnemy = team === 'defenders';
   const initHlCfg: EnemyHighlightConfig = {
@@ -4001,27 +5341,42 @@ export function buildAgentModel(
 
   const weaponGroup = new THREE.Group();
   weaponGroup.name = 'ThirdPersonWeaponGroup';
-  const tpReceiver = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.072, 0.42), vestMat);
-  tpReceiver.position.set(0.0, 0.052, -0.145);
-  const tpBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.32, 8), trouserMat);
+  const tpReceiver = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.072, 0.34), vestMat);
+  tpReceiver.position.set(0.0, 0.052, -0.14);
+  const tpHandguard = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.056, 0.24), trouserMat);
+  tpHandguard.position.set(0.0, 0.054, -0.41);
+  const tpStock = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.088, 0.20), vestMat);
+  tpStock.position.set(0.0, 0.04, 0.11);
+  const tpBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.24, 8), trouserMat);
   tpBarrel.rotation.x = Math.PI / 2;
-  tpBarrel.position.set(0.0, 0.068, -0.45);
+  tpBarrel.position.set(0.0, 0.064, -0.60);
+  const tpOptic = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.03, 0.095), vestMat);
+  tpOptic.position.set(0.0, 0.098, -0.15);
   const tpGrip = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.095, 0.044), vestMat);
   tpGrip.position.set(0.0, -0.005, 0.0);
   tpGrip.rotation.x = 0.22;
-  const tpMag = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.135, 0.048), vestMat);
-  tpMag.position.set(0.0, -0.035, -0.165);
-  tpMag.rotation.x = -0.18;
-  const tpTrim = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.012, 0.30), rimHighlightMat);
-  tpTrim.position.set(0.0, 0.076, -0.145);
+  const tpMag = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.145, 0.048), vestMat);
+  tpMag.position.set(0.0, -0.042, -0.185);
+  tpMag.rotation.x = -0.22;
+  const tpTrim = new THREE.Mesh(new THREE.BoxGeometry(0.054, 0.014, 0.32), rimHighlightMat);
+  tpTrim.position.set(0.0, 0.082, -0.145);
   tpTrim.userData.isTeamTrim = true;
-  const tpFallbackParts = [tpReceiver, tpBarrel, tpGrip, tpMag, tpTrim];
+  const tpFallbackParts = [
+    tpReceiver,
+    tpHandguard,
+    tpStock,
+    tpBarrel,
+    tpOptic,
+    tpGrip,
+    tpMag,
+    tpTrim,
+  ];
   for (const part of tpFallbackParts) {
-    part.visible = false;
+    part.visible = useTrainingBotRig;
     part.userData.isTpFallback = true;
     disableRaycast(part);
   }
-  weaponGroup.add(tpReceiver, tpBarrel, tpGrip, tpMag, tpTrim);
+  weaponGroup.add(tpReceiver, tpHandguard, tpStock, tpBarrel, tpOptic, tpGrip, tpMag, tpTrim);
 
   // 3P multi-layer volumetric muzzle flash mounted at barrel tip (zero per-shot allocation)
   const tpMuzzleFlash = createMultiLayerMuzzleFlash(false);
@@ -4122,8 +5477,324 @@ export function buildAgentModel(
     badgeSprite.visible = false;
   }
 
+  let bundleHeadMesh: THREE.Mesh = headMesh;
+  let bundleTorsoMesh: THREE.Mesh = torsoMesh;
+  let bundleLeftLeg: THREE.Mesh = leftLeg;
+  let bundleRightLeg: THREE.Mesh = rightLeg;
+
+  interface TrainingBotRigRefs {
+    group: THREE.Group;
+    hipsPivot: THREE.Group;
+    torsoPivot: THREE.Group;
+    neckPivot: THREE.Group;
+    headPivot: THREE.Group;
+    leftLegPivot: THREE.Mesh;
+    rightLegPivot: THREE.Mesh;
+    shoulderJointL: THREE.Mesh;
+    shoulderJointR: THREE.Mesh;
+    upperArmL: THREE.Mesh;
+    upperArmR: THREE.Mesh;
+    elbowJointL: THREE.Mesh;
+    elbowJointR: THREE.Mesh;
+    forearmL: THREE.Mesh;
+    forearmR: THREE.Mesh;
+    handL: THREE.Mesh;
+    handR: THREE.Mesh;
+    visorMat: THREE.MeshStandardMaterial;
+  }
+  let trainingBotRig: TrainingBotRigRefs | null = null;
+
+  if (useTrainingBotRig) {
+    // Hide and de-raycast legacy mannequin parts so ONLY the articulated Training Bot rig renders & hit-tests
+    const keepOverlay = new Set<THREE.Object3D>([rightHandJoint, badgeSprite, reconShell]);
+    for (const child of root.children) {
+      if (!keepOverlay.has(child)) {
+        child.visible = false;
+        child.traverse((o) => {
+          disableRaycast(o);
+        });
+      }
+    }
+    enemyRimShell.visible = false;
+    root.userData.isTrainingBot = true;
+
+    // High-contrast AimPro Training Bot materials (dark slate chassis + composite joints + titanium plates)
+    const botChassisMat = new THREE.MeshStandardMaterial({
+      color: 0x263140,
+      map: textures?.carbonFiberTexture ?? textures?.gunMetalTexture ?? null,
+      roughness: 0.72,
+      metalness: 0.18,
+      envMapIntensity: 0.3,
+    });
+    const botJointMat = new THREE.MeshStandardMaterial({
+      color: 0x131a23,
+      roughness: 0.85,
+      metalness: 0.12,
+      envMapIntensity: 0.22,
+    });
+    const botPlateMat = new THREE.MeshStandardMaterial({
+      color: 0x4b5c72,
+      map: textures?.gunMetalTexture ?? null,
+      roughness: 0.54,
+      metalness: 0.3,
+      envMapIntensity: 0.38,
+    });
+    const botVisorMat = new THREE.MeshStandardMaterial({
+      color: isEnemy ? 0xff4655 : 0x38bdf8,
+      emissive: isEnemy ? 0xff3b52 : 0x22d3ee,
+      emissiveIntensity: 1.25,
+      roughness: 0.18,
+      metalness: 0.2,
+    });
+
+    for (const bm of [botChassisMat, botJointMat, botPlateMat]) {
+      attachAimProCharacterShaderToMaterial(bm, 0.58);
+      attachEnemyHighlightShaderToMaterial(bm, highlightUniforms);
+    }
+
+    const botRigGroup = new THREE.Group();
+    botRigGroup.name = 'trainingBotRig';
+
+    // Articulated Spine & Head Hierarchy: Hips -> Torso -> Neck -> Head (exact Y=1.58m visor standing)
+    const hipsPivot = new THREE.Group();
+    hipsPivot.name = 'trainingBotHips';
+    hipsPivot.position.set(0, 0.82, 0);
+
+    const pelvisBlock = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.19), botJointMat);
+    pelvisBlock.castShadow = true;
+    pelvisBlock.userData.hitZone = 'body';
+    const beltArmor = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.06, 0.22), botPlateMat);
+    beltArmor.position.set(0, 0.04, 0);
+    beltArmor.userData.hitZone = 'body';
+    hipsPivot.add(pelvisBlock, beltArmor);
+
+    const torsoPivot = new THREE.Group();
+    torsoPivot.name = 'trainingBotTorso';
+    torsoPivot.position.set(0, 0.06, 0);
+
+    const abdomen = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.125, 0.20, 10), botJointMat);
+    abdomen.position.set(0, 0.10, 0);
+    abdomen.userData.hitZone = 'body';
+
+    const botTorsoMesh = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.28, 0.23), botChassisMat);
+    botTorsoMesh.position.set(0, 0.28, 0);
+    botTorsoMesh.castShadow = true;
+    botTorsoMesh.userData.hitZone = 'body';
+
+    const breastPlate = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.055), botPlateMat);
+    breastPlate.position.set(0, 0.29, -0.115);
+    breastPlate.rotation.x = -0.1;
+    breastPlate.userData.hitZone = 'body';
+
+    const chestCore = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.036, 0.02), botVisorMat);
+    chestCore.position.set(0, 0.33, -0.144);
+    chestCore.userData.hitZone = 'body';
+
+    const backPack = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.24, 0.10), botPlateMat);
+    backPack.position.set(0, 0.29, 0.135);
+    backPack.userData.hitZone = 'body';
+
+    const backVent = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.12, 0.022), botVisorMat);
+    backVent.position.set(0, 0.30, 0.188);
+    disableRaycast(backVent);
+
+    const collarL = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.055, 0.17), botPlateMat);
+    collarL.position.set(-0.145, 0.43, 0);
+    collarL.userData.hitZone = 'body';
+    const collarR = collarL.clone();
+    collarR.position.x = 0.145;
+    collarR.userData.hitZone = 'body';
+
+    torsoPivot.add(
+      abdomen,
+      botTorsoMesh,
+      breastPlate,
+      chestCore,
+      backPack,
+      backVent,
+      collarL,
+      collarR
+    );
+
+    const neckPivot = new THREE.Group();
+    neckPivot.name = 'trainingBotNeck';
+    neckPivot.position.set(0, 0.46, 0);
+    const neckColumn = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.064, 0.11, 10), botJointMat);
+    neckColumn.position.set(0, 0.05, 0);
+    neckColumn.userData.hitZone = 'body';
+    neckPivot.add(neckColumn);
+
+    const headPivot = new THREE.Group();
+    headPivot.name = 'trainingBotHead';
+    headPivot.position.set(0, 0.12, 0);
+
+    const botHeadMesh = new THREE.Mesh(new THREE.SphereGeometry(0.134, 18, 14), botChassisMat);
+    botHeadMesh.scale.set(0.95, 1.05, 1.04);
+    botHeadMesh.position.set(0, 0.12, 0);
+    botHeadMesh.castShadow = true;
+    botHeadMesh.userData.hitZone = 'head';
+
+    const helmetCrest = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.045, 0.22), botPlateMat);
+    helmetCrest.position.set(0, 0.23, 0.005);
+    helmetCrest.userData.hitZone = 'head';
+
+    const jawPlate = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.092, 0.18), botPlateMat);
+    jawPlate.position.set(0, 0.045, -0.02);
+    jawPlate.userData.hitZone = 'head';
+
+    const visorBand = new THREE.Mesh(new THREE.BoxGeometry(0.215, 0.054, 0.13), botVisorMat);
+    visorBand.position.set(0, 0.135, -0.084);
+    visorBand.userData.hitZone = 'head';
+
+    const earPodL = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.04, 10), botPlateMat);
+    earPodL.rotation.z = Math.PI / 2;
+    earPodL.position.set(-0.132, 0.12, 0.005);
+    earPodL.userData.hitZone = 'head';
+    const earPodR = earPodL.clone();
+    earPodR.position.x = 0.132;
+    earPodR.userData.hitZone = 'head';
+
+    headPivot.add(botHeadMesh, helmetCrest, jawPlate, visorBand, earPodL, earPodR);
+    neckPivot.add(headPivot);
+    torsoPivot.add(neckPivot);
+    hipsPivot.add(torsoPivot);
+
+    // Articulated Legs: Hip -> Thigh -> Knee -> Shin -> Ankle -> Boot (flush Y=0)
+    const botThighGeo = new THREE.CylinderGeometry(0.088, 0.072, 0.38, 10);
+    botThighGeo.translate(0, -0.19, 0);
+    const botShinGeo = new THREE.CylinderGeometry(0.072, 0.054, 0.34, 10);
+    botShinGeo.translate(0, -0.17, 0);
+
+    const buildBotLeg = (side: -1 | 1): THREE.Mesh => {
+      const thigh = new THREE.Mesh(botThighGeo, botChassisMat);
+      thigh.name = side < 0 ? 'trainingBotLeftLeg' : 'trainingBotRightLeg';
+      thigh.position.set(side * 0.11, 0.8, 0);
+      thigh.castShadow = true;
+      thigh.userData.hitZone = 'limb';
+
+      const hipSphere = new THREE.Mesh(new THREE.SphereGeometry(0.074, 10, 8), botJointMat);
+      hipSphere.userData.hitZone = 'limb';
+      const thighArmor = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.22, 0.11), botPlateMat);
+      thighArmor.position.set(side * 0.075, -0.19, 0);
+      thighArmor.userData.hitZone = 'limb';
+
+      const kneePivot = new THREE.Group();
+      kneePivot.position.set(0, -0.4, 0);
+      const kneeSphere = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), botJointMat);
+      kneeSphere.userData.hitZone = 'limb';
+      const kneeGuard = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.095, 0.072), botPlateMat);
+      kneeGuard.position.set(0, 0.01, -0.062);
+      kneeGuard.userData.hitZone = 'limb';
+      const shin = new THREE.Mesh(botShinGeo, botChassisMat);
+      shin.castShadow = true;
+      shin.userData.hitZone = 'limb';
+
+      const footPivot = new THREE.Group();
+      footPivot.position.set(0, -0.35, 0);
+      const ankleSphere = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 8), botJointMat);
+      ankleSphere.userData.hitZone = 'limb';
+      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.116, 0.066, 0.22), botJointMat);
+      boot.position.set(0, -0.005, -0.04);
+      boot.userData.hitZone = 'limb';
+      const toeCap = new THREE.Mesh(new THREE.BoxGeometry(0.112, 0.048, 0.09), botPlateMat);
+      toeCap.position.set(0, -0.015, -0.155);
+      toeCap.userData.hitZone = 'limb';
+      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.124, 0.022, 0.26), botJointMat);
+      sole.position.set(0, -0.039, -0.052);
+      sole.userData.hitZone = 'limb';
+
+      footPivot.add(ankleSphere, boot, toeCap, sole);
+      kneePivot.add(kneeSphere, kneeGuard, shin, footPivot);
+      thigh.add(hipSphere, thighArmor, kneePivot);
+      thigh.userData.kneePivot = kneePivot;
+      thigh.userData.footPivot = footPivot;
+      return thigh;
+    };
+
+    const botLeftLeg = buildBotLeg(-1);
+    const botRightLeg = buildBotLeg(1);
+
+    // Articulated 2-Bone IK Arm Segments + Pauldron Caps + Mechanical Elbows + Gauntlets
+    const botUpperArmGeo = new THREE.CylinderGeometry(0.058, 0.050, 0.285, 10);
+    const botForearmGeo = new THREE.CylinderGeometry(0.050, 0.040, 0.275, 10);
+
+    const shoulderJointL = new THREE.Mesh(new THREE.SphereGeometry(0.084, 10, 8), botPlateMat);
+    shoulderJointL.userData.hitZone = 'body';
+    const shoulderJointR = new THREE.Mesh(new THREE.SphereGeometry(0.084, 10, 8), botPlateMat);
+    shoulderJointR.userData.hitZone = 'body';
+
+    const upperArmL = new THREE.Mesh(botUpperArmGeo, botChassisMat);
+    upperArmL.castShadow = true;
+    upperArmL.userData.hitZone = 'body';
+    const upperArmR = new THREE.Mesh(botUpperArmGeo, botChassisMat);
+    upperArmR.castShadow = true;
+    upperArmR.userData.hitZone = 'body';
+
+    const elbowJointL = new THREE.Mesh(new THREE.SphereGeometry(0.054, 8, 8), botJointMat);
+    elbowJointL.userData.hitZone = 'body';
+    const elbowJointR = new THREE.Mesh(new THREE.SphereGeometry(0.054, 8, 8), botJointMat);
+    elbowJointR.userData.hitZone = 'body';
+
+    const forearmL = new THREE.Mesh(botForearmGeo, botPlateMat);
+    forearmL.castShadow = true;
+    forearmL.userData.hitZone = 'body';
+    const forearmR = new THREE.Mesh(botForearmGeo, botPlateMat);
+    forearmR.castShadow = true;
+    forearmR.userData.hitZone = 'body';
+
+    const handL = new THREE.Mesh(new THREE.BoxGeometry(0.066, 0.060, 0.086), botJointMat);
+    handL.userData.hitZone = 'body';
+    const handR = new THREE.Mesh(new THREE.BoxGeometry(0.066, 0.060, 0.086), botJointMat);
+    handR.userData.hitZone = 'body';
+
+    botRigGroup.add(
+      hipsPivot,
+      botLeftLeg,
+      botRightLeg,
+      shoulderJointL,
+      shoulderJointR,
+      upperArmL,
+      upperArmR,
+      elbowJointL,
+      elbowJointR,
+      forearmL,
+      forearmR,
+      handL,
+      handR
+    );
+    root.add(botRigGroup);
+
+    bundleHeadMesh = botHeadMesh;
+    bundleTorsoMesh = botTorsoMesh;
+    bundleLeftLeg = botLeftLeg;
+    bundleRightLeg = botRightLeg;
+
+    trainingBotRig = {
+      group: botRigGroup,
+      hipsPivot,
+      torsoPivot,
+      neckPivot,
+      headPivot,
+      leftLegPivot: botLeftLeg,
+      rightLegPivot: botRightLeg,
+      shoulderJointL,
+      shoulderJointR,
+      upperArmL,
+      upperArmR,
+      elbowJointL,
+      elbowJointR,
+      forearmL,
+      forearmR,
+      handL,
+      handR,
+      visorMat: botVisorMat,
+    };
+
+    options?.onModelReady?.();
+  }
+
   // Upgrade agent & 3P held weapon to full-polygon official .vmesh 3D geometries + full PBR maps (DF + NM + ORM + EM)
-  if (typeof window !== 'undefined') {
+  if (!useTrainingBotRig && typeof window !== 'undefined') {
     const slug = getAgentVmeshSlug(agentId);
     const pbrSpec = AGENT_PBR_MANIFEST[slug];
     const driveModelOverride = getAgentDriveModelOverride(agentId);
@@ -4335,11 +6006,14 @@ export function buildAgentModel(
           color: readyDfImg ? 0xffffff : opts?.fallbackColorHex ?? traits.jacketHex,
           roughness: baseRoughness,
           metalness: baseMetalness,
-          envMapIntensity: opts?.envIntensity ?? (isRobotLike ? 0.48 : 0.32),
+          envMapIntensity: opts?.envIntensity ?? (isRobotLike ? 0.85 : 0.68),
+          emissive: opts?.selfGlow ? 0xffffff : opts?.fallbackColorHex ?? traits.jacketHex,
+          emissiveIntensity: opts?.selfGlow ? 0.45 : 0.14,
           // Official Riot/Sketchfab VALORANT character GLBs use doubleSided: true for coats, capes, skirts, collars & hair
           side: opts?.side ?? THREE.DoubleSide,
         });
 
+        let hasCustomEmissiveMap = false;
         const applyDiffuseImg = (url: string, img: HTMLImageElement) => {
           const tex = getScopedUrlTexture(textureScope, url, true, img, texAnisotropy, true);
           mat.color.setHex(0xffffff);
@@ -4347,7 +6021,12 @@ export function buildAgentModel(
           if (opts?.selfGlow) {
             mat.emissive.setHex(0xffffff);
             mat.emissiveMap = tex;
-            mat.emissiveIntensity = 0.45;
+            mat.emissiveIntensity = 0.52;
+          } else if (!hasCustomEmissiveMap) {
+            // Subtle diffuse-tinted shadow floor prevents dark agents (Omen/Yoru/Fade) from crushing black
+            mat.emissive.setHex(0xffffff);
+            mat.emissiveMap = tex;
+            mat.emissiveIntensity = 0.18;
           }
         };
 
@@ -4367,19 +6046,20 @@ export function buildAgentModel(
             ormTex.channel = 0;
             mat.roughnessMap = ormTex;
             mat.metalnessMap = ormTex;
-            mat.roughness = 0.96;
+            mat.roughness = 0.84;
             mat.metalness = opts?.ormMetalCap ?? (isRobotLike ? 0.52 : 0.24);
             if (hasSafeAoChannel(ormUrl, ormImg)) {
               mat.aoMap = ormTex;
-              mat.aoMapIntensity = 0.30;
+              mat.aoMapIntensity = 0.16;
             }
             changed = true;
           }
           if (emUrl && emImg && isSafeEmissiveImage(emUrl, emImg)) {
             const emTex = getScopedUrlTexture(textureScope, emUrl, true, emImg, texAnisotropy, true);
+            hasCustomEmissiveMap = true;
             mat.emissive.setHex(0xffffff);
             mat.emissiveMap = emTex;
-            mat.emissiveIntensity = 0.55;
+            mat.emissiveIntensity = 0.62;
             changed = true;
           }
           return changed;
@@ -4485,7 +6165,7 @@ export function buildAgentModel(
           fallbackBodyDfUrl,
           fallbackBodyNmUrl,
           {
-            envIntensity: traits.build === 'robot' || slug === 'vyse' ? 0.48 : 0.32,
+            envIntensity: traits.build === 'robot' || slug === 'vyse' ? 0.85 : 0.68,
             side: THREE.DoubleSide,
             fallbackColorHex: traits.jacketHex,
           }
@@ -4502,7 +6182,7 @@ export function buildAgentModel(
           {
             roughness: slug === 'kayo' ? 0.35 : 0.74,
             metalness: slug === 'kayo' ? 0.15 : 0.01,
-            envIntensity: 0.28,
+            envIntensity: 0.62,
             ormMetalCap: 0.12,
             side: THREE.DoubleSide,
             selfGlow: slug === 'kayo',
@@ -4518,7 +6198,7 @@ export function buildAgentModel(
           {
             roughness: 0.78,
             metalness: 0.02,
-            envIntensity: 0.26,
+            envIntensity: 0.58,
             side: THREE.DoubleSide,
             ormMetalCap: 0.10,
             fallbackColorHex: traits.hairHex,
@@ -4532,7 +6212,7 @@ export function buildAgentModel(
           color: readyEyeImg ? 0xffffff : 0x2b3340,
           roughness: 0.26,
           metalness: 0.02,
-          envMapIntensity: 0.45,
+          envMapIntensity: 0.70,
           side: THREE.DoubleSide,
         });
         if (readyEyeImg) {
@@ -4576,7 +6256,7 @@ export function buildAgentModel(
           ? buildPbrSlotMaterial(pbrSpec?.fp, fallbackBodyDfUrl, undefined, {
               roughness: 0.76,
               metalness: 0.04,
-              envIntensity: 0.28,
+              envIntensity: 0.62,
               side: THREE.DoubleSide,
             })
           : new THREE.MeshStandardMaterial({
@@ -4585,7 +6265,7 @@ export function buildAgentModel(
               opacity: 0.30,
               roughness: 0.14,
               metalness: 0.16,
-              envMapIntensity: 0.60,
+              envMapIntensity: 0.72,
               depthWrite: false,
               side: THREE.DoubleSide,
             });
@@ -4598,7 +6278,7 @@ export function buildAgentModel(
           {
             roughness: 0.58,
             metalness: 0.14,
-            envIntensity: 0.34,
+            envIntensity: 0.72,
             ormMetalCap: 0.34,
             side: THREE.DoubleSide,
           }
@@ -4612,7 +6292,7 @@ export function buildAgentModel(
           {
             roughness: 0.58,
             metalness: 0.14,
-            envIntensity: 0.34,
+            envIntensity: 0.72,
             ormMetalCap: 0.34,
             side: THREE.DoubleSide,
           }
@@ -4841,12 +6521,20 @@ export function buildAgentModel(
         roughnessMap: detailMaps.roughnessMap,
         bumpMap: detailMaps.bumpMap,
         bumpScale: 0.0025,
-        roughness: Math.min(0.84, activeTheme.roughness + 0.28),
-        metalness: activeTheme.id === 'standard' ? 0.58 : Math.min(0.82, activeTheme.metalness * 0.86),
-        envMapIntensity: 1.15,
-        emissive: activeTheme.id === 'standard' ? 0x323946 : activeTheme.emissiveColor,
+        roughness: Math.min(0.84, activeTheme.roughness + 0.24),
+        metalness: activeTheme.id === 'standard' ? 0.62 : Math.min(0.84, activeTheme.metalness * 0.88),
+        envMapIntensity: 1.35,
+        emissive:
+          activeTheme.id === 'standard'
+            ? 0x323946
+            : activeTheme.emissiveColor !== 0
+            ? activeTheme.emissiveColor
+            : activeTheme.accentColor,
         emissiveMap: tpSkinTex,
-        emissiveIntensity: activeTheme.id === 'standard' ? 0.24 : 0.28,
+        emissiveIntensity:
+          activeTheme.id === 'standard'
+            ? 0.26
+            : Math.max(0.36, activeTheme.emissiveIntensity * 0.65),
       });
       const tpMesh = new THREE.Mesh(wepGeo, tpWepMat);
       tpMesh.name = `tpWeapon_${weaponId}`;
@@ -4907,7 +6595,8 @@ export function buildAgentModel(
     );
     const rimScale = 1 + (currentHighlightCfg.width - 1) * 0.055;
     enemyRimShell.scale.set(rimScale, 1, rimScale);
-    enemyRimShell.visible = active && !root.userData.isHighPolyVmesh;
+    enemyRimShell.visible =
+      active && !root.userData.isHighPolyVmesh && !root.userData.isTrainingBot;
 
     const enemyHexNum = highlightUniforms.uRpHighlightColor.value.getHex();
     const trimHex = currentBlueState ? 0x38bdf8 : enemyHexNum;
@@ -4918,6 +6607,17 @@ export function buildAgentModel(
       : active
         ? THREE.MathUtils.clamp(0.85 * currentHighlightCfg.intensity, 0.25, 1.8)
         : 0.22;
+
+    if (trainingBotRig) {
+      const visorHex = currentBlueState ? 0x38bdf8 : enemyHexNum;
+      trainingBotRig.visorMat.color.setHex(visorHex);
+      trainingBotRig.visorMat.emissive.setHex(visorHex);
+      trainingBotRig.visorMat.emissiveIntensity = currentBlueState
+        ? 1.15
+        : active
+          ? THREE.MathUtils.clamp(1.25 * currentHighlightCfg.intensity, 0.65, 2.2)
+          : 0.75;
+    }
   };
 
   const setEnemyHighlightConfig = (cfg: Partial<EnemyHighlightConfig>) => {
@@ -5140,7 +6840,54 @@ export function buildAgentModel(
       breath * 0.007 -
       smoothDamageWeight * 0.028;
 
-    if (!root.userData.isHighPolyVmesh) {
+    if (trainingBotRig) {
+      // Articulated AimPro Training Bot Rig: drive real nested pivots + 2-bone IK limbs (hitboxes move 1:1!)
+      const d = res.deathProgress;
+      const swayHipX = res.torsoCenterLocal.x * 0.45;
+      trainingBotRig.hipsPivot.position.set(
+        swayHipX,
+        0.82 - res.hipDropY + res.hipBobY,
+        res.torsoCenterLocal.z * 0.22
+      );
+      trainingBotRig.torsoPivot.rotation.set(res.spinePitchX, res.chestTwistY, res.spineLeanRoll);
+      trainingBotRig.headPivot.rotation.set(
+        res.smoothAimPitch * 0.62 - res.spinePitchX * 0.35 + d * 0.34,
+        -res.chestTwistY * 0.35,
+        res.headTiltZ
+      );
+
+      trainingBotRig.leftLegPivot.position.set(-0.11 + swayHipX * 0.6, 0.80 - res.hipDropY, 0);
+      trainingBotRig.rightLegPivot.position.set(0.11 + swayHipX * 0.6, 0.80 - res.hipDropY, 0);
+      trainingBotRig.leftLegPivot.rotation.x = res.thighAngleL;
+      trainingBotRig.rightLegPivot.rotation.x = res.thighAngleR;
+      const strafeFootSpread =
+        s * 0.14 * Math.abs(smoothMoveX) * groundedAmp * (1 - smoothCrouchWeight * 0.5);
+      trainingBotRig.leftLegPivot.rotation.z = strafeFootSpread + d * 0.16 * res.deathDir;
+      trainingBotRig.rightLegPivot.rotation.z = -strafeFootSpread - d * 0.12 * res.deathDir;
+
+      const botLKnee = trainingBotRig.leftLegPivot.userData.kneePivot as THREE.Group | undefined;
+      const botRKnee = trainingBotRig.rightLegPivot.userData.kneePivot as THREE.Group | undefined;
+      const botLFoot = trainingBotRig.leftLegPivot.userData.footPivot as THREE.Group | undefined;
+      const botRFoot = trainingBotRig.rightLegPivot.userData.footPivot as THREE.Group | undefined;
+      if (botLKnee) botLKnee.rotation.x = res.kneeAngleL;
+      if (botRKnee) botRKnee.rotation.x = res.kneeAngleR;
+      if (botLFoot) botLFoot.rotation.x = -(res.thighAngleL + res.kneeAngleL) * smoothCrouchWeight;
+      if (botRFoot) botRFoot.rotation.x = -(res.thighAngleR + res.kneeAngleR) * smoothCrouchWeight;
+
+      trainingBotRig.shoulderJointL.position.copy(res.leftShoulder);
+      trainingBotRig.shoulderJointR.position.copy(res.rightShoulder);
+      alignLimbCylinder(trainingBotRig.upperArmL, res.leftShoulder, res.leftElbow);
+      trainingBotRig.elbowJointL.position.copy(res.leftElbow);
+      alignLimbCylinder(trainingBotRig.forearmL, res.leftElbow, res.leftHand);
+      trainingBotRig.handL.position.copy(res.leftHand);
+      trainingBotRig.handL.quaternion.copy(res.rightHandQuat);
+
+      alignLimbCylinder(trainingBotRig.upperArmR, res.rightShoulder, res.rightElbow);
+      trainingBotRig.elbowJointR.position.copy(res.rightElbow);
+      alignLimbCylinder(trainingBotRig.forearmR, res.rightElbow, res.rightHand);
+      trainingBotRig.handR.position.copy(res.rightHand);
+      trainingBotRig.handR.quaternion.copy(res.rightHandQuat);
+    } else if (!root.userData.isHighPolyVmesh) {
       // Articulated Thigh -> Knee -> Shin -> Foot crouch & gait (feet stay flat at Y=0!)
       leftLeg.position.y = 0.80 - hipDropY;
       rightLeg.position.y = 0.80 - hipDropY;
@@ -5278,10 +7025,10 @@ export function buildAgentModel(
 
   return {
     root,
-    headMesh,
-    torsoMesh,
-    leftLeg,
-    rightLeg,
+    headMesh: bundleHeadMesh,
+    torsoMesh: bundleTorsoMesh,
+    leftLeg: bundleLeftLeg,
+    rightLeg: bundleRightLeg,
     rightHandJoint,
     weaponGroup,
     reconOutlineMat,
