@@ -1305,8 +1305,8 @@ const BONE_PATTERNS: Array<{ slot: HumanoidBoneSlot; regex: RegExp }> = [
   { slot: 'rightLowerArm', regex: /(right|r_|_r\.|\.r).*(fore_?arm|lower_?arm|elbow)|(fore_?arm|lower_?arm).*(right|_r$|\.r$)/i },
   { slot: 'leftUpperLeg', regex: /(left|l_|_l\.|\.l).*(up_?leg|upper_?leg|thigh)|(up_?leg|upper_?leg|thigh).*(left|_l$|\.l$)/i },
   { slot: 'rightUpperLeg', regex: /(right|r_|_r\.|\.r).*(up_?leg|upper_?leg|thigh)|(up_?leg|upper_?leg|thigh).*(right|_r$|\.r$)/i },
-  { slot: 'leftLowerLeg', regex: /(left|l_|_l\.|\.l).*(shin|calf|lower_?leg|knee|^leg$)|(shin|calf|lower_?leg).*(left|_l$|\.l$)/i },
-  { slot: 'rightLowerLeg', regex: /(right|r_|_r\.|\.r).*(shin|calf|lower_?leg|knee|^leg$)|(shin|calf|lower_?leg).*(right|_r$|\.r$)/i },
+  { slot: 'leftLowerLeg', regex: /(left|l_|_l\.|\.l).*(shin|calf|lower_?leg|knee|leg)|(shin|calf|lower_?leg|leg).*(left|_l$|\.l$)/i },
+  { slot: 'rightLowerLeg', regex: /(right|r_|_r\.|\.r).*(shin|calf|lower_?leg|knee|leg)|(shin|calf|lower_?leg|leg).*(right|_r$|\.r$)/i },
   { slot: 'leftFoot', regex: /(left|l_|_l\.|\.l).*(foot|ankle)|(foot|ankle).*(left|_l$|\.l$)/i },
   { slot: 'rightFoot', regex: /(right|r_|_r\.|\.r).*(foot|ankle)|(foot|ankle).*(right|_r$|\.r$)/i },
 ];
@@ -1416,6 +1416,7 @@ export class CharacterAnimationController {
   // Tier 1: Embedded AnimationMixer (future rigged SkinnedMesh .glb clips)
   private mixer: THREE.AnimationMixer | null = null;
   private clipActions: Partial<Record<CharacterAnimState, THREE.AnimationAction>> = {};
+  private exactClipStates = new Set<CharacterAnimState>();
   private activeAction: THREE.AnimationAction | null = null;
   private activeActionState: CharacterAnimState | null = null;
   private hasSkinnedMeshFlag = false;
@@ -1529,6 +1530,16 @@ export class CharacterAnimationController {
     const validClips = (embeddedClips || []).filter((c) => c && c.tracks && c.tracks.length > 0);
     if (validClips.length > 0) {
       this.mixer = new THREE.AnimationMixer(visualGroup);
+      this.exactClipStates.clear();
+      for (const clip of validClips) {
+        const name = (clip.name || '').trim();
+        for (const { state, regex } of CLIP_STATE_PATTERNS) {
+          if (!this.exactClipStates.has(state) && regex.test(name)) {
+            this.exactClipStates.add(state);
+            break;
+          }
+        }
+      }
       const mapped = mapClipsToStates(validClips);
       const states: CharacterAnimState[] = [
         'idle',
@@ -1569,8 +1580,14 @@ export class CharacterAnimationController {
         this.activeAction = startAction;
         this.activeActionState = 'idle';
       }
-      // Also capture skeletal bones if present so we can layer aim pitch & right-hand socket
+      // Also capture skeletal bones if present so we can layer aim pitch, right-hand socket, & missing-clip states
       this.bones = extractHumanoidBones(visualGroup);
+      if (this.bones.hips) {
+        const hipLocalY = Math.abs(this.bones.hips.restPos.y);
+        if (hipLocalY > 0.2) {
+          this.hipScaleFactor = hipLocalY / 0.86;
+        }
+      }
       this.backendMode = 'embedded-clips';
       return this.backendMode;
     }
@@ -2026,9 +2043,19 @@ export class CharacterAnimationController {
     this.uniforms.uRpDamageDir.value = this.smoothDamageDir;
     this.uniforms.uRpAdsWeight.value = this.smoothAdsWeight;
 
-    // Tier 1: Update embedded AnimationMixer with smooth crossfade
+    // Tier 1: Update embedded AnimationMixer with smooth crossfade + hybrid bone supplements for missing states & aimPitch
     if (this.mixer) {
       this.updateEmbeddedClips(nextState, dt);
+      this.applyHybridBoneSupplements(
+        crouch,
+        thighAngleL,
+        thighAngleR,
+        kneeAngleL,
+        kneeAngleR,
+        spinePitchX,
+        chestTwistY,
+        deathEased
+      );
     }
 
     // Tier 2: Update procedural humanoid skeletal bones with exact crouch + pitch + weapon stance + death collapse
@@ -2123,6 +2150,14 @@ export class CharacterAnimationController {
       desired.setEffectiveTimeScale(1.38);
     } else if (desired && this.activeActionState === targetState) {
       desired.setEffectiveTimeScale(1.0);
+    }
+
+    for (const key of Object.keys(this.bones) as HumanoidBoneSlot[]) {
+      const entry = this.bones[key];
+      if (entry) {
+        entry.bone.position.copy(entry.restPos);
+        entry.bone.quaternion.copy(entry.restQuat);
+      }
     }
 
     this.mixer.update(dt);
@@ -2234,12 +2269,76 @@ export class CharacterAnimationController {
     applyBoneDelta('rightFoot', -(thighAngleR + kneeAngleR) * crouch, 0, 0);
   }
 
+  /**
+   * When an embedded-clip GLB is playing via THREE.AnimationMixer, layers real-time aimPitch onto
+   * Spine/Chest/Head bones and automatically supplements Crouch / Shoot / Death bone kinematics
+   * whenever the GLB lacks dedicated clips for those states.
+   */
+  private applyHybridBoneSupplements(
+    crouch: number,
+    thighAngleL: number,
+    thighAngleR: number,
+    kneeAngleL: number,
+    kneeAngleR: number,
+    spinePitchX: number,
+    chestTwistY: number,
+    deathEased: number
+  ): void {
+    const hasCrouchClip =
+      this.exactClipStates.has('crouch') || this.exactClipStates.has('crouch_walk');
+    const hasActionClip = this.exactClipStates.has('action');
+    const hasDeathClip = this.exactClipStates.has('death');
+
+    const multiplyAdditiveEuler = (slot: HumanoidBoneSlot, rx: number, ry: number, rz: number) => {
+      const entry = this.bones[slot];
+      if (!entry) return;
+      _boneEuler.set(rx, ry, rz, 'XYZ');
+      _boneDeltaQuat.setFromEuler(_boneEuler);
+      entry.bone.quaternion.multiply(_boneDeltaQuat);
+    };
+
+    // Real-time aimPitch + recoil/damage flinch on upper torso & head
+    const actKick = !hasActionClip ? this.smoothActionWeight * 0.12 : 0;
+    const dmgKick = this.smoothDamageWeight * 0.16;
+    if (
+      Math.abs(this.smoothAimPitch) > 0.005 ||
+      actKick > 0.005 ||
+      dmgKick > 0.005 ||
+      (!hasDeathClip && deathEased > 0.01)
+    ) {
+      const deathPitch = !hasDeathClip ? deathEased * 0.45 : 0;
+      multiplyAdditiveEuler('spine', spinePitchX * 0.25 + deathPitch * 0.4, chestTwistY * 0.2, 0);
+      multiplyAdditiveEuler('chest', spinePitchX * 0.30 + actKick + deathPitch * 0.5, chestTwistY * 0.2, 0);
+      multiplyAdditiveEuler(
+        'head',
+        this.smoothAimPitch * 0.38 + dmgKick,
+        0,
+        -0.08 * this.smoothAdsWeight * this.smoothWeaponPoseWeight
+      );
+    }
+
+    // Supplement articulated crouch if GLB has no dedicated crouch clip
+    if (!hasCrouchClip && crouch > 0.005) {
+      if (this.bones.hips) {
+        this.bones.hips.bone.position.y -=
+          CROUCH_HIP_DROP_M * crouch * this.hipScaleFactor;
+      }
+      multiplyAdditiveEuler('leftUpperLeg', thighAngleL * crouch, 0, 0);
+      multiplyAdditiveEuler('rightUpperLeg', thighAngleR * crouch, 0, 0);
+      multiplyAdditiveEuler('leftLowerLeg', kneeAngleL * crouch, 0, 0);
+      multiplyAdditiveEuler('rightLowerLeg', kneeAngleR * crouch, 0, 0);
+      multiplyAdditiveEuler('leftFoot', -(thighAngleL + kneeAngleL) * crouch, 0, 0);
+      multiplyAdditiveEuler('rightFoot', -(thighAngleR + kneeAngleR) * crouch, 0, 0);
+    }
+  }
+
   public disposeMixer(): void {
     if (this.mixer) {
       this.mixer.stopAllAction();
       this.mixer = null;
     }
     this.clipActions = {};
+    this.exactClipStates.clear();
     this.availableClipStates = [];
     this.hasSkinnedMeshFlag = false;
     this.activeAction = null;

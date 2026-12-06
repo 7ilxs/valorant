@@ -50,8 +50,12 @@ import {
 import {
   cloneOptionalAgentGlbScene,
   getCachedOptionalAgentGlbSync,
+  getWeaponGlbPrioritySlugs,
+  normalizeAgentGlbScene,
+  normalizeWeaponGlbScene,
   registerOptionalAgentGlbAsset,
   registerWeaponGlbAsset,
+  WEAPON_TARGET_LENGTH_M,
 } from '../src/game/vmeshLoader.ts';
 import { DeathMarkerManager } from '../src/game/deathMarkers.ts';
 import { AimProSpring2D } from '../src/game/aimProPhysics.ts';
@@ -76,8 +80,11 @@ import {
   updateWeaponViewModelSkinAnimation,
 } from '../src/game/models.ts';
 import {
+  getWeaponSkinId,
   getWeaponSkinMuzzleFlashColors,
   getWeaponSkinTracerColor,
+  setWeaponSkinId,
+  unlockSkin,
   WEAPON_SKIN_THEMES,
 } from '../src/game/weaponSkinsData.ts';
 
@@ -1646,6 +1653,375 @@ describe('AimPro Part 2: Weapon Skins, Gloves/GLB Priority, Audio Balance & Prac
     assert.equal(stats.kills, 0);
   });
 });
+
+describe('Full .glb Character & Weapon Replacement Pipeline (SkeletonUtils, AnimationMixer, Hitboxes & Auto-Normalization)', () => {
+  const buildRiggedCharacterGlbScene = (scaleFactor = 100) => {
+    const scene = new THREE.Group();
+    const hips = new THREE.Bone();
+    hips.name = 'mixamorig:Hips';
+    hips.position.set(0, 0.9 * scaleFactor, 0);
+
+    const spine = new THREE.Bone();
+    spine.name = 'mixamorig:Spine';
+    spine.position.set(0, 0.22 * scaleFactor, 0);
+    hips.add(spine);
+
+    const chest = new THREE.Bone();
+    chest.name = 'mixamorig:Spine2';
+    chest.position.set(0, 0.20 * scaleFactor, 0);
+    spine.add(chest);
+
+    const head = new THREE.Bone();
+    head.name = 'mixamorig:Head';
+    head.position.set(0, 0.26 * scaleFactor, 0);
+    chest.add(head);
+
+    const leftArm = new THREE.Bone();
+    leftArm.name = 'mixamorig:LeftArm';
+    leftArm.position.set(-0.20 * scaleFactor, 0.14 * scaleFactor, 0);
+    chest.add(leftArm);
+
+    const leftForeArm = new THREE.Bone();
+    leftForeArm.name = 'mixamorig:LeftForeArm';
+    leftForeArm.position.set(-0.24 * scaleFactor, 0, 0);
+    leftArm.add(leftForeArm);
+
+    const leftHand = new THREE.Bone();
+    leftHand.name = 'mixamorig:LeftHand';
+    leftHand.position.set(-0.22 * scaleFactor, 0, 0);
+    leftForeArm.add(leftHand);
+
+    const rightArm = new THREE.Bone();
+    rightArm.name = 'mixamorig:RightArm';
+    rightArm.position.set(0.20 * scaleFactor, 0.14 * scaleFactor, 0);
+    chest.add(rightArm);
+
+    const rightForeArm = new THREE.Bone();
+    rightForeArm.name = 'mixamorig:RightForeArm';
+    rightForeArm.position.set(0.24 * scaleFactor, 0, 0);
+    rightArm.add(rightForeArm);
+
+    const rightHand = new THREE.Bone();
+    rightHand.name = 'mixamorig:RightHand';
+    rightHand.position.set(0.16 * scaleFactor, -0.05 * scaleFactor, -0.24 * scaleFactor);
+    rightForeArm.add(rightHand);
+
+    const leftUpLeg = new THREE.Bone();
+    leftUpLeg.name = 'mixamorig:LeftUpLeg';
+    leftUpLeg.position.set(-0.11 * scaleFactor, -0.05 * scaleFactor, 0);
+    hips.add(leftUpLeg);
+
+    const leftLeg = new THREE.Bone();
+    leftLeg.name = 'mixamorig:LeftLeg';
+    leftLeg.position.set(0, -0.42 * scaleFactor, 0);
+    leftUpLeg.add(leftLeg);
+
+    const rightUpLeg = new THREE.Bone();
+    rightUpLeg.name = 'mixamorig:RightUpLeg';
+    rightUpLeg.position.set(0.11 * scaleFactor, -0.05 * scaleFactor, 0);
+    hips.add(rightUpLeg);
+
+    const rightLeg = new THREE.Bone();
+    rightLeg.name = 'mixamorig:RightLeg';
+    rightLeg.position.set(0, -0.42 * scaleFactor, 0);
+    rightUpLeg.add(rightLeg);
+
+    const bones = [
+      hips,
+      spine,
+      chest,
+      head,
+      leftArm,
+      leftForeArm,
+      leftHand,
+      rightArm,
+      rightForeArm,
+      rightHand,
+      leftUpLeg,
+      leftLeg,
+      rightUpLeg,
+      rightLeg,
+    ];
+    const skeleton = new THREE.Skeleton(bones);
+
+    const bodyGeo = new THREE.BoxGeometry(0.45 * scaleFactor, 1.75 * scaleFactor, 0.32 * scaleFactor);
+    bodyGeo.translate(0, 0.875 * scaleFactor, 0);
+    const vCount = bodyGeo.attributes.position.count;
+    bodyGeo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(vCount * 4), 4));
+    const weights = new Float32Array(vCount * 4);
+    for (let i = 0; i < vCount; i++) weights[i * 4] = 1;
+    bodyGeo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+
+    const mapTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    const normalTex = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);
+    const emissiveTex = new THREE.DataTexture(new Uint8Array([255, 64, 64, 255]), 1, 1);
+    const mat = new THREE.MeshStandardMaterial({
+      map: mapTex,
+      normalMap: normalTex,
+      emissiveMap: emissiveTex,
+      roughness: 0.65,
+      metalness: 0.2,
+    });
+
+    const skinned = new THREE.SkinnedMesh(bodyGeo, mat);
+    skinned.name = 'AgentSkinnedBody';
+    skinned.add(hips);
+    skinned.bind(skeleton);
+    scene.add(skinned);
+
+    const makeClip = (name: string, dy = 0) =>
+      new THREE.AnimationClip(name, 0.8, [
+        new THREE.VectorKeyframeTrack(
+          'mixamorig:Hips.position',
+          [0, 0.4, 0.8],
+          [
+            0,
+            (0.9 + dy) * scaleFactor,
+            0,
+            0,
+            (0.9 + dy + 0.02) * scaleFactor,
+            0,
+            0,
+            (0.9 + dy) * scaleFactor,
+            0,
+          ]
+        ),
+      ]);
+
+    const animations = [
+      makeClip('Character_Idle', 0),
+      makeClip('Character_Walk', 0),
+      makeClip('Character_Run_Sprint', 0),
+    ];
+
+    return { scene, animations, bodyGeo, mat, mapTex, normalTex, emissiveTex };
+  };
+
+  it('prioritizes character .glb (including training_bot.glb), normalizes height to 1.75m, preserves PBR textures & SkeletonUtils clones, and tracks bone-linked hitZones + RightHand weapon', () => {
+    const raw = buildRiggedCharacterGlbScene(100);
+    try {
+      registerOptionalAgentGlbAsset('jett', {
+        scene: raw.scene,
+        animations: raw.animations,
+      });
+      registerOptionalAgentGlbAsset('training_bot', {
+        scene: raw.scene.clone(true),
+        animations: raw.animations,
+      });
+
+      const cachedJett = getCachedOptionalAgentGlbSync('jett');
+      assert.ok(cachedJett && cachedJett.boundingBox, 'Expected jett.glb to be registered in sync cache');
+      assert.ok(
+        Math.abs(cachedJett.boundingBox.min.y - 0) < 0.02,
+        `Normalized character feet should sit at y=0, got ${cachedJett.boundingBox.min.y}`
+      );
+      const height = cachedJett.boundingBox.max.y - cachedJett.boundingBox.min.y;
+      assert.ok(
+        Math.abs(height - 1.75) < 0.05,
+        `Normalized character height should be ~1.75m, got ${height}`
+      );
+
+      // Verify PBR texture color spaces and anisotropy=8 are preserved
+      let verifiedPbr = false;
+      cachedJett.scene.traverse((obj) => {
+        if (obj instanceof THREE.SkinnedMesh && obj.material instanceof THREE.MeshStandardMaterial) {
+          assert.equal(obj.material.map?.colorSpace, THREE.SRGBColorSpace);
+          assert.equal(obj.material.emissiveMap?.colorSpace, THREE.SRGBColorSpace);
+          assert.equal(obj.material.normalMap?.colorSpace, THREE.NoColorSpace);
+          assert.equal(obj.material.map?.anisotropy, 8);
+          verifiedPbr = true;
+        }
+      });
+      assert.equal(verifiedPbr, true);
+
+      // Build two instances (Jett enemy + Practice training_bot) and verify independent SkeletonUtils.clone
+      const agentA = buildAgentModel('defenders', 'jett');
+      const botB = buildAgentModel('defenders', 'jett', undefined, { useTrainingBot: true });
+
+      assert.equal(agentA.hasRiggedGlb?.(), true, 'Jett should mount rigged .glb');
+      assert.equal(botB.hasRiggedGlb?.(), true, 'Training Bot should mount training_bot.glb');
+
+      const ctrlA = agentA.getAnimController?.();
+      const ctrlB = botB.getAnimController?.();
+      assert.ok(ctrlA && ctrlB);
+      assert.notEqual(
+        ctrlA.getBone('head'),
+        ctrlB.getBone('head'),
+        'SkeletonUtils.clone must give each character instance independent bones'
+      );
+
+      // Verify AnimationMixer embedded clips + hybrid procedural bone supplementation for missing crouch/aimPitch
+      agentA.updateLocomotion?.({
+        walkPhase: 0.5,
+        speedRatio: 0.9,
+        localMoveX: 0,
+        localMoveZ: -1,
+        idleTime: 0,
+        dt: 0.05,
+        aimPitch: 0.45,
+        weaponCategory: 'rifle',
+      });
+      assert.equal(agentA.getAnimState?.(), 'run');
+      const standHeadY = agentA.headMesh.position.y;
+      assert.ok(standHeadY > 1.35 && standHeadY < 1.85, `Expected standing head collider Y ~1.58m, got ${standHeadY}`);
+
+      // Raycast against standing head collider
+      agentA.root.updateMatrixWorld(true);
+      const raycaster = new THREE.Raycaster(
+        new THREE.Vector3(0, standHeadY, -2),
+        new THREE.Vector3(0, 0, 1)
+      );
+      const standHits = raycaster.intersectObjects([agentA.headMesh, agentA.torsoMesh, agentA.leftLeg, agentA.rightLeg], true);
+      assert.ok(standHits.length > 0, 'Raycast at standing head height must hit collider');
+      assert.equal(standHits[0].object.userData.hitZone, 'head');
+
+      // Crouch (no dedicated Crouch clip in raw.animations -> hybrid bone supplement lowers hips & bends knees)
+      for (let i = 0; i < 15; i++) {
+        agentA.updateLocomotion?.({
+          walkPhase: 0,
+          speedRatio: 0,
+          isCrouching: true,
+          localMoveX: 0,
+          localMoveZ: -1,
+          idleTime: 0.5,
+          dt: 0.05,
+          aimPitch: -0.35,
+          weaponCategory: 'rifle',
+        });
+      }
+      const crouchHeadY = agentA.headMesh.position.y;
+      assert.ok(
+        crouchHeadY < standHeadY - 0.15,
+        `Crouched head collider must follow bone downward (stand=${standHeadY.toFixed(3)}, crouch=${crouchHeadY.toFixed(3)})`
+      );
+
+      // Verify RightHand bone tracking for 3P weapon socket
+      const rhBone = ctrlA.getRightHandBone();
+      assert.ok(rhBone, 'Expected RightHand bone to be auto-detected');
+      const expectedRhPos = new THREE.Vector3();
+      rhBone.getWorldPosition(expectedRhPos);
+      agentA.root.worldToLocal(expectedRhPos);
+      assert.ok(
+        agentA.rightHandJoint.position.distanceTo(expectedRhPos) < 0.02,
+        'RightHandSocket must track detected RightHand bone position'
+      );
+    } finally {
+      registerOptionalAgentGlbAsset('jett', null);
+      registerOptionalAgentGlbAsset('training_bot', null);
+      raw.bodyGeo.dispose();
+      raw.mat.dispose();
+      raw.mapTex.dispose();
+      raw.normalTex.dispose();
+      raw.emissiveTex.dispose();
+    }
+  });
+
+  it('auto-normalizes arbitrary weapon .glb orientation/scale, resolves <weaponId>_<skinId>.glb priority, plays AnimationMixer clips, and links mag/bolt sub-meshes', () => {
+    // 1. Priority order check: <weaponId>_<skinId>.glb -> <weaponId>.glb
+    const slugs = getWeaponGlbPrioritySlugs('vandal', 'prime');
+    assert.deepEqual(slugs, ['vandal_prime', 'vandal']);
+
+    // 2. Build a raw Blender/Sketchfab-style weapon GLB with barrel along +X and 100x cm scale
+    const rawWepScene = new THREE.Group();
+    const recGeo = new THREE.BoxGeometry(88, 18, 7); // 88cm along X, 18cm along Y, 7cm along Z
+    const recMat = new THREE.MeshStandardMaterial({ color: 0xdddddd });
+    const recMesh = new THREE.Mesh(recGeo, recMat);
+    recMesh.name = 'Receiver_Main';
+    rawWepScene.add(recMesh);
+
+    const magGeo = new THREE.BoxGeometry(10, 22, 5);
+    const magMesh = new THREE.Mesh(magGeo, recMat);
+    magMesh.name = 'Vandal_Magazine_Submesh';
+    magMesh.position.set(10, -14, 0);
+    rawWepScene.add(magMesh);
+
+    const boltGeo = new THREE.BoxGeometry(14, 4, 5);
+    const boltMesh = new THREE.Mesh(boltGeo, recMat);
+    boltMesh.name = 'Bolt_Carrier_Slide';
+    boltMesh.position.set(5, 6, 0);
+    rawWepScene.add(boltMesh);
+
+    // Build a skin-specific GLB with embedded reload/fire/draw/inspect AnimationClips
+    const animatedSkinScene = rawWepScene.clone(true);
+    const makeWepClip = (name: string) =>
+      new THREE.AnimationClip(name, 0.5, [
+        new THREE.VectorKeyframeTrack('.position', [0, 0.25, 0.5], [0, 0, 0, 0, 0, 0.04, 0, 0, 0]),
+      ]);
+    const skinClips = [
+      makeWepClip('Weapon_Draw'),
+      makeWepClip('Weapon_Fire'),
+      makeWepClip('Weapon_Reload'),
+      makeWepClip('Weapon_Inspect'),
+    ];
+
+    const prevSkin = getWeaponSkinId('vandal');
+    try {
+      // Register base vandal.glb (no clips -> tests mag/bolt sub-mesh auto-linking into magazineGroup/boltGroup)
+      registerWeaponGlbAsset('vandal', {
+        scene: rawWepScene,
+        animations: [],
+      });
+
+      const baseVm = buildWeaponViewModel('vandal', 'jett', undefined, undefined, undefined, 'standard', 'test_glb', true);
+      assert.equal(baseVm.hasRealGlb, true);
+      assert.equal(baseVm.glbSlug, 'vandal');
+
+      // Check auto-normalized bounding box length along Z (~0.82m for Vandal)
+      const normRoot = baseVm.weaponBodyGroup.getObjectByName('realWeaponGlb');
+      assert.ok(normRoot, 'Expected mounted realWeaponGlb');
+      const box = new THREE.Box3().setFromObject(normRoot);
+      const size = box.getSize(new THREE.Vector3());
+      assert.ok(
+        Math.abs(size.z - WEAPON_TARGET_LENGTH_M.vandal) < 0.12,
+        `Normalized Vandal GLB Z-length (${size.z.toFixed(3)}m) should match target ${WEAPON_TARGET_LENGTH_M.vandal}m`
+      );
+      assert.ok(size.z > size.y && size.y >= size.x, 'Barrel must be aligned along Z and height along Y');
+
+      // Because base vandal.glb has no reload/fire clips, Magazine & Bolt sub-meshes must be auto-linked into magazineGroup & boltGroup
+      assert.ok(
+        (baseVm.glbLinkedMagNodes?.length ?? 0) >= 1,
+        'Expected Vandal_Magazine_Submesh to be auto-reparented into magazineGroup'
+      );
+      assert.ok(
+        (baseVm.glbLinkedBoltNodes?.length ?? 0) >= 1,
+        'Expected Bolt_Carrier_Slide to be auto-reparented into boltGroup'
+      );
+
+      // Now register vandal_prime.glb with embedded AnimationClips and verify skin priority + AnimationMixer playback
+      registerWeaponGlbAsset('vandal_prime', {
+        scene: animatedSkinScene,
+        animations: skinClips,
+      });
+
+      const primeVm = buildWeaponViewModel('vandal', 'jett', undefined, undefined, undefined, 'prime', 'test_glb', true);
+      assert.equal(primeVm.hasRealGlb, true);
+      assert.equal(primeVm.glbSlug, 'vandal_prime', 'Skin-specific vandal_prime.glb must take priority over vandal.glb');
+      assert.equal(primeVm.hasGlbClip?.('draw'), true);
+      assert.equal(primeVm.hasGlbClip?.('fire'), true);
+      assert.equal(primeVm.hasGlbClip?.('reload'), true);
+      assert.equal(primeVm.hasGlbClip?.('inspect'), true);
+      assert.equal(primeVm.playGlbClip?.('reload', 2.2), true);
+      primeVm.updateGlbMixer?.(0.1);
+
+      // Verify 3rd-person held weapon on character also mounts vandal_prime.glb when Prime skin is equipped
+      unlockSkin('prime');
+      setWeaponSkinId('vandal', 'prime');
+      const actor = buildAgentModel('attackers', 'jett', undefined, { initialWeaponId: 'vandal' });
+      const tpGlb = actor.weaponGroup.getObjectByName('tpWeaponGlb_vandal');
+      assert.ok(tpGlb, '3rd-person weaponGroup should mount normalized weapon GLB');
+      assert.equal(tpGlb.userData.weaponGlbSlug, 'vandal_prime');
+    } finally {
+      setWeaponSkinId('vandal', prevSkin);
+      registerWeaponGlbAsset('vandal', null);
+      registerWeaponGlbAsset('vandal_prime', null);
+      recGeo.dispose();
+      magGeo.dispose();
+      boltGeo.dispose();
+      recMat.dispose();
+    }
+  });
+});
+
 
 
 

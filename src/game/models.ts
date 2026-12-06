@@ -10,16 +10,19 @@ import {
   getAgentVmeshSlug,
   getCachedAgentVmeshSync,
   getCachedOptionalAgentGlbSync,
-  getCachedWeaponGlbSync,
+  getCachedWeaponGlbForSkinSync,
   getCachedWeaponVmeshSync,
   isOptionalAgentGlbKnownUnavailable,
-  isWeaponGlbKnownUnavailable,
+  isWeaponGlbAllCandidatesUnavailable,
   loadAgentVmesh,
   loadOptionalAgentGlb,
-  loadWeaponGlb,
+  loadWeaponGlbWithSkinPriority,
   loadWeaponVmesh,
+  normalizeAgentGlbScene,
+  normalizeWeaponGlbScene,
   OptionalAgentGlbAsset,
   VmeshData,
+  WEAPON_TARGET_LENGTH_M,
   WeaponGlbAsset,
 } from './vmeshLoader';
 import {
@@ -82,6 +85,21 @@ export interface SkinAnimatedPart {
   phase: number;
 }
 
+export type WeaponGlbAnimKind = 'idle' | 'draw' | 'fire' | 'reload' | 'inspect';
+
+export const WEAPON_GLB_CLIP_PATTERNS: Array<{ kind: WeaponGlbAnimKind; regex: RegExp }> = [
+  { kind: 'draw', regex: /(draw|equip|deploy|pullout|raise|unholster|take)/i },
+  { kind: 'fire', regex: /(fire|shoot|attack|shot|recoil|slash|swing|stab)/i },
+  { kind: 'reload', regex: /(reload|mag_?change|clip_?change|chamber)/i },
+  { kind: 'inspect', regex: /(inspect|flourish|examine|showcase|look)/i },
+  { kind: 'idle', regex: /(idle|rest|base|default|pose)/i },
+];
+
+export const WEAPON_GLB_MAG_MESH_REGEX =
+  /(^|[_.\-\s])(mag|magazine|clip|ammo_?box|drum)($|[_.\-\s0-9])|(mag|magazine)/i;
+export const WEAPON_GLB_BOLT_MESH_REGEX =
+  /(bolt|slide|charging|cock|carrier|breech|hammer|cylinder)/i;
+
 export interface WeaponViewModel {
   group: THREE.Group;
   muzzleFlash: THREE.Mesh;
@@ -103,6 +121,14 @@ export interface WeaponViewModel {
   rightArmBasePos: THREE.Vector3;
   hasRealVmesh?: boolean;
   hasRealGlb?: boolean;
+  glbSlug?: string;
+  glbMixer?: THREE.AnimationMixer | null;
+  glbClipActions?: Partial<Record<WeaponGlbAnimKind, THREE.AnimationAction>>;
+  glbLinkedMagNodes?: THREE.Object3D[];
+  glbLinkedBoltNodes?: THREE.Object3D[];
+  hasGlbClip?: (kind: WeaponGlbAnimKind) => boolean;
+  playGlbClip?: (kind: WeaponGlbAnimKind, durationOverrideSec?: number) => boolean;
+  updateGlbMixer?: (dt: number) => void;
   ensureVmeshLoaded?: (priority?: AssetPriority, signal?: AbortSignal) => void;
 }
 
@@ -885,6 +911,12 @@ function createMultiLayerMuzzleFlash(silenced: boolean): THREE.Mesh {
 
 function disableRaycast(obj: THREE.Object3D) {
   obj.raycast = () => {};
+}
+
+function enableRaycast(obj: THREE.Object3D) {
+  if (obj instanceof THREE.Mesh) {
+    obj.raycast = THREE.Mesh.prototype.raycast;
+  }
 }
 
 function makeBeveledReceiverGeometry(len: number, height: number, width: number): THREE.ExtrudeGeometry {
@@ -3528,8 +3560,9 @@ export function buildWeaponViewModel(
   weaponBodyGroup.add(muzzleFlash);
 
   const initialSlug = skinTheme.customMeshOverrides?.[weaponId] || weaponId;
-  const hasSyncGlbReady =
-    typeof window !== 'undefined' && Boolean(getCachedWeaponGlbSync(initialSlug));
+  const hasSyncGlbReady = Boolean(
+    getCachedWeaponGlbForSkinSync(weaponId, skinTheme.id, initialSlug)
+  );
   // Hide procedural box fallback up front whenever real .vmesh or .glb loading is active on browser so boxy guns never flash
   if (hasSyncGlbReady || (useLegacyVmesh && typeof window !== 'undefined')) {
     for (const part of proceduralFallbackParts) {
@@ -3592,8 +3625,9 @@ export function buildWeaponViewModel(
   };
 
   // Optional external 3D asset loader:
-  // 1) Highest priority: future multi-part custom GLB at /models/weapons/<id>.glb (upgrades .vmesh automatically)
-  // 2) Default real silhouette (useLegacyVmesh === true): /models/weapons/<id>.vmesh with object-space UV-less skin shader
+  // 1) Highest priority: skin-specific GLB /models/weapons/<weaponId>_<skinId>.glb
+  // 2) Second priority: base weapon GLB /models/weapons/<weaponId>.glb (upgrades .vmesh automatically)
+  // 3) Fallback real silhouette (useLegacyVmesh === true): /models/weapons/<id>.vmesh with object-space UV-less skin shader
   {
     const meshSlug = skinTheme.customMeshOverrides?.[weaponId] || weaponId;
     let loadInFlight = false;
@@ -3608,28 +3642,215 @@ export function buildWeaponViewModel(
       if (existingVmesh) {
         weaponBodyGroup.remove(existingVmesh);
       }
-      const glbRoot = cloneWeaponGlbScene(glbAsset);
+      const existingGlb = weaponBodyGroup.getObjectByName('realWeaponGlb');
+      if (existingGlb) {
+        weaponBodyGroup.remove(existingGlb);
+      }
+
+      let glbRoot = cloneWeaponGlbScene(glbAsset);
+      glbRoot.updateMatrixWorld(true);
+      const rawBox = new THREE.Box3().setFromObject(glbRoot);
+      const rawSize = new THREE.Vector3();
+      rawBox.getSize(rawSize);
+      const targetLen = WEAPON_TARGET_LENGTH_M[weaponId] ?? 0.78;
+      const needsAutoNorm =
+        rawSize.x > rawSize.z * 1.15 ||
+        rawSize.y > rawSize.z * 1.15 ||
+        rawSize.z > targetLen * 1.38 ||
+        rawSize.z < targetLen * 0.62;
+      let normBox = rawBox;
+      let muzzleTipLocal = glbAsset.muzzleTipLocal?.clone() ?? null;
+      if (needsAutoNorm) {
+        const normRes = normalizeWeaponGlbScene(glbRoot, weaponId, glbAsset.metadata);
+        glbRoot = normRes.group;
+        normBox = normRes.boundingBox;
+        muzzleTipLocal = normRes.muzzleTipLocal;
+      }
+
+      const meta = glbAsset.metadata;
+      const effectivePos: [number, number, number] = meta?.pos ?? fpPose.pos;
+      // Normalized knife.glb already points along -Z, unlike vertical knife.vmesh
+      const defaultGlbRot: [number, number, number] =
+        weaponId === 'knife' ? [-0.18, 0.24, -0.14] : fpPose.rot;
+      const effectiveRot: [number, number, number] = meta?.rot ?? defaultGlbRot;
+      const effectiveScale: [number, number, number] = Array.isArray(meta?.scale)
+        ? meta.scale
+        : typeof meta?.scale === 'number'
+        ? [meta.scale, meta.scale, meta.scale]
+        : fpPose.scale;
+
+      if (meta?.adsPos) {
+        vmResult.adsPos = [...meta.adsPos];
+      }
+      if (meta?.adsRot) {
+        vmResult.adsRot = [...meta.adsRot];
+      }
+
       glbRoot.name = 'realWeaponGlb';
-      glbRoot.position.set(fpPose.pos[0], fpPose.pos[1], fpPose.pos[2]);
-      glbRoot.rotation.set(fpPose.rot[0], fpPose.rot[1], fpPose.rot[2]);
-      glbRoot.scale.set(fpPose.scale[0], fpPose.scale[1], fpPose.scale[2]);
+      glbRoot.position.set(effectivePos[0], effectivePos[1], effectivePos[2]);
+      glbRoot.rotation.set(effectiveRot[0], effectiveRot[1], effectiveRot[2]);
+      glbRoot.scale.set(effectiveScale[0], effectiveScale[1], effectiveScale[2]);
       glbRoot.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.castShadow = true;
           obj.receiveShadow = true;
+          obj.frustumCulled = false;
           disableRaycast(obj);
         }
       });
       weaponBodyGroup.add(glbRoot);
+      weaponBodyGroup.updateMatrixWorld(true);
 
-      // Snap muzzle flash to custom GLB barrel tip if available
-      if (weaponId !== 'knife' && !glbAsset.boundingBox.isEmpty()) {
-        const bb = glbAsset.boundingBox;
-        const tipZ = fpPose.pos[2] + bb.min.z * fpPose.scale[2] - 0.025;
-        const tipY =
-          fpPose.pos[1] + (bb.min.y + (bb.max.y - bb.min.y) * 0.64) * fpPose.scale[1];
-        muzzleFlash.position.set(fpPose.pos[0], tipY, tipZ);
+      // Snap muzzle flash to normalized GLB barrel tip
+      if (weaponId !== 'knife') {
+        const bb = !normBox.isEmpty() ? normBox : glbAsset.boundingBox;
+        if (muzzleTipLocal) {
+          muzzleFlash.position.set(
+            effectivePos[0] + muzzleTipLocal.x * effectiveScale[0],
+            effectivePos[1] + muzzleTipLocal.y * effectiveScale[1],
+            effectivePos[2] + muzzleTipLocal.z * effectiveScale[2]
+          );
+        } else if (bb && !bb.isEmpty()) {
+          const tipZ = effectivePos[2] + bb.min.z * effectiveScale[2] - 0.025;
+          const tipY =
+            effectivePos[1] + (bb.min.y + (bb.max.y - bb.min.y) * 0.64) * effectiveScale[1];
+          muzzleFlash.position.set(effectivePos[0], tipY, tipZ);
+        }
       }
+
+      // 1) Wire embedded THREE.AnimationMixer clips (draw/equip, fire/shoot, reload, inspect, idle)
+      const validClips = (glbAsset.animations || []).filter(
+        (c) => c && c.tracks && c.tracks.length > 0
+      );
+      const clipActions: Partial<Record<WeaponGlbAnimKind, THREE.AnimationAction>> = {};
+      let mixer: THREE.AnimationMixer | null = null;
+      if (validClips.length > 0) {
+        mixer = new THREE.AnimationMixer(glbRoot);
+        for (const clip of validClips) {
+          const clipName = (clip.name || '').trim();
+          for (const { kind, regex } of WEAPON_GLB_CLIP_PATTERNS) {
+            if (!clipActions[kind] && regex.test(clipName)) {
+              const action = mixer.clipAction(clip);
+              if (kind === 'idle') {
+                action.setLoop(THREE.LoopRepeat, Infinity);
+              } else {
+                action.setLoop(THREE.LoopOnce, 1);
+                action.clampWhenFinished = false;
+              }
+              clipActions[kind] = action;
+              break;
+            }
+          }
+        }
+        if (clipActions.idle) {
+          clipActions.idle.reset().play();
+        }
+        const prevDispose = group.userData.onDispose;
+        group.userData.onDispose = () => {
+          mixer?.stopAllAction();
+          if (typeof prevDispose === 'function') prevDispose();
+        };
+      }
+
+      let activeOneShot: THREE.AnimationAction | null = null;
+      vmResult.glbMixer = mixer;
+      vmResult.glbClipActions = clipActions;
+      vmResult.hasGlbClip = (kind: WeaponGlbAnimKind) => Boolean(clipActions[kind]);
+      vmResult.playGlbClip = (kind: WeaponGlbAnimKind, durationOverrideSec?: number): boolean => {
+        const action = clipActions[kind];
+        if (!action || !mixer) return false;
+        if (activeOneShot && activeOneShot !== action) {
+          activeOneShot.fadeOut(kind === 'fire' ? 0.04 : 0.08);
+        }
+        action.reset();
+        action.enabled = true;
+        action.setEffectiveWeight(1);
+        const clipDur = action.getClip().duration;
+        if (
+          durationOverrideSec &&
+          durationOverrideSec > 0.05 &&
+          clipDur > 0.05 &&
+          (kind === 'reload' || kind === 'draw')
+        ) {
+          action.setEffectiveTimeScale(clipDur / durationOverrideSec);
+        } else {
+          action.setEffectiveTimeScale(1.0);
+        }
+        action.play();
+        if (kind !== 'idle') {
+          activeOneShot = action;
+        }
+        mixer.update(0);
+        return true;
+      };
+      vmResult.updateGlbMixer = (dt: number) => {
+        if (mixer) {
+          mixer.update(Math.max(0, dt));
+        }
+      };
+
+      // 2) Fallback movable sub-mesh auto-linking (mag/magazine -> magazineGroup, bolt/slide/charging -> boltGroup)
+      //    when the GLB does not have embedded reload/fire animation clips
+      const linkedMagNodes: THREE.Object3D[] = [];
+      const linkedBoltNodes: THREE.Object3D[] = [];
+      const hasReloadClip = Boolean(clipActions.reload);
+      const hasFireOrBoltClip = Boolean(clipActions.fire || clipActions.reload || clipActions.draw);
+
+      if (!hasReloadClip || !hasFireOrBoltClip) {
+        const candidateMagNodes: THREE.Object3D[] = [];
+        const candidateBoltNodes: THREE.Object3D[] = [];
+
+        const walkForMovableParts = (node: THREE.Object3D) => {
+          if (node !== glbRoot) {
+            const rawName = (node.name || '').trim();
+            if (rawName) {
+              if (!hasReloadClip && WEAPON_GLB_MAG_MESH_REGEX.test(rawName)) {
+                candidateMagNodes.push(node);
+                return; // don't also match children of this magazine group
+              }
+              if (!hasFireOrBoltClip && WEAPON_GLB_BOLT_MESH_REGEX.test(rawName)) {
+                candidateBoltNodes.push(node);
+                return; // don't also match children of this bolt/slide group
+              }
+            }
+          }
+          for (let i = 0; i < node.children.length; i++) {
+            walkForMovableParts(node.children[i]);
+          }
+        };
+
+        walkForMovableParts(glbRoot);
+
+        if (candidateMagNodes.length > 0) {
+          magazineGroup.visible = true;
+          magazineGroup.position.set(0, 0, 0);
+          magazineGroup.rotation.set(0, 0, 0);
+          magazineGroup.updateMatrixWorld(true);
+          for (const magNode of candidateMagNodes) {
+            magNode.visible = true;
+            magNode.userData.isGlbLinkedMag = true;
+            magazineGroup.attach(magNode);
+            linkedMagNodes.push(magNode);
+          }
+        }
+
+        if (candidateBoltNodes.length > 0) {
+          boltGroup.visible = true;
+          boltGroup.position.set(0, 0, 0);
+          boltGroup.rotation.set(0, 0, 0);
+          boltGroup.updateMatrixWorld(true);
+          for (const boltNode of candidateBoltNodes) {
+            boltNode.visible = true;
+            boltNode.userData.isGlbLinkedBolt = true;
+            boltGroup.attach(boltNode);
+            linkedBoltNodes.push(boltNode);
+          }
+        }
+      }
+
+      vmResult.glbSlug = glbAsset.slug ?? weaponId;
+      vmResult.glbLinkedMagNodes = linkedMagNodes;
+      vmResult.glbLinkedBoltNodes = linkedBoltNodes;
       vmResult.hasRealVmesh = true;
       vmResult.hasRealGlb = true;
       return true;
@@ -3704,13 +3925,23 @@ export function buildWeaponViewModel(
     ) => {
       if (vmResult.hasRealGlb || group.userData.disposed) return;
 
-      const syncGlb = getCachedWeaponGlbSync(meshSlug);
+      // Priority 1: <weaponId>_<skinId>.glb -> Priority 2: <weaponId>.glb
+      const syncGlb = getCachedWeaponGlbForSkinSync(weaponId, skinTheme.id, meshSlug);
       if (syncGlb && mountWeaponGlb(syncGlb)) return;
 
-      // Always auto-probe /models/weapons/<slug>.glb (even when useLegacyVmesh is true) unless already confirmed missing
-      if (typeof window !== 'undefined' && !isWeaponGlbKnownUnavailable(meshSlug) && !glbProbeInFlight) {
+      if (
+        typeof window !== 'undefined' &&
+        !isWeaponGlbAllCandidatesUnavailable(weaponId, skinTheme.id, meshSlug) &&
+        !glbProbeInFlight
+      ) {
         glbProbeInFlight = true;
-        loadWeaponGlb(meshSlug, reqPriority, reqSignal).then((glbAsset) => {
+        loadWeaponGlbWithSkinPriority(
+          weaponId,
+          skinTheme.id,
+          meshSlug,
+          reqPriority,
+          reqSignal
+        ).then((glbAsset) => {
           glbProbeInFlight = false;
           if (!group.userData.disposed && glbAsset) {
             mountWeaponGlb(glbAsset);
@@ -4733,6 +4964,8 @@ export interface AgentModelBundle {
   setWeapon?: (weaponId: WeaponId) => void;
   updateLocomotion?: (params: AgentLocomotionParams) => void;
   getAnimState?: () => CharacterAnimState;
+  getAnimController?: () => CharacterAnimationController;
+  hasRiggedGlb?: () => boolean;
 }
 
 export interface BuildAgentOptions {
@@ -6067,15 +6300,250 @@ export function buildAgentModel(
     options?.onModelReady?.();
   }
 
+  const loadPriority = options?.priority ?? AssetPriority.HIGH;
+  const loadSignal = options?.signal;
+  let mountedRiggedGlb = false;
+  let riggedLeftLegBindY = 0.80;
+  let riggedRightLegBindY = 0.80;
+  const _syncBoneWorldPos = new THREE.Vector3();
+  const _syncBoneLocalPos = new THREE.Vector3();
+
+  const syncRiggedGlbBoneColliders = (crouchWeight = 0) => {
+    const isSkeletalRig = animController.getBackendMode() !== 'vertex-shader';
+    if (!isSkeletalRig) return;
+    root.updateMatrixWorld(true);
+
+    const realRightHandBone = animController.getRightHandBone();
+    if (realRightHandBone) {
+      realRightHandBone.getWorldPosition(_syncBoneWorldPos);
+      _syncBoneLocalPos.copy(_syncBoneWorldPos);
+      root.worldToLocal(_syncBoneLocalPos);
+      rightHandJoint.position.copy(_syncBoneLocalPos);
+    }
+
+    if (options?.isShowcase) return;
+
+    const headBone = animController.getBone('head');
+    const chestBone = animController.getBone('chest') ?? animController.getBone('spine');
+    const leftLegBone = animController.getBone('leftUpperLeg') ?? animController.getBone('leftLowerLeg');
+    const rightLegBone = animController.getBone('rightUpperLeg') ?? animController.getBone('rightLowerLeg');
+
+    if (headBone) {
+      headBone.getWorldPosition(_syncBoneWorldPos);
+      _syncBoneLocalPos.copy(_syncBoneWorldPos);
+      root.worldToLocal(_syncBoneLocalPos);
+      headMesh.position.set(
+        THREE.MathUtils.clamp(_syncBoneLocalPos.x, -0.65, 0.65),
+        THREE.MathUtils.clamp(_syncBoneLocalPos.y, 0.15, 1.95),
+        THREE.MathUtils.clamp(_syncBoneLocalPos.z, -0.65, 0.65)
+      );
+    }
+    if (chestBone) {
+      chestBone.getWorldPosition(_syncBoneWorldPos);
+      _syncBoneLocalPos.copy(_syncBoneWorldPos);
+      root.worldToLocal(_syncBoneLocalPos);
+      const maxTorsoY = headBone ? headMesh.position.y - 0.43 : 1.65;
+      torsoMesh.position.set(
+        THREE.MathUtils.clamp(_syncBoneLocalPos.x, -0.65, 0.65),
+        THREE.MathUtils.clamp(Math.min(_syncBoneLocalPos.y, maxTorsoY), 0.15, 1.65),
+        THREE.MathUtils.clamp(_syncBoneLocalPos.z, -0.65, 0.65)
+      );
+    }
+    if (leftLegBone) {
+      leftLegBone.getWorldPosition(_syncBoneWorldPos);
+      _syncBoneLocalPos.copy(_syncBoneWorldPos);
+      root.worldToLocal(_syncBoneLocalPos);
+      const legOffsetY = riggedLeftLegBindY > 0.62 ? -0.34 * (1 - crouchWeight * 0.4) : 0;
+      leftLeg.position.set(
+        THREE.MathUtils.clamp(_syncBoneLocalPos.x, -0.55, 0.55),
+        THREE.MathUtils.clamp(_syncBoneLocalPos.y + legOffsetY, 0.10, 1.05),
+        THREE.MathUtils.clamp(_syncBoneLocalPos.z, -0.55, 0.55)
+      );
+    }
+    if (rightLegBone) {
+      rightLegBone.getWorldPosition(_syncBoneWorldPos);
+      _syncBoneLocalPos.copy(_syncBoneWorldPos);
+      root.worldToLocal(_syncBoneLocalPos);
+      const legOffsetY = riggedRightLegBindY > 0.62 ? -0.34 * (1 - crouchWeight * 0.4) : 0;
+      rightLeg.position.set(
+        THREE.MathUtils.clamp(_syncBoneLocalPos.x, -0.55, 0.55),
+        THREE.MathUtils.clamp(_syncBoneLocalPos.y + legOffsetY, 0.10, 1.05),
+        THREE.MathUtils.clamp(_syncBoneLocalPos.z, -0.55, 0.55)
+      );
+    }
+  };
+
+  const applyOptionalRiggedGlb = (glbAsset: OptionalAgentGlbAsset) => {
+    if (root.userData.disposed || loadSignal?.aborted) return;
+    mountedRiggedGlb = true;
+
+    if (trainingBotRig) {
+      trainingBotRig.group.visible = false;
+      trainingBotRig.group.traverse(disableRaycast);
+      trainingBotRig = null;
+      bundleHeadMesh = headMesh;
+      bundleTorsoMesh = torsoMesh;
+      bundleLeftLeg = leftLeg;
+      bundleRightLeg = rightLeg;
+    }
+
+    const prevVmesh = root.getObjectByName('officialVmeshBody');
+    if (prevVmesh) root.remove(prevVmesh);
+    const prevRigged = root.getObjectByName('riggedAgentGlbBody');
+    if (prevRigged) root.remove(prevRigged);
+
+    while (leftLeg.children.length > 0) leftLeg.remove(leftLeg.children[0]);
+    while (rightLeg.children.length > 0) rightLeg.remove(rightLeg.children[0]);
+
+    const riggedHeadGeo = new THREE.SphereGeometry(0.165, 14, 12);
+    const riggedTorsoGeo = new THREE.CylinderGeometry(0.20, 0.18, 0.56, 12);
+    const riggedLegGeo = new THREE.CylinderGeometry(0.115, 0.095, 0.82, 10);
+    (headMesh as THREE.Mesh).geometry = riggedHeadGeo;
+    (torsoMesh as THREE.Mesh).geometry = riggedTorsoGeo;
+    (leftLeg as THREE.Mesh).geometry = riggedLegGeo;
+    (rightLeg as THREE.Mesh).geometry = riggedLegGeo;
+
+    headMesh.userData.hitZone = 'head';
+    torsoMesh.userData.hitZone = 'body';
+    leftLeg.userData.hitZone = 'limb';
+    rightLeg.userData.hitZone = 'limb';
+    leftUpperArm.userData.hitZone = 'limb';
+    leftForearm.userData.hitZone = 'limb';
+    rightUpperArm.userData.hitZone = 'limb';
+    rightForearm.userData.hitZone = 'limb';
+
+    if (options?.isShowcase) {
+      headMesh.visible = false;
+      torsoMesh.visible = false;
+      leftLeg.visible = false;
+      rightLeg.visible = false;
+      leftUpperArm.visible = false;
+      leftForearm.visible = false;
+      rightUpperArm.visible = false;
+      rightForearm.visible = false;
+    } else {
+      const hitProxyMat = new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        colorWrite: false,
+      });
+      const hitColliders: THREE.Mesh[] = [
+        headMesh,
+        torsoMesh,
+        leftLeg,
+        rightLeg,
+        leftUpperArm,
+        leftForearm,
+        rightUpperArm,
+        rightForearm,
+      ];
+      for (const collider of hitColliders) {
+        collider.material = hitProxyMat;
+        collider.visible = true;
+        collider.castShadow = false;
+        enableRaycast(collider);
+      }
+      headMesh.position.set(0, 1.56, 0);
+      torsoMesh.position.set(0, 1.15, 0);
+      leftLeg.position.set(-0.105, 0.45, 0);
+      rightLeg.position.set(0.105, 0.45, 0);
+    }
+
+    let glbGroup = cloneOptionalAgentGlbScene(glbAsset);
+    if (!glbGroup.userData?.agentGlbNormalized) {
+      glbGroup = normalizeAgentGlbScene(glbGroup).group;
+    }
+    glbGroup.name = 'riggedAgentGlbBody';
+    glbGroup.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.visible = true;
+        o.frustumCulled = false;
+        disableRaycast(o);
+      }
+    });
+    root.add(glbGroup);
+
+    const riggedKeepSet = new Set<THREE.Object3D>([
+      leftLeg,
+      rightLeg,
+      torsoMesh,
+      headMesh,
+      reconShell,
+      glbGroup,
+    ]);
+    if (!options?.isShowcase) {
+      riggedKeepSet.add(leftUpperArm);
+      riggedKeepSet.add(leftForearm);
+      riggedKeepSet.add(rightUpperArm);
+      riggedKeepSet.add(rightForearm);
+    }
+    if (!options?.hideWeapon) riggedKeepSet.add(rightHandJoint);
+    if (!options?.hideBadge) riggedKeepSet.add(badgeSprite);
+    for (const child of root.children) {
+      if (!riggedKeepSet.has(child)) {
+        child.visible = false;
+      }
+    }
+
+    try {
+      animController.bindModel(root, glbGroup, glbAsset.animations);
+      root.updateMatrixWorld(true);
+      const lLegBone = animController.getBone('leftUpperLeg') ?? animController.getBone('leftLowerLeg');
+      if (lLegBone) {
+        lLegBone.getWorldPosition(_syncBoneWorldPos);
+        _syncBoneLocalPos.copy(_syncBoneWorldPos);
+        root.worldToLocal(_syncBoneLocalPos);
+        riggedLeftLegBindY = _syncBoneLocalPos.y;
+      }
+      const rLegBone = animController.getBone('rightUpperLeg') ?? animController.getBone('rightLowerLeg');
+      if (rLegBone) {
+        rLegBone.getWorldPosition(_syncBoneWorldPos);
+        _syncBoneLocalPos.copy(_syncBoneWorldPos);
+        root.worldToLocal(_syncBoneLocalPos);
+        riggedRightLegBindY = _syncBoneLocalPos.y;
+      }
+      syncRiggedGlbBoneColliders(0);
+    } catch (bindErr) {
+      console.warn('[AgentModel] Failed to bind optional rigged GLB animator:', agentId, bindErr);
+    }
+    attachAimProCharacterShaderToHierarchy(glbGroup, 0.34);
+    if (!options?.isShowcase) {
+      attachEnemyHighlightShaderToHierarchy(glbGroup, highlightUniforms);
+    }
+    root.userData.isHighPolyVmesh = true;
+    root.userData.isRiggedAgentGlb = true;
+    options?.onModelReady?.();
+  };
+
+  if (useTrainingBotRig) {
+    const syncBotGlb = getCachedOptionalAgentGlbSync('training_bot');
+    if (syncBotGlb) {
+      applyOptionalRiggedGlb(syncBotGlb);
+    } else if (typeof window !== 'undefined' && !isOptionalAgentGlbKnownUnavailable('training_bot')) {
+      loadOptionalAgentGlb('training_bot', loadPriority, loadSignal)
+        .then((glbAsset) => {
+          if (glbAsset && !root.userData.disposed && !loadSignal?.aborted) {
+            applyOptionalRiggedGlb(glbAsset);
+          }
+        })
+        .catch(() => {
+          // Negative cached inside vmeshLoader
+        });
+    }
+  } else {
+    const syncOptGlb = getCachedOptionalAgentGlbSync(agentId);
+    if (syncOptGlb && !hasDriveOverride && !isCustomGlb) {
+      applyOptionalRiggedGlb(syncOptGlb);
+    }
+  }
+
   // Upgrade agent & 3P held weapon to full-polygon official .vmesh 3D geometries + full PBR maps (DF + NM + ORM + EM)
-  if (!useTrainingBotRig && typeof window !== 'undefined') {
+  if (!useTrainingBotRig && !mountedRiggedGlb && typeof window !== 'undefined') {
     const slug = getAgentVmeshSlug(agentId);
     const pbrSpec = AGENT_PBR_MANIFEST[slug];
     const driveModelOverride = getAgentDriveModelOverride(agentId);
     const driveFaceOverrideUrl = getAgentFaceTextureOverride(agentId);
-
-    const loadPriority = options?.priority ?? AssetPriority.HIGH;
-    const loadSignal = options?.signal;
 
     if (driveModelOverride) {
       // Mount the user's Google Drive 3D model cleanly while preserving invisible head/body/limb hitboxes for combat raycasting
@@ -6685,201 +7153,191 @@ export function buildAgentModel(
         options?.onModelReady?.();
       };
 
-      let mountedRiggedGlb = false;
-      const applyOptionalRiggedGlb = (glbAsset: OptionalAgentGlbAsset) => {
-        if (root.userData.disposed || loadSignal?.aborted) return;
-        mountedRiggedGlb = true;
-        const prevVmesh = root.getObjectByName('officialVmeshBody');
-        if (prevVmesh) root.remove(prevVmesh);
-        const prevRigged = root.getObjectByName('riggedAgentGlbBody');
-        if (prevRigged) root.remove(prevRigged);
-
-        while (leftLeg.children.length > 0) leftLeg.remove(leftLeg.children[0]);
-        while (rightLeg.children.length > 0) rightLeg.remove(rightLeg.children[0]);
-
-        if (options?.isShowcase) {
-          headMesh.visible = false;
-          torsoMesh.visible = false;
-          leftLeg.visible = false;
-          rightLeg.visible = false;
-        } else {
-          const hitProxyMat = new THREE.MeshBasicMaterial({
-            transparent: true,
-            opacity: 0,
-            depthWrite: false,
-            colorWrite: false,
-          });
-          (headMesh as THREE.Mesh).material = hitProxyMat;
-          (torsoMesh as THREE.Mesh).material = hitProxyMat;
-          (leftLeg as THREE.Mesh).material = hitProxyMat;
-          (rightLeg as THREE.Mesh).material = hitProxyMat;
-          (leftUpperArm as THREE.Mesh).material = hitProxyMat;
-          (leftForearm as THREE.Mesh).material = hitProxyMat;
-          (rightUpperArm as THREE.Mesh).material = hitProxyMat;
-          (rightForearm as THREE.Mesh).material = hitProxyMat;
-          headMesh.castShadow = false;
-          torsoMesh.castShadow = false;
-          leftLeg.castShadow = false;
-          rightLeg.castShadow = false;
-          leftUpperArm.castShadow = false;
-          leftForearm.castShadow = false;
-          rightUpperArm.castShadow = false;
-          rightForearm.castShadow = false;
-        }
-
-        const glbGroup = cloneOptionalAgentGlbScene(glbAsset);
-        glbGroup.name = 'riggedAgentGlbBody';
-        glbGroup.traverse((o) => {
-          if (o instanceof THREE.Mesh) {
-            o.visible = true;
-            o.frustumCulled = false;
-            disableRaycast(o);
-          }
-        });
-        root.add(glbGroup);
-        keepSet.add(glbGroup);
-        hideProceduralParts();
-        try {
-          animController.bindModel(root, glbGroup, glbAsset.animations);
-        } catch (bindErr) {
-          console.warn('[AgentModel] Failed to bind optional rigged GLB animator:', agentId, bindErr);
-        }
-        attachAimProCharacterShaderToHierarchy(glbGroup, 0.58);
-        if (!options?.isShowcase) {
-          attachEnemyHighlightShaderToHierarchy(glbGroup, highlightUniforms);
-        }
-        root.userData.isHighPolyVmesh = true;
-        root.userData.isRiggedAgentGlb = true;
-        options?.onModelReady?.();
-      };
-
       const syncOptGlb = getCachedOptionalAgentGlbSync(agentId);
       if (syncOptGlb) {
         applyOptionalRiggedGlb(syncOptGlb);
       } else {
-        const syncVmesh = getCachedAgentVmeshSync(agentId);
-        if (syncVmesh) {
-          // Already cached: apply official Sketchfab/KA .vmesh synchronously on frame 0
-          applyOfficialVmesh(syncVmesh);
-        } else {
-          // Hide simplified procedural geometry while the official .vmesh streams in (with 3x retry)
-          hideProceduralParts();
-          if (options?.isShowcase) {
-            headMesh.visible = false;
-            torsoMesh.visible = false;
-            leftLeg.visible = false;
-            rightLeg.visible = false;
+        const mountVmeshFallback = () => {
+          if (mountedRiggedGlb || root.userData.disposed || loadSignal?.aborted) return;
+          const syncVmesh = getCachedAgentVmeshSync(agentId);
+          if (syncVmesh) {
+            applyOfficialVmesh(syncVmesh);
           } else {
-            const standbyHitMat = new THREE.MeshBasicMaterial({
-              transparent: true,
-              opacity: 0,
-              depthWrite: false,
-              colorWrite: false,
-            });
-            for (const legChild of leftLeg.children) legChild.visible = false;
-            for (const legChild of rightLeg.children) legChild.visible = false;
-            (headMesh as THREE.Mesh).material = standbyHitMat;
-            (torsoMesh as THREE.Mesh).material = standbyHitMat;
-            (leftLeg as THREE.Mesh).material = standbyHitMat;
-            (rightLeg as THREE.Mesh).material = standbyHitMat;
-            (leftUpperArm as THREE.Mesh).material = standbyHitMat;
-            (leftForearm as THREE.Mesh).material = standbyHitMat;
-            (rightUpperArm as THREE.Mesh).material = standbyHitMat;
-            (rightForearm as THREE.Mesh).material = standbyHitMat;
-            headMesh.castShadow = false;
-            torsoMesh.castShadow = false;
-            leftLeg.castShadow = false;
-            rightLeg.castShadow = false;
-            leftUpperArm.castShadow = false;
-            leftForearm.castShadow = false;
-            rightUpperArm.castShadow = false;
-            rightForearm.castShadow = false;
-          }
-
-          loadAgentVmesh(agentId, loadPriority, loadSignal).then((vmesh) => {
-            if (root.userData.disposed || loadSignal?.aborted || mountedRiggedGlb) return;
-            if (vmesh) {
-              applyOfficialVmesh(vmesh);
+            // Hide simplified procedural geometry while the official .vmesh streams in (with 3x retry)
+            hideProceduralParts();
+            if (options?.isShowcase) {
+              headMesh.visible = false;
+              torsoMesh.visible = false;
+              leftLeg.visible = false;
+              rightLeg.visible = false;
             } else {
-              options?.onModelError?.();
-              // Only restore fallback visuals if all network retries failed
-              for (const child of root.children) {
-                if (child === reconShell) continue;
-                if (child === rightHandJoint && options?.hideWeapon) continue;
-                if (child === badgeSprite && options?.hideBadge) continue;
-                child.visible = true;
-              }
-              for (const legChild of leftLeg.children) legChild.visible = true;
-              for (const legChild of rightLeg.children) legChild.visible = true;
-              (headMesh as THREE.Mesh).material = skinMat;
-              (torsoMesh as THREE.Mesh).material = jacketMat;
-              (leftLeg as THREE.Mesh).material = trouserMat;
-              (rightLeg as THREE.Mesh).material = trouserMat;
-              headMesh.visible = true;
-              torsoMesh.visible = true;
-              leftLeg.visible = true;
-              rightLeg.visible = true;
+              const standbyHitMat = new THREE.MeshBasicMaterial({
+                transparent: true,
+                opacity: 0,
+                depthWrite: false,
+                colorWrite: false,
+              });
+              for (const legChild of leftLeg.children) legChild.visible = false;
+              for (const legChild of rightLeg.children) legChild.visible = false;
+              (headMesh as THREE.Mesh).material = standbyHitMat;
+              (torsoMesh as THREE.Mesh).material = standbyHitMat;
+              (leftLeg as THREE.Mesh).material = standbyHitMat;
+              (rightLeg as THREE.Mesh).material = standbyHitMat;
+              (leftUpperArm as THREE.Mesh).material = standbyHitMat;
+              (leftForearm as THREE.Mesh).material = standbyHitMat;
+              (rightUpperArm as THREE.Mesh).material = standbyHitMat;
+              (rightForearm as THREE.Mesh).material = standbyHitMat;
+              headMesh.castShadow = false;
+              torsoMesh.castShadow = false;
+              leftLeg.castShadow = false;
+              rightLeg.castShadow = false;
+              leftUpperArm.castShadow = false;
+              leftForearm.castShadow = false;
+              rightUpperArm.castShadow = false;
+              rightForearm.castShadow = false;
             }
-          });
-        }
 
-        // Automatically upgrade to rigged .glb (/models/agents/<slug>.glb) whenever available
+            loadAgentVmesh(agentId, loadPriority, loadSignal).then((vmesh) => {
+              if (root.userData.disposed || loadSignal?.aborted || mountedRiggedGlb) return;
+              if (vmesh) {
+                applyOfficialVmesh(vmesh);
+              } else {
+                options?.onModelError?.();
+                // Only restore fallback visuals if all network retries failed
+                for (const child of root.children) {
+                  if (child === reconShell) continue;
+                  if (child === rightHandJoint && options?.hideWeapon) continue;
+                  if (child === badgeSprite && options?.hideBadge) continue;
+                  child.visible = true;
+                }
+                for (const legChild of leftLeg.children) legChild.visible = true;
+                for (const legChild of rightLeg.children) legChild.visible = true;
+                (headMesh as THREE.Mesh).material = skinMat;
+                (torsoMesh as THREE.Mesh).material = jacketMat;
+                (leftLeg as THREE.Mesh).material = trouserMat;
+                (rightLeg as THREE.Mesh).material = trouserMat;
+                headMesh.visible = true;
+                torsoMesh.visible = true;
+                leftLeg.visible = true;
+                rightLeg.visible = true;
+              }
+            });
+          }
+        };
+
+        // Prioritize /models/agents/<agentId>.glb over .vmesh; fall back to .vmesh only when .glb is unavailable
         if (!isOptionalAgentGlbKnownUnavailable(agentId)) {
           loadOptionalAgentGlb(agentId, loadPriority, loadSignal)
             .then((glbAsset) => {
-              if (glbAsset && !root.userData.disposed && !loadSignal?.aborted) {
+              if (root.userData.disposed || loadSignal?.aborted) return;
+              if (glbAsset) {
                 applyOptionalRiggedGlb(glbAsset);
+              } else {
+                mountVmeshFallback();
               }
             })
             .catch(() => {
-              // Negative cached inside vmeshLoader
+              mountVmeshFallback();
             });
+        } else {
+          mountVmeshFallback();
         }
       }
     }
   }
 
-  // Dynamic 3P real high-poly .vmesh weapon mount (matches actor's actual equipped weapon at HIGH priority)
+  // Dynamic 3P weapon mount: prioritizes <weaponId>_<skinId>.glb -> <weaponId>.glb -> .vmesh -> procedural fallback
   let currentTpWeaponId: WeaponId | null = null;
-  let currentTpMesh: THREE.Mesh | null = null;
+  let currentTpSkinId: string | null = null;
+  let currentTpObject: THREE.Object3D | null = null;
   let tpWeaponReqSeq = 0;
 
+  const clearCurrentTpObject = () => {
+    if (!currentTpObject) return;
+    weaponGroup.remove(currentTpObject);
+    if (currentTpObject instanceof THREE.Mesh && currentTpObject.material instanceof THREE.Material) {
+      currentTpObject.material.dispose();
+    }
+    currentTpObject = null;
+  };
+
   const setWeapon = (weaponId: WeaponId) => {
-    if (options?.hideWeapon || root.userData.disposed || typeof window === 'undefined') return;
-    if (currentTpWeaponId === weaponId && currentTpMesh) return;
+    if (options?.hideWeapon || root.userData.disposed) return;
+    const activeTheme = getWeaponSkinTheme(weaponId);
+    if (currentTpWeaponId === weaponId && currentTpSkinId === activeTheme.id && currentTpObject) return;
     currentTpWeaponId = weaponId;
+    currentTpSkinId = activeTheme.id;
     const reqSeq = ++tpWeaponReqSeq;
 
-    const activeTheme = getWeaponSkinTheme(weaponId);
     const tpSlug = activeTheme.customMeshOverrides?.[weaponId] || weaponId;
     const tpPose = getThirdPersonWeaponPose(weaponId);
-    const detailMaps = getWeaponDetailMaps(textureScope);
+
+    const mountTpWeaponGlb = (glbAsset: WeaponGlbAsset | null): boolean => {
+      if (root.userData.disposed || options?.signal?.aborted || reqSeq !== tpWeaponReqSeq) return false;
+      if (!glbAsset) return false;
+
+      for (const part of tpFallbackParts) part.visible = false;
+      clearCurrentTpObject();
+
+      let glbRoot = cloneWeaponGlbScene(glbAsset);
+      if (!glbRoot.userData?.weaponGlbNormalized) {
+        glbRoot = normalizeWeaponGlbScene(glbRoot, weaponId).group;
+      }
+      glbRoot.name = `tpWeaponGlb_${weaponId}`;
+      glbRoot.userData.weaponGlbSlug = glbAsset.slug;
+      glbRoot.userData.weaponId = weaponId;
+      glbRoot.position.set(tpPose.pos[0], tpPose.pos[1] * 0.45, tpPose.pos[2] * 0.25);
+      glbRoot.rotation.set(tpPose.rot[0], tpPose.rot[1], tpPose.rot[2]);
+      glbRoot.scale.setScalar(0.84);
+      glbRoot.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = true;
+          disableRaycast(obj);
+        }
+      });
+      weaponGroup.add(glbRoot);
+      currentTpObject = glbRoot;
+
+      const rawTip =
+        (glbRoot.userData?.muzzleTipLocal as [number, number, number] | undefined) ??
+        glbAsset.muzzleTipLocal;
+      if (weaponId !== 'knife' && rawTip) {
+        const tipX = Array.isArray(rawTip) ? rawTip[0] : rawTip.x;
+        const tipY = Array.isArray(rawTip) ? rawTip[1] : rawTip.y;
+        const tipZ = Array.isArray(rawTip) ? rawTip[2] : rawTip.z;
+        tpMuzzleFlash.position.set(
+          glbRoot.position.x + tipX * 0.84,
+          glbRoot.position.y + tipY * 0.84,
+          glbRoot.position.z + tipZ * 0.84 - 0.02
+        );
+      } else {
+        tpMuzzleFlash.position.set(0, 0.068, -0.63);
+      }
+      return true;
+    };
 
     const mountTpWeapon = (wepGeo: THREE.BufferGeometry | null) => {
       if (root.userData.disposed || options?.signal?.aborted || reqSeq !== tpWeaponReqSeq) return;
       if (!wepGeo) {
-        if (!currentTpMesh) {
+        if (!currentTpObject) {
           for (const part of tpFallbackParts) part.visible = true;
         }
         return;
       }
       for (const part of tpFallbackParts) part.visible = false;
+      clearCurrentTpObject();
 
-      if (currentTpMesh) {
-        weaponGroup.remove(currentTpMesh);
-        if (currentTpMesh.material instanceof THREE.Material) {
-          currentTpMesh.material.dispose();
-        }
-        currentTpMesh = null;
-      }
-
-      const tpSkinTex = getWeaponSkinTexture(activeTheme, weaponId, textureScope);
+      const detailMaps = typeof document !== 'undefined' ? getWeaponDetailMaps(textureScope) : null;
+      const tpSkinTex =
+        typeof document !== 'undefined'
+          ? getWeaponSkinTexture(activeTheme, weaponId, textureScope)
+          : null;
       if (tpSkinTex) tpSkinTex.userData.sharedCache = true;
       const tpWepMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: tpSkinTex,
-        roughnessMap: detailMaps.roughnessMap,
-        bumpMap: detailMaps.bumpMap,
+        roughnessMap: detailMaps?.roughnessMap ?? null,
+        bumpMap: detailMaps?.bumpMap ?? null,
         bumpScale: 0.0025,
         roughness: Math.min(0.84, activeTheme.roughness + 0.24),
         metalness: activeTheme.id === 'standard' ? 0.62 : Math.min(0.84, activeTheme.metalness * 0.88),
@@ -6904,7 +7362,7 @@ export function buildAgentModel(
       tpMesh.castShadow = true;
       disableRaycast(tpMesh);
       weaponGroup.add(tpMesh);
-      currentTpMesh = tpMesh;
+      currentTpObject = tpMesh;
 
       // Snap 3P muzzle flash precisely to the loaded weapon's barrel tip
       if (weaponId !== 'knife' && wepGeo.boundingBox) {
@@ -6918,15 +7376,43 @@ export function buildAgentModel(
       }
     };
 
-    const syncTpGeo = getCachedWeaponVmeshSync(tpSlug);
-    if (syncTpGeo) {
-      mountTpWeapon(syncTpGeo);
+    const syncTpGlb = getCachedWeaponGlbForSkinSync(weaponId, activeTheme.id, tpSlug);
+    if (syncTpGlb && mountTpWeaponGlb(syncTpGlb)) {
+      return;
+    }
+
+    const mountTpVmeshFallback = () => {
+      const syncTpGeo = getCachedWeaponVmeshSync(tpSlug);
+      if (syncTpGeo) {
+        mountTpWeapon(syncTpGeo);
+      } else if (typeof window !== 'undefined') {
+        loadWeaponVmesh(tpSlug, AssetPriority.HIGH, options?.signal).then(mountTpWeapon);
+      }
+    };
+
+    const allGlbUnavailable = isWeaponGlbAllCandidatesUnavailable(weaponId, activeTheme.id, tpSlug);
+    if (!allGlbUnavailable && typeof window !== 'undefined') {
+      loadWeaponGlbWithSkinPriority(
+        weaponId,
+        activeTheme.id,
+        tpSlug,
+        AssetPriority.HIGH,
+        options?.signal
+      )
+        .then((glbAsset) => {
+          if (!mountTpWeaponGlb(glbAsset)) {
+            mountTpVmeshFallback();
+          }
+        })
+        .catch(() => {
+          mountTpVmeshFallback();
+        });
     } else {
-      loadWeaponVmesh(tpSlug, AssetPriority.HIGH, options?.signal).then(mountTpWeapon);
+      mountTpVmeshFallback();
     }
   };
 
-  if (typeof window !== 'undefined' && !options?.hideWeapon) {
+  if (!options?.hideWeapon) {
     setWeapon(options?.initialWeaponId ?? 'vandal');
   }
 
@@ -7301,18 +7787,21 @@ export function buildAgentModel(
         const chestBone = isSkeletalRig
           ? animController.getBone('chest') ?? animController.getBone('spine')
           : null;
-        const leftLegBone = isSkeletalRig ? animController.getBone('leftUpperLeg') : null;
-        const rightLegBone = isSkeletalRig ? animController.getBone('rightUpperLeg') : null;
+        const leftLegBone = isSkeletalRig
+          ? animController.getBone('leftUpperLeg') ?? animController.getBone('leftLowerLeg')
+          : null;
+        const rightLegBone = isSkeletalRig
+          ? animController.getBone('rightUpperLeg') ?? animController.getBone('rightLowerLeg')
+          : null;
 
         if (headBone) {
           headBone.getWorldPosition(_boneWorldPos);
           _boneLocalPos.copy(_boneWorldPos);
           root.worldToLocal(_boneLocalPos);
-          // Clamp within sane humanoid envelope in case a custom GLB has an offset head bone origin
           headMesh.position.set(
-            THREE.MathUtils.clamp(_boneLocalPos.x, -0.35, 0.35),
-            THREE.MathUtils.clamp(_boneLocalPos.y, 0.85, 1.85),
-            THREE.MathUtils.clamp(_boneLocalPos.z, -0.35, 0.35)
+            THREE.MathUtils.clamp(_boneLocalPos.x, -0.65, 0.65),
+            THREE.MathUtils.clamp(_boneLocalPos.y, 0.15, 1.95),
+            THREE.MathUtils.clamp(_boneLocalPos.z, -0.65, 0.65)
           );
         } else {
           headMesh.position.copy(res.headCenterLocal);
@@ -7323,10 +7812,11 @@ export function buildAgentModel(
           chestBone.getWorldPosition(_boneWorldPos);
           _boneLocalPos.copy(_boneWorldPos);
           root.worldToLocal(_boneLocalPos);
+          const maxTorsoY = headBone ? headMesh.position.y - 0.43 : 1.65;
           torsoMesh.position.set(
-            THREE.MathUtils.clamp(_boneLocalPos.x, -0.35, 0.35),
-            THREE.MathUtils.clamp(_boneLocalPos.y, 0.55, 1.45),
-            THREE.MathUtils.clamp(_boneLocalPos.z, -0.35, 0.35)
+            THREE.MathUtils.clamp(_boneLocalPos.x, -0.65, 0.65),
+            THREE.MathUtils.clamp(Math.min(_boneLocalPos.y, maxTorsoY), 0.15, 1.65),
+            THREE.MathUtils.clamp(_boneLocalPos.z, -0.65, 0.65)
           );
         } else {
           torsoMesh.position.copy(res.torsoCenterLocal);
@@ -7338,10 +7828,14 @@ export function buildAgentModel(
           leftLegBone.getWorldPosition(_boneWorldPos);
           _boneLocalPos.copy(_boneWorldPos);
           root.worldToLocal(_boneLocalPos);
+          const legOffsetY =
+            root.userData.isRiggedAgentGlb && riggedLeftLegBindY > 0.62
+              ? -0.34 * (1 - smoothCrouchWeight * 0.4)
+              : 0;
           leftLeg.position.set(
-            THREE.MathUtils.clamp(_boneLocalPos.x, -0.32, 0.02),
-            THREE.MathUtils.clamp(_boneLocalPos.y, 0.35, 0.98),
-            THREE.MathUtils.clamp(_boneLocalPos.z, -0.35, 0.35)
+            THREE.MathUtils.clamp(_boneLocalPos.x, -0.55, 0.55),
+            THREE.MathUtils.clamp(_boneLocalPos.y + legOffsetY, 0.10, 1.05),
+            THREE.MathUtils.clamp(_boneLocalPos.z, -0.55, 0.55)
           );
         } else {
           leftLeg.position.set(
@@ -7354,10 +7848,14 @@ export function buildAgentModel(
           rightLegBone.getWorldPosition(_boneWorldPos);
           _boneLocalPos.copy(_boneWorldPos);
           root.worldToLocal(_boneLocalPos);
+          const legOffsetY =
+            root.userData.isRiggedAgentGlb && riggedRightLegBindY > 0.62
+              ? -0.34 * (1 - smoothCrouchWeight * 0.4)
+              : 0;
           rightLeg.position.set(
-            THREE.MathUtils.clamp(_boneLocalPos.x, -0.02, 0.32),
-            THREE.MathUtils.clamp(_boneLocalPos.y, 0.35, 0.98),
-            THREE.MathUtils.clamp(_boneLocalPos.z, -0.35, 0.35)
+            THREE.MathUtils.clamp(_boneLocalPos.x, -0.55, 0.55),
+            THREE.MathUtils.clamp(_boneLocalPos.y + legOffsetY, 0.10, 1.05),
+            THREE.MathUtils.clamp(_boneLocalPos.z, -0.55, 0.55)
           );
         } else {
           rightLeg.position.set(
@@ -7370,7 +7868,7 @@ export function buildAgentModel(
         leftLeg.rotation.set(res.thighAngleL * 0.38, 0, legStrafeTilt);
         rightLeg.rotation.set(res.thighAngleR * 0.38, 0, -legStrafeTilt);
 
-        // Keep invisible arm hitZone ('body') proxies aligned with exact 2-bone IK weapon stance
+        // Keep invisible arm hitZone proxies aligned with skeletal arm bones or 2-bone IK weapon stance
         alignLimbCylinder(leftUpperArm, res.leftShoulder, res.leftElbow);
         alignLimbCylinder(leftForearm, res.leftElbow, res.leftHand);
         alignLimbCylinder(rightUpperArm, res.rightShoulder, res.rightElbow);
@@ -7385,10 +7883,18 @@ export function buildAgentModel(
 
   return {
     root,
-    headMesh: bundleHeadMesh,
-    torsoMesh: bundleTorsoMesh,
-    leftLeg: bundleLeftLeg,
-    rightLeg: bundleRightLeg,
+    get headMesh() {
+      return bundleHeadMesh;
+    },
+    get torsoMesh() {
+      return bundleTorsoMesh;
+    },
+    get leftLeg() {
+      return bundleLeftLeg;
+    },
+    get rightLeg() {
+      return bundleRightLeg;
+    },
     rightHandJoint,
     weaponGroup,
     reconOutlineMat,
@@ -7404,6 +7910,8 @@ export function buildAgentModel(
     setWeapon,
     updateLocomotion,
     getAnimState: () => animController.getState(),
+    getAnimController: () => animController,
+    hasRiggedGlb: () => Boolean(root.userData.isRiggedAgentGlb),
   };
 }
 

@@ -5317,6 +5317,7 @@ export class TacticalGameEngine {
 
     const ensured = this.ensureViewModel(wId, AssetPriority.CRITICAL);
     this.resetViewModelReloadPose(ensured);
+    ensured?.playGlbClip?.('draw', WEAPONS[wId].equipTime);
     const vmEnabled = this.isViewModelEnabled();
     (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
       const vm = this.viewModels[k];
@@ -5713,6 +5714,7 @@ export class TacticalGameEngine {
 
     if (e.code === 'KeyY' && this.playerAlive && !this.isReloading) {
       this.inspectTimer = 2.6;
+      this.activeViewModel?.playGlbClip?.('inspect', 2.6);
       audioEngine.playUiClick(true);
     }
     if (e.code === 'KeyF') {
@@ -5889,6 +5891,7 @@ export class TacticalGameEngine {
     const baseReload = this.overclockTimer > 0 ? cfg.reloadTime * 0.68 : cfg.reloadTime;
     this.reloadTimer = baseReload * this.customModsCache.reloadMult;
     this.reloadTotalDuration = Math.max(0.4, this.reloadTimer);
+    this.activeViewModel?.playGlbClip?.('reload', this.reloadTotalDuration);
     this.isScoped = false;
     this.isAds = false;
     this.scopeZoomLevel = 1;
@@ -7226,6 +7229,7 @@ export class TacticalGameEngine {
       this.meleeSwingDuration = isAltSpecial ? 0.44 : 0.30;
       this.meleeSwingTimer = this.meleeSwingDuration;
       this.meleeSwingDir = isAltSpecial ? 1 : -this.meleeSwingDir;
+      this.activeViewModel?.playGlbClip?.('fire', this.meleeSwingDuration);
       audioEngine.playGunshot('knife', 0, 0, false);
       this.performMeleeHit(isAltSpecial ? 75 : 50);
       return;
@@ -7295,6 +7299,7 @@ export class TacticalGameEngine {
     this.timeSinceLastShot = 0;
 
     // Spatialized gunshot + pooled brass shell casing ejection + AimPro viewmodel kick & seeded jitter
+    this.activeViewModel?.playGlbClip?.('fire');
     audioEngine.playGunshot(wId, 0, 0, this.isPlayerIndoors());
     this.botSoundSystem.emit(
       'gunshot',
@@ -11106,9 +11111,18 @@ export class TacticalGameEngine {
       const baseRotY = THREE.MathUtils.lerp(vm.restRot[1], vm.adsRot[1], easedAds);
       const baseRotZ = THREE.MathUtils.lerp(vm.restRot[2], vm.adsRot[2], easedAds);
 
+      // Advance embedded weapon GLB AnimationMixer (draw / fire / reload / inspect / idle clips)
+      vm.updateGlbMixer?.(dt);
+      const hasGlbDrawClip = Boolean(vm.hasGlbClip?.('draw'));
+      const hasGlbReloadClip = Boolean(vm.hasGlbClip?.('reload'));
+      const hasGlbInspectClip = Boolean(vm.hasGlbClip?.('inspect'));
+
       // Crisp Draw / Equip diagonal raise + visible slide/bolt cocking on boltGroup (or knife flourish)
       const equipDuration = Math.max(0.25, cfg.equipTime || 0.75);
-      const equipNorm = this.equipTimer > 0 ? THREE.MathUtils.clamp(this.equipTimer / equipDuration, 0, 1) : 0;
+      const equipNorm =
+        !hasGlbDrawClip && this.equipTimer > 0
+          ? THREE.MathUtils.clamp(this.equipTimer / equipDuration, 0, 1)
+          : 0;
       const equipRaise = Math.pow(equipNorm, 2.05);
       const equipDropY = -equipRaise * 0.40;
       const equipShiftX = equipRaise * 0.105;
@@ -11136,7 +11150,7 @@ export class TacticalGameEngine {
       const justCancelledReload = !this.isReloading && this.prevReloading;
       this.prevReloading = this.isReloading;
 
-      if (this.isReloading && wId !== 'knife') {
+      if (this.isReloading && wId !== 'knife' && !hasGlbReloadClip) {
         const p = THREE.MathUtils.clamp(1 - this.reloadTimer / Math.max(0.35, this.reloadTotalDuration), 0, 1);
         const tiltIn = Math.sin(Math.min(1, p / 0.15) * Math.PI * 0.5);
         const tiltOut = p > 0.88 ? Math.cos(((p - 0.88) / 0.12) * Math.PI * 0.5) : 1;
@@ -11248,7 +11262,10 @@ export class TacticalGameEngine {
         }
       }
 
-      const inspProgress = this.inspectTimer > 0 ? Math.sin((1 - this.inspectTimer / 2.6) * Math.PI) : 0;
+      const inspProgress =
+        !hasGlbInspectClip && this.inspectTimer > 0
+          ? Math.sin((1 - this.inspectTimer / 2.6) * Math.PI)
+          : 0;
       const inspectShiftX = inspProgress * -0.085;
       const inspectShiftY = inspProgress * 0.065;
       const inspectRotY = inspProgress * 0.62;

@@ -299,14 +299,24 @@ export function toggleFavoriteSkin(weaponId: string, skinId: string): boolean {
   return nowFav;
 }
 
+let memorySelectedWeaponSkins: Record<string, string> = {};
+
 export function getSelectedWeaponSkins(): Record<string, string> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          memorySelectedWeaponSkins = { ...parsed };
+          return parsed;
+        }
+      }
+    }
   } catch {
     // ignore
   }
-  return {};
+  return { ...memorySelectedWeaponSkins };
 }
 
 export function getWeaponSkinId(weaponId: string): string {
@@ -316,7 +326,9 @@ export function getWeaponSkinId(weaponId: string): string {
 
 export function getWeaponSkinTheme(weaponId: string, skinIdOverride?: string): WeaponSkinTheme {
   const skinId = skinIdOverride || getWeaponSkinId(weaponId);
-  const base = WEAPON_SKIN_THEMES.find(s => s.id === skinId) || WEAPON_SKIN_THEMES[0];
+  const base =
+    WEAPON_SKIN_THEMES.find((s) => s.id === skinId || s.id.startsWith(`${skinId}_`)) ||
+    WEAPON_SKIN_THEMES[0];
   const chroma = getWeaponChromaDef(weaponId);
   if (!chroma || chroma.id === 'base') {
     return base;
@@ -332,20 +344,28 @@ export function getWeaponSkinTheme(weaponId: string, skinIdOverride?: string): W
 }
 
 export function setWeaponSkinId(weaponId: string, skinId: string): void {
+  const map = getSelectedWeaponSkins();
+  map[weaponId] = skinId;
+  memorySelectedWeaponSkins = { ...map };
   try {
-    const map = getSelectedWeaponSkins();
-    map[weaponId] = skinId;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
-    window.dispatchEvent(new CustomEvent('val-weapon-skin-changed', { detail: { weaponId, skinId } }));
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+    }
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('val-weapon-skin-changed', { detail: { weaponId, skinId } }));
+    }
   } catch {
     // ignore
   }
 }
 
 export function setAllWeaponsSkinId(skinId: string): void {
+  const map: Record<string, string> = { '*': skinId };
+  memorySelectedWeaponSkins = { ...map };
   try {
-    const map: Record<string, string> = { '*': skinId };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+    }
     window.dispatchEvent(new CustomEvent('val-weapon-skin-changed', { detail: { weaponId: '*', skinId } }));
   } catch {
     // ignore

@@ -13,15 +13,36 @@ export interface VmeshData {
   triangleCount: number;
 }
 
+export interface WeaponGlbMetadata {
+  pos?: [number, number, number];
+  rot?: [number, number, number];
+  scale?: number | [number, number, number];
+  adsPos?: [number, number, number];
+  adsRot?: [number, number, number];
+  tpPos?: [number, number, number];
+  tpRot?: [number, number, number];
+  tpScale?: number;
+  muzzleTip?: [number, number, number];
+  forwardAxis?: '+x' | '-x' | '+z' | '-z' | '+y' | '-y';
+}
+
 export interface WeaponGlbAsset {
   scene: THREE.Group;
-  boundingBox: THREE.Box3;
+  boundingBox?: THREE.Box3;
+  animations?: THREE.AnimationClip[];
+  slug?: string;
+  metadata?: WeaponGlbMetadata | null;
+  muzzleTipLocal?: THREE.Vector3;
+  hasSkinnedMesh?: boolean;
+  normalizedSize?: THREE.Vector3;
 }
 
 export interface OptionalAgentGlbAsset {
   scene: THREE.Group;
   animations: THREE.AnimationClip[];
-  hasSkinnedMesh: boolean;
+  hasSkinnedMesh?: boolean;
+  boundingBox?: THREE.Box3;
+  normalizedHeight?: number;
 }
 
 const agentVmeshResolved = new Map<string, VmeshData>();
@@ -30,10 +51,79 @@ const agentGlbUnavailable = new Set<string>();
 const weaponVmeshResolved = new Map<string, THREE.BufferGeometry>();
 const weaponGlbResolved = new Map<string, WeaponGlbAsset>();
 const weaponGlbUnavailable = new Set<string>();
+const weaponGlbMetaResolved = new Map<string, WeaponGlbMetadata | null>();
+const weaponGlbMetaUnavailable = new Set<string>();
 const stlCache = new Map<string, Promise<THREE.BufferGeometry | null>>();
 
+export const WEAPON_TARGET_LENGTH_M: Record<string, number> = {
+  knife: 0.32,
+  classic: 0.22,
+  shorty: 0.42,
+  frenzy: 0.24,
+  ghost: 0.30,
+  sheriff: 0.29,
+  stinger: 0.48,
+  spectre: 0.58,
+  bucky: 0.82,
+  judge: 0.78,
+  bulldog: 0.70,
+  guardian: 0.94,
+  phantom: 0.84,
+  vandal: 0.82,
+  marshal: 1.04,
+  outlaw: 1.02,
+  operator: 1.18,
+  ares: 0.92,
+  odin: 1.00,
+};
+
+function applyPbrTextureDefaults(mat: THREE.Material, anisotropy = 8): void {
+  if (
+    mat instanceof THREE.MeshStandardMaterial ||
+    mat instanceof THREE.MeshPhysicalMaterial
+  ) {
+    if (mat.map) {
+      mat.map.colorSpace = THREE.SRGBColorSpace;
+      mat.map.anisotropy = Math.max(mat.map.anisotropy || 1, anisotropy);
+      mat.map.userData.sharedCache = true;
+      mat.map.needsUpdate = true;
+    }
+    if (mat.emissiveMap) {
+      mat.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+      mat.emissiveMap.anisotropy = Math.max(mat.emissiveMap.anisotropy || 1, anisotropy);
+      mat.emissiveMap.userData.sharedCache = true;
+      mat.emissiveMap.needsUpdate = true;
+    }
+    const dataMaps = [mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.aoMap];
+    for (const dm of dataMaps) {
+      if (dm) {
+        dm.colorSpace = THREE.NoColorSpace;
+        dm.anisotropy = Math.max(dm.anisotropy || 1, anisotropy);
+        dm.userData.sharedCache = true;
+        dm.needsUpdate = true;
+      }
+    }
+    if (!Number.isFinite(mat.envMapIntensity) || mat.envMapIntensity < 0.1) {
+      mat.envMapIntensity = 0.86;
+    }
+  } else if (mat instanceof THREE.MeshBasicMaterial && mat.map) {
+    mat.map.colorSpace = THREE.SRGBColorSpace;
+    mat.map.anisotropy = Math.max(mat.map.anisotropy || 1, anisotropy);
+    mat.map.userData.sharedCache = true;
+    mat.map.needsUpdate = true;
+  }
+}
+
+export function resolveOptionalAgentGlbSlug(agentId: string): string {
+  const norm = agentId.toLowerCase().trim();
+  if (norm === 'training_bot' || norm === 'trainingbot' || norm === 'training-bot') {
+    return 'training_bot';
+  }
+  return getAgentVmeshSlug(agentId);
+}
+
 export function getCachedOptionalAgentGlbSync(agentId: string): OptionalAgentGlbAsset | null {
-  const slug = getAgentVmeshSlug(agentId);
+  const slug = resolveOptionalAgentGlbSlug(agentId);
   return (
     agentGlbResolved.get(slug) ??
     assetManager.getCachedSync<OptionalAgentGlbAsset>(`agent:opt-glb:${slug}`) ??
@@ -42,17 +132,42 @@ export function getCachedOptionalAgentGlbSync(agentId: string): OptionalAgentGlb
 }
 
 export function isOptionalAgentGlbKnownUnavailable(agentId: string): boolean {
-  return agentGlbUnavailable.has(getAgentVmeshSlug(agentId));
+  return agentGlbUnavailable.has(resolveOptionalAgentGlbSlug(agentId));
 }
 
 export function registerOptionalAgentGlbAsset(
   agentId: string,
   asset: OptionalAgentGlbAsset | null
 ): void {
-  const slug = getAgentVmeshSlug(agentId);
+  const slug = resolveOptionalAgentGlbSlug(agentId);
   if (asset) {
     agentGlbUnavailable.delete(slug);
-    agentGlbResolved.set(slug, asset);
+    let hasSkinned = Boolean(asset.hasSkinnedMesh);
+    asset.scene.traverse((obj) => {
+      if ((obj as THREE.SkinnedMesh).isSkinnedMesh) hasSkinned = true;
+      if (obj instanceof THREE.Mesh) {
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => applyPbrTextureDefaults(m, 8));
+        } else if (obj.material) {
+          applyPbrTextureDefaults(obj.material, 8);
+        }
+      }
+    });
+    const norm = asset.scene.userData?.agentGlbNormalized
+      ? null
+      : normalizeAgentGlbScene(asset.scene);
+    const finalScene = norm ? norm.group : asset.scene;
+    finalScene.userData.agentGlbNormalized = true;
+    const finalBox = norm
+      ? norm.boundingBox
+      : asset.boundingBox ?? new THREE.Box3().setFromObject(finalScene);
+    agentGlbResolved.set(slug, {
+      ...asset,
+      scene: finalScene,
+      hasSkinnedMesh: hasSkinned,
+      boundingBox: finalBox,
+      normalizedHeight: norm ? norm.normalizedHeight : asset.normalizedHeight ?? 1.75,
+    });
   } else {
     agentGlbResolved.delete(slug);
     agentGlbUnavailable.add(slug);
@@ -78,27 +193,130 @@ export function cloneOptionalAgentGlbScene(asset: OptionalAgentGlbAsset): THREE.
   return cloned;
 }
 
+export function resolveWeaponGlbSlug(meshSlug: string): string {
+  return meshSlug
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_-]/g, '') || 'vandal';
+}
+
+export function getWeaponGlbPrioritySlugs(
+  weaponId: string,
+  skinId?: string,
+  customMeshOverrideSlug?: string
+): string[] {
+  const baseSlug = resolveWeaponGlbSlug(weaponId);
+  const candidates: string[] = [];
+  const normSkin = (skinId ? resolveWeaponGlbSlug(skinId) : '').split('__chroma_')[0];
+  if (normSkin && normSkin !== 'standard') {
+    candidates.push(`${baseSlug}_${normSkin}`);
+    const shortSkin = normSkin.split('_')[0];
+    if (shortSkin && shortSkin !== normSkin && shortSkin !== 'standard') {
+      const shortCandidate = `${baseSlug}_${shortSkin}`;
+      if (!candidates.includes(shortCandidate)) {
+        candidates.push(shortCandidate);
+      }
+    }
+  }
+  if (customMeshOverrideSlug) {
+    const customNorm = resolveWeaponGlbSlug(customMeshOverrideSlug);
+    if (customNorm && customNorm !== baseSlug && !candidates.includes(customNorm)) {
+      candidates.push(customNorm);
+    }
+  }
+  if (!candidates.includes(baseSlug)) {
+    candidates.push(baseSlug);
+  }
+  return candidates;
+}
+
 export function getCachedWeaponGlbSync(meshSlug: string): WeaponGlbAsset | null {
-  const resolvedSlug = resolveWeaponVmeshSlug(meshSlug);
+  const normalized = resolveWeaponGlbSlug(meshSlug);
+  const resolvedSlug = weaponGlbResolved.has(normalized)
+    ? normalized
+    : resolveWeaponVmeshSlug(meshSlug);
   return (
+    weaponGlbResolved.get(normalized) ??
     weaponGlbResolved.get(resolvedSlug) ??
+    assetManager.getCachedSync<WeaponGlbAsset>(`weapon:glb:${normalized}`) ??
     assetManager.getCachedSync<WeaponGlbAsset>(`weapon:glb:${resolvedSlug}`) ??
     null
   );
 }
 
+export function getCachedWeaponGlbForSkinSync(
+  weaponId: string,
+  skinId?: string,
+  customMeshOverrideSlug?: string
+): WeaponGlbAsset | null {
+  const slugs = getWeaponGlbPrioritySlugs(weaponId, skinId, customMeshOverrideSlug);
+  for (const slug of slugs) {
+    const hit = getCachedWeaponGlbSync(slug);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 export function isWeaponGlbKnownUnavailable(meshSlug: string): boolean {
-  return weaponGlbUnavailable.has(resolveWeaponVmeshSlug(meshSlug));
+  const normalized = resolveWeaponGlbSlug(meshSlug);
+  return weaponGlbUnavailable.has(normalized);
+}
+
+export function isWeaponGlbAllCandidatesUnavailable(
+  weaponId: string,
+  skinId?: string,
+  customMeshOverrideSlug?: string
+): boolean {
+  const slugs = getWeaponGlbPrioritySlugs(weaponId, skinId, customMeshOverrideSlug);
+  return slugs.every((s) => weaponGlbUnavailable.has(s));
 }
 
 export function registerWeaponGlbAsset(
   meshSlug: string,
   asset: WeaponGlbAsset | null
 ): void {
-  const resolvedSlug = resolveWeaponVmeshSlug(meshSlug);
+  const resolvedSlug = resolveWeaponGlbSlug(meshSlug);
   if (asset) {
     weaponGlbUnavailable.delete(resolvedSlug);
-    weaponGlbResolved.set(resolvedSlug, asset);
+    let hasSkinned = Boolean(asset.hasSkinnedMesh);
+    asset.scene.traverse((obj) => {
+      if ((obj as THREE.SkinnedMesh).isSkinnedMesh) hasSkinned = true;
+      if (obj instanceof THREE.Mesh) {
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => applyPbrTextureDefaults(m, 8));
+        } else if (obj.material) {
+          applyPbrTextureDefaults(obj.material, 8);
+        }
+      }
+    });
+    const baseWeaponId = resolvedSlug.split('_')[0] || 'vandal';
+    const norm = asset.scene.userData?.weaponGlbNormalized
+      ? null
+      : normalizeWeaponGlbScene(asset.scene, baseWeaponId, asset.metadata);
+    const finalScene = norm ? norm.group : asset.scene;
+    finalScene.userData.weaponGlbNormalized = true;
+    const bb = norm
+      ? norm.boundingBox
+      : asset.boundingBox
+      ? asset.boundingBox.clone()
+      : new THREE.Box3().setFromObject(finalScene);
+    const sz = norm ? norm.normalizedSize : new THREE.Vector3();
+    if (!norm) bb.getSize(sz);
+    const defaultMuzzle =
+      asset.muzzleTipLocal ??
+      norm?.muzzleTipLocal ??
+      new THREE.Vector3(0, bb.min.y + sz.y * 0.62, bb.min.z - 0.02);
+    const enriched: WeaponGlbAsset = {
+      ...asset,
+      scene: finalScene,
+      slug: asset.slug ?? resolvedSlug,
+      boundingBox: bb,
+      animations: asset.animations ?? [],
+      hasSkinnedMesh: hasSkinned,
+      normalizedSize: asset.normalizedSize ?? sz,
+      muzzleTipLocal: defaultMuzzle,
+    };
+    weaponGlbResolved.set(resolvedSlug, enriched);
   } else {
     weaponGlbResolved.delete(resolvedSlug);
     weaponGlbUnavailable.add(resolvedSlug);
@@ -106,7 +324,9 @@ export function registerWeaponGlbAsset(
 }
 
 export function cloneWeaponGlbScene(asset: WeaponGlbAsset): THREE.Group {
-  const cloned = asset.scene.clone(true);
+  const cloned = (
+    asset.hasSkinnedMesh ? SkeletonUtils.clone(asset.scene) : asset.scene.clone(true)
+  ) as THREE.Group;
   cloned.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
       if (obj.geometry) {
@@ -477,11 +697,89 @@ export function loadAgentVmesh(
   });
 }
 
+export function normalizeAgentGlbScene(
+  rawScene: THREE.Object3D,
+  targetHeight = 1.75
+): {
+  group: THREE.Group;
+  boundingBox: THREE.Box3;
+  hasSkinnedMesh: boolean;
+  normalizedHeight: number;
+} {
+  const wrapper = new THREE.Group();
+  rawScene.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(rawScene);
+  const size = new THREE.Vector3();
+  box.getSize(size);
+
+  // Auto-correct Z-up character exports (e.g. Blender Z-up -> Three.js Y-up)
+  if (size.z > size.y * 1.4 && size.z > size.x * 1.2) {
+    rawScene.rotation.x -= Math.PI / 2;
+    rawScene.updateMatrixWorld(true);
+    box.setFromObject(rawScene);
+    box.getSize(size);
+  }
+
+  const maxDim = Math.max(size.y, size.x, size.z, 0.05);
+  const height = Math.max(size.y, maxDim * 0.5, 0.05);
+  const scale = targetHeight / height;
+  rawScene.scale.multiplyScalar(scale);
+  rawScene.updateMatrixWorld(true);
+  box.setFromObject(rawScene);
+  const center = new THREE.Vector3();
+  box.getCenter(center);
+  rawScene.position.x -= center.x;
+  rawScene.position.z -= center.z;
+  rawScene.position.y -= box.min.y;
+  rawScene.updateMatrixWorld(true);
+
+  let hasSkinnedMesh = false;
+  rawScene.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+        hasSkinnedMesh = true;
+      }
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      obj.frustumCulled = false;
+      if (obj.geometry) {
+        if (!obj.geometry.attributes.normal) {
+          obj.geometry.computeVertexNormals();
+        }
+        obj.geometry.userData.sharedVmesh = true;
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (!m) continue;
+        if (
+          m instanceof THREE.MeshStandardMaterial ||
+          m instanceof THREE.MeshPhysicalMaterial
+        ) {
+          m.side = THREE.DoubleSide;
+        }
+        applyPbrTextureDefaults(m, 8);
+      }
+    }
+  });
+
+  wrapper.add(rawScene);
+  wrapper.updateMatrixWorld(true);
+  const normalizedBox = new THREE.Box3().setFromObject(wrapper);
+  const normalizedSize = new THREE.Vector3();
+  normalizedBox.getSize(normalizedSize);
+  return {
+    group: wrapper,
+    boundingBox: normalizedBox,
+    hasSkinnedMesh,
+    normalizedHeight: normalizedSize.y,
+  };
+}
+
 /**
  * Probes and loads an optional rigged .glb agent from /models/agents/<slug>.glb.
- * When present (e.g. a rigged SkinnedMesh + AnimationClip GLB), allows CharacterAnimationController
- * to drive skeletal/mixer animation in Tier 1/2 priority. When absent, negative-caches safely and
- * returns null so the caller seamlessly uses the standard .vmesh pipeline.
+ * Supports explicit 'training_bot' slug as well as standard agent IDs.
+ * When present, preserves SkinnedMesh, PBR textures, and embedded AnimationClips.
+ * When absent, negative-caches safely and returns null so the caller uses fallback geometry.
  */
 export function loadOptionalAgentGlb(
   agentId: string,
@@ -489,7 +787,7 @@ export function loadOptionalAgentGlb(
   signal?: AbortSignal
 ): Promise<OptionalAgentGlbAsset | null> {
   if (typeof window === 'undefined') return Promise.resolve(null);
-  const slug = getAgentVmeshSlug(agentId);
+  const slug = resolveOptionalAgentGlbSlug(agentId);
   const resolved = getCachedOptionalAgentGlbSync(agentId);
   if (resolved) return Promise.resolve(resolved);
   if (agentGlbUnavailable.has(slug)) return Promise.resolve(null);
@@ -546,63 +844,13 @@ export function loadOptionalAgentGlb(
         const gltf = await loader.parseAsync(buf, '');
         if (taskSignal.aborted) return null;
 
-        const wrapper = new THREE.Group();
-        const rawScene = gltf.scene;
-        rawScene.updateMatrixWorld(true);
-        const box = new THREE.Box3().setFromObject(rawScene);
-        const size = new THREE.Vector3();
-        box.getSize(size);
-        const scale = size.y > 0.05 ? 1.75 / size.y : 1.0;
-        rawScene.scale.multiplyScalar(scale);
-        rawScene.updateMatrixWorld(true);
-        box.setFromObject(rawScene);
-        const center = new THREE.Vector3();
-        box.getCenter(center);
-        rawScene.position.x -= center.x;
-        rawScene.position.z -= center.z;
-        rawScene.position.y -= box.min.y;
-        rawScene.updateMatrixWorld(true);
-
-        let hasSkinnedMesh = false;
-        rawScene.traverse((obj) => {
-          if (obj instanceof THREE.Mesh) {
-            if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
-              hasSkinnedMesh = true;
-            }
-            obj.castShadow = true;
-            obj.receiveShadow = true;
-            obj.frustumCulled = false;
-            if (obj.geometry) {
-              if (!obj.geometry.attributes.normal) {
-                obj.geometry.computeVertexNormals();
-              }
-              obj.geometry.userData.sharedVmesh = true;
-            }
-            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-            for (const m of mats) {
-              if (m instanceof THREE.MeshStandardMaterial) {
-                m.side = THREE.DoubleSide;
-                m.envMapIntensity = 0.86;
-                if (m.map) {
-                  m.map.colorSpace = THREE.SRGBColorSpace;
-                  m.map.userData.sharedCache = true;
-                  m.map.needsUpdate = true;
-                }
-                if (m.emissiveMap) {
-                  m.emissiveMap.colorSpace = THREE.SRGBColorSpace;
-                  m.emissiveMap.userData.sharedCache = true;
-                  m.emissiveMap.needsUpdate = true;
-                }
-              }
-            }
-          }
-        });
-
-        wrapper.add(rawScene);
+        const norm = normalizeAgentGlbScene(gltf.scene, 1.75);
         const asset: OptionalAgentGlbAsset = {
-          scene: wrapper,
+          scene: norm.group,
           animations: gltf.animations || [],
-          hasSkinnedMesh,
+          hasSkinnedMesh: norm.hasSkinnedMesh,
+          boundingBox: norm.boundingBox,
+          normalizedHeight: norm.normalizedHeight,
         };
         agentGlbResolved.set(slug, asset);
         return asset;
@@ -653,18 +901,236 @@ export function loadWeaponVmesh(
   });
 }
 
+function measureZEndRadius(obj: THREE.Object3D, minZ: number, maxZ: number): {
+  frontSpread: number;
+  rearSpread: number;
+} {
+  const span = Math.max(1e-4, maxZ - minZ);
+  const frontCut = minZ + span * 0.22;
+  const rearCut = maxZ - span * 0.22;
+  const v = new THREE.Vector3();
+  const frontBox = new THREE.Box3();
+  const rearBox = new THREE.Box3();
+  let frontCount = 0;
+  let rearCount = 0;
+
+  obj.updateMatrixWorld(true);
+  obj.traverse((child) => {
+    if (!(child instanceof THREE.Mesh) || !child.geometry) return;
+    const pos = child.geometry.attributes.position;
+    if (!pos) return;
+    const step = Math.max(1, Math.floor(pos.count / 240));
+    for (let i = 0; i < pos.count; i += step) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(child.matrixWorld);
+      if (v.z <= frontCut) {
+        frontBox.expandByPoint(v);
+        frontCount++;
+      } else if (v.z >= rearCut) {
+        rearBox.expandByPoint(v);
+        rearCount++;
+      }
+    }
+  });
+
+  const fSize = new THREE.Vector3();
+  const rSize = new THREE.Vector3();
+  if (frontCount > 0) frontBox.getSize(fSize);
+  if (rearCount > 0) rearBox.getSize(rSize);
+  return {
+    frontSpread: fSize.x * fSize.x + fSize.y * fSize.y,
+    rearSpread: rSize.x * rSize.x + rSize.y * rSize.y,
+  };
+}
+
+/**
+ * Normalizes any imported weapon GLB hierarchy (Blender/Sketchfab Z-up, +X/+Z/+Y exports, cm/mm/m scales)
+ * so barrel faces -Z, top sight faces +Y, length matches real meters, pistol grip rests near (0,0,0),
+ * and original node/bone hierarchy for embedded AnimationClips is preserved intact inside wrapper.
+ */
+export function normalizeWeaponGlbScene(
+  rawScene: THREE.Object3D,
+  weaponId: string,
+  metadata?: WeaponGlbMetadata | null
+): {
+  group: THREE.Group;
+  boundingBox: THREE.Box3;
+  muzzleTipLocal: THREE.Vector3;
+  hasSkinnedMesh: boolean;
+  normalizedSize: THREE.Vector3;
+} {
+  const wrapper = new THREE.Group();
+  wrapper.add(rawScene);
+  wrapper.updateMatrixWorld(true);
+
+  const box = new THREE.Box3().setFromObject(wrapper);
+  const size = new THREE.Vector3();
+  box.getSize(size);
+
+  if (metadata?.forwardAxis) {
+    switch (metadata.forwardAxis) {
+      case '+x':
+        rawScene.rotation.y += Math.PI / 2;
+        break;
+      case '-x':
+        rawScene.rotation.y -= Math.PI / 2;
+        break;
+      case '+z':
+        rawScene.rotation.y += Math.PI;
+        break;
+      case '-z':
+        break;
+      case '+y':
+        rawScene.rotation.x -= Math.PI / 2;
+        break;
+      case '-y':
+        rawScene.rotation.x += Math.PI / 2;
+        break;
+    }
+    wrapper.updateMatrixWorld(true);
+    box.setFromObject(wrapper);
+    box.getSize(size);
+  } else {
+    // Auto-orient longest axis along -Z and upright vertical along +Y
+    if (size.x > size.z * 1.15 && size.x >= size.y * 1.05) {
+      rawScene.rotation.y += Math.PI / 2;
+      wrapper.updateMatrixWorld(true);
+      box.setFromObject(wrapper);
+      box.getSize(size);
+    } else if (size.y > size.z * 1.15 && size.y > size.x * 1.15) {
+      rawScene.rotation.x -= Math.PI / 2;
+      wrapper.updateMatrixWorld(true);
+      box.setFromObject(wrapper);
+      box.getSize(size);
+    }
+
+    // If weapon is lying flat on its side (width >> height), stand it upright
+    if (size.x > size.y * 1.45 && size.z >= size.x) {
+      rawScene.rotation.z += Math.PI / 2;
+      wrapper.updateMatrixWorld(true);
+      box.setFromObject(wrapper);
+      box.getSize(size);
+    }
+
+    // Check front (-Z) vs rear (+Z) profile: barrel tip is narrower than receiver/stock
+    const { frontSpread, rearSpread } = measureZEndRadius(wrapper, box.min.z, box.max.z);
+    if (rearSpread > 1e-6 && frontSpread > rearSpread * 1.22) {
+      rawScene.rotation.y += Math.PI;
+      wrapper.updateMatrixWorld(true);
+      box.setFromObject(wrapper);
+      box.getSize(size);
+    }
+  }
+
+  const baseTargetLen = WEAPON_TARGET_LENGTH_M[weaponId.toLowerCase()] ?? 0.78;
+  const currentMaxLen = Math.max(size.z, size.x, size.y, 0.01);
+  const autoScale = baseTargetLen / currentMaxLen;
+  if (Array.isArray(metadata?.scale)) {
+    rawScene.scale.multiply(
+      new THREE.Vector3(metadata.scale[0], metadata.scale[1], metadata.scale[2])
+    );
+  } else if (typeof metadata?.scale === 'number' && Number.isFinite(metadata.scale)) {
+    rawScene.scale.multiplyScalar(autoScale * metadata.scale);
+  } else {
+    rawScene.scale.multiplyScalar(autoScale);
+  }
+
+  wrapper.updateMatrixWorld(true);
+  box.setFromObject(wrapper);
+  box.getSize(size);
+  const center = new THREE.Vector3();
+  box.getCenter(center);
+
+  // Align pistol grip / trigger area cleanly near (0, 0, 0) while barrel extends along -Z
+  const lowerId = weaponId.toLowerCase();
+  const gripZFrac =
+    lowerId === 'knife'
+      ? 0.34
+      : lowerId === 'classic' || lowerId === 'frenzy' || lowerId === 'ghost' || lowerId === 'sheriff'
+      ? 0.22
+      : 0.28;
+  const desiredGripZ = box.max.z - size.z * gripZFrac;
+  const desiredGripY = box.min.y + Math.min(0.085, size.y * 0.36);
+
+  rawScene.position.x -= center.x;
+  rawScene.position.y -= desiredGripY;
+  rawScene.position.z -= desiredGripZ;
+  wrapper.updateMatrixWorld(true);
+  box.setFromObject(wrapper);
+  box.getSize(size);
+
+  let hasSkinnedMesh = false;
+  wrapper.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      if ((obj as THREE.SkinnedMesh).isSkinnedMesh) hasSkinnedMesh = true;
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      obj.frustumCulled = false;
+      if (obj.geometry) {
+        if (!obj.geometry.attributes.normal) {
+          obj.geometry.computeVertexNormals();
+        }
+        obj.geometry.userData.sharedVmesh = true;
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m) applyPbrTextureDefaults(m, 8);
+      }
+    }
+  });
+
+  const muzzleTipLocal = metadata?.muzzleTip
+    ? new THREE.Vector3(metadata.muzzleTip[0], metadata.muzzleTip[1], metadata.muzzleTip[2])
+    : new THREE.Vector3(0, box.min.y + size.y * 0.62, box.min.z - 0.02);
+
+  return {
+    group: wrapper,
+    boundingBox: box,
+    muzzleTipLocal,
+    hasSkinnedMesh,
+    normalizedSize: size,
+  };
+}
+
+async function loadOptionalWeaponGlbMetadata(
+  slug: string,
+  signal?: AbortSignal
+): Promise<WeaponGlbMetadata | null> {
+  if (typeof window === 'undefined') return null;
+  if (weaponGlbMetaResolved.has(slug)) return weaponGlbMetaResolved.get(slug) ?? null;
+  if (weaponGlbMetaUnavailable.has(slug)) return null;
+  try {
+    const res = await fetch(resolvePublicAssetUrl(`/models/weapons/${slug}.json`), { signal });
+    if (!res.ok) {
+      if (res.status === 404) weaponGlbMetaUnavailable.add(slug);
+      return null;
+    }
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ctype.includes('json')) {
+      weaponGlbMetaUnavailable.add(slug);
+      return null;
+    }
+    const json = (await res.json()) as WeaponGlbMetadata;
+    weaponGlbMetaResolved.set(slug, json);
+    return json;
+  } catch {
+    weaponGlbMetaUnavailable.add(slug);
+    return null;
+  }
+}
+
 /**
  * Loads optional custom GLB weapon asset from /models/weapons/<slug>.glb.
  * Safely ignores missing assets (including Vite SPA HTML fallbacks) via negative caching
- * and GLB binary magic header check ('glTF').
+ * and GLB binary magic header check ('glTF'), normalizing scale & -Z forward axis.
  */
 export function loadWeaponGlb(
   meshSlug: string,
   priority: AssetPriority = AssetPriority.HIGH,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  weaponIdForScale?: string
 ): Promise<WeaponGlbAsset | null> {
   if (typeof window === 'undefined') return Promise.resolve(null);
-  const resolvedSlug = resolveWeaponVmeshSlug(meshSlug);
+  const resolvedSlug = resolveWeaponGlbSlug(meshSlug);
   const resolved = weaponGlbResolved.get(resolvedSlug);
   if (resolved) return Promise.resolve(resolved);
   if (weaponGlbUnavailable.has(resolvedSlug)) return Promise.resolve(null);
@@ -707,10 +1173,11 @@ export function loadWeaponGlb(
         return null;
       }
 
-      const [{ GLTFLoader }, { DRACOLoader }, { MeshoptDecoder }] = await Promise.all([
+      const [{ GLTFLoader }, { DRACOLoader }, { MeshoptDecoder }, metadata] = await Promise.all([
         import('three/addons/loaders/GLTFLoader.js'),
         import('three/addons/loaders/DRACOLoader.js'),
         import('three/addons/libs/meshopt_decoder.module.js'),
+        loadOptionalWeaponGlbMetadata(resolvedSlug, taskSignal),
       ]);
       if (taskSignal.aborted) return null;
 
@@ -724,13 +1191,19 @@ export function loadWeaponGlb(
       try {
         const gltf = await loader.parseAsync(buf, '');
         if (taskSignal.aborted) return null;
-        gltf.scene.traverse((obj) => {
-          if (obj instanceof THREE.Mesh && obj.geometry) {
-            obj.geometry.userData.sharedVmesh = true;
-          }
-        });
-        const boundingBox = new THREE.Box3().setFromObject(gltf.scene);
-        const asset: WeaponGlbAsset = { scene: gltf.scene, boundingBox };
+        const baseWeaponId =
+          weaponIdForScale || resolvedSlug.split('_')[0] || 'vandal';
+        const norm = normalizeWeaponGlbScene(gltf.scene, baseWeaponId, metadata);
+        const asset: WeaponGlbAsset = {
+          scene: norm.group,
+          boundingBox: norm.boundingBox,
+          animations: gltf.animations || [],
+          slug: resolvedSlug,
+          metadata,
+          muzzleTipLocal: norm.muzzleTipLocal,
+          hasSkinnedMesh: norm.hasSkinnedMesh,
+          normalizedSize: norm.normalizedSize,
+        };
         weaponGlbResolved.set(resolvedSlug, asset);
         return asset;
       } catch {
@@ -741,6 +1214,30 @@ export function loadWeaponGlb(
       }
     },
   });
+}
+
+/**
+ * Probes weapon GLBs in strict skin-override priority order:
+ * 1) /models/weapons/<weaponId>_<skinId>.glb
+ * 2) /models/weapons/<customOverrideSlug>.glb
+ * 3) /models/weapons/<weaponId>.glb
+ */
+export async function loadWeaponGlbWithSkinPriority(
+  weaponId: string,
+  skinId?: string,
+  customMeshOverrideSlug?: string,
+  priority: AssetPriority = AssetPriority.HIGH,
+  signal?: AbortSignal
+): Promise<WeaponGlbAsset | null> {
+  if (typeof window === 'undefined') return null;
+  const slugs = getWeaponGlbPrioritySlugs(weaponId, skinId, customMeshOverrideSlug);
+  for (const slug of slugs) {
+    if (signal?.aborted) return null;
+    if (weaponGlbUnavailable.has(slug)) continue;
+    const loaded = await loadWeaponGlb(slug, priority, signal, weaponId);
+    if (loaded) return loaded;
+  }
+  return null;
 }
 
 export function loadStlGeometry(url: string): Promise<THREE.BufferGeometry | null> {

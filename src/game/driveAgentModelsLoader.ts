@@ -294,11 +294,28 @@ function normalizeCharacterGroup(rawObj: THREE.Object3D): {
         std.color.setHex(0xffffff);
         if (std.map) {
           std.map.colorSpace = THREE.SRGBColorSpace;
+          std.map.anisotropy = Math.max(std.map.anisotropy || 1, 8);
           std.map.needsUpdate = true;
         }
-        std.roughness = Math.max(0.55, Math.min(0.92, std.roughness || 0.78));
-        std.metalness = Math.min(0.25, std.metalness || 0.05);
-        std.envMapIntensity = 0.34;
+        if (std.emissiveMap) {
+          std.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+          std.emissiveMap.anisotropy = Math.max(std.emissiveMap.anisotropy || 1, 8);
+          std.emissiveMap.needsUpdate = true;
+        }
+        for (const dm of [std.normalMap, std.roughnessMap, std.metalnessMap, std.aoMap]) {
+          if (dm) {
+            dm.colorSpace = THREE.NoColorSpace;
+            dm.anisotropy = Math.max(dm.anisotropy || 1, 8);
+            dm.needsUpdate = true;
+          }
+        }
+        if (!std.roughnessMap) {
+          std.roughness = Math.max(0.55, Math.min(0.92, std.roughness || 0.78));
+        }
+        if (!std.metalnessMap) {
+          std.metalness = Math.min(0.25, std.metalness || 0.05);
+        }
+        std.envMapIntensity = 0.56;
         std.needsUpdate = true;
         return std;
       };
