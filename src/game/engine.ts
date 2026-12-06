@@ -69,6 +69,7 @@ import {
   WaypointNode,
 } from './map';
 import {
+  AIMPRO_HEAD_LEVEL_HEIGHT_M,
   getValorantLightingSpec,
   preloadValorantBaseTextures,
   setAimProVisualGuides,
@@ -1469,14 +1470,14 @@ export class TacticalGameEngine {
   ): WeaponViewModel | null {
     if (!this.weaponCameraGroup) return null;
     const expectedSkinTheme = getWeaponSkinTheme(wId);
-    const expectedCacheKey = `${expectedSkinTheme.id}:${expectedSkinTheme.primaryColor}:${expectedSkinTheme.accentColor}:${expectedSkinTheme.emissiveColor}`;
+    const expectedCacheKey = `${expectedSkinTheme.id}:${expectedSkinTheme.pattern}:${expectedSkinTheme.primaryColor}:${expectedSkinTheme.secondaryColor}:${expectedSkinTheme.accentColor}:${expectedSkinTheme.emissiveColor}`;
     const existing = this.viewModels[wId];
     if (
       existing &&
       existing.skinId === expectedSkinTheme.id &&
       (!existing.skinCacheKey || existing.skinCacheKey === expectedCacheKey)
     ) {
-      if (!existing.hasRealVmesh) {
+      if (!existing.hasRealGlb) {
         existing.ensureVmeshLoaded?.(priority, this.viewModelLoadController?.signal);
       }
       return existing;
@@ -1498,7 +1499,8 @@ export class TacticalGameEngine {
       this.settings.useLegacyWeaponVmesh !== false
     );
     vm.group.visible = false;
-    vm.group.position.set(0.24, -0.22, -0.34);
+    vm.group.position.set(vm.restPos[0], vm.restPos[1], vm.restPos[2]);
+    vm.group.rotation.set(vm.restRot[0], vm.restRot[1], vm.restRot[2]);
     this.weaponCameraGroup.add(vm.group);
     this.viewModels[wId] = vm;
     return vm;
@@ -1744,6 +1746,13 @@ export class TacticalGameEngine {
     const show3DHead = showHeadLine && (this.isSoftwareGl || !this.driveArena);
     const show3DGrid = showGroundGrid && this.isSoftwareGl;
     this.map?.setVisualGuides?.(show3DHead, show3DGrid);
+    for (const cover of this.practicePeekCovers) {
+      cover.traverse((child) => {
+        if (child.userData.isPeekHeadLine) {
+          child.visible = showHeadLine;
+        }
+      });
+    }
   }
 
   private applyDriveArenaToMap(arena: DriveMapArena) {
@@ -2428,6 +2437,10 @@ export class TacticalGameEngine {
     this.lastTime = performance.now();
     this.selectedMapPref = mapPref;
     const chosenMap = mapPref === 'random' ? pickRandomMapId() : mapPref;
+    if (mode === 'practice') {
+      this.startPracticeRange(undefined, chosenMap, agent);
+      return;
+    }
     if (chosenMap !== this.currentMapId || !this.driveArena) {
       this.switchMap(chosenMap);
     }
@@ -2539,12 +2552,8 @@ export class TacticalGameEngine {
     this.practiceController.resetStats(this.playerYaw, this.playerPitch);
     this.practiceController.setWeaponUsed(this.getCurrentWeaponId());
     this.rebuildPracticeBots();
-    this.roundBanner = {
-      title: 'PRACTICE RANGE',
-      subtitle: '射撃練習場 — [F2] 設定切替 / [B] 武器変更 / [R] リロード',
-      tone: 'neutral',
-    };
-    this.roundBannerTimer = 2.6;
+    this.roundBanner = null;
+    this.roundBannerTimer = 0;
   }
 
   private clearPracticePeekCovers() {
@@ -2589,10 +2598,23 @@ export class TacticalGameEngine {
 
       // Crisp cyan edge strip indicating the peek corner side
       const edgeGeo = new THREE.BoxGeometry(0.06, 2.28, 0.27);
-      const edgeMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+      const edgeMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, fog: false, toneMapped: false });
       const edgeStrip = new THREE.Mesh(edgeGeo, edgeMat);
       edgeStrip.position.set(slot.peekSide * 0.77, 0, 0);
       wallMesh.add(edgeStrip);
+
+      // Horizontal cyan head-level alignment band at 1.58m above local floor
+      const headBandGeo = new THREE.BoxGeometry(1.58, 0.052, 0.27);
+      const headBandMat = new THREE.MeshBasicMaterial({
+        color: 0x2ef2ff,
+        fog: false,
+        toneMapped: false,
+      });
+      const headBand = new THREE.Mesh(headBandGeo, headBandMat);
+      headBand.position.set(0, AIMPRO_HEAD_LEVEL_HEIGHT_M - 1.125, 0);
+      headBand.userData.isPeekHeadLine = true;
+      headBand.visible = Boolean(this.settings.headLevelGuideLines);
+      wallMesh.add(headBand);
 
       // Keep corner cover centered slightly toward the hiding side so peek swing clears cleanly
       wallMesh.position.x -= rightX * slot.peekSide * 0.22;
@@ -7513,6 +7535,7 @@ export class TacticalGameEngine {
     if (!isInfAmmo && this.magAmmo[wId] === 0 && this.reserveAmmo[wId] > 0) {
       this.startReload();
     }
+    this.emitHud();
   }
 
   private isPlayerIndoors(): boolean {
@@ -8466,6 +8489,7 @@ export class TacticalGameEngine {
         this.hitmarkerTimer = 0.18;
         audioEngine.playHitmarker(headshot);
       }
+      this.emitHud();
 
       if (this.isMultiplayer && weaponId === 'ability') {
         this.netClient?.send({
@@ -10158,11 +10182,11 @@ export class TacticalGameEngine {
         a.model.updateMuzzleFlash?.(dt);
         const fall = a.deathFallProgress ?? 0;
         if (fall > 0 && fall < 1) {
-          const nextFall = Math.min(1, fall + dt * 2.4);
+          const nextFall = Math.min(1, fall + dt * 3.2);
           a.deathFallProgress = nextFall;
           const ease = 1 - Math.pow(1 - nextFall, 3);
           a.model.root.visible = true;
-          this.applyActorDeathCollapse(a, dt, ease, 0.22, 0, 1);
+          this.applyActorDeathCollapse(a, dt, ease, 0.28, 0, 1);
           a.model.root.position.y = a.pos.y + (1 - ease) * 0.05;
         } else {
           a.model.root.visible = false;
@@ -10915,36 +10939,36 @@ export class TacticalGameEngine {
     const activeSprayHoldWindow = Math.max(0.11, this.lastActiveFireInterval * 1.18);
     const isActivelyFiring = this.timeSinceLastShot < activeSprayHoldWindow;
     const kickRecBase = Math.max(0.24, cfg.recoilRecoverySec ?? 0.36, recSec);
-    const kickLambda = isActivelyFiring ? 1.15 : 4.4 / kickRecBase;
+    const kickLambda = isActivelyFiring ? 1.15 : 5.2 / kickRecBase;
     this.recoilPitchKick = THREE.MathUtils.damp(this.recoilPitchKick, 0, kickLambda, dt);
     this.recoilYawKick = THREE.MathUtils.damp(this.recoilYawKick, 0, kickLambda, dt);
-    this.cameraRecoilRoll = THREE.MathUtils.damp(this.cameraRecoilRoll, 0, 16, dt);
-    this.weaponRecoilOffset = THREE.MathUtils.damp(this.weaponRecoilOffset, 0, 22, dt);
-    this.boltKick = THREE.MathUtils.damp(this.boltKick, 0, 24, dt);
-    this.vmKickAlpha = Math.max(0, this.vmKickAlpha - dt / 0.12);
-    this.vmKickAlpha2 = THREE.MathUtils.damp(this.vmKickAlpha2, 0, 16, dt);
-    this.adsKickCm = THREE.MathUtils.damp(this.adsKickCm, 0, 24, dt);
-    this.vmNoiseX = THREE.MathUtils.damp(this.vmNoiseX, 0, 20, dt);
-    this.vmNoiseY = THREE.MathUtils.damp(this.vmNoiseY, 0, 20, dt);
-    this.vmNoiseZ = THREE.MathUtils.damp(this.vmNoiseZ, 0, 20, dt);
-    this.vmNoiseRoll = THREE.MathUtils.damp(this.vmNoiseRoll, 0, 20, dt);
-    this.vmNoisePitch = THREE.MathUtils.damp(this.vmNoisePitch, 0, 20, dt);
-    this.vmNoiseYaw = THREE.MathUtils.damp(this.vmNoiseYaw, 0, 20, dt);
+    this.cameraRecoilRoll = THREE.MathUtils.damp(this.cameraRecoilRoll, 0, 17, dt);
+    this.weaponRecoilOffset = THREE.MathUtils.damp(this.weaponRecoilOffset, 0, 24, dt);
+    this.boltKick = THREE.MathUtils.damp(this.boltKick, 0, 26, dt);
+    this.vmKickAlpha = Math.max(0, this.vmKickAlpha - dt / 0.11);
+    this.vmKickAlpha2 = THREE.MathUtils.damp(this.vmKickAlpha2, 0, 18, dt);
+    this.adsKickCm = THREE.MathUtils.damp(this.adsKickCm, 0, 26, dt);
+    this.vmNoiseX = THREE.MathUtils.damp(this.vmNoiseX, 0, 22, dt);
+    this.vmNoiseY = THREE.MathUtils.damp(this.vmNoiseY, 0, 22, dt);
+    this.vmNoiseZ = THREE.MathUtils.damp(this.vmNoiseZ, 0, 22, dt);
+    this.vmNoiseRoll = THREE.MathUtils.damp(this.vmNoiseRoll, 0, 22, dt);
+    this.vmNoisePitch = THREE.MathUtils.damp(this.vmNoisePitch, 0, 22, dt);
+    this.vmNoiseYaw = THREE.MathUtils.damp(this.vmNoiseYaw, 0, 22, dt);
 
     // Second-order snappy spring return for firing kickback (clamped step for frame-rate stability)
     const springDt = Math.min(dt, 0.033);
-    const kZ = 440;
-    const dZ = 27;
+    const kZ = 520;
+    const dZ = 28;
     this.vmKickZVel += (-kZ * this.vmKickZPos - dZ * this.vmKickZVel) * springDt;
-    this.vmKickZPos = THREE.MathUtils.clamp(this.vmKickZPos + this.vmKickZVel * springDt, -0.024, 0.135);
+    this.vmKickZPos = THREE.MathUtils.clamp(this.vmKickZPos + this.vmKickZVel * springDt, -0.022, 0.145);
 
-    const kP = 380;
-    const dP = 25;
+    const kP = 440;
+    const dP = 26;
     this.vmKickPitchVel += (-kP * this.vmKickPitchPos - dP * this.vmKickPitchVel) * springDt;
-    this.vmKickPitchPos = THREE.MathUtils.clamp(this.vmKickPitchPos + this.vmKickPitchVel * springDt, -0.045, 0.25);
+    this.vmKickPitchPos = THREE.MathUtils.clamp(this.vmKickPitchPos + this.vmKickPitchVel * springDt, -0.042, 0.26);
 
-    const kR = 340;
-    const dR = 23;
+    const kR = 360;
+    const dR = 24;
     this.vmKickRollVel += (-kR * this.vmKickRollPos - dR * this.vmKickRollVel) * springDt;
     this.vmKickRollPos = THREE.MathUtils.clamp(this.vmKickRollPos + this.vmKickRollVel * springDt, -0.18, 0.18);
 
@@ -11085,11 +11109,11 @@ export class TacticalGameEngine {
       // Crisp Draw / Equip diagonal raise + visible slide/bolt cocking on boltGroup (or knife flourish)
       const equipDuration = Math.max(0.25, cfg.equipTime || 0.75);
       const equipNorm = this.equipTimer > 0 ? THREE.MathUtils.clamp(this.equipTimer / equipDuration, 0, 1) : 0;
-      const equipRaise = Math.pow(equipNorm, 2.25);
-      const equipDropY = -equipRaise * 0.34;
-      const equipShiftX = equipRaise * 0.082;
-      let equipPitch = -equipRaise * 0.72;
-      let equipRoll = -equipRaise * 0.28;
+      const equipRaise = Math.pow(equipNorm, 2.05);
+      const equipDropY = -equipRaise * 0.40;
+      const equipShiftX = equipRaise * 0.105;
+      let equipPitch = -equipRaise * 0.82;
+      let equipRoll = -equipRaise * 0.34;
       const knifeEquipSpin = wId === 'knife' && equipNorm > 0 ? (1 - equipNorm) * Math.PI * 2 : 0;
 
       // Multi-stage VALORANT Reload choreography + clean instant reset on cancel
@@ -11107,7 +11131,7 @@ export class TacticalGameEngine {
       let leftArmRelX = 0;
       let leftArmRelY = 0;
       let leftArmRelZ = 0;
-      let boltPull = this.boltKick * (vm.weaponCategory === 'sidearm' ? 0.056 : 0.082);
+      let boltPull = this.boltKick * (vm.weaponCategory === 'sidearm' ? 0.064 : 0.092);
 
       const justCancelledReload = !this.isReloading && this.prevReloading;
       this.prevReloading = this.isReloading;
@@ -11117,58 +11141,58 @@ export class TacticalGameEngine {
         const tiltIn = Math.sin(Math.min(1, p / 0.15) * Math.PI * 0.5);
         const tiltOut = p > 0.88 ? Math.cos(((p - 0.88) / 0.12) * Math.PI * 0.5) : 1;
         const tiltEnv = tiltIn * tiltOut;
-        relRotX = -0.30 * tiltEnv;
-        relRotY = 0.36 * tiltEnv;
-        relRotZ = 0.58 * tiltEnv;
-        relShiftX = -0.062 * tiltEnv;
-        relShiftY = -0.048 * tiltEnv;
+        relRotX = -0.33 * tiltEnv;
+        relRotY = 0.40 * tiltEnv;
+        relRotZ = 0.64 * tiltEnv;
+        relShiftX = -0.070 * tiltEnv;
+        relShiftY = -0.056 * tiltEnv;
 
         if (p < 0.18) {
           const t = p / 0.18;
           const e = 1 - (1 - t) * (1 - t);
-          leftArmRelX = 0.052 * e;
-          leftArmRelY = -0.062 * e;
-          leftArmRelZ = 0.145 * e;
+          leftArmRelX = 0.056 * e;
+          leftArmRelY = -0.068 * e;
+          leftArmRelZ = 0.155 * e;
         } else if (p < 0.44) {
           // Crisp mag eject downward with subtle cant
           const t = (p - 0.18) / 0.26;
           const e = t * t;
           showDetachedMag = t < 0.86;
-          magOffsetY = -0.34 * e;
-          magOffsetZ = 0.045 * e;
-          magRotX = -0.22 * e;
-          magRotZ = 0.16 * e;
-          leftArmRelX = 0.052;
-          leftArmRelY = -0.062 - 0.24 * e;
-          leftArmRelZ = 0.145 + 0.05 * e;
+          magOffsetY = -0.36 * e;
+          magOffsetZ = 0.048 * e;
+          magRotX = -0.24 * e;
+          magRotZ = 0.18 * e;
+          leftArmRelX = 0.056;
+          leftArmRelY = -0.068 - 0.25 * e;
+          leftArmRelZ = 0.155 + 0.052 * e;
           if (t > 0.86) magVisible = false;
         } else if (p < 0.72) {
           // Snappy fresh mag insert upward + seated slap impulse
           const t = (p - 0.44) / 0.28;
           const easeOut = 1 - Math.pow(1 - t, 3);
           showDetachedMag = t > 0.08 && t < 0.94;
-          magOffsetY = -0.34 * (1 - easeOut);
-          magOffsetZ = 0.032 * (1 - easeOut);
-          magRotX = -0.18 * (1 - easeOut);
-          magRotZ = 0.12 * (1 - easeOut);
-          leftArmRelX = 0.052;
-          leftArmRelY = -0.302 + 0.24 * easeOut;
-          leftArmRelZ = 0.195 - 0.05 * easeOut;
-          if (t > 0.82) {
-            const slap = Math.sin(((t - 0.82) / 0.18) * Math.PI);
-            relShiftY += slap * 0.032;
-            relRotX += slap * 0.088;
+          magOffsetY = -0.36 * (1 - easeOut);
+          magOffsetZ = 0.036 * (1 - easeOut);
+          magRotX = -0.20 * (1 - easeOut);
+          magRotZ = 0.14 * (1 - easeOut);
+          leftArmRelX = 0.056;
+          leftArmRelY = -0.318 + 0.25 * easeOut;
+          leftArmRelZ = 0.207 - 0.052 * easeOut;
+          if (t > 0.80) {
+            const slap = Math.sin(((t - 0.80) / 0.20) * Math.PI);
+            relShiftY += slap * 0.042;
+            relRotX += slap * 0.105;
           }
         } else if (p < 0.90) {
           // Bold charging-handle / slide rack on boltGroup
           const t = (p - 0.72) / 0.18;
-          const rackWave = Math.pow(Math.sin(t * Math.PI), 1.2);
-          boltPull = Math.max(boltPull, rackWave * 0.105);
-          leftArmRelX = -0.018 * rackWave;
-          leftArmRelY = 0.056 * rackWave;
-          leftArmRelZ = 0.092 * rackWave;
-          relRotZ -= rackWave * 0.18;
-          relRotX += rackWave * 0.055;
+          const rackWave = Math.pow(Math.sin(t * Math.PI), 1.15);
+          boltPull = Math.max(boltPull, rackWave * 0.12);
+          leftArmRelX = -0.020 * rackWave;
+          leftArmRelY = 0.062 * rackWave;
+          leftArmRelZ = 0.102 * rackWave;
+          relRotZ -= rackWave * 0.20;
+          relRotX += rackWave * 0.068;
         } else {
           const t = (p - 0.90) / 0.10;
           const e = 1 - t * t;
@@ -11176,15 +11200,15 @@ export class TacticalGameEngine {
           leftArmRelY = -0.024 * e;
           leftArmRelZ = 0.052 * e;
         }
-      } else if (equipNorm > 0.14 && equipNorm < 0.62 && wId !== 'knife') {
+      } else if (equipNorm > 0.14 && equipNorm < 0.64 && wId !== 'knife') {
         // Snappy draw cocking / slide rack pulse on boltGroup + subtle left support rack reach
-        const rackT = (equipNorm - 0.14) / 0.48;
-        const rackWave = Math.pow(Math.sin(rackT * Math.PI), 1.3);
-        boltPull = Math.max(boltPull, rackWave * 0.092);
-        equipPitch += rackWave * 0.048;
-        equipRoll += rackWave * 0.08;
-        leftArmRelY += rackWave * 0.032;
-        leftArmRelZ += rackWave * 0.058;
+        const rackT = (equipNorm - 0.14) / 0.50;
+        const rackWave = Math.pow(Math.sin(rackT * Math.PI), 1.25);
+        boltPull = Math.max(boltPull, rackWave * 0.105);
+        equipPitch += rackWave * 0.058;
+        equipRoll += rackWave * 0.095;
+        leftArmRelY += rackWave * 0.036;
+        leftArmRelZ += rackWave * 0.066;
       }
 
       if (justCancelledReload) {
@@ -11196,7 +11220,7 @@ export class TacticalGameEngine {
           vm.magazineGroup.visible = magVisible;
           vm.magazineGroup.position.set(0, magOffsetY, magOffsetZ);
           vm.magazineGroup.rotation.set(magRotX, 0, magRotZ);
-          const useLegacyDummyMag = Boolean(vm.hasRealVmesh);
+          const useLegacyDummyMag = Boolean(vm.hasRealVmesh && !vm.hasRealGlb);
           for (let i = 0; i < vm.magazineGroup.children.length; i++) {
             const ch = vm.magazineGroup.children[i];
             if (ch.userData.isReloadMag) {
@@ -11208,9 +11232,9 @@ export class TacticalGameEngine {
           vm.boltGroup.position.z = boltPull;
         }
         if (vm.hasRealVmesh) {
-          // Subtle physical blowback/bolt-rack impulse on single-mesh .vmesh body so shots & reloads feel crisp
-          vm.weaponBodyGroup.position.z = boltPull * 0.22;
-          vm.weaponBodyGroup.rotation.z = boltPull * 0.16;
+          // Crisp physical blowback/bolt-rack impulse on single-mesh .vmesh body so shots & reloads feel tactile
+          vm.weaponBodyGroup.position.z = boltPull * 0.28;
+          vm.weaponBodyGroup.rotation.z = boltPull * 0.20;
         } else {
           vm.weaponBodyGroup.position.z = 0;
           vm.weaponBodyGroup.rotation.z = 0;
@@ -12205,9 +12229,9 @@ export class TacticalGameEngine {
         bot.model.updateMuzzleFlash?.(dt);
         if (bot.deathAnimTimer && bot.deathAnimTimer > 0) {
           bot.deathAnimTimer += dt;
-          const fallT = THREE.MathUtils.clamp(bot.deathAnimTimer / 0.34, 0, 1);
+          const fallT = THREE.MathUtils.clamp(bot.deathAnimTimer / 0.27, 0, 1);
           const easeOut = 1 - (1 - fallT) * (1 - fallT);
-          this.applyActorDeathCollapse(bot, dt, easeOut, 0.24, 0.14, -1);
+          this.applyActorDeathCollapse(bot, dt, easeOut, 0.30, 0.14, -1);
         }
         bot.respawnTimer -= dt;
         if (bot.respawnTimer <= 0) {

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { assetManager, AssetPriority, resolvePublicAssetUrl } from './assetManager';
 
 export interface VmeshData {
@@ -17,11 +18,65 @@ export interface WeaponGlbAsset {
   boundingBox: THREE.Box3;
 }
 
+export interface OptionalAgentGlbAsset {
+  scene: THREE.Group;
+  animations: THREE.AnimationClip[];
+  hasSkinnedMesh: boolean;
+}
+
 const agentVmeshResolved = new Map<string, VmeshData>();
+const agentGlbResolved = new Map<string, OptionalAgentGlbAsset>();
+const agentGlbUnavailable = new Set<string>();
 const weaponVmeshResolved = new Map<string, THREE.BufferGeometry>();
 const weaponGlbResolved = new Map<string, WeaponGlbAsset>();
 const weaponGlbUnavailable = new Set<string>();
 const stlCache = new Map<string, Promise<THREE.BufferGeometry | null>>();
+
+export function getCachedOptionalAgentGlbSync(agentId: string): OptionalAgentGlbAsset | null {
+  const slug = getAgentVmeshSlug(agentId);
+  return (
+    agentGlbResolved.get(slug) ??
+    assetManager.getCachedSync<OptionalAgentGlbAsset>(`agent:opt-glb:${slug}`) ??
+    null
+  );
+}
+
+export function isOptionalAgentGlbKnownUnavailable(agentId: string): boolean {
+  return agentGlbUnavailable.has(getAgentVmeshSlug(agentId));
+}
+
+export function registerOptionalAgentGlbAsset(
+  agentId: string,
+  asset: OptionalAgentGlbAsset | null
+): void {
+  const slug = getAgentVmeshSlug(agentId);
+  if (asset) {
+    agentGlbUnavailable.delete(slug);
+    agentGlbResolved.set(slug, asset);
+  } else {
+    agentGlbResolved.delete(slug);
+    agentGlbUnavailable.add(slug);
+  }
+}
+
+export function cloneOptionalAgentGlbScene(asset: OptionalAgentGlbAsset): THREE.Group {
+  const cloned = (
+    asset.hasSkinnedMesh ? SkeletonUtils.clone(asset.scene) : asset.scene.clone(true)
+  ) as THREE.Group;
+  cloned.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      if (obj.geometry) {
+        obj.geometry.userData.sharedVmesh = true;
+      }
+      if (Array.isArray(obj.material)) {
+        obj.material = obj.material.map((m) => m.clone());
+      } else if (obj.material) {
+        obj.material = obj.material.clone();
+      }
+    }
+  });
+  return cloned;
+}
 
 export function getCachedWeaponGlbSync(meshSlug: string): WeaponGlbAsset | null {
   const resolvedSlug = resolveWeaponVmeshSlug(meshSlug);
@@ -34,6 +89,20 @@ export function getCachedWeaponGlbSync(meshSlug: string): WeaponGlbAsset | null 
 
 export function isWeaponGlbKnownUnavailable(meshSlug: string): boolean {
   return weaponGlbUnavailable.has(resolveWeaponVmeshSlug(meshSlug));
+}
+
+export function registerWeaponGlbAsset(
+  meshSlug: string,
+  asset: WeaponGlbAsset | null
+): void {
+  const resolvedSlug = resolveWeaponVmeshSlug(meshSlug);
+  if (asset) {
+    weaponGlbUnavailable.delete(resolvedSlug);
+    weaponGlbResolved.set(resolvedSlug, asset);
+  } else {
+    weaponGlbResolved.delete(resolvedSlug);
+    weaponGlbUnavailable.add(resolvedSlug);
+  }
 }
 
 export function cloneWeaponGlbScene(asset: WeaponGlbAsset): THREE.Group {
@@ -404,6 +473,145 @@ export function loadAgentVmesh(
         agentVmeshResolved.set(slug, parsed);
       }
       return parsed;
+    },
+  });
+}
+
+/**
+ * Probes and loads an optional rigged .glb agent from /models/agents/<slug>.glb.
+ * When present (e.g. a rigged SkinnedMesh + AnimationClip GLB), allows CharacterAnimationController
+ * to drive skeletal/mixer animation in Tier 1/2 priority. When absent, negative-caches safely and
+ * returns null so the caller seamlessly uses the standard .vmesh pipeline.
+ */
+export function loadOptionalAgentGlb(
+  agentId: string,
+  priority: AssetPriority = AssetPriority.HIGH,
+  signal?: AbortSignal
+): Promise<OptionalAgentGlbAsset | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  const slug = getAgentVmeshSlug(agentId);
+  const resolved = getCachedOptionalAgentGlbSync(agentId);
+  if (resolved) return Promise.resolve(resolved);
+  if (agentGlbUnavailable.has(slug)) return Promise.resolve(null);
+
+  return assetManager.load<OptionalAgentGlbAsset>({
+    key: `agent:opt-glb:${slug}`,
+    kind: 'agent-glb',
+    priority,
+    estimatedBytes: 4.5 * 1024 * 1024,
+    signal,
+    cancelInFlightOnLastWaiter: Boolean(signal),
+    loader: async (taskSignal) => {
+      if (agentGlbUnavailable.has(slug)) return null;
+      const res = await fetch(resolvePublicAssetUrl(`/models/agents/${slug}.glb`), {
+        signal: taskSignal,
+      });
+      if (!res.ok || taskSignal.aborted) {
+        if (res.status === 404) agentGlbUnavailable.add(slug);
+        return null;
+      }
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (ctype.includes('text/html') || ctype.includes('text/plain')) {
+        agentGlbUnavailable.add(slug);
+        return null;
+      }
+      const buf = await res.arrayBuffer();
+      if (taskSignal.aborted || buf.byteLength < 12) return null;
+      const header = new Uint8Array(buf, 0, 4);
+      const isGlb =
+        header[0] === 0x67 &&
+        header[1] === 0x6c &&
+        header[2] === 0x54 &&
+        header[3] === 0x46;
+      if (!isGlb) {
+        agentGlbUnavailable.add(slug);
+        return null;
+      }
+
+      const [{ GLTFLoader }, { DRACOLoader }, { MeshoptDecoder }] = await Promise.all([
+        import('three/addons/loaders/GLTFLoader.js'),
+        import('three/addons/loaders/DRACOLoader.js'),
+        import('three/addons/libs/meshopt_decoder.module.js'),
+      ]);
+      if (taskSignal.aborted) return null;
+
+      await MeshoptDecoder.ready;
+      const loader = new GLTFLoader();
+      const draco = new DRACOLoader();
+      draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+      loader.setDRACOLoader(draco);
+      loader.setMeshoptDecoder(MeshoptDecoder);
+
+      try {
+        const gltf = await loader.parseAsync(buf, '');
+        if (taskSignal.aborted) return null;
+
+        const wrapper = new THREE.Group();
+        const rawScene = gltf.scene;
+        rawScene.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(rawScene);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        const scale = size.y > 0.05 ? 1.75 / size.y : 1.0;
+        rawScene.scale.multiplyScalar(scale);
+        rawScene.updateMatrixWorld(true);
+        box.setFromObject(rawScene);
+        const center = new THREE.Vector3();
+        box.getCenter(center);
+        rawScene.position.x -= center.x;
+        rawScene.position.z -= center.z;
+        rawScene.position.y -= box.min.y;
+        rawScene.updateMatrixWorld(true);
+
+        let hasSkinnedMesh = false;
+        rawScene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+              hasSkinnedMesh = true;
+            }
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+            obj.frustumCulled = false;
+            if (obj.geometry) {
+              if (!obj.geometry.attributes.normal) {
+                obj.geometry.computeVertexNormals();
+              }
+              obj.geometry.userData.sharedVmesh = true;
+            }
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) {
+              if (m instanceof THREE.MeshStandardMaterial) {
+                m.side = THREE.DoubleSide;
+                m.envMapIntensity = 0.86;
+                if (m.map) {
+                  m.map.colorSpace = THREE.SRGBColorSpace;
+                  m.map.userData.sharedCache = true;
+                  m.map.needsUpdate = true;
+                }
+                if (m.emissiveMap) {
+                  m.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+                  m.emissiveMap.userData.sharedCache = true;
+                  m.emissiveMap.needsUpdate = true;
+                }
+              }
+            }
+          }
+        });
+
+        wrapper.add(rawScene);
+        const asset: OptionalAgentGlbAsset = {
+          scene: wrapper,
+          animations: gltf.animations || [],
+          hasSkinnedMesh,
+        };
+        agentGlbResolved.set(slug, asset);
+        return asset;
+      } catch {
+        agentGlbUnavailable.add(slug);
+        return null;
+      } finally {
+        draco.dispose();
+      }
     },
   });
 }

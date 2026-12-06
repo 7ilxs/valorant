@@ -43,10 +43,19 @@ import { MAP_IDS } from '../src/game/mapsData.ts';
 import {
   CROUCH_TRANSITION_SEC,
   CharacterAnimationController,
+  attachAimProCharacterShaderToMaterial,
+  attachEnemyHighlightShaderToMaterial,
+  createEnemyHighlightUniforms,
 } from '../src/game/characterAnimator.ts';
+import {
+  cloneOptionalAgentGlbScene,
+  getCachedOptionalAgentGlbSync,
+  registerOptionalAgentGlbAsset,
+  registerWeaponGlbAsset,
+} from '../src/game/vmeshLoader.ts';
 import { DeathMarkerManager } from '../src/game/deathMarkers.ts';
 import { AimProSpring2D } from '../src/game/aimProPhysics.ts';
-import { PracticeRangeController } from '../src/game/practiceRange.ts';
+import { PRACTICE_SUBMODE_PRESETS, PracticeRangeController } from '../src/game/practiceRange.ts';
 import { sanitizeGameSettings } from '../src/game/settingsSanitizer.ts';
 import {
   AIMPRO_HEAD_LEVEL_HEIGHT_M,
@@ -60,7 +69,12 @@ import {
   getDriveGlbLightingConfig,
   sanitizeDriveMapMaterial,
 } from '../src/game/driveMapArena.ts';
-import { buildAgentModel, buildWeaponViewModel, updateWeaponViewModelSkinAnimation } from '../src/game/models.ts';
+import {
+  attachVmeshSkinContrastShader,
+  buildAgentModel,
+  buildWeaponViewModel,
+  updateWeaponViewModelSkinAnimation,
+} from '../src/game/models.ts';
 import {
   getWeaponSkinMuzzleFlashColors,
   getWeaponSkinTracerColor,
@@ -107,7 +121,7 @@ describe('AimPro Maps Catalog & Gameplay Parity Constants', () => {
 
   it('matches AimPro melee equip timing and character crouch transition timing', () => {
     assert.equal(WEAPONS.knife.equipTime, 0.6);
-    assert.equal(CROUCH_TRANSITION_SEC, 0.275);
+    assert.equal(CROUCH_TRANSITION_SEC, 0.15);
   });
 });
 
@@ -164,10 +178,10 @@ describe('Phase 1: Map Lighting Balance & Tactical Visual Guides', () => {
   it('provides enemy-contrast balanced lighting and distance fog for all 13 maps', () => {
     for (const mapId of MAP_IDS) {
       const spec = getValorantLightingSpec(mapId);
-      assert.ok(spec.hemiIntensity >= 0.78 && spec.hemiIntensity <= 0.92, `${mapId} hemiIntensity`);
-      assert.ok(spec.sunIntensity >= 1.6 && spec.sunIntensity <= 2.05, `${mapId} sunIntensity`);
-      assert.ok(spec.fogDensity >= 0.0034 && spec.fogDensity <= 0.0055, `${mapId} fogDensity`);
-      assert.ok(spec.exposure >= 0.98 && spec.exposure <= 1.08, `${mapId} exposure`);
+      assert.ok(spec.hemiIntensity >= 0.94 && spec.hemiIntensity <= 1.06, `${mapId} hemiIntensity=${spec.hemiIntensity}`);
+      assert.ok(spec.sunIntensity >= 1.50 && spec.sunIntensity <= 1.76, `${mapId} sunIntensity=${spec.sunIntensity}`);
+      assert.ok(spec.fogDensity >= 0.0017 && spec.fogDensity <= 0.0030, `${mapId} fogDensity=${spec.fogDensity}`);
+      assert.ok(spec.exposure >= 1.04 && spec.exposure <= 1.12, `${mapId} exposure=${spec.exposure}`);
     }
   });
 });
@@ -717,12 +731,12 @@ describe('Fix A: Drive GLB Map Lighting, Matte Materials & Multi-Level Visual Gu
   it('provides bright, crisp, glare-free AimPro lighting configs for GLB arenas', () => {
     for (const id of ['ascent', 'bind', 'split', 'haven']) {
       const cfg = getDriveGlbLightingConfig(id);
-      assert.ok(cfg.hemiIntensity >= 1.12 && cfg.hemiIntensity <= 1.26, `${id} hemiIntensity`);
-      assert.ok(cfg.sunIntensity >= 1.48 && cfg.sunIntensity <= 1.72, `${id} sunIntensity`);
-      assert.ok(cfg.environmentIntensity >= 0.24 && cfg.environmentIntensity <= 0.36, `${id} env`);
-      assert.ok(cfg.exposure >= 1.08 && cfg.exposure <= 1.16, `${id} exposure`);
-      assert.ok(cfg.fogDensity >= 0.002 && cfg.fogDensity <= 0.0032, `${id} fogDensity`);
-      assert.ok(cfg.shadowRadius >= 2.8);
+      assert.ok(cfg.hemiIntensity >= 1.32 && cfg.hemiIntensity <= 1.46, `${id} hemiIntensity=${cfg.hemiIntensity}`);
+      assert.ok(cfg.sunIntensity >= 1.32 && cfg.sunIntensity <= 1.50, `${id} sunIntensity=${cfg.sunIntensity}`);
+      assert.ok(cfg.environmentIntensity >= 0.28 && cfg.environmentIntensity <= 0.38, `${id} env=${cfg.environmentIntensity}`);
+      assert.ok(cfg.exposure >= 1.12 && cfg.exposure <= 1.20, `${id} exposure=${cfg.exposure}`);
+      assert.ok(cfg.fogDensity >= 0.0011 && cfg.fogDensity <= 0.0020, `${id} fogDensity=${cfg.fogDensity}`);
+      assert.ok(cfg.shadowRadius >= 3.4);
     }
   });
 
@@ -738,7 +752,7 @@ describe('Fix A: Drive GLB Map Lighting, Matte Materials & Multi-Level Visual Gu
     assert.ok(wallMat.roughness >= 0.75 && wallMat.roughness <= 0.92, `wall roughness=${wallMat.roughness}`);
     assert.ok(wallMat.metalness <= 0.03, `wall metalness=${wallMat.metalness}`);
     assert.ok(wallMat.envMapIntensity <= 0.25, `wall envMapIntensity=${wallMat.envMapIntensity}`);
-    assert.ok(wallMat.aoMapIntensity <= 0.42, `wall aoMapIntensity=${wallMat.aoMapIntensity}`);
+    assert.ok(wallMat.aoMapIntensity <= 0.25, `wall aoMapIntensity=${wallMat.aoMapIntensity}`);
     assert.equal(wallMat.userData.__driveGlbAimProAttached, true);
     wallMat.dispose();
 
@@ -1325,6 +1339,314 @@ describe('Fix 2: DriveMapPhysics Underside Rejection, Seam Bridging, 0.65m Step-
     mat.dispose();
   });
 });
+
+describe('Part 1: AimPro GLB Visual Guides, Character Tonal Shaders, Crisp Edge Glow & Rigged GLB Cache', () => {
+  it('builds un-fogged, un-tonemapped cyan head-level ribbons and ground grid overlays for GLB maps', () => {
+    const root = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({ color: 0xbcb09e });
+
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(10, 0.4, 10), mat);
+    floor.position.set(0, -0.2, 0);
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(10, 4.5, 0.4), mat);
+    wall.position.set(0, 2.25, -4.8);
+    root.add(floor, wall);
+    root.updateMatrixWorld(true);
+
+    const physics = new DriveMapPhysics(
+      root,
+      { minX: -6, maxX: 6, minZ: -6, maxZ: 6, floorY: 0 },
+      'ascent'
+    );
+    const guides = physics.buildTacticalVisualGuides3D();
+
+    let ribbonMatCount = 0;
+    guides.headLineGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && !Array.isArray(obj.material)) {
+        ribbonMatCount++;
+        assert.equal(obj.material.fog, false);
+        assert.equal(obj.material.toneMapped, false);
+      }
+    });
+    assert.ok(ribbonMatCount >= 1);
+
+    let gridMatCount = 0;
+    guides.groundGridGroup.traverse((obj) => {
+      if ((obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) && !Array.isArray(obj.material)) {
+        gridMatCount++;
+        assert.equal(obj.material.fog, false);
+        assert.equal(obj.material.toneMapped, false);
+      }
+    });
+    assert.ok(gridMatCount >= 2);
+
+    guides.dispose();
+    floor.geometry.dispose();
+    wall.geometry.dispose();
+    mat.dispose();
+  });
+
+  it('attaches aimpro_char_v2 tonal separation and tight rp_enemy_hl_v3 edge glow shaders cleanly', () => {
+    const mat = new THREE.MeshStandardMaterial({ color: 0x6f7582, roughness: 0.7 });
+    const hlUniforms = createEnemyHighlightUniforms(true, '#ff2a55', {
+      width: 1.25,
+      intensity: 1.35,
+      widenAtDistance: true,
+    });
+
+    attachEnemyHighlightShaderToMaterial(mat, hlUniforms);
+    attachAimProCharacterShaderToMaterial(mat, 0.62);
+
+    assert.equal(mat.userData.__rpEnemyHighlightAttached, true);
+    assert.equal(mat.userData.__rpAimProCharShader, true);
+
+    const cacheKey = mat.customProgramCacheKey();
+    assert.ok(cacheKey.includes('rp_enemy_hl_v3'), `Expected rp_enemy_hl_v3 in ${cacheKey}`);
+    assert.ok(cacheKey.includes('aimpro_char_v2_0.62'), `Expected aimpro_char_v2_0.62 in ${cacheKey}`);
+
+    // Idempotent re-attach should not duplicate key tags
+    attachEnemyHighlightShaderToMaterial(mat, hlUniforms);
+    attachAimProCharacterShaderToMaterial(mat, 0.62);
+    assert.equal(mat.customProgramCacheKey(), cacheKey);
+
+    mat.dispose();
+  });
+
+  it('delivers snappy 0.15s crouch, emphasized gait bob/strafe lean, and fast 0.26s death collapse', () => {
+    const ctrl = new CharacterAnimationController();
+
+    // Snappy crouch reaches >80% within ~0.18s
+    let crouchRes = ctrl.update({
+      walkPhase: 0,
+      speedRatio: 0,
+      localMoveX: 0,
+      localMoveZ: -1,
+      idleTime: 0,
+      dt: 0.06,
+      isCrouching: true,
+      weaponCategory: 'rifle',
+    });
+    for (let i = 0; i < 2; i++) {
+      crouchRes = ctrl.update({
+        walkPhase: 0,
+        speedRatio: 0,
+        localMoveX: 0,
+        localMoveZ: -1,
+        idleTime: (i + 1) * 0.06,
+        dt: 0.06,
+        isCrouching: true,
+        weaponCategory: 'rifle',
+      });
+    }
+    assert.ok(
+      crouchRes.smoothCrouchWeight > 0.78,
+      `Expected snappy 0.15s crouch weight > 0.78 after 0.18s, got ${crouchRes.smoothCrouchWeight}`
+    );
+
+    // Uncrouch and sprint laterally -> noticeable gait bob & strafe lean
+    for (let i = 0; i < 10; i++) {
+      ctrl.update({
+        walkPhase: i * 0.4,
+        speedRatio: 1.0,
+        localMoveX: 1.0,
+        localMoveZ: 0,
+        idleTime: 0.5 + i * 0.03,
+        dt: 0.03,
+        isCrouching: false,
+        isRunning: true,
+        weaponCategory: 'rifle',
+      });
+    }
+    const sprintRes = ctrl.update({
+      walkPhase: 0, // cos(0)=1 -> peak upward bob
+      speedRatio: 1.0,
+      localMoveX: 1.0,
+      localMoveZ: 0,
+      idleTime: 0.9,
+      dt: 0.03,
+      isCrouching: false,
+      isRunning: true,
+      weaponCategory: 'rifle',
+    });
+    assert.ok(sprintRes.hipBobY > 0.025, `Expected noticeable gait bob > 0.025, got ${sprintRes.hipBobY}`);
+    assert.ok(Math.abs(sprintRes.spineLeanRoll) > 0.08, `Expected crisp strafe lean, got ${sprintRes.spineLeanRoll}`);
+
+    // Fast death collapse completes within ~0.28s
+    let deathRes = sprintRes;
+    for (let i = 0; i < 7; i++) {
+      deathRes = ctrl.update({
+        walkPhase: 0,
+        speedRatio: 0,
+        localMoveX: 0,
+        localMoveZ: -1,
+        idleTime: 1.0 + i * 0.04,
+        dt: 0.04,
+        isDead: true,
+        deathDir: 1,
+        weaponCategory: 'rifle',
+      });
+    }
+    assert.equal(deathRes.state, 'death');
+    assert.ok(deathRes.deathProgress > 0.92, `Expected fast death collapse > 0.92 in 0.28s, got ${deathRes.deathProgress}`);
+    ctrl.dispose();
+  });
+
+  it('caches and clones optional rigged agent GLBs safely with SkinnedMesh + AnimationClips', () => {
+    const root = new THREE.Group();
+    const hips = new THREE.Bone();
+    hips.name = 'Hips';
+    const skeleton = new THREE.Skeleton([hips]);
+    const geo = new THREE.BoxGeometry(0.4, 1.7, 0.3);
+    const vCount = geo.attributes.position.count;
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(vCount * 4), 4));
+    const weights = new Float32Array(vCount * 4);
+    for (let i = 0; i < vCount; i++) weights[i * 4] = 1;
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+    const mat = new THREE.MeshStandardMaterial({ color: 0x8899aa });
+    const skinned = new THREE.SkinnedMesh(geo, mat);
+    skinned.add(hips);
+    skinned.bind(skeleton);
+    root.add(skinned);
+
+    const idleClip = new THREE.AnimationClip('Idle', 1.0, [
+      new THREE.VectorKeyframeTrack('.position', [0, 0.5, 1.0], [0, 0, 0, 0, 0.04, 0, 0, 0, 0]),
+    ]);
+
+    try {
+      registerOptionalAgentGlbAsset('jett', {
+        scene: root,
+        animations: [idleClip],
+        hasSkinnedMesh: true,
+      });
+
+      const cached = getCachedOptionalAgentGlbSync('jett');
+      assert.ok(cached !== null);
+      assert.equal(cached.hasSkinnedMesh, true);
+      assert.equal(cached.animations.length, 1);
+
+      const cloned = cloneOptionalAgentGlbScene(cached);
+      assert.notEqual(cloned, cached.scene);
+      let clonedSkinned: THREE.SkinnedMesh | null = null;
+      cloned.traverse((obj) => {
+        if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+          clonedSkinned = obj as THREE.SkinnedMesh;
+        }
+      });
+      assert.ok(clonedSkinned !== null);
+      assert.notEqual(clonedSkinned, skinned);
+    } finally {
+      registerOptionalAgentGlbAsset('jett', null);
+      assert.equal(getCachedOptionalAgentGlbSync('jett'), null);
+      geo.dispose();
+      mat.dispose();
+    }
+  });
+});
+
+describe('AimPro Part 2: Weapon Skins, Gloves/GLB Priority, Audio Balance & Practice Ready', () => {
+  it('assigns unique shader cache keys across all weapon skin themes for UV-less vmesh contrast', () => {
+    const cacheKeys = new Set<string>();
+    const mats: THREE.MeshStandardMaterial[] = [];
+
+    try {
+      for (const theme of WEAPON_SKIN_THEMES) {
+        const mat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+        mats.push(mat);
+        attachVmeshSkinContrastShader(mat, theme, 'vandal');
+        assert.equal(mat.userData.__rpVmeshSkinAttached, true);
+        const key = mat.customProgramCacheKey();
+        assert.ok(key.includes(theme.id), `Cache key ${key} should include skin id ${theme.id}`);
+        assert.ok(!cacheKeys.has(key), `Duplicate cache key detected: ${key}`);
+        cacheKeys.add(key);
+
+        // Idempotent re-attach preserves single hook
+        attachVmeshSkinContrastShader(mat, theme, 'vandal');
+        assert.equal(mat.customProgramCacheKey(), key);
+      }
+      assert.equal(cacheKeys.size, WEAPON_SKIN_THEMES.length);
+    } finally {
+      for (const m of mats) m.dispose();
+    }
+  });
+
+  it('builds sculpted tapered forearms/black tactical gloves and prioritizes custom weapon GLB over legacy vmesh', () => {
+    const vm = buildWeaponViewModel('vandal', 'jett', undefined, undefined, undefined, 'reaver', 'test_p2', true);
+    assert.ok(Array.isArray(vm.restPos) && vm.restPos.length === 3);
+    assert.ok(Array.isArray(vm.adsPos) && vm.adsPos.length === 3);
+    assert.ok(vm.restPos[0] > 0.12 && vm.restPos[1] < -0.1, 'Expected 70 deg Model FOV right-hand framing');
+
+    let handPartCount = 0;
+    let latheArmCount = 0;
+    let rawBoxHandParts = 0;
+    vm.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        if (obj.geometry instanceof THREE.LatheGeometry) {
+          latheArmCount++;
+        }
+        if (obj.userData?.isHandPart) {
+          handPartCount++;
+          if (obj.geometry instanceof THREE.BoxGeometry) {
+            rawBoxHandParts++;
+          }
+        }
+      }
+    });
+    assert.ok(latheArmCount >= 2, `Expected sculpted LatheGeometry forearms, got ${latheArmCount}`);
+    assert.ok(handPartCount >= 10, `Expected articulated hand/glove parts, got ${handPartCount}`);
+    assert.equal(rawBoxHandParts, 0, 'Expected zero boxy BoxGeometry primitives on hand/glove parts');
+
+    const glbRoot = new THREE.Group();
+    const glbGeo = new THREE.BoxGeometry(0.12, 0.22, 0.72);
+    const glbMat = new THREE.MeshStandardMaterial({ color: 0x99aabb });
+    glbRoot.add(new THREE.Mesh(glbGeo, glbMat));
+    try {
+      registerWeaponGlbAsset('vandal', {
+        scene: glbRoot,
+        boundingBox: new THREE.Box3().setFromObject(glbRoot),
+      });
+      const glbVm = buildWeaponViewModel('vandal', 'jett', undefined, undefined, undefined, 'prime', 'test_p2', true);
+      assert.equal(glbVm.hasRealGlb, true, 'Weapon GLB must take automatic priority even when useLegacyVmesh is true');
+    } finally {
+      registerWeaponGlbAsset('vandal', null);
+      glbGeo.dispose();
+      glbMat.dispose();
+    }
+  });
+
+  it('executes weapon fire, headshot hitmarker, and kill chime cleanly across processed_wav and synth_aimpro modes', () => {
+    const prevMode = audioEngine.getAudioSourceMode();
+    try {
+      for (const mode of ['processed_wav', 'synth_aimpro'] as const) {
+        audioEngine.setChannelSettings({ audioSourceMode: mode });
+        assert.doesNotThrow(() => {
+          audioEngine.playGunshot('vandal', 0, 0, false);
+          audioEngine.playHitmarker(true);
+          audioEngine.playHitmarker(false);
+          audioEngine.playKillChime(2, true, false);
+          audioEngine.playKillChime(5, true, true);
+        });
+      }
+    } finally {
+      audioEngine.setChannelSettings({ audioSourceMode: prevMode });
+    }
+  });
+
+  it('preserves all 9 Practice submodes with instant zero-wait stats initialization', () => {
+    const submodes = Object.keys(PRACTICE_SUBMODE_PRESETS);
+    assert.equal(submodes.length, 9);
+    for (const id of ['aim', 'moving', 'random', 'tracking', 'flick', 'recoil', 'headshot', 'timed', 'free']) {
+      assert.ok(submodes.includes(id), `Missing practice submode preset: ${id}`);
+    }
+
+    const ctrl = new PracticeRangeController();
+    ctrl.start({ subMode: 'aim' });
+    assert.equal(ctrl.isActive(), true);
+    const stats = ctrl.getStats();
+    assert.equal(stats.score, 0);
+    assert.equal(stats.shotsFired, 0);
+    assert.equal(stats.kills, 0);
+  });
+});
+
 
 
 

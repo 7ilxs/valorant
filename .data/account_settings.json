@@ -19,7 +19,7 @@
       "enemyHighlightWidth": 1,
       "enemyHighlightIntensity": 1,
       "enemyHighlightWidenAtDistance": true,
-      "botModelStyle": "training_bot",
+      "botModelStyle": "agent",
       "hitFlashEnabled": true,
       "deathMarkerEnabled": true,
       "weaponTracersEnabled": true,
@@ -33,7 +33,7 @@
       "viewModelFov": 70,
       "viewModelHand": "right",
       "viewModelVisible": true,
-      "useLegacyWeaponVmesh": false,
+      "useLegacyWeaponVmesh": true,
       "volume": 0,
       "masterMuted": false,
       "weaponVolume": 0.85,
@@ -47,6 +47,7 @@
       "spatialAudioEnabled": true,
       "killSoundPreset": "classic",
       "gunSoundPreset": "default",
+      "audioSourceMode": "processed_wav",
       "crosshair": {
         "color": "#00F5D4",
         "size": 5,
@@ -137,7 +138,7 @@
       "groundGridOverlay": false,
       "botDifficulty": "normal"
     },
-    "updatedAt": 1796521400795
+    "updatedAt": 1796529687122
   },
   "u_mwn2mpc2_tyfx9a": {
     "userId": "u_mwn2mpc2_tyfx9a",
@@ -187,6 +188,7 @@
       "spatialAudioEnabled": true,
       "killSoundPreset": "classic",
       "gunSoundPreset": "default",
+      "audioSourceMode": "processed_wav",
       "crosshair": {
         "color": "#00F5D4",
         "size": 5,

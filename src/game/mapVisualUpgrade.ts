@@ -55,9 +55,9 @@ const BIOME_SPECS: Record<string, BiomeSpec> = {
     coverHex: 0x26384d,
     elevatedHex: 0xc2b39b,
     accentHex: 0x14b8a6,
-    skyTopHex: 0x3b82d6,
-    skyMidHex: 0x7cb8f0,
-    skyHorizonHex: 0xe6eff8,
+    skyTopHex: 0x2270d6,
+    skyMidHex: 0x62b4f6,
+    skyHorizonHex: 0xd4ecff,
     sunHex: 0xfff3d4,
     skylineStyle: 'venetian',
   },
@@ -71,9 +71,9 @@ const BIOME_SPECS: Record<string, BiomeSpec> = {
     coverHex: 0x1f364a,
     elevatedHex: 0xc2a174,
     accentHex: 0x06b6d4,
-    skyTopHex: 0x2d74c4,
-    skyMidHex: 0x7db7e8,
-    skyHorizonHex: 0xf4e4c8,
+    skyTopHex: 0x206fd4,
+    skyMidHex: 0x60b3f5,
+    skyHorizonHex: 0xd8eeff,
     sunHex: 0xffe9be,
     skylineStyle: 'desert',
   },
@@ -87,9 +87,9 @@ const BIOME_SPECS: Record<string, BiomeSpec> = {
     coverHex: 0x2b3e50,
     elevatedHex: 0x8a8278,
     accentHex: 0xf59e0b,
-    skyTopHex: 0x4580c2,
-    skyMidHex: 0x8dbce3,
-    skyHorizonHex: 0xebe5d8,
+    skyTopHex: 0x2472d6,
+    skyMidHex: 0x64b5f5,
+    skyHorizonHex: 0xd8edff,
     sunHex: 0xfff1cc,
     skylineStyle: 'monastery',
   },
@@ -103,9 +103,9 @@ const BIOME_SPECS: Record<string, BiomeSpec> = {
     coverHex: 0x1e293b,
     elevatedHex: 0x7c8794,
     accentHex: 0x22d3ee,
-    skyTopHex: 0x3878c4,
-    skyMidHex: 0x88bde8,
-    skyHorizonHex: 0xdfeaf5,
+    skyTopHex: 0x216ed2,
+    skyMidHex: 0x62b4f4,
+    skyHorizonHex: 0xd5ecff,
     sunHex: 0xfff4e0,
     skylineStyle: 'tokyo',
   },
@@ -119,9 +119,9 @@ const BIOME_SPECS: Record<string, BiomeSpec> = {
     coverHex: 0xeab308,
     elevatedHex: 0x6c7d91,
     accentHex: 0x38bdf8,
-    skyTopHex: 0x2a5480,
-    skyMidHex: 0x6a95ba,
-    skyHorizonHex: 0xd4e4f2,
+    skyTopHex: 0x2669bf,
+    skyMidHex: 0x69afe8,
+    skyHorizonHex: 0xd4eafc,
     sunHex: 0xe8f4ff,
     skylineStyle: 'arctic',
   },
@@ -135,9 +135,9 @@ const BIOME_SPECS: Record<string, BiomeSpec> = {
     coverHex: 0x264354,
     elevatedHex: 0xc7b593,
     accentHex: 0x2dd4bf,
-    skyTopHex: 0x1e7ad9,
-    skyMidHex: 0x62b5f2,
-    skyHorizonHex: 0xdaf2fa,
+    skyTopHex: 0x1c76dc,
+    skyMidHex: 0x5ab4f6,
+    skyHorizonHex: 0xd6f1ff,
     sunHex: 0xfff7dc,
     skylineStyle: 'tropical',
   },
@@ -151,9 +151,9 @@ const BIOME_SPECS: Record<string, BiomeSpec> = {
     coverHex: 0x1e3a4c,
     elevatedHex: 0x8f857b,
     accentHex: 0x10b981,
-    skyTopHex: 0x356eb5,
-    skyMidHex: 0x8db3d9,
-    skyHorizonHex: 0xeddcc4,
+    skyTopHex: 0x2471d2,
+    skyMidHex: 0x67b5f0,
+    skyHorizonHex: 0xddecfa,
     sunHex: 0xffebd0,
     skylineStyle: 'canyon',
   },
@@ -167,9 +167,9 @@ const BIOME_SPECS: Record<string, BiomeSpec> = {
     coverHex: 0x1e3b4e,
     elevatedHex: 0x8e8679,
     accentHex: 0x38bdf8,
-    skyTopHex: 0x0b3a63,
-    skyMidHex: 0x13608c,
-    skyHorizonHex: 0x3ea6c4,
+    skyTopHex: 0x0f4978,
+    skyMidHex: 0x1b74a8,
+    skyHorizonHex: 0x56b9d6,
     sunHex: 0x9ee8ff,
     skylineStyle: 'underwater',
   },
@@ -183,9 +183,9 @@ const BIOME_SPECS: Record<string, BiomeSpec> = {
     coverHex: 0x26453e,
     elevatedHex: 0x9e8968,
     accentHex: 0x2dd4bf,
-    skyTopHex: 0x3c7dc4,
-    skyMidHex: 0x7fb4de,
-    skyHorizonHex: 0xe6e4d2,
+    skyTopHex: 0x2473d4,
+    skyMidHex: 0x66b6f2,
+    skyHorizonHex: 0xd9ecfb,
     sunHex: 0xfff0c8,
     skylineStyle: 'temple',
   },
@@ -215,9 +215,9 @@ const BIOME_SPECS: Record<string, BiomeSpec> = {
     coverHex: 0x1e2b3a,
     elevatedHex: 0x4b5563,
     accentHex: 0x38bdf8,
-    skyTopHex: 0x152542,
-    skyMidHex: 0x2c4b75,
-    skyHorizonHex: 0x739bc2,
+    skyTopHex: 0x1a3054,
+    skyMidHex: 0x355c8e,
+    skyHorizonHex: 0x83b0d9,
     sunHex: 0xdbeafe,
     skylineStyle: 'abyss',
   },
@@ -231,9 +231,9 @@ const BIOME_SPECS: Record<string, BiomeSpec> = {
     coverHex: 0x2a3b4c,
     elevatedHex: 0x7d7a73,
     accentHex: 0x34d399,
-    skyTopHex: 0x456e9c,
-    skyMidHex: 0x87a9c8,
-    skyHorizonHex: 0xdfe6eb,
+    skyTopHex: 0x2673d0,
+    skyMidHex: 0x6bb5ee,
+    skyHorizonHex: 0xd7ecfb,
     sunHex: 0xfff2d8,
     skylineStyle: 'castle',
   },
@@ -247,9 +247,9 @@ const BIOME_SPECS: Record<string, BiomeSpec> = {
     coverHex: 0x23384d,
     elevatedHex: 0x7d8791,
     accentHex: 0x38bdf8,
-    skyTopHex: 0x2f6cb8,
-    skyMidHex: 0x79b2e6,
-    skyHorizonHex: 0xe8f2fa,
+    skyTopHex: 0x236fd0,
+    skyMidHex: 0x65b4f2,
+    skyHorizonHex: 0xdcf0ff,
     sunHex: 0xfff8e8,
     skylineStyle: 'alpine',
   },
@@ -277,204 +277,204 @@ export interface ValorantLightingSpec {
 
 export function getValorantLightingSpec(mapId: string): ValorantLightingSpec {
   // AimPro / VALORANT Enemy-Contrast Lighting Balance:
-  // Restrained diffuse highlights + cool/warm Hemisphere bounce + gentle atmospheric distance fog
+  // Even, crush-free Hemisphere ground bounce + soft directional sun + clear blue sky & thin fog
   // so agent silhouettes and Fresnel enemy outlines pop sharply across 5m–60m sightlines.
   const key = (mapId || 'ascent').toLowerCase();
   switch (key) {
     case 'bind':
       return {
-        skyHex: 0xd4c2a8,
-        fogHex: 0xdecbb0,
-        fogDensity: 0.0042,
-        hemiSkyHex: 0xcce4ff,
-        hemiGroundHex: 0x7d5d3f,
-        hemiIntensity: 0.84,
-        sunHex: 0xffe4bc,
-        sunIntensity: 1.92,
+        skyHex: 0x76bdf5,
+        fogHex: 0xaad4f6,
+        fogDensity: 0.0020,
+        hemiSkyHex: 0xe4f3ff,
+        hemiGroundHex: 0xa88f73,
+        hemiIntensity: 1.02,
+        sunHex: 0xfff0d4,
+        sunIntensity: 1.66,
         sunPos: [44, 66, 26],
-        fillHex: 0x7dd3fc,
-        fillIntensity: 0.44,
-        exposure: 1.02,
+        fillHex: 0x8ad8fc,
+        fillIntensity: 0.54,
+        exposure: 1.07,
       };
     case 'haven':
       return {
-        skyHex: 0xc4d7e8,
-        fogHex: 0xd0dce6,
-        fogDensity: 0.0044,
-        hemiSkyHex: 0xd0e8ff,
-        hemiGroundHex: 0x625241,
-        hemiIntensity: 0.84,
-        sunHex: 0xfff0d0,
-        sunIntensity: 1.78,
+        skyHex: 0x78bff6,
+        fogHex: 0xaed6f5,
+        fogDensity: 0.0021,
+        hemiSkyHex: 0xe6f4ff,
+        hemiGroundHex: 0x8b7e6e,
+        hemiIntensity: 1.00,
+        sunHex: 0xfff2d8,
+        sunIntensity: 1.60,
         sunPos: [34, 58, 36],
-        fillHex: 0x93c5fd,
-        fillIntensity: 0.48,
-        exposure: 1.02,
+        fillHex: 0x99ccff,
+        fillIntensity: 0.54,
+        exposure: 1.07,
       };
     case 'split':
       return {
-        skyHex: 0xb7cee6,
-        fogHex: 0xc1d4e6,
-        fogDensity: 0.0042,
-        hemiSkyHex: 0xcee7ff,
-        hemiGroundHex: 0x4e5663,
-        hemiIntensity: 0.82,
-        sunHex: 0xfff4e2,
-        sunIntensity: 1.82,
+        skyHex: 0x74bcf5,
+        fogHex: 0xa8d2f4,
+        fogDensity: 0.0020,
+        hemiSkyHex: 0xe4f3ff,
+        hemiGroundHex: 0x7d8694,
+        hemiIntensity: 0.98,
+        sunHex: 0xfff5e4,
+        sunIntensity: 1.62,
         sunPos: [30, 68, 24],
-        fillHex: 0x38bdf8,
-        fillIntensity: 0.54,
-        exposure: 1.03,
+        fillHex: 0x70cffc,
+        fillIntensity: 0.58,
+        exposure: 1.08,
       };
     case 'icebox':
       return {
-        skyHex: 0xa2bdd6,
-        fogHex: 0xb2cadf,
-        fogDensity: 0.0048,
-        hemiSkyHex: 0xd2e8ff,
-        hemiGroundHex: 0x495a6d,
-        hemiIntensity: 0.88,
-        sunHex: 0xe6f3ff,
-        sunIntensity: 1.66,
+        skyHex: 0x76b8f0,
+        fogHex: 0xa8d0f2,
+        fogDensity: 0.0024,
+        hemiSkyHex: 0xe4f2ff,
+        hemiGroundHex: 0x738496,
+        hemiIntensity: 1.02,
+        sunHex: 0xedf6ff,
+        sunIntensity: 1.56,
         sunPos: [-32, 54, 38],
-        fillHex: 0x60a5fa,
-        fillIntensity: 0.56,
-        exposure: 1.01,
+        fillHex: 0x78b8ff,
+        fillIntensity: 0.60,
+        exposure: 1.06,
       };
     case 'breeze':
       return {
-        skyHex: 0x93cbf2,
-        fogHex: 0xbddff4,
-        fogDensity: 0.0036,
-        hemiSkyHex: 0xbce6ff,
-        hemiGroundHex: 0x8f7a58,
-        hemiIntensity: 0.86,
-        sunHex: 0xfff5d8,
-        sunIntensity: 1.94,
+        skyHex: 0x6ebcf7,
+        fogHex: 0xa4d7fa,
+        fogDensity: 0.0018,
+        hemiSkyHex: 0xdcf0ff,
+        hemiGroundHex: 0xb29d7b,
+        hemiIntensity: 1.02,
+        sunHex: 0xfff6dc,
+        sunIntensity: 1.68,
         sunPos: [42, 70, 28],
-        fillHex: 0x38bdf8,
-        fillIntensity: 0.46,
-        exposure: 1.03,
+        fillHex: 0x6ecbff,
+        fillIntensity: 0.54,
+        exposure: 1.08,
       };
     case 'fracture':
       return {
-        skyHex: 0xcfc3ae,
-        fogHex: 0xdac8af,
-        fogDensity: 0.0044,
-        hemiSkyHex: 0xcee2f5,
-        hemiGroundHex: 0x76543c,
-        hemiIntensity: 0.84,
-        sunHex: 0xffebd0,
-        sunIntensity: 1.86,
+        skyHex: 0x78bef5,
+        fogHex: 0xaed4f2,
+        fogDensity: 0.0022,
+        hemiSkyHex: 0xe2f1ff,
+        hemiGroundHex: 0x9b7c64,
+        hemiIntensity: 1.00,
+        sunHex: 0xfff0d8,
+        sunIntensity: 1.64,
         sunPos: [40, 62, -26],
-        fillHex: 0x34d399,
-        fillIntensity: 0.42,
-        exposure: 1.02,
+        fillHex: 0x5ee0b2,
+        fillIntensity: 0.52,
+        exposure: 1.07,
       };
     case 'pearl':
       return {
-        skyHex: 0x266d91,
-        fogHex: 0x357e9f,
-        fogDensity: 0.0046,
-        hemiSkyHex: 0x84dcff,
-        hemiGroundHex: 0x564b42,
-        hemiIntensity: 0.88,
-        sunHex: 0xdff7ff,
-        sunIntensity: 1.72,
+        skyHex: 0x2f82ab,
+        fogHex: 0x4b99bd,
+        fogDensity: 0.0025,
+        hemiSkyHex: 0x9ae2ff,
+        hemiGroundHex: 0x786d64,
+        hemiIntensity: 1.02,
+        sunHex: 0xe6f9ff,
+        sunIntensity: 1.58,
         sunPos: [26, 64, 32],
-        fillHex: 0x22d3ee,
-        fillIntensity: 0.58,
-        exposure: 1.05,
+        fillHex: 0x42dcf0,
+        fillIntensity: 0.62,
+        exposure: 1.09,
       };
     case 'lotus':
       return {
-        skyHex: 0xbdcfc7,
-        fogHex: 0xcdd7c8,
-        fogDensity: 0.0044,
-        hemiSkyHex: 0xd0ece0,
-        hemiGroundHex: 0x6d4f3d,
-        hemiIntensity: 0.84,
-        sunHex: 0xffe8c2,
-        sunIntensity: 1.84,
+        skyHex: 0x7bc2f2,
+        fogHex: 0xb0d9f2,
+        fogDensity: 0.0021,
+        hemiSkyHex: 0xe2f5ee,
+        hemiGroundHex: 0x967a67,
+        hemiIntensity: 1.00,
+        sunHex: 0xfff0d2,
+        sunIntensity: 1.64,
         sunPos: [36, 60, 28],
-        fillHex: 0x2dd4bf,
-        fillIntensity: 0.48,
-        exposure: 1.03,
+        fillHex: 0x5ae0ce,
+        fillIntensity: 0.54,
+        exposure: 1.08,
       };
     case 'sunset':
       return {
-        skyHex: 0xd48c70,
-        fogHex: 0xde9a78,
-        fogDensity: 0.0044,
-        hemiSkyHex: 0xffbfa0,
-        hemiGroundHex: 0x563943,
-        hemiIntensity: 0.82,
-        sunHex: 0xffc074,
-        sunIntensity: 1.94,
+        skyHex: 0xd8967d,
+        fogHex: 0xe4a98c,
+        fogDensity: 0.0022,
+        hemiSkyHex: 0xffcfb4,
+        hemiGroundHex: 0x7e5f68,
+        hemiIntensity: 0.98,
+        sunHex: 0xffca84,
+        sunIntensity: 1.70,
         sunPos: [56, 36, 22],
-        fillHex: 0xa78bfa,
-        fillIntensity: 0.54,
-        exposure: 1.02,
+        fillHex: 0xb8a0fc,
+        fillIntensity: 0.58,
+        exposure: 1.07,
       };
     case 'abyss':
       return {
-        skyHex: 0x314a6b,
-        fogHex: 0x385273,
-        fogDensity: 0.0052,
-        hemiSkyHex: 0x98c2ef,
-        hemiGroundHex: 0x242d3b,
-        hemiIntensity: 0.84,
-        sunHex: 0xdceeff,
-        sunIntensity: 1.76,
+        skyHex: 0x3b5c85,
+        fogHex: 0x4b6e98,
+        fogDensity: 0.0027,
+        hemiSkyHex: 0xb2d5f8,
+        hemiGroundHex: 0x47556b,
+        hemiIntensity: 0.98,
+        sunHex: 0xe2f1ff,
+        sunIntensity: 1.58,
         sunPos: [-36, 56, 30],
-        fillHex: 0x38bdf8,
-        fillIntensity: 0.6,
-        exposure: 1.07,
+        fillHex: 0x62cbff,
+        fillIntensity: 0.62,
+        exposure: 1.10,
       };
     case 'corrode':
       return {
-        skyHex: 0xb1c3d1,
-        fogHex: 0xc0cdd7,
-        fogDensity: 0.0046,
-        hemiSkyHex: 0xcfe1f2,
-        hemiGroundHex: 0x554f47,
-        hemiIntensity: 0.85,
-        sunHex: 0xfff0d6,
-        sunIntensity: 1.76,
+        skyHex: 0x78bde8,
+        fogHex: 0xaed4ec,
+        fogDensity: 0.0022,
+        hemiSkyHex: 0xe2f0fc,
+        hemiGroundHex: 0x827b70,
+        hemiIntensity: 1.00,
+        sunHex: 0xfff2dc,
+        sunIntensity: 1.60,
         sunPos: [32, 56, 34],
-        fillHex: 0x6ee7b7,
-        fillIntensity: 0.46,
-        exposure: 1.02,
+        fillHex: 0x82ecc2,
+        fillIntensity: 0.54,
+        exposure: 1.07,
       };
     case 'summit':
       return {
-        skyHex: 0xb2cfe8,
-        fogHex: 0xc6daeb,
-        fogDensity: 0.0043,
-        hemiSkyHex: 0xdaf0fe,
-        hemiGroundHex: 0x505e73,
-        hemiIntensity: 0.86,
-        sunHex: 0xfff6e4,
-        sunIntensity: 1.84,
+        skyHex: 0x74bcf2,
+        fogHex: 0xaad5f6,
+        fogDensity: 0.0020,
+        hemiSkyHex: 0xe6f5ff,
+        hemiGroundHex: 0x7c8a9e,
+        hemiIntensity: 1.02,
+        sunHex: 0xfff8ea,
+        sunIntensity: 1.64,
         sunPos: [38, 64, 24],
-        fillHex: 0x7dd3fc,
-        fillIntensity: 0.5,
-        exposure: 1.02,
+        fillHex: 0x8ad8fc,
+        fillIntensity: 0.56,
+        exposure: 1.07,
       };
-    default: // ascent (Venetian Mediterranean daylight calibrated for crisp enemy silhouettes)
+    default: // ascent (Bright AimPro clear-sky daylight calibrated for crisp enemy silhouettes)
       return {
-        skyHex: 0xb2d1ee,
-        fogHex: 0xc0d8ef,
-        fogDensity: 0.0042,
-        hemiSkyHex: 0xc6e4ff,
-        hemiGroundHex: 0x6d5946,
-        hemiIntensity: 0.84,
-        sunHex: 0xfff0d2,
-        sunIntensity: 1.88,
+        skyHex: 0x72bdf7,
+        fogHex: 0xa6d4f8,
+        fogDensity: 0.0019,
+        hemiSkyHex: 0xe4f3ff,
+        hemiGroundHex: 0x9b8672,
+        hemiIntensity: 1.02,
+        sunHex: 0xfff3da,
+        sunIntensity: 1.64,
         sunPos: [38, 62, 30],
-        fillHex: 0x8ec5fc,
-        fillIntensity: 0.46,
-        exposure: 1.03,
+        fillHex: 0x9ad0ff,
+        fillIntensity: 0.54,
+        exposure: 1.08,
       };
   }
 }
@@ -1926,45 +1926,45 @@ export function createAtmosphericSkyDome(mapId: string, radius = 235): THREE.Mes
 
   const grad = ctx.createLinearGradient(0, 0, 0, 512);
   grad.addColorStop(0.0, topCol);
-  grad.addColorStop(0.32, midCol);
-  grad.addColorStop(0.52, horCol);
-  grad.addColorStop(0.62, horCol);
+  grad.addColorStop(0.34, midCol);
+  grad.addColorStop(0.54, horCol);
+  grad.addColorStop(0.66, horCol);
   grad.addColorStop(1.0, midCol);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 1024, 512);
 
-  // Soft glowing sun disc & atmospheric corona
+  // Soft glowing sun disc & crisp atmospheric corona (no murky overcast wash)
   const sunX = 280;
-  const sunY = 172;
-  const sunGlow = ctx.createRadialGradient(sunX, sunY, 6, sunX, sunY, 160);
+  const sunY = 162;
+  const sunGlow = ctx.createRadialGradient(sunX, sunY, 5, sunX, sunY, 132);
   sunGlow.addColorStop(0, '#ffffff');
-  sunGlow.addColorStop(0.14, sunCol);
-  sunGlow.addColorStop(0.42, 'rgba(255, 244, 214, 0.28)');
-  sunGlow.addColorStop(1, 'rgba(255, 244, 214, 0)');
+  sunGlow.addColorStop(0.16, sunCol);
+  sunGlow.addColorStop(0.45, 'rgba(255, 248, 228, 0.22)');
+  sunGlow.addColorStop(1, 'rgba(255, 248, 228, 0)');
   ctx.fillStyle = sunGlow;
   ctx.beginPath();
-  ctx.arc(sunX, sunY, 160, 0, Math.PI * 2);
+  ctx.arc(sunX, sunY, 132, 0, Math.PI * 2);
   ctx.fill();
 
-  // Stylized crisp VALORANT painted cloud bands
-  const cloudCount = spec.skylineStyle === 'underwater' ? 14 : 26;
+  // Light wispy high-altitude AimPro clouds (keeps sky vivid blue and luminous)
+  const cloudCount = spec.skylineStyle === 'underwater' ? 10 : 18;
   for (let i = 0; i < cloudCount; i++) {
-    const cx = (i * 173 + 64) % 1024;
-    const cy = 110 + ((i * 53) % 130);
-    const rw = 58 + (i % 5) * 32;
-    const rh = 14 + (i % 4) * 7;
+    const cx = (i * 197 + 72) % 1024;
+    const cy = 104 + ((i * 59) % 118);
+    const rw = 48 + (i % 4) * 26;
+    const rh = 11 + (i % 3) * 5;
     const cg = ctx.createRadialGradient(cx, cy, 4, cx, cy, rw);
     if (spec.skylineStyle === 'sunset') {
-      cg.addColorStop(0, 'rgba(255, 215, 175, 0.52)');
-      cg.addColorStop(0.55, 'rgba(235, 145, 130, 0.25)');
-      cg.addColorStop(1, 'rgba(235, 145, 130, 0)');
+      cg.addColorStop(0, 'rgba(255, 222, 185, 0.42)');
+      cg.addColorStop(0.55, 'rgba(240, 165, 145, 0.18)');
+      cg.addColorStop(1, 'rgba(240, 165, 145, 0)');
     } else if (spec.skylineStyle === 'underwater') {
-      cg.addColorStop(0, 'rgba(125, 224, 255, 0.24)');
-      cg.addColorStop(1, 'rgba(125, 224, 255, 0)');
+      cg.addColorStop(0, 'rgba(135, 228, 255, 0.22)');
+      cg.addColorStop(1, 'rgba(135, 228, 255, 0)');
     } else {
-      cg.addColorStop(0, 'rgba(255, 255, 255, 0.56)');
-      cg.addColorStop(0.6, 'rgba(240, 248, 255, 0.22)');
-      cg.addColorStop(1, 'rgba(240, 248, 255, 0)');
+      cg.addColorStop(0, 'rgba(255, 255, 255, 0.36)');
+      cg.addColorStop(0.6, 'rgba(240, 249, 255, 0.14)');
+      cg.addColorStop(1, 'rgba(240, 249, 255, 0)');
     }
     ctx.fillStyle = cg;
     ctx.save();
@@ -1986,6 +1986,7 @@ export function createAtmosphericSkyDome(mapId: string, radius = 235): THREE.Mes
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
+    toneMapped: false,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'SkyDome_Atmospheric';

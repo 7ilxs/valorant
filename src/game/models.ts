@@ -5,14 +5,20 @@ import type { ProceduralTextureSet } from './textures';
 import { AgentId, Team, WeaponId } from './types';
 import { AGENT_PBR_MANIFEST, AgentSlotPbrTextures } from './agentTextureManifest';
 import {
+  cloneOptionalAgentGlbScene,
   cloneWeaponGlbScene,
   getAgentVmeshSlug,
   getCachedAgentVmeshSync,
+  getCachedOptionalAgentGlbSync,
   getCachedWeaponGlbSync,
   getCachedWeaponVmeshSync,
+  isOptionalAgentGlbKnownUnavailable,
+  isWeaponGlbKnownUnavailable,
   loadAgentVmesh,
+  loadOptionalAgentGlb,
   loadWeaponGlb,
   loadWeaponVmesh,
+  OptionalAgentGlbAsset,
   VmeshData,
   WeaponGlbAsset,
 } from './vmeshLoader';
@@ -96,6 +102,7 @@ export interface WeaponViewModel {
   leftArmBasePos: THREE.Vector3;
   rightArmBasePos: THREE.Vector3;
   hasRealVmesh?: boolean;
+  hasRealGlb?: boolean;
   ensureVmeshLoaded?: (priority?: AssetPriority, signal?: AbortSignal) => void;
 }
 
@@ -1120,53 +1127,74 @@ function getThirdPersonWeaponPose(weaponId: WeaponId): {
   }
 }
 
+function createTaperedForearmGeometry(
+  wristRadius: number,
+  elbowRadius: number,
+  length: number
+): THREE.BufferGeometry {
+  const halfL = length * 0.5;
+  const pts: THREE.Vector2[] = [
+    new THREE.Vector2(wristRadius * 0.90, -halfL),
+    new THREE.Vector2(wristRadius * 1.02, -halfL * 0.72),
+    new THREE.Vector2(THREE.MathUtils.lerp(wristRadius, elbowRadius, 0.34), -halfL * 0.28),
+    new THREE.Vector2(THREE.MathUtils.lerp(wristRadius, elbowRadius, 0.76), halfL * 0.18),
+    new THREE.Vector2(elbowRadius * 1.03, halfL * 0.68),
+    new THREE.Vector2(elbowRadius * 0.96, halfL),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 18);
+  geo.scale(1.0, 1.0, 0.80);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function createSculptedFirstPersonHand(
   side: 'right' | 'left',
   gloveMat: THREE.Material,
-  skinMat: THREE.Material,
+  padMat: THREE.Material,
   knuckleTrimMat: THREE.Material,
   isCuppingSidearm: boolean
 ): THREE.Group {
   const hand = new THREE.Group();
   const s = side === 'right' ? 1 : -1;
 
-  // Contoured anatomical palm + armored tactical glove backplate
-  const palm = new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.038, 6, 12), gloveMat);
+  // Contoured anatomical palm + sculpted beveled dorsal armor plate (black tactical glove)
+  const palm = new THREE.Mesh(new THREE.CapsuleGeometry(0.0235, 0.040, 8, 14), gloveMat);
   palm.rotation.x = Math.PI / 2;
-  palm.scale.set(1.06, 1.0, 0.74);
+  palm.scale.set(1.08, 1.0, 0.68);
   hand.add(palm);
 
-  const backPlate = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.011, 0.034), knuckleTrimMat);
-  backPlate.position.set(s * 0.004, 0.016, 0.004);
+  const backPlateGeo = makeBeveledReceiverGeometry(0.036, 0.0095, 0.034);
+  const backPlate = new THREE.Mesh(backPlateGeo, knuckleTrimMat);
+  backPlate.position.set(s * 0.003, 0.0155, 0.002);
   hand.add(backPlate);
 
-  // Tactile armored knuckle guard with individual raised knuckle domes
+  // Tactile armored knuckle guard bridge across metacarpals
   const knuckleGuard = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.0105, 0.038, 5, 10),
+    new THREE.CapsuleGeometry(0.0095, 0.036, 6, 12),
     knuckleTrimMat
   );
   knuckleGuard.rotation.z = Math.PI / 2;
-  knuckleGuard.position.set(s * 0.006, 0.019, -0.018);
+  knuckleGuard.position.set(s * 0.005, 0.0185, -0.018);
   hand.add(knuckleGuard);
 
-  // Articulated 2-joint curled fingers (proximal + distal segments) firmly gripping handle/handguard
+  // Articulated 2-joint curled fingers firmly gripping pistol grip / handguard
   const fingerCount = side === 'right' ? 3 : 4;
   for (let i = 0; i < fingerCount; i++) {
-    const fZ = -0.022 - i * 0.011;
-    const fY = side === 'right' ? -0.006 - i * 0.0115 : -0.002 + i * 0.004;
+    const fZ = -0.022 - i * 0.0108;
+    const fY = side === 'right' ? -0.006 - i * 0.0112 : -0.002 + i * 0.0038;
     const fingerGroup = new THREE.Group();
     const prox = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.0066, 0.016, 4, 8),
+      new THREE.CapsuleGeometry(0.0062, 0.0165, 5, 10),
       gloveMat
     );
     const knuckleCap = new THREE.Mesh(
-      new THREE.SphereGeometry(0.0068, 6, 6),
+      new THREE.SphereGeometry(0.0065, 8, 8),
       knuckleTrimMat
     );
-    knuckleCap.position.set(0, 0.01, 0);
+    knuckleCap.position.set(0, 0.0095, 0);
     const distal = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.0056, 0.014, 4, 8),
-      i === 0 ? skinMat : gloveMat
+      new THREE.CapsuleGeometry(0.0053, 0.0145, 5, 10),
+      padMat
     );
     distal.position.set(0, -0.013, -0.007);
     distal.rotation.x = 0.65;
@@ -1174,45 +1202,45 @@ function createSculptedFirstPersonHand(
 
     if (side === 'right') {
       fingerGroup.rotation.z = Math.PI / 2 + 0.34;
-      fingerGroup.position.set(-0.016, fY, fZ);
+      fingerGroup.position.set(-0.015, fY, fZ);
     } else if (isCuppingSidearm) {
       fingerGroup.rotation.z = Math.PI / 2 - 0.28;
-      fingerGroup.position.set(0.018, -0.008 - i * 0.011, fZ);
+      fingerGroup.position.set(0.017, -0.008 - i * 0.0108, fZ);
     } else {
       fingerGroup.rotation.x = 0.28;
       fingerGroup.rotation.z = -0.54;
-      fingerGroup.position.set(0.022, 0.012, fZ + 0.018);
+      fingerGroup.position.set(0.021, 0.012, fZ + 0.018);
     }
     hand.add(fingerGroup);
   }
 
-  // Trigger finger (right hand) extending forward with finger-tip joint on trigger guard
+  // Trigger finger (right hand) extended along receiver frame / trigger guard
   if (side === 'right') {
     const triggerProx = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.006, 0.022, 4, 8),
+      new THREE.CapsuleGeometry(0.0056, 0.022, 5, 10),
       gloveMat
     );
     triggerProx.rotation.x = Math.PI / 2 - 0.14;
-    triggerProx.position.set(0.018, 0.016, -0.032);
+    triggerProx.position.set(0.017, 0.0155, -0.032);
     const triggerTip = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.0052, 0.016, 4, 8),
-      skinMat
+      new THREE.CapsuleGeometry(0.0049, 0.016, 5, 10),
+      padMat
     );
     triggerTip.rotation.x = Math.PI / 2 - 0.32;
     triggerTip.rotation.z = 0.38;
-    triggerTip.position.set(0.011, 0.012, -0.048);
+    triggerTip.position.set(0.011, 0.0115, -0.048);
     hand.add(triggerProx, triggerTip);
   }
 
-  // Articulated 2-segment thumb bracing side of grip / forend
-  const thumbBase = new THREE.Mesh(new THREE.CapsuleGeometry(0.0076, 0.02, 4, 8), gloveMat);
+  // Articulated 2-segment thumb bracing grip/handguard
+  const thumbBase = new THREE.Mesh(new THREE.CapsuleGeometry(0.0072, 0.020, 5, 10), gloveMat);
   thumbBase.rotation.x = Math.PI / 2 - 0.28;
   thumbBase.rotation.z = s * 0.44;
-  thumbBase.position.set(-s * 0.021, 0.018, -0.01);
-  const thumbTip = new THREE.Mesh(new THREE.CapsuleGeometry(0.0064, 0.014, 4, 8), skinMat);
+  thumbBase.position.set(-s * 0.020, 0.0175, -0.01);
+  const thumbTip = new THREE.Mesh(new THREE.CapsuleGeometry(0.0060, 0.014, 5, 10), padMat);
   thumbTip.rotation.x = Math.PI / 2 - 0.12;
   thumbTip.rotation.z = s * 0.25;
-  thumbTip.position.set(-s * 0.016, 0.024, -0.026);
+  thumbTip.position.set(-s * 0.015, 0.0235, -0.026);
   hand.add(thumbBase, thumbTip);
 
   hand.traverse((o) => {
@@ -2199,6 +2227,242 @@ function attachVmeshSkinEffects(
   }
 }
 
+const VMESH_PATTERN_INDEX: Record<WeaponSkinTheme['pattern'], number> = {
+  standard: 0,
+  luxury_gold: 1,
+  fantasy_fire: 2,
+  kuronami: 3,
+  reaver: 4,
+  iceland: 5,
+  araxys: 6,
+  blastx: 7,
+  recon_camo: 8,
+};
+
+/**
+ * Object-space triplanar per-zone skin & AimPro tonal contrast shader for UV-less `.vmesh` weapons.
+ * Separates barrel, upper receiver/slide, top sight/rail glow, and grip/stock into distinct materials
+ * and renders crisp pattern/chroma finishes directly in object coordinates without requiring UV maps.
+ */
+export function attachVmeshSkinContrastShader(
+  mat: THREE.MeshStandardMaterial,
+  skinTheme: WeaponSkinTheme,
+  weaponId: WeaponId | string,
+  bbox?: THREE.Box3 | null
+): THREE.MeshStandardMaterial {
+  if (mat.userData.__rpVmeshSkinAttached) return mat;
+  mat.userData.__rpVmeshSkinAttached = true;
+  mat.userData.__rpSkinId = skinTheme.id;
+  mat.userData.__rpSkinPattern = skinTheme.pattern;
+
+  const hasOwnCacheKey = Object.prototype.hasOwnProperty.call(mat, 'customProgramCacheKey');
+  const prevCacheKey = hasOwnCacheKey ? mat.customProgramCacheKey.bind(mat) : null;
+  const hasOwnCompile = Object.prototype.hasOwnProperty.call(mat, 'onBeforeCompile');
+  const prevCompile = hasOwnCompile ? mat.onBeforeCompile : null;
+
+  const minV = bbox && !bbox.isEmpty() ? bbox.min.clone() : new THREE.Vector3(-0.04, -0.14, -0.55);
+  const maxV = bbox && !bbox.isEmpty() ? bbox.max.clone() : new THREE.Vector3(0.04, 0.14, 0.22);
+  const primaryCol = new THREE.Color(skinTheme.id === 'standard' ? 0x3b4658 : skinTheme.primaryColor);
+  const secondaryCol = new THREE.Color(skinTheme.id === 'standard' ? 0x1d2430 : skinTheme.secondaryColor);
+  const accentCol = new THREE.Color(skinTheme.id === 'standard' ? 0xd9a441 : skinTheme.accentColor);
+  const emissiveCol = new THREE.Color(
+    skinTheme.emissiveColor !== 0 ? skinTheme.emissiveColor : skinTheme.accentColor
+  );
+  const patternMode = VMESH_PATTERN_INDEX[skinTheme.pattern] ?? 0;
+  const isMelee = weaponId === 'knife';
+  const emissiveStrength =
+    skinTheme.id === 'standard' ? 0.55 : Math.max(0.95, skinTheme.emissiveIntensity * 1.45);
+
+  mat.customProgramCacheKey = () => {
+    const base = prevCacheKey ? prevCacheKey() : '';
+    const tag = `vmesh_skin_v2_${skinTheme.id}_${weaponId}`;
+    return base ? `${base}_${tag}` : tag;
+  };
+
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) prevCompile.call(mat, shader, renderer);
+    if (!shader.fragmentShader.includes('#include <lights_fragment_end>')) return;
+
+    shader.uniforms.uVmeshMin = { value: minV };
+    shader.uniforms.uVmeshMax = { value: maxV };
+    shader.uniforms.uSkinPrimary = { value: primaryCol };
+    shader.uniforms.uSkinSecondary = { value: secondaryCol };
+    shader.uniforms.uSkinAccent = { value: accentCol };
+    shader.uniforms.uSkinEmissive = { value: emissiveCol };
+    shader.uniforms.uSkinParams = {
+      value: new THREE.Vector4(
+        patternMode,
+        skinTheme.roughness,
+        skinTheme.metalness,
+        emissiveStrength
+      ),
+    };
+    shader.uniforms.uIsMelee = { value: isMelee ? 1.0 : 0.0 };
+
+    if (!shader.vertexShader.includes('vVmeshLocalPos')) {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vVmeshLocalPos;
+varying vec3 vVmeshLocalNorm;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vVmeshLocalPos = position;
+vVmeshLocalNorm = normalize(objectNormal);`
+        );
+    }
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <common>',
+      `#include <common>
+varying vec3 vVmeshLocalPos;
+varying vec3 vVmeshLocalNorm;
+uniform vec3 uVmeshMin;
+uniform vec3 uVmeshMax;
+uniform vec3 uSkinPrimary;
+uniform vec3 uSkinSecondary;
+uniform vec3 uSkinAccent;
+uniform vec3 uSkinEmissive;
+uniform vec4 uSkinParams;
+uniform float uIsMelee;
+float vmHash(vec3 p) {
+  p = fract(p * 0.3183099 + vec3(0.11, 0.17, 0.23));
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}`
+    );
+
+    if (shader.fragmentShader.includes('#include <color_fragment>')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+vec3 vmSpan = max(uVmeshMax - uVmeshMin, vec3(0.02));
+vec3 vmNp = clamp((vVmeshLocalPos - uVmeshMin) / vmSpan, 0.0, 1.0);
+float vmCenter = 1.0 - smoothstep(0.06, 0.24, abs(vmNp.x - 0.5));
+float vmTopRail = smoothstep(0.68, 0.84, vmNp.y) * vmCenter;
+float vmGripZone = (1.0 - smoothstep(0.24, 0.45, vmNp.y)) * smoothstep(0.26, 0.46, vmNp.z);
+float vmBarrelZone = (1.0 - smoothstep(0.18, 0.34, vmNp.z)) * smoothstep(0.40, 0.56, vmNp.y);
+float vmSightTip = smoothstep(0.82, 0.94, vmNp.y) * (1.0 - smoothstep(0.03, 0.11, abs(vmNp.x - 0.5))) * (step(vmNp.z, 0.18) + step(0.76, vmNp.z));
+float vmPattern = uSkinParams.x;
+
+vec3 vmZoneAlbedo = mix(uSkinPrimary, uSkinSecondary, vmGripZone * 0.82);
+float vmZoneGlow = 0.0;
+
+if (vmPattern < 0.5) {
+  // Standard: crisp two-tone receiver, machined steel barrel, matte grip, subtle glowing sight posts
+  vmZoneAlbedo = mix(uSkinPrimary, vec3(0.11, 0.13, 0.17), vmGripZone * 0.85);
+  vmZoneAlbedo = mix(vmZoneAlbedo, vec3(0.28, 0.33, 0.41), vmBarrelZone * 0.55);
+  vmZoneAlbedo = mix(vmZoneAlbedo, uSkinAccent, vmTopRail * 0.14);
+  vmZoneGlow = clamp(vmSightTip, 0.0, 1.0) * 0.85;
+} else if (vmPattern < 1.5) {
+  // Prime (luxury_gold): clean pearl/obsidian split + diagonal gold filigree + cyan rail pinline
+  float diag = smoothstep(0.35, 0.65, fract((vmNp.z * 3.8 + vmNp.y * 2.1)));
+  float railBeam = smoothstep(0.60, 0.72, vmNp.y) * (1.0 - smoothstep(0.72, 0.82, vmNp.y));
+  vmZoneAlbedo = mix(uSkinPrimary, uSkinSecondary, smoothstep(0.42, 0.58, vmNp.y) * 0.45 + vmGripZone * 0.7);
+  vmZoneAlbedo = mix(vmZoneAlbedo, uSkinAccent, diag * 0.46 + vmBarrelZone * 0.32);
+  vmZoneGlow = clamp(railBeam * 1.15 + vmSightTip * 1.25, 0.0, 1.5);
+} else if (vmPattern < 2.5) {
+  // Elderflame (fantasy_fire): dark scale ridges + pulsing glowing magma fissures
+  float scaleN = sin(vmNp.z * 36.0 + sin(vmNp.y * 22.0) * 1.8) * cos(vmNp.y * 28.0);
+  float vein = smoothstep(0.74, 0.95, abs(scaleN));
+  vmZoneAlbedo = mix(uSkinSecondary, uSkinPrimary, 0.35 + 0.45 * smoothstep(-0.3, 0.6, scaleN));
+  vmZoneAlbedo = mix(vmZoneAlbedo, uSkinAccent, vein * 0.7);
+  vmZoneGlow = clamp(vein * 1.25 + vmSightTip, 0.0, 1.5);
+} else if (vmPattern < 3.5) {
+  // Kuronami: flowing indigo/slate Damascus waves + violet seam
+  float damascus = 0.5 + 0.5 * sin(vmNp.z * 42.0 + sin(vmNp.y * 18.0 + vmNp.x * 12.0) * 2.4);
+  float seam = smoothstep(0.56, 0.63, vmNp.y) * (1.0 - smoothstep(0.63, 0.70, vmNp.y));
+  vmZoneAlbedo = mix(uSkinPrimary, uSkinSecondary, damascus * 0.65 + vmGripZone * 0.5);
+  vmZoneAlbedo = mix(vmZoneAlbedo, uSkinAccent, seam * 0.55);
+  vmZoneGlow = clamp(seam * 1.05 + vmSightTip, 0.0, 1.4);
+} else if (vmPattern < 4.5) {
+  // Reaver: obsidian-plum gradient + cursed spectral edge veins
+  float cursed = smoothstep(0.68, 0.92, sin(vmNp.z * 24.0 - vmNp.y * 19.0) * 0.5 + 0.5);
+  float edgeGlow = pow(1.0 - abs(dot(normalize(vVmeshLocalNorm), vec3(0.0, 0.0, 1.0))), 2.2);
+  vmZoneAlbedo = mix(uSkinPrimary, uSkinSecondary, vmGripZone * 0.75 + vmBarrelZone * 0.35);
+  vmZoneAlbedo = mix(vmZoneAlbedo, uSkinAccent, cursed * 0.42);
+  vmZoneGlow = clamp(cursed * 0.7 + edgeGlow * 0.55 + vmSightTip, 0.0, 1.4);
+} else if (vmPattern < 5.5) {
+  // Iceland: faceted angular glacier crystals + icy cyan specular rim
+  vec3 cell = floor(vmNp * vec3(10.0, 14.0, 20.0));
+  float facet = vmHash(cell);
+  vmZoneAlbedo = mix(uSkinPrimary, uSkinSecondary, facet * 0.65);
+  vmZoneAlbedo = mix(vmZoneAlbedo, uSkinAccent, smoothstep(0.78, 0.98, facet) * 0.6);
+  vmZoneGlow = clamp(smoothstep(0.84, 1.0, facet) * 0.8 + vmTopRail * 0.55 + vmSightTip, 0.0, 1.4);
+} else if (vmPattern < 6.5) {
+  // Araxys: dark bronze alien hex-lattice + hot plasma seam
+  float hexWave = abs(sin(vmNp.z * 38.0) * sin(vmNp.y * 38.0 + vmNp.z * 14.0));
+  float seam = 1.0 - smoothstep(0.06, 0.18, hexWave);
+  vmZoneAlbedo = mix(uSkinPrimary, uSkinSecondary, vmGripZone * 0.65);
+  vmZoneAlbedo = mix(vmZoneAlbedo, uSkinAccent, seam * 0.65);
+  vmZoneGlow = clamp(seam * 1.2 + vmSightTip, 0.0, 1.5);
+} else if (vmPattern < 7.5) {
+  // BlastX: crisp toy-tech tactical polymer color blocking + vibrant accent stripes
+  float stripe = step(0.66, fract(vmNp.z * 4.5));
+  vmZoneAlbedo = mix(uSkinPrimary, uSkinSecondary, step(0.45, vmNp.z) * 0.55 + vmGripZone * 0.7);
+  vmZoneAlbedo = mix(vmZoneAlbedo, uSkinAccent, stripe * 0.62 + vmTopRail * 0.35);
+  vmZoneGlow = clamp(vmSightTip * 1.15 + stripe * 0.32, 0.0, 1.2);
+} else {
+  // Recon: multi-tone military camo blocks + matte dark rail
+  vec3 camoCell = floor(vmNp * vec3(5.0, 6.0, 11.0));
+  float ch = vmHash(camoCell);
+  vec3 camoTone = ch < 0.35 ? uSkinPrimary : (ch < 0.72 ? uSkinSecondary : uSkinAccent * 0.55);
+  vmZoneAlbedo = mix(camoTone, vec3(0.10, 0.12, 0.11), vmGripZone * 0.65 + vmTopRail * 0.35);
+  vmZoneGlow = clamp(vmSightTip * 0.95, 0.0, 1.1);
+}
+
+// Keep knife blade crisp metallic contrast
+if (uIsMelee > 0.5) {
+  float bladeZone = smoothstep(0.42, 0.64, vmNp.y);
+  vmZoneAlbedo = mix(vmZoneAlbedo * 0.65, mix(uSkinPrimary, uSkinAccent, 0.42), bladeZone);
+}
+
+diffuseColor.rgb = mix(diffuseColor.rgb, vmZoneAlbedo, 0.88);`
+      );
+    }
+
+    if (shader.fragmentShader.includes('#include <roughnessmap_fragment>')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+roughnessFactor = clamp(mix(uSkinParams.y, 0.82, vmGripZone) - vmBarrelZone * 0.12, 0.14, 0.92);`
+      );
+    }
+
+    if (shader.fragmentShader.includes('#include <metalnessmap_fragment>')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+metalnessFactor = clamp(mix(uSkinParams.z, 0.10, vmGripZone) + vmBarrelZone * 0.14, 0.05, 0.95);`
+      );
+    }
+
+    if (shader.fragmentShader.includes('#include <emissivemap_fragment>')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+totalEmissiveRadiance = uSkinEmissive * (vmZoneGlow * uSkinParams.w + 0.06);`
+      );
+    }
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_fragment_end>',
+      `#include <lights_fragment_end>
+{
+  float vmLuma = max(dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114)), 1e-4);
+  float vmLift = clamp(0.92 + vmLuma * 0.24, 0.88, 1.24);
+  reflectedLight.directDiffuse *= vmLift;
+  reflectedLight.indirectDiffuse *= 1.04;
+}`
+    );
+  };
+
+  return mat;
+}
+
 export function buildWeaponViewModel(
   weaponId: WeaponId,
   agentId: AgentId = 'jett',
@@ -2327,28 +2591,31 @@ export function buildWeaponViewModel(
   const cuffMat = new THREE.MeshStandardMaterial({
     color: traits.signatureGlowHex,
     emissive: traits.signatureGlowHex,
-    emissiveIntensity: 0.28,
-    roughness: 0.36,
-    metalness: 0.48,
+    emissiveIntensity: 0.34,
+    roughness: 0.34,
+    metalness: 0.52,
   });
 
+  // Black armored tactical gloves + charcoal grip pads (consistent VALORANT/AimPro 1P tactical feel)
+  const isRoboGlove =
+    traits.armTrait === 'robo_arms' || traits.armTrait === 'bionic_twin_orange';
   const gloveMat = new THREE.MeshStandardMaterial({
-    color: traits.gloveHex,
+    color: isRoboGlove ? 0x2a3342 : 0x141923,
     map: textures?.carbonFiberTexture ?? null,
-    roughness: 0.54,
-    metalness: 0.24,
+    roughness: 0.52,
+    metalness: isRoboGlove ? 0.62 : 0.24,
   });
 
   const knuckleTrimMat = new THREE.MeshStandardMaterial({
-    color: 0x1e2530,
-    roughness: 0.38,
-    metalness: 0.55,
+    color: isRoboGlove ? 0x3b475a : 0x222a38,
+    roughness: 0.36,
+    metalness: 0.56,
   });
 
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: traits.skinHex,
-    roughness: 0.66,
-    metalness: 0.04,
+  const padMat = new THREE.MeshStandardMaterial({
+    color: 0x1d2431,
+    roughness: 0.64,
+    metalness: 0.16,
   });
 
   // Apply AimPro's 32-step AL_GAME_RAMP contrast curve (gunSkin shader behavior)
@@ -2361,6 +2628,7 @@ export function buildWeaponViewModel(
     rightSleeveMat,
     leftSleeveMat,
     gloveMat,
+    padMat,
   ]) {
     attachAimProGameContrastShader(vmMat, 0.42);
   }
@@ -2372,44 +2640,45 @@ export function buildWeaponViewModel(
     weaponId === 'ghost' ||
     weaponId === 'sheriff';
 
-  // Sculpted Right Forearm, Cuff, Wrist Band & Articulated Gloved Hand
+  // Sculpted Tapered Right Forearm, Cuff, Gauntlet Collar & Articulated Black Tactical Glove
   const [rgX, rgY, rgZ] = fpPose.rightGripPos;
   const rightArmGroup = new THREE.Group();
   const rightForearm = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.032, 0.044, 0.34, 14),
+    createTaperedForearmGeometry(0.030, 0.045, 0.35),
     rightSleeveMat
   );
-  rightForearm.rotation.x = Math.PI / 2 - 0.16;
+  rightForearm.rotation.x = Math.PI / 2 - 0.15;
   rightForearm.rotation.z = -0.22;
   rightForearm.position.set(rgX + 0.052, rgY - 0.048, rgZ + 0.165);
 
   const rightJacketFold = new THREE.Mesh(
-    new THREE.TorusGeometry(0.036, 0.007, 8, 14),
+    new THREE.TorusGeometry(0.033, 0.0062, 8, 18),
     rightSleeveMat
   );
   rightJacketFold.rotation.y = -0.22;
-  rightJacketFold.position.set(rgX + 0.028, rgY - 0.028, rgZ + 0.068);
+  rightJacketFold.scale.set(1.0, 0.84, 1.0);
+  rightJacketFold.position.set(rgX + 0.027, rgY - 0.028, rgZ + 0.068);
 
   const rightCuff = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.033, 0.035, 0.026, 14),
+    createTaperedForearmGeometry(0.0305, 0.033, 0.024),
     cuffMat
   );
-  rightCuff.rotation.x = Math.PI / 2 - 0.16;
+  rightCuff.rotation.x = Math.PI / 2 - 0.15;
   rightCuff.rotation.z = -0.22;
-  rightCuff.position.set(rgX + 0.022, rgY - 0.022, rgZ + 0.052);
+  rightCuff.position.set(rgX + 0.021, rgY - 0.022, rgZ + 0.052);
 
   const rightWrist = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.026, 0.029, 0.045, 12),
-    skinMat
+    createTaperedForearmGeometry(0.024, 0.028, 0.046),
+    gloveMat
   );
   rightWrist.rotation.x = Math.PI / 2 - 0.12;
   rightWrist.rotation.z = -0.18;
-  rightWrist.position.set(rgX + 0.012, rgY - 0.012, rgZ + 0.026);
+  rightWrist.position.set(rgX + 0.011, rgY - 0.012, rgZ + 0.026);
 
   const rightHand = createSculptedFirstPersonHand(
     'right',
     gloveMat,
-    skinMat,
+    padMat,
     knuckleTrimMat,
     false
   );
@@ -2419,7 +2688,7 @@ export function buildWeaponViewModel(
   // Special agent forearm straps (Omen shadow wraps)
   if (traits.armTrait === 'shadow_straps') {
     for (let s = 0; s < 3; s++) {
-      const band = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.0045, 6, 14), cuffMat);
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.0045, 6, 16), cuffMat);
       band.position.set(rgX + 0.036 + s * 0.01, rgY - 0.032 - s * 0.006, rgZ + 0.08 + s * 0.04);
       rightArmGroup.add(band);
     }
@@ -2438,11 +2707,11 @@ export function buildWeaponViewModel(
     leftArmGroup = new THREE.Group();
 
     const leftForearm = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.031, 0.043, 0.38, 14),
+      createTaperedForearmGeometry(0.029, 0.044, 0.38),
       leftSleeveMat
     );
     if (isCuppingSidearm) {
-      leftForearm.rotation.x = Math.PI / 2 - 0.16;
+      leftForearm.rotation.x = Math.PI / 2 - 0.15;
       leftForearm.rotation.z = 0.42;
       leftForearm.position.set(lsX - 0.085, lsY - 0.045, lsZ + 0.16);
     } else {
@@ -2452,7 +2721,7 @@ export function buildWeaponViewModel(
     }
 
     const leftCuff = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.033, 0.035, 0.026, 14),
+      createTaperedForearmGeometry(0.030, 0.0325, 0.024),
       cuffMat
     );
     leftCuff.rotation.copy(leftForearm.rotation);
@@ -2463,8 +2732,8 @@ export function buildWeaponViewModel(
     );
 
     const leftWrist = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.025, 0.028, 0.044, 12),
-      skinMat
+      createTaperedForearmGeometry(0.0235, 0.0275, 0.045),
+      gloveMat
     );
     leftWrist.rotation.copy(leftForearm.rotation);
     leftWrist.position.set(
@@ -2476,7 +2745,7 @@ export function buildWeaponViewModel(
     const leftHand = createSculptedFirstPersonHand(
       'left',
       gloveMat,
-      skinMat,
+      padMat,
       knuckleTrimMat,
       isCuppingSidearm
     );
@@ -3268,34 +3537,34 @@ export function buildWeaponViewModel(
     }
   }
 
-  // Per-weapon-class natural resting & ADS camera positions (FOV 103 calibrated)
+  // Per-weapon-class resting & ADS camera poses calibrated to AimPro/VALORANT 70° Model FOV screen occupancy
   const restPos: [number, number, number] =
     weaponCategory === 'melee'
-      ? [0.22, -0.24, -0.32]
+      ? [0.19, -0.20, -0.30]
       : weaponCategory === 'sidearm'
-      ? [0.21, -0.20, -0.33]
+      ? [0.185, -0.175, -0.31]
       : weaponCategory === 'sniper'
-      ? [0.25, -0.23, -0.32]
+      ? [0.215, -0.195, -0.31]
       : weaponCategory === 'heavy'
-      ? [0.26, -0.25, -0.35]
-      : [0.24, -0.22, -0.34];
+      ? [0.225, -0.21, -0.34]
+      : [0.205, -0.185, -0.32];
 
   const restRot: [number, number, number] =
     weaponCategory === 'melee'
-      ? [0.06, -0.08, 0.04]
+      ? [0.045, -0.065, 0.035]
       : weaponCategory === 'sidearm'
-      ? [0.02, 0.03, 0]
-      : [0.015, 0.02, 0];
+      ? [0.012, 0.032, -0.015]
+      : [0.010, 0.025, -0.012];
 
   // Center optic reticle / front tritium post directly on camera sightline (Y=0) at full ADS
   const adsPos: [number, number, number] =
     weaponCategory === 'sidearm'
-      ? [0.0, -0.064, -0.26]
+      ? [0.0, -0.056, -0.245]
       : weaponCategory === 'sniper'
-      ? [0.0, -0.084, -0.25]
+      ? [0.0, -0.078, -0.24]
       : weaponCategory === 'heavy'
-      ? [0.0, -0.098, -0.27]
-      : [0.0, -0.088, -0.26];
+      ? [0.0, -0.088, -0.26]
+      : [0.0, -0.076, -0.25];
 
   const adsRot: [number, number, number] = [0, 0, 0];
 
@@ -3310,7 +3579,7 @@ export function buildWeaponViewModel(
     weaponCategory,
     skinId: skinTheme.id,
     skinPattern: skinTheme.pattern,
-    skinCacheKey: `${skinTheme.id}:${skinTheme.primaryColor}:${skinTheme.accentColor}:${skinTheme.emissiveColor}`,
+    skinCacheKey: `${skinTheme.id}:${skinTheme.pattern}:${skinTheme.primaryColor}:${skinTheme.secondaryColor}:${skinTheme.accentColor}:${skinTheme.emissiveColor}`,
     skinAnimatedParts,
     restPos,
     restRot,
@@ -3319,20 +3588,25 @@ export function buildWeaponViewModel(
     leftArmBasePos: leftArmGroup ? leftArmGroup.position.clone() : new THREE.Vector3(),
     rightArmBasePos: rightArmGroup.position.clone(),
     hasRealVmesh: false,
+    hasRealGlb: false,
   };
 
   // Optional external 3D asset loader:
-  // 1) Highest priority: future multi-part custom GLB at /models/weapons/<id>.glb
-  // 2) Legacy opt-in only (useLegacyVmesh === true): single-STL /models/weapons/<id>.vmesh
-  // Default (useLegacyVmesh === false & no .glb): keeps the crisp multi-part procedural weapon with real moving mag & bolt/slide!
-  if (typeof window !== 'undefined') {
+  // 1) Highest priority: future multi-part custom GLB at /models/weapons/<id>.glb (upgrades .vmesh automatically)
+  // 2) Default real silhouette (useLegacyVmesh === true): /models/weapons/<id>.vmesh with object-space UV-less skin shader
+  {
     const meshSlug = skinTheme.customMeshOverrides?.[weaponId] || weaponId;
     let loadInFlight = false;
+    let glbProbeInFlight = false;
 
     const mountWeaponGlb = (glbAsset: WeaponGlbAsset | null): boolean => {
-      if (!glbAsset || group.userData.disposed || vmResult.hasRealVmesh) return false;
+      if (!glbAsset || group.userData.disposed || vmResult.hasRealGlb) return false;
       for (const part of proceduralFallbackParts) {
         part.visible = false;
+      }
+      const existingVmesh = weaponBodyGroup.getObjectByName('realWeaponVmesh');
+      if (existingVmesh) {
+        weaponBodyGroup.remove(existingVmesh);
       }
       const glbRoot = cloneWeaponGlbScene(glbAsset);
       glbRoot.name = 'realWeaponGlb';
@@ -3357,12 +3631,13 @@ export function buildWeaponViewModel(
         muzzleFlash.position.set(fpPose.pos[0], tipY, tipZ);
       }
       vmResult.hasRealVmesh = true;
+      vmResult.hasRealGlb = true;
       return true;
     };
 
     const mountWeaponVmesh = (vmeshGeo: THREE.BufferGeometry | null) => {
       loadInFlight = false;
-      if (group.userData.disposed) return;
+      if (group.userData.disposed || vmResult.hasRealGlb) return;
       if (!vmeshGeo) {
         if (!vmResult.hasRealVmesh) {
           for (const part of proceduralFallbackParts) {
@@ -3377,16 +3652,18 @@ export function buildWeaponViewModel(
         part.visible = false;
       }
 
+      if (!vmeshGeo.boundingBox) vmeshGeo.computeBoundingBox();
+
       const realWeaponMat = new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
         map: skinTex ?? textures?.gunMetalTexture ?? null,
         roughnessMap: detailMaps?.roughnessMap ?? null,
         bumpMap: detailMaps?.bumpMap ?? textures?.gunMetalBump ?? null,
         bumpScale: 0.0028,
-        roughness: detailMaps ? Math.min(0.76, skinTheme.roughness + 0.22) : Math.max(0.22, skinTheme.roughness),
-        metalness: skinTheme.id === 'standard' ? 0.64 : Math.min(0.84, skinTheme.metalness * 0.88),
-        clearcoat: skinTheme.id === 'standard' ? 0.28 : Math.min(0.82, Math.max(0.26, skinTheme.clearcoat)),
-        clearcoatRoughness: 0.18,
+        roughness: Math.max(0.20, skinTheme.roughness),
+        metalness: skinTheme.id === 'standard' ? 0.68 : Math.min(0.88, skinTheme.metalness),
+        clearcoat: skinTheme.id === 'standard' ? 0.24 : Math.min(0.84, Math.max(0.28, skinTheme.clearcoat)),
+        clearcoatRoughness: 0.16,
         envMapIntensity: skinTheme.id === 'standard' ? 1.28 : 1.48,
         emissive:
           skinTheme.id === 'standard'
@@ -3394,13 +3671,12 @@ export function buildWeaponViewModel(
             : skinTheme.emissiveColor !== 0
             ? skinTheme.emissiveColor
             : skinTheme.accentColor,
-        emissiveMap: skinTex ?? textures?.gunMetalTexture ?? null,
         emissiveIntensity:
           skinTheme.id === 'standard'
             ? 0.28
             : Math.max(0.42, skinTheme.emissiveIntensity * 0.85),
       });
-      attachAimProGameContrastShader(realWeaponMat, 0.36);
+      attachVmeshSkinContrastShader(realWeaponMat, skinTheme, weaponId, vmeshGeo.boundingBox);
 
       const realMesh = new THREE.Mesh(vmeshGeo, realWeaponMat);
       realMesh.name = 'realWeaponVmesh';
@@ -3426,10 +3702,23 @@ export function buildWeaponViewModel(
       reqPriority: AssetPriority = AssetPriority.CRITICAL,
       reqSignal?: AbortSignal
     ) => {
-      if (vmResult.hasRealVmesh || group.userData.disposed) return;
+      if (vmResult.hasRealGlb || group.userData.disposed) return;
 
       const syncGlb = getCachedWeaponGlbSync(meshSlug);
       if (syncGlb && mountWeaponGlb(syncGlb)) return;
+
+      // Always auto-probe /models/weapons/<slug>.glb (even when useLegacyVmesh is true) unless already confirmed missing
+      if (typeof window !== 'undefined' && !isWeaponGlbKnownUnavailable(meshSlug) && !glbProbeInFlight) {
+        glbProbeInFlight = true;
+        loadWeaponGlb(meshSlug, reqPriority, reqSignal).then((glbAsset) => {
+          glbProbeInFlight = false;
+          if (!group.userData.disposed && glbAsset) {
+            mountWeaponGlb(glbAsset);
+          }
+        });
+      }
+
+      if (vmResult.hasRealVmesh) return;
 
       if (useLegacyVmesh) {
         const syncGeo = getCachedWeaponVmeshSync(meshSlug);
@@ -3437,26 +3726,11 @@ export function buildWeaponViewModel(
           mountWeaponVmesh(syncGeo);
           return;
         }
-        if (loadInFlight) return;
+        if (typeof window === 'undefined' || loadInFlight) return;
         loadInFlight = true;
-        // Load public/models/weapons/*.vmesh directly without blocking on nonexistent .glb 404
         loadWeaponVmesh(meshSlug, reqPriority, reqSignal).then(mountWeaponVmesh);
         return;
       }
-
-      if (loadInFlight) return;
-      loadInFlight = true;
-      loadWeaponGlb(meshSlug, reqPriority, reqSignal).then((glbAsset) => {
-        if (group.userData.disposed) {
-          loadInFlight = false;
-          return;
-        }
-        if (glbAsset && mountWeaponGlb(glbAsset)) {
-          loadInFlight = false;
-          return;
-        }
-        loadInFlight = false;
-      });
     };
 
     vmResult.ensureVmeshLoaded = ensureVmeshLoaded;
@@ -6006,9 +6280,9 @@ export function buildAgentModel(
           color: readyDfImg ? 0xffffff : opts?.fallbackColorHex ?? traits.jacketHex,
           roughness: baseRoughness,
           metalness: baseMetalness,
-          envMapIntensity: opts?.envIntensity ?? (isRobotLike ? 0.85 : 0.68),
+          envMapIntensity: opts?.envIntensity ?? (isRobotLike ? 1.02 : 0.88),
           emissive: opts?.selfGlow ? 0xffffff : opts?.fallbackColorHex ?? traits.jacketHex,
-          emissiveIntensity: opts?.selfGlow ? 0.45 : 0.14,
+          emissiveIntensity: opts?.selfGlow ? 0.45 : 0.10,
           // Official Riot/Sketchfab VALORANT character GLBs use doubleSided: true for coats, capes, skirts, collars & hair
           side: opts?.side ?? THREE.DoubleSide,
         });
@@ -6023,10 +6297,10 @@ export function buildAgentModel(
             mat.emissiveMap = tex;
             mat.emissiveIntensity = 0.52;
           } else if (!hasCustomEmissiveMap) {
-            // Subtle diffuse-tinted shadow floor prevents dark agents (Omen/Yoru/Fade) from crushing black
+            // Subtle diffuse-tinted shadow floor preserves deep surface contrast without crushing dark agents
             mat.emissive.setHex(0xffffff);
             mat.emissiveMap = tex;
-            mat.emissiveIntensity = 0.18;
+            mat.emissiveIntensity = 0.11;
           }
         };
 
@@ -6165,7 +6439,7 @@ export function buildAgentModel(
           fallbackBodyDfUrl,
           fallbackBodyNmUrl,
           {
-            envIntensity: traits.build === 'robot' || slug === 'vyse' ? 0.85 : 0.68,
+            envIntensity: traits.build === 'robot' || slug === 'vyse' ? 1.02 : 0.88,
             side: THREE.DoubleSide,
             fallbackColorHex: traits.jacketHex,
           }
@@ -6182,7 +6456,7 @@ export function buildAgentModel(
           {
             roughness: slug === 'kayo' ? 0.35 : 0.74,
             metalness: slug === 'kayo' ? 0.15 : 0.01,
-            envIntensity: 0.62,
+            envIntensity: 0.78,
             ormMetalCap: 0.12,
             side: THREE.DoubleSide,
             selfGlow: slug === 'kayo',
@@ -6198,7 +6472,7 @@ export function buildAgentModel(
           {
             roughness: 0.78,
             metalness: 0.02,
-            envIntensity: 0.58,
+            envIntensity: 0.72,
             side: THREE.DoubleSide,
             ormMetalCap: 0.10,
             fallbackColorHex: traits.hairHex,
@@ -6212,7 +6486,7 @@ export function buildAgentModel(
           color: readyEyeImg ? 0xffffff : 0x2b3340,
           roughness: 0.26,
           metalness: 0.02,
-          envMapIntensity: 0.70,
+          envMapIntensity: 0.78,
           side: THREE.DoubleSide,
         });
         if (readyEyeImg) {
@@ -6256,7 +6530,7 @@ export function buildAgentModel(
           ? buildPbrSlotMaterial(pbrSpec?.fp, fallbackBodyDfUrl, undefined, {
               roughness: 0.76,
               metalness: 0.04,
-              envIntensity: 0.62,
+              envIntensity: 0.78,
               side: THREE.DoubleSide,
             })
           : new THREE.MeshStandardMaterial({
@@ -6265,7 +6539,7 @@ export function buildAgentModel(
               opacity: 0.30,
               roughness: 0.14,
               metalness: 0.16,
-              envMapIntensity: 0.72,
+              envMapIntensity: 0.80,
               depthWrite: false,
               side: THREE.DoubleSide,
             });
@@ -6278,7 +6552,7 @@ export function buildAgentModel(
           {
             roughness: 0.58,
             metalness: 0.14,
-            envIntensity: 0.72,
+            envIntensity: 0.88,
             ormMetalCap: 0.34,
             side: THREE.DoubleSide,
           }
@@ -6292,7 +6566,7 @@ export function buildAgentModel(
           {
             roughness: 0.58,
             metalness: 0.14,
-            envIntensity: 0.72,
+            envIntensity: 0.88,
             ormMetalCap: 0.34,
             side: THREE.DoubleSide,
           }
@@ -6411,35 +6685,38 @@ export function buildAgentModel(
         options?.onModelReady?.();
       };
 
-      const syncVmesh = getCachedAgentVmeshSync(agentId);
-      if (syncVmesh) {
-        // Already cached: apply official Sketchfab/KA .vmesh synchronously on frame 0
-        applyOfficialVmesh(syncVmesh);
-      } else {
-        // Hide simplified procedural geometry while the official .vmesh streams in (with 3x retry)
-        hideProceduralParts();
+      let mountedRiggedGlb = false;
+      const applyOptionalRiggedGlb = (glbAsset: OptionalAgentGlbAsset) => {
+        if (root.userData.disposed || loadSignal?.aborted) return;
+        mountedRiggedGlb = true;
+        const prevVmesh = root.getObjectByName('officialVmeshBody');
+        if (prevVmesh) root.remove(prevVmesh);
+        const prevRigged = root.getObjectByName('riggedAgentGlbBody');
+        if (prevRigged) root.remove(prevRigged);
+
+        while (leftLeg.children.length > 0) leftLeg.remove(leftLeg.children[0]);
+        while (rightLeg.children.length > 0) rightLeg.remove(rightLeg.children[0]);
+
         if (options?.isShowcase) {
           headMesh.visible = false;
           torsoMesh.visible = false;
           leftLeg.visible = false;
           rightLeg.visible = false;
         } else {
-          const standbyHitMat = new THREE.MeshBasicMaterial({
+          const hitProxyMat = new THREE.MeshBasicMaterial({
             transparent: true,
             opacity: 0,
             depthWrite: false,
             colorWrite: false,
           });
-          for (const legChild of leftLeg.children) legChild.visible = false;
-          for (const legChild of rightLeg.children) legChild.visible = false;
-          (headMesh as THREE.Mesh).material = standbyHitMat;
-          (torsoMesh as THREE.Mesh).material = standbyHitMat;
-          (leftLeg as THREE.Mesh).material = standbyHitMat;
-          (rightLeg as THREE.Mesh).material = standbyHitMat;
-          (leftUpperArm as THREE.Mesh).material = standbyHitMat;
-          (leftForearm as THREE.Mesh).material = standbyHitMat;
-          (rightUpperArm as THREE.Mesh).material = standbyHitMat;
-          (rightForearm as THREE.Mesh).material = standbyHitMat;
+          (headMesh as THREE.Mesh).material = hitProxyMat;
+          (torsoMesh as THREE.Mesh).material = hitProxyMat;
+          (leftLeg as THREE.Mesh).material = hitProxyMat;
+          (rightLeg as THREE.Mesh).material = hitProxyMat;
+          (leftUpperArm as THREE.Mesh).material = hitProxyMat;
+          (leftForearm as THREE.Mesh).material = hitProxyMat;
+          (rightUpperArm as THREE.Mesh).material = hitProxyMat;
+          (rightForearm as THREE.Mesh).material = hitProxyMat;
           headMesh.castShadow = false;
           torsoMesh.castShadow = false;
           leftLeg.castShadow = false;
@@ -6450,31 +6727,114 @@ export function buildAgentModel(
           rightForearm.castShadow = false;
         }
 
-        loadAgentVmesh(agentId, loadPriority, loadSignal).then((vmesh) => {
-          if (root.userData.disposed || loadSignal?.aborted) return;
-          if (vmesh) {
-            applyOfficialVmesh(vmesh);
-          } else {
-            options?.onModelError?.();
-            // Only restore fallback visuals if all network retries failed
-            for (const child of root.children) {
-              if (child === reconShell) continue;
-              if (child === rightHandJoint && options?.hideWeapon) continue;
-              if (child === badgeSprite && options?.hideBadge) continue;
-              child.visible = true;
-            }
-            for (const legChild of leftLeg.children) legChild.visible = true;
-            for (const legChild of rightLeg.children) legChild.visible = true;
-            (headMesh as THREE.Mesh).material = skinMat;
-            (torsoMesh as THREE.Mesh).material = jacketMat;
-            (leftLeg as THREE.Mesh).material = trouserMat;
-            (rightLeg as THREE.Mesh).material = trouserMat;
-            headMesh.visible = true;
-            torsoMesh.visible = true;
-            leftLeg.visible = true;
-            rightLeg.visible = true;
+        const glbGroup = cloneOptionalAgentGlbScene(glbAsset);
+        glbGroup.name = 'riggedAgentGlbBody';
+        glbGroup.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            o.visible = true;
+            o.frustumCulled = false;
+            disableRaycast(o);
           }
         });
+        root.add(glbGroup);
+        keepSet.add(glbGroup);
+        hideProceduralParts();
+        try {
+          animController.bindModel(root, glbGroup, glbAsset.animations);
+        } catch (bindErr) {
+          console.warn('[AgentModel] Failed to bind optional rigged GLB animator:', agentId, bindErr);
+        }
+        attachAimProCharacterShaderToHierarchy(glbGroup, 0.58);
+        if (!options?.isShowcase) {
+          attachEnemyHighlightShaderToHierarchy(glbGroup, highlightUniforms);
+        }
+        root.userData.isHighPolyVmesh = true;
+        root.userData.isRiggedAgentGlb = true;
+        options?.onModelReady?.();
+      };
+
+      const syncOptGlb = getCachedOptionalAgentGlbSync(agentId);
+      if (syncOptGlb) {
+        applyOptionalRiggedGlb(syncOptGlb);
+      } else {
+        const syncVmesh = getCachedAgentVmeshSync(agentId);
+        if (syncVmesh) {
+          // Already cached: apply official Sketchfab/KA .vmesh synchronously on frame 0
+          applyOfficialVmesh(syncVmesh);
+        } else {
+          // Hide simplified procedural geometry while the official .vmesh streams in (with 3x retry)
+          hideProceduralParts();
+          if (options?.isShowcase) {
+            headMesh.visible = false;
+            torsoMesh.visible = false;
+            leftLeg.visible = false;
+            rightLeg.visible = false;
+          } else {
+            const standbyHitMat = new THREE.MeshBasicMaterial({
+              transparent: true,
+              opacity: 0,
+              depthWrite: false,
+              colorWrite: false,
+            });
+            for (const legChild of leftLeg.children) legChild.visible = false;
+            for (const legChild of rightLeg.children) legChild.visible = false;
+            (headMesh as THREE.Mesh).material = standbyHitMat;
+            (torsoMesh as THREE.Mesh).material = standbyHitMat;
+            (leftLeg as THREE.Mesh).material = standbyHitMat;
+            (rightLeg as THREE.Mesh).material = standbyHitMat;
+            (leftUpperArm as THREE.Mesh).material = standbyHitMat;
+            (leftForearm as THREE.Mesh).material = standbyHitMat;
+            (rightUpperArm as THREE.Mesh).material = standbyHitMat;
+            (rightForearm as THREE.Mesh).material = standbyHitMat;
+            headMesh.castShadow = false;
+            torsoMesh.castShadow = false;
+            leftLeg.castShadow = false;
+            rightLeg.castShadow = false;
+            leftUpperArm.castShadow = false;
+            leftForearm.castShadow = false;
+            rightUpperArm.castShadow = false;
+            rightForearm.castShadow = false;
+          }
+
+          loadAgentVmesh(agentId, loadPriority, loadSignal).then((vmesh) => {
+            if (root.userData.disposed || loadSignal?.aborted || mountedRiggedGlb) return;
+            if (vmesh) {
+              applyOfficialVmesh(vmesh);
+            } else {
+              options?.onModelError?.();
+              // Only restore fallback visuals if all network retries failed
+              for (const child of root.children) {
+                if (child === reconShell) continue;
+                if (child === rightHandJoint && options?.hideWeapon) continue;
+                if (child === badgeSprite && options?.hideBadge) continue;
+                child.visible = true;
+              }
+              for (const legChild of leftLeg.children) legChild.visible = true;
+              for (const legChild of rightLeg.children) legChild.visible = true;
+              (headMesh as THREE.Mesh).material = skinMat;
+              (torsoMesh as THREE.Mesh).material = jacketMat;
+              (leftLeg as THREE.Mesh).material = trouserMat;
+              (rightLeg as THREE.Mesh).material = trouserMat;
+              headMesh.visible = true;
+              torsoMesh.visible = true;
+              leftLeg.visible = true;
+              rightLeg.visible = true;
+            }
+          });
+        }
+
+        // Automatically upgrade to rigged .glb (/models/agents/<slug>.glb) whenever available
+        if (!isOptionalAgentGlbKnownUnavailable(agentId)) {
+          loadOptionalAgentGlb(agentId, loadPriority, loadSignal)
+            .then((glbAsset) => {
+              if (glbAsset && !root.userData.disposed && !loadSignal?.aborted) {
+                applyOptionalRiggedGlb(glbAsset);
+              }
+            })
+            .catch(() => {
+              // Negative cached inside vmeshLoader
+            });
+        }
       }
     }
   }

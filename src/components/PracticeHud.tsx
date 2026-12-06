@@ -96,7 +96,6 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
   config,
   currentWeapon,
   movementErrorDeg = 0,
-  speedRatio = 0,
   counterStrafeState = 'ok',
   drawerOpen,
   onToggleDrawer,
@@ -202,54 +201,50 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
 
   return (
     <>
-      {/* Top-center compact live stats bar (non-blocking) */}
-      <div className="pointer-events-none fixed left-1/2 top-16 z-30 -translate-x-1/2">
-        <div className="flex flex-wrap items-center justify-center gap-3.5 border border-white/15 bg-[#0b121c]/94 px-4 py-2 font-mono text-xs tabular-nums text-white shadow-xl">
-          <div>
-            <span className="text-[10px] text-white/50">MODE </span>
-            <strong className="text-[#18e6b8]">{activeModeMeta.label}</strong>
+      {/* Top-center AimPro compact single bar: Score / Time / Accuracy / HS% */}
+      <div className="pointer-events-none fixed left-1/2 top-2.5 z-30 -translate-x-1/2">
+        <div className="flex items-center gap-3.5 border border-white/14 bg-[#0b121c]/88 px-4 py-1.5 font-mono text-xs tabular-nums text-white shadow-xl">
+          <div className="flex items-center gap-1.5 border-r border-white/15 pr-3">
+            <span className="font-valorant text-xs font-bold tracking-wider text-[#18e6b8]">
+              {activeModeMeta.label}
+            </span>
+            <span className="text-[10px] text-cyan-300/90">{currentDifficulty.toUpperCase()}</span>
           </div>
-          <div>
-            <span className="text-[10px] text-white/50">DIFF </span>
-            <strong className="text-cyan-300">{currentDifficulty.toUpperCase()}</strong>
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-[10px] tracking-wider text-white/55">SCORE</span>
+            <strong className="text-base font-bold text-amber-300">{stats.score}</strong>
           </div>
-          <div>
-            <span className="text-[10px] text-white/50">SCORE </span>
-            <strong className="text-amber-300">{stats.score}</strong>
-          </div>
-          <div>
-            <span className="text-[10px] text-white/50">KILLS </span>
-            <strong>{stats.kills}</strong>
-          </div>
-          <div>
-            <span className="text-[10px] text-white/50">HIT/SHOT </span>
-            <strong>
-              {stats.shotsHit}/{stats.shotsFired}
+          <div className="flex items-baseline gap-1.5 border-l border-white/12 pl-3">
+            <span className="text-[10px] tracking-wider text-white/55">TIME</span>
+            <strong
+              className={`text-base font-bold ${
+                stats.remainingSec !== null && stats.remainingSec <= 10
+                  ? 'text-[#ff4655]'
+                  : 'text-white'
+              }`}
+            >
+              {stats.remainingSec !== null
+                ? `${stats.remainingSec.toFixed(1)}s`
+                : `${stats.elapsedSec.toFixed(0)}s`}
             </strong>
           </div>
-          <div>
-            <span className="text-[10px] text-white/50">ACC </span>
-            <strong className="text-[#18e6b8]">{stats.accuracyPct}%</strong>
+          <div className="flex items-baseline gap-1.5 border-l border-white/12 pl-3">
+            <span className="text-[10px] tracking-wider text-white/55">ACC</span>
+            <strong className="text-base font-bold text-[#18e6b8]">{stats.accuracyPct}%</strong>
           </div>
-          <div>
-            <span className="text-[10px] text-white/50">HS </span>
-            <strong className="text-[#ff4655]">{stats.headshotPct}%</strong>
+          <div className="flex items-baseline gap-1.5 border-l border-white/12 pl-3">
+            <span className="text-[10px] tracking-wider text-white/55">HS</span>
+            <strong className="text-base font-bold text-[#ff4655]">{stats.headshotPct}%</strong>
           </div>
-          <div>
-            <span className="text-[10px] text-white/50">AVG/BEST REACT </span>
-            <strong>
-              {stats.avgReactionMs !== null ? `${stats.avgReactionMs}ms` : '--'}
-              {stats.fastestReactionMs !== null ? ` / ${stats.fastestReactionMs}ms` : ''}
-            </strong>
-          </div>
-          <div>
-            <span className="text-[10px] text-white/50">TIME </span>
-            <strong className={stats.remainingSec !== null && stats.remainingSec <= 10 ? 'text-[#ff4655]' : ''}>
-              {stats.remainingSec !== null ? `${stats.remainingSec.toFixed(1)}s` : `${stats.elapsedSec.toFixed(0)}s`}
-            </strong>
-          </div>
-          <div className="border-l border-white/15 pl-3">
-            <span className="text-[10px] text-white/50">ERR </span>
+          <div className="hidden items-baseline gap-2.5 border-l border-white/12 pl-3 text-[11px] sm:flex">
+            <span>
+              <span className="text-[10px] text-white/50">K </span>
+              <strong>{stats.kills}</strong>
+            </span>
+            <span>
+              <span className="text-[10px] text-white/50">RT </span>
+              <strong>{stats.avgReactionMs !== null ? `${stats.avgReactionMs}ms` : '--'}</strong>
+            </span>
             <strong
               style={{
                 color: counterStrafeState === 'ok' ? '#5ad1a0' : '#ffb84d',
@@ -262,20 +257,18 @@ export const PracticeHud: React.FC<PracticeHudProps> = ({
                   : counterStrafeState === 'decel'
                     ? 'STOP'
                     : 'MOVE'}{' '}
-              {movementErrorDeg.toFixed(2)}° ({Math.round(speedRatio * 100)}%)
+              {movementErrorDeg.toFixed(1)}°
             </strong>
-          </div>
-          {stats.lastDamage > 0 && (
-            <div className="border-l border-white/15 pl-3">
-              <span className={stats.lastHitHeadshot ? 'font-bold text-[#ff4655]' : 'text-white/80'}>
+            {stats.lastDamage > 0 && (
+              <span className={stats.lastHitHeadshot ? 'font-bold text-[#ff4655]' : 'text-white/85'}>
                 -{stats.lastDamage}
                 {stats.lastHitHeadshot ? ' HS' : ''}
               </span>
-            </div>
-          )}
+            )}
+          </div>
         </div>
-        <div className="mt-1 text-center text-[10px] tracking-widest text-white/65">
-          [F2] 射撃練習場コントロール ({drawerOpen ? '表示中' : '非表示'}) · [B] 武器選択ショップ · [C/Q/E/X] アビリティ練習 · [ESC] メニュー
+        <div className="mt-1 text-center text-[10px] tracking-wider text-white/65 val-text-shadow">
+          {weaponDisplayName} · [F2] コントロール({drawerOpen ? '表示中' : '非表示'}) · [B] 武器変更 · [R] リロード · [ESC] メニュー
         </div>
       </div>
 

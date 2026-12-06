@@ -408,7 +408,11 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           hud={hud}
           pings={hud.pings}
           jammed={hud.minimapJammed}
-          sizePx={settings?.minimapSize ?? 212}
+          sizePx={
+            hud.mode === 'practice'
+              ? Math.min(168, settings?.minimapSize ?? 168)
+              : (settings?.minimapSize ?? 212)
+          }
           zoom={settings?.minimapZoom ?? 1}
           rotate={Boolean(settings?.minimapRotate)}
           keepCentered={settings?.minimapKeepCentered !== false}
@@ -495,22 +499,9 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
       )}
 
       {/* Top-Center: Reference-Matched Translucent Trapezoid Timer + Geometric V Line + Teal/Red Score Plates + 5v5 Portraits */}
+      {hud.mode !== 'practice' && (
       <div className="fixed left-1/2 top-2 -translate-x-1/2">
-        {hud.mode === 'practice' ? (
-          <div
-            className="flex items-center gap-5 px-6 py-1.5 val-text-shadow"
-            style={{
-              background: 'linear-gradient(90deg, transparent, rgba(16,28,38,0.48), transparent)',
-            }}
-          >
-            <span className="font-valorant text-sm font-bold tracking-[0.22em] text-[#18E6B8]">
-              PRACTICE RANGE · {mapDef.codename}
-            </span>
-            <span className="font-mono text-[10px] text-white/75">
-              [F2] 設定 · [B] 武器変更 · [ESC] メニュー
-            </span>
-          </div>
-        ) : hud.mode === 'deathmatch' ? (
+        {hud.mode === 'deathmatch' ? (
           <div
             className="flex items-center gap-6 px-6 py-1.5 val-text-shadow"
             style={{
@@ -633,6 +624,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Top-Right: Reference-Matched Diagonal-Split Translucent Teal/Red Kill Feed Banners */}
       <div className="fixed right-4 top-3 flex flex-col items-end gap-1">

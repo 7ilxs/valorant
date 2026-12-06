@@ -1026,7 +1026,7 @@ export default function App() {
     const isLongMatch = resolvedQueue === 'competitive' || resolvedQueue === 'unrated';
     const effectiveTeam: TeamPreference =
       resolvedQueue === 'competitive' ? 'random' : selectedTeam;
-    triggerMatchFound(() => {
+    const executeSoloLaunch = () => {
       setPlayCategory('solo');
       setRoomSnapshot(null);
       setMyNetId(null);
@@ -1049,7 +1049,12 @@ export default function App() {
           buyTimeSec: isLongMatch ? 25 : 12,
         });
       });
-    });
+    };
+    if (selectedMode === 'practice') {
+      executeSoloLaunch();
+      return;
+    }
+    triggerMatchFound(executeSoloLaunch);
   };
 
   const handleStartPracticeRange = (config?: Partial<PracticeConfig>, mapId: MapId = 'ascent') => {

@@ -186,7 +186,7 @@ export const CHARACTER_IDENTITY_MAT4 = new THREE.Matrix4();
 export const CROUCH_HIP_DROP_M = 0.42;
 export const CROUCH_THIGH_BEND_RAD = 1.15; // +X rotation swings downward leg forward (-Z)
 export const CROUCH_SHIN_BEND_RAD = 2.05;  // -X relative knee rotation folds shin backward (+Z)
-export const CROUCH_TRANSITION_SEC = 0.275;
+export const CROUCH_TRANSITION_SEC = 0.15;
 
 interface WeaponStanceSpec {
   /** Right palm (weapon pistol-grip center) relative to chest pivot (0, 1.24, 0) */
@@ -712,9 +712,9 @@ vec3 rpRotateVec(vec3 v, vec3 fromDir, vec3 toDir) {
 
   // Pelvis vertical stride bounce & lateral weight shift
   float rpGroundPin = smoothstep(0.05, 0.30, rpP0.y);
-  float rpBobY = (abs(rpCL) - 0.45) * (0.048 + 0.042 * rpRun) * rpStandGait * rpGroundPin;
+  float rpBobY = (abs(rpCL) - 0.42) * (0.068 + 0.052 * rpRun) * rpStandGait * rpGroundPin;
   float rpMidW = smoothstep(0.24, 0.85, rpP0.y);
-  float rpHipSwayX = rpSL * (0.024 + 0.014 * rpRun) * rpStandGait * rpMidW;
+  float rpHipSwayX = rpSL * (0.030 + 0.018 * rpRun) * rpStandGait * rpMidW;
   rpP.y += rpBobY;
   rpP.x += rpHipSwayX;
 
@@ -828,8 +828,8 @@ vec3 rpRotateVec(vec3 v, vec3 fromDir, vec3 toDir) {
   float rpIsInspect = smoothstep(1.35, 1.65, uRpActionKind);
   float rpIsShoot = 1.0 - max(rpIsAbility, rpIsInspect);
 
-  rpTwistAng += rpAct * rpNonArmUpper * (rpIsShoot * 0.10 + rpIsAbility * (-0.24) + rpIsInspect * 0.16);
-  rpTwistAng += rpDmg * rpNonArmUpper * (0.28 * uRpDamageDir);
+  rpTwistAng += rpAct * rpNonArmUpper * (rpIsShoot * 0.11 + rpIsAbility * (-0.26) + rpIsInspect * 0.18);
+  rpTwistAng += rpDmg * rpNonArmUpper * (0.36 * uRpDamageDir);
 
   if (abs(rpTwistAng) > 0.0001) {
     float rpCT = cos(rpTwistAng);
@@ -840,22 +840,22 @@ vec3 rpRotateVec(vec3 v, vec3 fromDir, vec3 toDir) {
     rpP.z = rpRz;
   }
 
-  // Walk / Run directional forward lean
-  float rpLeanZ = mix(0.085, 0.185, rpRun);
-  float rpLeanX = mix(0.068, 0.105, rpRun);
+  // Walk / Run directional forward & pronounced lateral strafe lean
+  float rpLeanZ = mix(0.095, 0.205, rpRun);
+  float rpLeanX = mix(0.105, 0.148, rpRun);
   rpP.z += uRpMoveZ * rpLeanZ * rpStandGait * rpAboveHip * rpNonArmUpper;
   rpP.x += uRpMoveX * rpLeanX * rpStandGait * rpAboveHip * rpNonArmUpper;
 
   // Action & Damage body recoil
   if (rpAct > 0.001) {
-    rpP.z += rpAct * rpIsShoot * (0.045 * rpAboveHip * rpNonArmUpper);
-    rpP.z -= rpAct * rpIsAbility * (0.05 * rpAboveHip * rpNonArmUpper + 0.18 * rpLeftArmW * (1.0 - rpWepPose));
-    rpP.y += rpAct * rpIsAbility * (0.12 * rpLeftArmW * (1.0 - rpWepPose));
-    rpP.y += rpAct * rpIsInspect * (0.018 * rpNonArmUpper + 0.03 * rpUnarmedArmW);
+    rpP.z += rpAct * rpIsShoot * (0.052 * rpAboveHip * rpNonArmUpper);
+    rpP.z -= rpAct * rpIsAbility * (0.055 * rpAboveHip * rpNonArmUpper + 0.19 * rpLeftArmW * (1.0 - rpWepPose));
+    rpP.y += rpAct * rpIsAbility * (0.13 * rpLeftArmW * (1.0 - rpWepPose));
+    rpP.y += rpAct * rpIsInspect * (0.02 * rpNonArmUpper + 0.032 * rpUnarmedArmW);
   }
   if (rpDmg > 0.001) {
-    rpP.z += rpDmg * (0.16 * rpAboveHip * rpNonArmUpper + 0.06 * rpHeadW);
-    rpP.y -= rpDmg * 0.03 * rpNonArmUpper;
+    rpP.z += rpDmg * (0.22 * rpAboveHip * rpNonArmUpper + 0.085 * rpHeadW);
+    rpP.y -= rpDmg * 0.045 * rpNonArmUpper;
   }
 
   // Subtle living breathing & ADS/weapon-stance cheek-weld head tilt
@@ -1021,7 +1021,7 @@ export function attachEnemyHighlightShaderToMaterial(
 
   mat.customProgramCacheKey = () => {
     const base = prevCacheKey ? prevCacheKey() : '';
-    const tag = isBasicMaterial ? 'rp_enemy_hl_basic_v2' : 'rp_enemy_hl_v2';
+    const tag = isBasicMaterial ? 'rp_enemy_hl_basic_v3' : 'rp_enemy_hl_v3';
     return base ? `${base}_${tag}` : tag;
   };
 
@@ -1067,15 +1067,15 @@ if (uRpHighlightStrength > 0.001) {
   float rpHlNdotV = clamp(abs(dot(rpHlN, rpHlViewDir)), 0.0, 1.0);
   float rpHlFresnel = 1.0 - rpHlNdotV;
   float rpHlDist = length(vViewPosition);
-  float rpHlDistBoost = clamp((rpHlDist - 5.0) / 34.0, 0.0, 1.0) * clamp(uRpHighlightDistWiden, 0.0, 1.0);
+  float rpHlDistBoost = clamp((rpHlDist - 6.0) / 36.0, 0.0, 1.0) * clamp(uRpHighlightDistWiden, 0.0, 1.0);
   float rpHlW = clamp(uRpHighlightWidth, 0.25, 2.4);
-  float rpHlStart = clamp(mix(0.58, 0.36, rpHlDistBoost) - (rpHlW - 1.0) * 0.22, 0.06, 0.84);
-  float rpHlEnd = clamp(mix(0.82, 0.66, rpHlDistBoost) - (rpHlW - 1.0) * 0.14, rpHlStart + 0.08, 0.96);
+  float rpHlStart = clamp(mix(0.66, 0.52, rpHlDistBoost) - (rpHlW - 1.0) * 0.16, 0.18, 0.88);
+  float rpHlEnd = clamp(mix(0.88, 0.76, rpHlDistBoost) - (rpHlW - 1.0) * 0.10, rpHlStart + 0.06, 0.97);
   float rpHlOuter = smoothstep(rpHlStart, rpHlEnd, rpHlFresnel);
-  float rpHlExp = clamp(mix(3.6, 2.1, rpHlDistBoost) / mix(0.65, 1.48, clamp((rpHlW - 0.3) / 1.9, 0.0, 1.0)), 1.05, 5.5);
-  float rpHlInner = pow(rpHlFresnel, rpHlExp) * (0.34 * rpHlW);
-  float rpHlMask = clamp(rpHlOuter * 1.32 + rpHlInner, 0.0, 1.85) * uRpHighlightStrength;
-  totalEmissiveRadiance += uRpHighlightColor * rpHlMask * mix(1.48, 2.18, rpHlDistBoost);
+  float rpHlExp = clamp(mix(4.8, 3.3, rpHlDistBoost) / mix(0.72, 1.38, clamp((rpHlW - 0.3) / 1.9, 0.0, 1.0)), 1.6, 6.8);
+  float rpHlInner = pow(rpHlFresnel, rpHlExp) * (0.24 * rpHlW);
+  float rpHlMask = clamp(rpHlOuter * 1.38 + rpHlInner, 0.0, 1.75) * uRpHighlightStrength;
+  totalEmissiveRadiance += uRpHighlightColor * rpHlMask * mix(1.42, 1.95, rpHlDistBoost);
 }
 if (uRpHitFlash > 0.001) {
   totalEmissiveRadiance += vec3(1.55, 1.32, 1.08) * clamp(uRpHitFlash, 0.0, 1.0) * 0.95;
@@ -1121,15 +1121,15 @@ if (uRpHighlightStrength > 0.001) {
   float rpHlNdotV = clamp(abs(dot(rpHlN, rpHlViewDir)), 0.0, 1.0);
   float rpHlFresnel = 1.0 - rpHlNdotV;
   float rpHlDist = length(vRpHlViewPos);
-  float rpHlDistBoost = clamp((rpHlDist - 5.0) / 34.0, 0.0, 1.0) * clamp(uRpHighlightDistWiden, 0.0, 1.0);
+  float rpHlDistBoost = clamp((rpHlDist - 6.0) / 36.0, 0.0, 1.0) * clamp(uRpHighlightDistWiden, 0.0, 1.0);
   float rpHlW = clamp(uRpHighlightWidth, 0.25, 2.4);
-  float rpHlStart = clamp(mix(0.58, 0.36, rpHlDistBoost) - (rpHlW - 1.0) * 0.22, 0.06, 0.84);
-  float rpHlEnd = clamp(mix(0.82, 0.66, rpHlDistBoost) - (rpHlW - 1.0) * 0.14, rpHlStart + 0.08, 0.96);
+  float rpHlStart = clamp(mix(0.66, 0.52, rpHlDistBoost) - (rpHlW - 1.0) * 0.16, 0.18, 0.88);
+  float rpHlEnd = clamp(mix(0.88, 0.76, rpHlDistBoost) - (rpHlW - 1.0) * 0.10, rpHlStart + 0.06, 0.97);
   float rpHlOuter = smoothstep(rpHlStart, rpHlEnd, rpHlFresnel);
-  float rpHlExp = clamp(mix(3.6, 2.1, rpHlDistBoost) / mix(0.65, 1.48, clamp((rpHlW - 0.3) / 1.9, 0.0, 1.0)), 1.05, 5.5);
-  float rpHlInner = pow(rpHlFresnel, rpHlExp) * (0.34 * rpHlW);
-  float rpHlMask = clamp(rpHlOuter * 1.32 + rpHlInner, 0.0, 1.85) * uRpHighlightStrength;
-  outgoingLight += uRpHighlightColor * rpHlMask * mix(1.35, 1.95, rpHlDistBoost);
+  float rpHlExp = clamp(mix(4.8, 3.3, rpHlDistBoost) / mix(0.72, 1.38, clamp((rpHlW - 0.3) / 1.9, 0.0, 1.0)), 1.6, 6.8);
+  float rpHlInner = pow(rpHlFresnel, rpHlExp) * (0.24 * rpHlW);
+  float rpHlMask = clamp(rpHlOuter * 1.38 + rpHlInner, 0.0, 1.75) * uRpHighlightStrength;
+  outgoingLight += uRpHighlightColor * rpHlMask * mix(1.32, 1.82, rpHlDistBoost);
 }
 #include <opaque_fragment>`
         );
@@ -1176,7 +1176,7 @@ export function attachAimProCharacterShaderToMaterial(
 
   mat.customProgramCacheKey = () => {
     const base = prevCacheKey ? prevCacheKey() : '';
-    const tag = `aimpro_char_${s.toFixed(2)}`;
+    const tag = `aimpro_char_v2_${s.toFixed(2)}`;
     return base ? `${base}_${tag}` : tag;
   };
 
@@ -1188,10 +1188,36 @@ export function attachAimProCharacterShaderToMaterial(
       return;
     }
 
+    if (
+      shader.vertexShader.includes('#include <common>') &&
+      shader.vertexShader.includes('#include <begin_vertex>') &&
+      !shader.vertexShader.includes('vRpAimProCharY')
+    ) {
+      const hasToChar = shader.vertexShader.includes('uRpToChar');
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying float vRpAimProCharY;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vRpAimProCharY = ${hasToChar ? '(uRpToChar * vec4(position, 1.0)).y' : 'transformed.y'};`
+        );
+    }
+
     if (!shader.fragmentShader.includes('alGameRamp(')) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <common>',
         `#include <common>\n${AIMPRO_GAME_RAMP_GLSL}`
+      );
+    }
+    if (!shader.fragmentShader.includes('vRpAimProCharY')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        `#include <common>
+varying float vRpAimProCharY;`
       );
     }
 
@@ -1200,10 +1226,22 @@ export function attachAimProCharacterShaderToMaterial(
       `#include <lights_fragment_end>
 {
   float alCharLuma = max(dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114)), 1e-4);
-  float alCharRamped = alGameRamp(clamp(alCharLuma * 0.72 + 0.22, 0.0, 1.0));
-  float alCharRatio = mix(1.0, alCharRamped / max(alCharLuma, 0.16), ${(s * 0.34).toFixed(3)});
-  reflectedLight.directDiffuse *= clamp(alCharRatio, 0.86, 1.32);
-  reflectedLight.indirectDiffuse = reflectedLight.indirectDiffuse * 1.14 + diffuseColor.rgb * 0.045;
+  float alCharRamped = alGameRamp(clamp(alCharLuma * 0.72 + 0.24, 0.0, 1.0));
+  float alCharRatio = mix(1.0, alCharRamped / max(alCharLuma, 0.16), ${(s * 0.42).toFixed(3)});
+  // Anatomical height-zone tonal separation (head clarity > chest armor > waist anchor > grounded boots)
+  float rpHeadZone = smoothstep(1.42, 1.56, vRpAimProCharY);
+  float rpChestZone = smoothstep(1.04, 1.24, vRpAimProCharY) * (1.0 - rpHeadZone);
+  float rpWaistBand = smoothstep(0.78, 0.92, vRpAimProCharY) * (1.0 - smoothstep(0.96, 1.10, vRpAimProCharY));
+  float rpLowerZone = 1.0 - smoothstep(0.68, 0.92, vRpAimProCharY);
+  float rpZoneContrast = 1.0 + rpHeadZone * 0.09 + rpChestZone * 0.04 - rpWaistBand * 0.06 - rpLowerZone * 0.08;
+  // Subtle upward sky bounce & crisp silhouette rim pop so agents read sharply against bright walls
+  vec3 rpCharN = normalize(normal);
+  vec3 rpCharV = normalize(vViewPosition);
+  float rpSkyBounce = clamp(rpCharN.y * 0.5 + 0.5, 0.0, 1.0);
+  float rpSilhouetteRim = pow(1.0 - clamp(abs(dot(rpCharN, rpCharV)), 0.0, 1.0), 3.4);
+  reflectedLight.directDiffuse *= clamp(alCharRatio, 0.86, 1.34) * rpZoneContrast;
+  reflectedLight.indirectDiffuse = (reflectedLight.indirectDiffuse * 1.18 + diffuseColor.rgb * (0.045 + 0.032 * rpSkyBounce)) * rpZoneContrast;
+  reflectedLight.indirectDiffuse += mix(diffuseColor.rgb, vec3(0.84, 0.92, 1.0), 0.35) * (rpSilhouetteRim * 0.14);
 }`
     );
   };
@@ -1618,7 +1656,7 @@ export class CharacterAnimationController {
     const targetWepPose = category === 'unarmed' ? 0 : 1;
 
     if (nextState === 'death' || input.isDead) {
-      this.smoothDeathProgress = Math.min(1, this.smoothDeathProgress + dt / 0.34);
+      this.smoothDeathProgress = Math.min(1, this.smoothDeathProgress + dt / 0.26);
       if (typeof input.deathDir === 'number' && Math.abs(input.deathDir) > 0.01) {
         this.smoothDeathDir = Math.sign(input.deathDir);
       }
@@ -1685,7 +1723,7 @@ export class CharacterAnimationController {
     this.smoothDamageWeight = THREE.MathUtils.damp(
       this.smoothDamageWeight,
       targetDamage,
-      targetDamage > this.smoothDamageWeight ? 30 : 12,
+      targetDamage > this.smoothDamageWeight ? 38 : 13,
       dt
     );
     if (typeof input.damageDir === 'number' && Math.abs(input.damageDir) > 0.01) {
@@ -1790,19 +1828,19 @@ export class CharacterAnimationController {
     // Distinct pelvis vertical bob + breathing + damage drop + death knee-buckle collapse
     const bobY =
       ((Math.abs(c) - 0.42) *
-        (stand * (0.052 + 0.044 * this.smoothRunWeight) + crouch * 0.02) *
+        (stand * (0.072 + 0.056 * this.smoothRunWeight) + crouch * 0.024) *
         groundedAmp +
         this.smoothBreath * 0.01 * (1 - groundedAmp * 0.4) -
-        this.smoothDamageWeight * 0.036) *
+        this.smoothDamageWeight * 0.048) *
       (1 - deathEased);
-    const swayX = s * (stand * 0.028 + crouch * 0.018) * groundedAmp;
+    const swayX = s * (stand * 0.036 + crouch * 0.02) * groundedAmp;
 
     if (deathEased > 0.001) {
-      thighAngleL = THREE.MathUtils.lerp(thighAngleL, 0.92, deathEased);
-      thighAngleR = THREE.MathUtils.lerp(thighAngleR, 0.58, deathEased);
-      kneeAngleL = THREE.MathUtils.lerp(kneeAngleL, -1.82, deathEased);
-      kneeAngleR = THREE.MathUtils.lerp(kneeAngleR, -1.48, deathEased);
-      hipDropY = THREE.MathUtils.lerp(hipDropY, 0.62, deathEased);
+      thighAngleL = THREE.MathUtils.lerp(thighAngleL, 1.04, deathEased);
+      thighAngleR = THREE.MathUtils.lerp(thighAngleR, 0.68, deathEased);
+      kneeAngleL = THREE.MathUtils.lerp(kneeAngleL, -1.95, deathEased);
+      kneeAngleR = THREE.MathUtils.lerp(kneeAngleR, -1.60, deathEased);
+      hipDropY = THREE.MathUtils.lerp(hipDropY, 0.68, deathEased);
     }
 
     // Spine pivot in character space
@@ -1811,24 +1849,24 @@ export class CharacterAnimationController {
     // Aim pitch + unmistakable sprint forward lean + counter-strafe upright snap + hit-flinch knockback + death slump
     let spinePitchX =
       this.smoothAimPitch * 0.55 +
-      this.smoothMoveZ * (0.085 + 0.125 * this.smoothRunWeight) * groundedAmp * stand +
-      this.smoothActionWeight * isShootAct * 0.055 +
-      this.smoothDamageWeight * 0.28 +
-      deathEased * 0.48;
+      this.smoothMoveZ * (0.095 + 0.145 * this.smoothRunWeight) * groundedAmp * stand +
+      this.smoothActionWeight * isShootAct * 0.065 +
+      this.smoothDamageWeight * 0.38 +
+      deathEased * 0.56;
     const chestTwistY =
       (this.curTorsoStanceYaw * this.smoothWeaponPoseWeight +
-        s * (0.09 + 0.055 * this.smoothRunWeight) * groundedAmp * stand +
-        this.smoothDamageWeight * 0.26 * this.smoothDamageDir +
-        this.smoothActionWeight * (isShootAct * 0.08 - isAbilityAct * 0.24)) *
+        s * (0.105 + 0.065 * this.smoothRunWeight) * groundedAmp * stand +
+        this.smoothDamageWeight * 0.36 * this.smoothDamageDir +
+        this.smoothActionWeight * (isShootAct * 0.09 - isAbilityAct * 0.25)) *
       (1 - deathEased * 0.5);
     let spineLeanRoll =
       -this.smoothMoveX *
-        (0.115 + 0.055 * this.smoothRunWeight) *
+        (0.168 + 0.072 * this.smoothRunWeight) *
         groundedAmp *
         stand *
         (1 - this.smoothCounterStrafe * 0.72) +
-      this.smoothDamageWeight * 0.20 * this.smoothDamageDir +
-      deathEased * 0.34 * this.smoothDeathDir;
+      this.smoothDamageWeight * 0.28 * this.smoothDamageDir +
+      deathEased * 0.40 * this.smoothDeathDir;
 
     // Clamp extreme combined pitch safely
     spinePitchX = THREE.MathUtils.clamp(spinePitchX, -0.85, 0.95);
@@ -1848,20 +1886,20 @@ export class CharacterAnimationController {
 
     // Weapon & RightHand orientation follows FULL real-time aimPitch + tactile recoil + counter-strafe cant
     const recoilPitch =
-      this.smoothActionWeight * isShootAct * 0.20 +
-      this.smoothDamageWeight * 0.22 +
+      this.smoothActionWeight * isShootAct * 0.22 +
+      this.smoothDamageWeight * 0.30 +
       this.smoothBreath * 0.014 -
-      deathEased * 0.55;
+      deathEased * 0.62;
     const weaponPitch = THREE.MathUtils.clamp(this.smoothAimPitch + recoilPitch, -1.25, 1.25);
     const weaponYaw =
       this.curWeaponYaw +
-      s * (0.055 + 0.035 * this.smoothRunWeight) * groundedAmp * stand +
-      this.smoothDamageWeight * 0.20 * this.smoothDamageDir;
+      s * (0.062 + 0.04 * this.smoothRunWeight) * groundedAmp * stand +
+      this.smoothDamageWeight * 0.26 * this.smoothDamageDir;
     const weaponRoll =
       this.curWeaponRoll -
-      this.smoothMoveX * 0.075 * groundedAmp * (1 - this.smoothCounterStrafe * 0.7) -
+      this.smoothMoveX * 0.105 * groundedAmp * (1 - this.smoothCounterStrafe * 0.7) -
       this.smoothAirWeight * 0.08 +
-      deathEased * 0.45 * this.smoothDeathDir;
+      deathEased * 0.52 * this.smoothDeathDir;
 
     _weaponEuler.set(weaponPitch, weaponYaw, weaponRoll, 'YXZ');
     _weaponAimQuat.setFromEuler(_weaponEuler);
@@ -1931,8 +1969,8 @@ export class CharacterAnimationController {
     );
 
     // Compute exact posture-synced head & torso hitbox centers matching GPU vertex shader / bones / articulated rig
-    const leanZCoef = THREE.MathUtils.lerp(0.11, 0.23, this.smoothRunWeight);
-    const leanXCoef = THREE.MathUtils.lerp(0.095, 0.145, this.smoothRunWeight);
+    const leanZCoef = THREE.MathUtils.lerp(0.12, 0.25, this.smoothRunWeight);
+    const leanXCoef = THREE.MathUtils.lerp(0.145, 0.205, this.smoothRunWeight);
     const standGait = groundedAmp * stand;
     const headAboveHip = 0.70;
     const torsoAboveHip = 0.29;

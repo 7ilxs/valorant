@@ -50,9 +50,9 @@ export interface DriveGlbLightingConfig {
  * Bright, high-readability AimPro / VALORANT lighting configuration tuned specifically
  * for real 3D .glb arenas (`drive_ascent.glb`, `drive_bind.glb`, custom GLBs):
  * - Strong sky + warm ground-bounce HemisphereLight eliminates shadow crush in corners
- * - Controlled directional sun + soft shadow radius preserves clean architectural depth
- * - Low environmentIntensity prevents RoomEnvironment from glazing matte walls/floors
- * - Thin distance fog separates far sightlines without graying out enemy silhouettes
+ * - Soft, restrained directional sun + wide shadow radius keeps walls & cover evenly readable
+ * - Controlled environmentIntensity prevents RoomEnvironment from glazing matte walls/floors
+ * - Clear blue sky & thin distance fog keep far enemy silhouettes sharp without graying out
  */
 export function getDriveGlbLightingConfig(mapId: string): DriveGlbLightingConfig {
   const key = (mapId || 'ascent').toLowerCase();
@@ -60,85 +60,92 @@ export function getDriveGlbLightingConfig(mapId: string): DriveGlbLightingConfig
 
   if (key === 'bind') {
     return {
-      skyHex: 0xd9c9b2,
-      fogHex: 0xe3d4bc,
-      fogDensity: 0.0024,
-      hemiSkyHex: 0xdcf0ff,
-      hemiGroundHex: 0x9b7a54,
-      hemiIntensity: 1.22,
-      sunHex: 0xffe8c4,
-      sunIntensity: 1.62,
+      skyHex: 0x6cb8f5,
+      fogHex: 0xa4d2f6,
+      fogDensity: 0.0014,
+      hemiSkyHex: 0xeaf6ff,
+      hemiGroundHex: 0xd0bda4,
+      hemiIntensity: 1.42,
+      sunHex: 0xfff3de,
+      sunIntensity: 1.42,
       sunPos: [44, 66, 26],
-      fillHex: 0x8bd8fc,
-      fillIntensity: 0.48,
-      environmentIntensity: 0.30,
-      exposure: 1.12,
-      shadowRadius: 3.2,
-      shadowBias: -0.00045,
-      shadowNormalBias: 0.03,
+      fillHex: 0x9addff,
+      fillIntensity: 0.60,
+      environmentIntensity: 0.34,
+      exposure: 1.16,
+      shadowRadius: 3.8,
+      shadowBias: -0.00042,
+      shadowNormalBias: 0.028,
     };
   }
 
   if (key === 'split') {
     return {
-      skyHex: 0xc2d8ec,
-      fogHex: 0xcaddec,
-      fogDensity: 0.0025,
-      hemiSkyHex: 0xd8edff,
-      hemiGroundHex: 0x6c7585,
-      hemiIntensity: 1.16,
-      sunHex: 0xfff5e4,
-      sunIntensity: 1.58,
+      skyHex: 0x68b4f2,
+      fogHex: 0xa0cef4,
+      fogDensity: 0.0015,
+      hemiSkyHex: 0xe8f5ff,
+      hemiGroundHex: 0xa6b0be,
+      hemiIntensity: 1.38,
+      sunHex: 0xfff8eb,
+      sunIntensity: 1.38,
       sunPos: [30, 68, 24],
-      fillHex: 0x67d2ff,
-      fillIntensity: 0.54,
-      environmentIntensity: 0.32,
-      exposure: 1.13,
-      shadowRadius: 3.2,
-      shadowBias: -0.00045,
-      shadowNormalBias: 0.03,
+      fillHex: 0x8ad8ff,
+      fillIntensity: 0.64,
+      environmentIntensity: 0.34,
+      exposure: 1.16,
+      shadowRadius: 3.8,
+      shadowBias: -0.00042,
+      shadowNormalBias: 0.028,
     };
   }
 
   if (key === 'ascent') {
     return {
-      skyHex: 0xbedaf4,
-      fogHex: 0xcae0f4,
-      fogDensity: 0.0023,
-      hemiSkyHex: 0xd4ecff,
-      hemiGroundHex: 0x8f765d,
-      hemiIntensity: 1.18,
-      sunHex: 0xfff2d8,
-      sunIntensity: 1.60,
+      skyHex: 0x6bb7f6,
+      fogHex: 0xa2d1f7,
+      fogDensity: 0.0013,
+      hemiSkyHex: 0xebf6ff,
+      hemiGroundHex: 0xc8b8a3,
+      hemiIntensity: 1.40,
+      sunHex: 0xfff5e4,
+      sunIntensity: 1.40,
       sunPos: [38, 62, 30],
-      fillHex: 0x93cbff,
-      fillIntensity: 0.50,
-      environmentIntensity: 0.30,
-      exposure: 1.12,
-      shadowRadius: 3.2,
-      shadowBias: -0.00045,
-      shadowNormalBias: 0.03,
+      fillHex: 0xa0d4ff,
+      fillIntensity: 0.60,
+      environmentIntensity: 0.34,
+      exposure: 1.16,
+      shadowRadius: 3.8,
+      shadowBias: -0.00042,
+      shadowNormalBias: 0.028,
     };
   }
 
-  const hemiCol = new THREE.Color(base.hemiGroundHex).lerp(new THREE.Color(0x9b8f80), 0.25).getHex();
+  const hemiCol = new THREE.Color(base.hemiGroundHex).lerp(new THREE.Color(0xc2b6a6), 0.48).getHex();
+  const isMoodyBiome = key === 'abyss' || key === 'pearl' || key === 'sunset';
+  const clearSkyHex = isMoodyBiome
+    ? base.skyHex
+    : new THREE.Color(base.skyHex).lerp(new THREE.Color(0x6bb7f6), 0.55).getHex();
+  const clearFogHex = isMoodyBiome
+    ? base.fogHex
+    : new THREE.Color(base.fogHex).lerp(new THREE.Color(0xa2d1f7), 0.52).getHex();
   return {
-    skyHex: base.skyHex,
-    fogHex: base.fogHex,
-    fogDensity: THREE.MathUtils.clamp(base.fogDensity * 0.62, 0.0022, 0.0032),
-    hemiSkyHex: new THREE.Color(base.hemiSkyHex).lerp(new THREE.Color(0xffffff), 0.14).getHex(),
+    skyHex: clearSkyHex,
+    fogHex: clearFogHex,
+    fogDensity: THREE.MathUtils.clamp(base.fogDensity * 0.58, 0.0012, 0.0019),
+    hemiSkyHex: new THREE.Color(base.hemiSkyHex).lerp(new THREE.Color(0xffffff), 0.24).getHex(),
     hemiGroundHex: hemiCol,
-    hemiIntensity: THREE.MathUtils.clamp(base.hemiIntensity * 1.38, 1.12, 1.26),
+    hemiIntensity: THREE.MathUtils.clamp(base.hemiIntensity * 1.42, 1.32, 1.46),
     sunHex: base.sunHex,
-    sunIntensity: THREE.MathUtils.clamp(base.sunIntensity * 0.86, 1.48, 1.72),
+    sunIntensity: THREE.MathUtils.clamp(base.sunIntensity * 0.84, 1.32, 1.50),
     sunPos: base.sunPos,
     fillHex: base.fillHex,
-    fillIntensity: THREE.MathUtils.clamp(base.fillIntensity * 1.08, 0.44, 0.60),
-    environmentIntensity: 0.30,
-    exposure: THREE.MathUtils.clamp(base.exposure * 1.09, 1.08, 1.16),
-    shadowRadius: 3.2,
-    shadowBias: -0.00045,
-    shadowNormalBias: 0.03,
+    fillIntensity: THREE.MathUtils.clamp(base.fillIntensity * 1.24, 0.54, 0.66),
+    environmentIntensity: 0.34,
+    exposure: THREE.MathUtils.clamp(base.exposure * 1.09, 1.13, 1.18),
+    shadowRadius: 3.8,
+    shadowBias: -0.00042,
+    shadowNormalBias: 0.028,
   };
 }
 
@@ -2361,8 +2368,8 @@ export class DriveMapPhysics {
     const majorVerts: number[] = [];
     const majorStripPos: number[] = [];
     const majorStripIdx: number[] = [];
-    const halfW = 0.022;
-    const gridOffset = 0.032;
+    const halfW = 0.028;
+    const gridOffset = 0.042;
 
     const pushStrip = (
       x0: number, y0: number, z0: number,
@@ -2422,13 +2429,16 @@ export class DriveMapPhysics {
       const minorGeo = new THREE.BufferGeometry();
       minorGeo.setAttribute('position', new THREE.Float32BufferAttribute(minorVerts, 3));
       const minorMat = new THREE.LineBasicMaterial({
-        color: 0x9ec8dc,
+        color: 0xb6ebff,
         transparent: true,
-        opacity: 0.34,
+        opacity: 0.44,
         depthWrite: false,
+        fog: false,
+        toneMapped: false,
       });
       const minorLines = new THREE.LineSegments(minorGeo, minorMat);
       minorLines.userData.__isCollidable = false;
+      minorLines.renderOrder = 3;
       minorLines.matrixAutoUpdate = false;
       minorLines.updateMatrix();
       groundGridGroup.add(minorLines);
@@ -2439,13 +2449,16 @@ export class DriveMapPhysics {
       const majorGeo = new THREE.BufferGeometry();
       majorGeo.setAttribute('position', new THREE.Float32BufferAttribute(majorVerts, 3));
       const majorMat = new THREE.LineBasicMaterial({
-        color: 0x22e8ff,
+        color: 0x2ef2ff,
         transparent: true,
-        opacity: 0.68,
+        opacity: 0.86,
         depthWrite: false,
+        fog: false,
+        toneMapped: false,
       });
       const majorLines = new THREE.LineSegments(majorGeo, majorMat);
       majorLines.userData.__isCollidable = false;
+      majorLines.renderOrder = 4;
       majorLines.matrixAutoUpdate = false;
       majorLines.updateMatrix();
       groundGridGroup.add(majorLines);
@@ -2458,17 +2471,20 @@ export class DriveMapPhysics {
       stripGeo.setIndex(majorStripIdx);
       stripGeo.computeBoundingSphere();
       const stripMat = new THREE.MeshBasicMaterial({
-        color: 0x22e8ff,
+        color: 0x2ef2ff,
         transparent: true,
-        opacity: 0.48,
+        opacity: 0.62,
         side: THREE.DoubleSide,
         depthWrite: false,
+        fog: false,
+        toneMapped: false,
         polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
       });
       const stripMesh = new THREE.Mesh(stripGeo, stripMat);
       stripMesh.userData.__isCollidable = false;
+      stripMesh.renderOrder = 4;
       stripMesh.matrixAutoUpdate = false;
       stripMesh.updateMatrix();
       groundGridGroup.add(stripMesh);
@@ -2537,8 +2553,8 @@ export class DriveMapPhysics {
 
     const headVerts: number[] = [];
     const headIdx: number[] = [];
-    const ribbonHalfH = 0.019; // ~3.8cm crisp vertical ribbon
-    const sideOffset = 0.026;
+    const ribbonHalfH = 0.028; // ~5.6cm crisp AimPro cyan head-level ribbon
+    const sideOffset = 0.042;
     const tmpFloorsPos: number[] = [];
     const tmpFloorsNeg: number[] = [];
     const candidateHeights: Array<{ yTarget: number; pushX: number; pushZ: number }> = [];
@@ -2654,17 +2670,20 @@ export class DriveMapPhysics {
       headGeo.setIndex(headIdx);
       headGeo.computeBoundingSphere();
       const headMat = new THREE.MeshBasicMaterial({
-        color: 0x22e8ff,
+        color: 0x2ef2ff,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.96,
         side: THREE.DoubleSide,
         depthWrite: false,
+        fog: false,
+        toneMapped: false,
         polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
       });
       const headMesh = new THREE.Mesh(headGeo, headMat);
       headMesh.userData.__isCollidable = false;
+      headMesh.renderOrder = 6;
       headMesh.matrixAutoUpdate = false;
       headMesh.updateMatrix();
       headLineGroup.add(headMesh);
@@ -3054,7 +3073,7 @@ function attachDriveGlbAimProShader(
 
   mat.customProgramCacheKey = () => {
     const base = prevCacheKey ? prevCacheKey() : '';
-    const tag = `drive_glb_aimpro_v1_${isMatte ? 'matte' : 'metal'}`;
+    const tag = `drive_glb_aimpro_v2_${isMatte ? 'matte' : 'metal'}`;
     return base ? `${base}_${tag}` : tag;
   };
 
@@ -3069,18 +3088,18 @@ function attachDriveGlbAimProShader(
       );
     }
 
-    const specMul = isMatte ? '0.26' : '0.68';
-    const envSpecMul = isMatte ? '0.22' : '0.64';
+    const specMul = isMatte ? '0.24' : '0.66';
+    const envSpecMul = isMatte ? '0.20' : '0.62';
 
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <lights_fragment_end>',
       `#include <lights_fragment_end>
 {
   float alLitLuma = max(dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114)), 1e-4);
-  float alRamped = alGameRamp(clamp(alLitLuma * 0.65 + 0.24, 0.0, 1.0));
-  float alRatio = mix(1.0, alRamped / max(alLitLuma, 0.20), 0.34);
-  reflectedLight.directDiffuse *= clamp(alRatio, 0.80, 1.22);
-  reflectedLight.indirectDiffuse = reflectedLight.indirectDiffuse * 1.18 + diffuseColor.rgb * 0.055;
+  float alRamped = alGameRamp(clamp(alLitLuma * 0.62 + 0.26, 0.0, 1.0));
+  float alRatio = mix(1.0, alRamped / max(alLitLuma, 0.22), 0.32);
+  reflectedLight.directDiffuse *= clamp(alRatio, 0.84, 1.24);
+  reflectedLight.indirectDiffuse = reflectedLight.indirectDiffuse * 1.28 + diffuseColor.rgb * 0.085;
   reflectedLight.directSpecular *= ${specMul};
   reflectedLight.indirectSpecular *= ${envSpecMul};
 }`
@@ -3145,7 +3164,7 @@ export function sanitizeDriveMapMaterial(
     // Suppress RoomEnvironment plastic sheen on matte architectural walls & floors
     mat.envMapIntensity = isMatte ? 0.20 : 0.44;
     if (typeof mat.aoMapIntensity === 'number') {
-      mat.aoMapIntensity = Math.min(mat.aoMapIntensity, 0.42);
+      mat.aoMapIntensity = Math.min(mat.aoMapIntensity, 0.24);
     }
 
     const procSize = isSoftwareGl ? 256 : 512;
@@ -4944,6 +4963,17 @@ export async function loadValTrainerCombatArena(
     arenaGroup.add(buyBarriersGroup);
     const vtVisualGuides = physics.buildTacticalVisualGuides3D();
     arenaGroup.add(vtVisualGuides.group);
+
+    const vtSkyDome = createAtmosphericSkyDome(entry.key, 215);
+    if (vtSkyDome) {
+      vtSkyDome.position.set(
+        (bounds.minX + bounds.maxX) * 0.5,
+        bounds.floorY,
+        (bounds.minZ + bounds.maxZ) * 0.5
+      );
+      vtSkyDome.updateMatrix();
+      arenaGroup.add(vtSkyDome);
+    }
 
     // Subtle deep sub-floor under non-Abyss maps so nothing ever shows empty sky through cracks
     let safetyFloorGeo: THREE.PlaneGeometry | null = null;
