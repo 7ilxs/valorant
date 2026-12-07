@@ -51,10 +51,12 @@ import {
 } from '../src/game/characterAnimator.ts';
 import {
   cloneOptionalAgentGlbScene,
+  extractAgentGlbArmParts,
   getCachedOptionalAgentGlbSync,
   getWeaponGlbPrioritySlugs,
   normalizeAgentGlbScene,
   normalizeWeaponGlbScene,
+  parseVmeshBuffer,
   registerOptionalAgentGlbAsset,
   registerWeaponGlbAsset,
   WEAPON_TARGET_LENGTH_M,
@@ -2152,6 +2154,122 @@ describe('Ascent Rear Cliff Attacker Spawn & Slope/Crate Anti-Penetration Physic
     mat.dispose();
   });
 });
+
+describe('3D Selected Character Arm-Only Extraction & First-Person Mounting', () => {
+  it('extracts compact, wrist-anchored left & right arm-only geometries with UVs and material groups from real agent .vmesh files', () => {
+    for (const agentId of ['viper', 'jett', 'veto'] as const) {
+      const filePath = path.resolve(`public/models/agents/${agentId}.vmesh`);
+      const buf = fs.readFileSync(filePath);
+      const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      const vmesh = parseVmeshBuffer(ab, true);
+      assert.ok(vmesh, `${agentId}.vmesh must parse cleanly`);
+
+      const fullVerts = vmesh.fullGeometry.attributes.position.count;
+      const rightArm = vmesh.rightArmGeometry;
+      const leftArm = vmesh.leftArmGeometry;
+
+      assert.ok(rightArm, `${agentId} rightArmGeometry must be extracted`);
+      assert.ok(leftArm, `${agentId} leftArmGeometry must be extracted`);
+
+      for (const [side, geo] of [
+        ['right', rightArm],
+        ['left', leftArm],
+      ] as const) {
+        const armVerts = geo.attributes.position.count;
+        assert.ok(
+          armVerts > 120 && armVerts < fullVerts * 0.45,
+          `${agentId} ${side} arm vertex count (${armVerts}) should be a compact subset of full mesh (${fullVerts})`
+        );
+        assert.ok(geo.attributes.uv, `${agentId} ${side} arm must preserve UV coordinates`);
+        assert.ok(geo.groups.length >= 1, `${agentId} ${side} arm must preserve material groups`);
+        geo.computeBoundingBox();
+        const bb = geo.boundingBox!;
+        assert.ok(
+          bb.min.z < 0 && bb.max.z > 0.15,
+          `${agentId} ${side} arm should be wrist-anchored near origin with forearm extending +Z (z: [${bb.min.z.toFixed(3)}, ${bb.max.z.toFixed(3)}])`
+        );
+      }
+
+      vmesh.fullGeometry.dispose();
+      rightArm.dispose();
+      leftArm.dispose();
+    }
+  });
+
+  it('extracts left and right 3D arm meshes with preserved materials from humanoid .glb scenes', () => {
+    const humanoid = new THREE.Group();
+    const torsoMat = new THREE.MeshStandardMaterial({ color: 0x334455, name: 'TorsoMat' });
+    const armMat = new THREE.MeshStandardMaterial({ color: 0x22cc88, name: 'ArmSleeveMat' });
+
+    const torsoGeo = new THREE.BoxGeometry(0.32, 1.72, 0.22, 4, 12, 4);
+    const torso = new THREE.Mesh(torsoGeo, torsoMat);
+    torso.position.set(0, 0.86, 0);
+    humanoid.add(torso);
+
+    // Right arm in A-pose (character's right is +X when facing -Z)
+    const rightArmGeo = new THREE.CylinderGeometry(0.055, 0.042, 0.62, 14, 14);
+    const rightArmMesh = new THREE.Mesh(rightArmGeo, armMat);
+    rightArmMesh.position.set(0.34, 1.05, -0.02);
+    rightArmMesh.rotation.z = 0.48;
+    humanoid.add(rightArmMesh);
+
+    // Left arm in A-pose (-X)
+    const leftArmGeo = new THREE.CylinderGeometry(0.055, 0.042, 0.62, 14, 14);
+    const leftArmMesh = new THREE.Mesh(leftArmGeo, armMat);
+    leftArmMesh.position.set(-0.34, 1.05, -0.02);
+    leftArmMesh.rotation.z = -0.48;
+    humanoid.add(leftArmMesh);
+
+    humanoid.updateMatrixWorld(true);
+    const extracted = extractAgentGlbArmParts(humanoid);
+
+    assert.ok(extracted.right, 'Expected extracted right arm part from GLB');
+    assert.ok(extracted.left, 'Expected extracted left arm part from GLB');
+    assert.ok(extracted.right.geometry.attributes.position.count >= 24);
+    assert.ok(extracted.left.geometry.attributes.position.count >= 24);
+    assert.equal((extracted.right.material as THREE.MeshStandardMaterial).name, 'ArmSleeveMat');
+    assert.equal((extracted.left.material as THREE.MeshStandardMaterial).name, 'ArmSleeveMat');
+
+    extracted.right.geometry.dispose();
+    extracted.left.geometry.dispose();
+    torsoGeo.dispose();
+    rightArmGeo.dispose();
+    leftArmGeo.dispose();
+    torsoMat.dispose();
+    armMat.dispose();
+  });
+
+  it('mounts extracted 3D character arms onto buildWeaponViewModel and hides procedural fallback arm geometry', () => {
+    const filePath = path.resolve('public/models/agents/viper.vmesh');
+    const buf = fs.readFileSync(filePath);
+    const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    const viperVmesh = parseVmeshBuffer(ab, true);
+    assert.ok(viperVmesh, 'viper.vmesh must parse cleanly');
+
+    const vm = buildWeaponViewModel('ghost', 'viper', undefined, undefined, undefined, 'standard', 'test_arm', true);
+    assert.equal(typeof vm.mountAgentArmVmesh, 'function');
+
+    const mounted = vm.mountAgentArmVmesh!(viperVmesh);
+    assert.equal(mounted, true);
+    assert.equal(vm.hasRealAgentArms, true);
+
+    const rightExtracted = vm.rightArmGroup.getObjectByName('extractedAgentRightArm');
+    assert.ok(rightExtracted, 'extractedAgentRightArm mesh must be mounted in rightArmGroup');
+    assert.equal(rightExtracted.userData.isExtractedAgentArm, true);
+    assert.equal(rightExtracted.userData.extractedAgentId, 'viper');
+
+    const fallbackParts = vm.rightArmGroup.children.filter((c) => c.userData.isProceduralArmFallback);
+    assert.ok(fallbackParts.length >= 1, 'Procedural fallback arm parts should exist before hiding');
+    for (const fb of fallbackParts) {
+      assert.equal(fb.visible, false, 'Procedural fallback arm part must be hidden once real 3D character arm is mounted');
+    }
+
+    viperVmesh.fullGeometry.dispose();
+    viperVmesh.rightArmGeometry?.dispose();
+    viperVmesh.leftArmGeometry?.dispose();
+  });
+});
+
 
 
 

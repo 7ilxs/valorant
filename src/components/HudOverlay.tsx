@@ -23,11 +23,13 @@ import { PracticeHud } from './PracticeHud';
 import {
   getFlashOverlayStyle,
   getValorantKillTierTheme,
+  HitZoneBodySilhouetteSvg,
   OfficialAgentImg,
   OfficialWeaponIcon,
   ShieldCrestSvg,
   SpikeIconSvg,
   ValorantKillMedallionSvg,
+  ValorantMarkSvg,
 } from './ValorantArt';
 import { ValorantCrosshairRenderer, ValorantSniperReticle } from './ValorantCrosshair';
 
@@ -104,6 +106,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
   const [chatText, setChatText] = useState('');
   const [chatChannel, setChatChannel] = useState<'team' | 'all'>('team');
   const [mapPingType, setMapPingType] = useState<PingType>('enemy');
+  const [reportHiddenByKey, setReportHiddenByKey] = useState(false);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
   const kb = normalizeKeybinds(keybinds ?? DEFAULT_KEYBINDS);
   const abilityKeyLabel = (slotKey: 'C' | 'Q' | 'E' | 'X') => {
@@ -117,6 +120,23 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
     if (chatOpen) {
       setTimeout(() => chatInputRef.current?.focus(), 10);
     }
+  }, [chatOpen]);
+
+  useEffect(() => {
+    setReportHiddenByKey(false);
+  }, [hud.roundNumber, hud.playerAlive]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (chatOpen) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'KeyN' && !e.repeat) {
+        setReportHiddenByKey((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [chatOpen]);
 
   const mapDef = MAPS_DATA[hud.mapId] || MAPS_DATA.ascent;
@@ -198,51 +218,45 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
     return (
       <div key={p.id} className="relative flex flex-col items-center">
         <div
-          className={`relative h-10 w-10 overflow-hidden transition-opacity ${
-            p.alive ? 'opacity-100' : 'opacity-40'
+          className={`relative h-[34px] w-[34px] overflow-hidden transition-opacity ${
+            p.alive ? 'opacity-100' : 'opacity-28'
           }`}
           style={{
             background: p.alive
-              ? isAllySide
-                ? 'linear-gradient(180deg, rgba(24,230,184,0.14) 0%, rgba(16,32,36,0.48) 100%)'
-                : 'linear-gradient(180deg, rgba(255,70,85,0.16) 0%, rgba(42,16,22,0.52) 100%)'
-              : 'rgba(10, 14, 20, 0.45)',
-            borderBottom: `2px solid ${
-              !p.alive
-                ? 'rgba(255,255,255,0.15)'
-                : ultReady
-                ? '#ECE8A1'
-                : isAllySide
-                ? 'rgba(24,230,184,0.55)'
-                : 'rgba(255,70,85,0.55)'
-            }`,
+              ? 'rgba(12, 18, 24, 0.28)'
+              : 'rgba(10, 14, 20, 0.25)',
+            boxShadow:
+              p.alive && ultReady
+                ? 'inset 0 -2px 0 rgba(236, 232, 161, 0.92)'
+                : undefined,
           }}
         >
           <OfficialAgentImg
             agentId={p.agentId}
             variant="display"
             alt={ag.nameJa}
-            className={`h-full w-full object-contain object-bottom val-icon-shadow ${p.alive ? '' : 'grayscale brightness-50'}`}
+            className={`h-full w-full object-contain object-bottom val-icon-shadow ${
+              p.alive ? '' : 'grayscale brightness-50'
+            }`}
           />
           {!p.alive && (
-            <div className="absolute inset-0 flex items-center justify-center font-valorant text-2xl font-bold text-[#FF4655] val-text-shadow">
+            <div className="absolute inset-0 flex items-center justify-center font-valorant text-lg font-bold text-white/60 val-text-shadow">
               ×
             </div>
           )}
-          {/* Thin HP bar right along the bottom edge */}
+          {/* Subtle Thin HP Line Along Bottom Edge */}
           {p.alive && (
-            <div className="absolute bottom-0 left-0 right-0 h-[3px] bg-black/55">
+            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-black/45">
               <div
-                className={isAllySide ? 'h-full bg-[#18E6B8]' : 'h-full bg-[#FF4655]'}
+                className={isAllySide ? 'h-full bg-[#65E8CB]' : 'h-full bg-[#FF6B74]'}
                 style={{ width: `${hpPct}%` }}
               />
             </div>
           )}
         </div>
-        {/* White Spike Icon floating underneath carrier */}
         {isCarrier && (
-          <div className="mt-1 flex items-center justify-center text-[#ECE8A1] val-icon-shadow">
-            <SpikeIconSvg className="h-4 w-4" />
+          <div className="mt-0.5 flex items-center justify-center text-[#ECE8A1] val-icon-shadow">
+            <SpikeIconSvg className="h-3.5 w-3.5" />
           </div>
         )}
       </div>
@@ -498,7 +512,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         />
       )}
 
-      {/* Top-Center: Reference-Matched Translucent Trapezoid Timer + Geometric V Line + Teal/Red Score Plates + 5v5 Portraits */}
+      {/* Top-Center: Reference-Matched Tapered Translucent Teal/Coral Wings + Crisp White Scores + Crimson Spike Diamond / Timer */}
       {hud.mode !== 'practice' && (
       <div className="fixed left-1/2 top-2 -translate-x-1/2">
         {hud.mode === 'deathmatch' ? (
@@ -519,47 +533,75 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           </div>
         ) : (
           <div className="relative flex flex-col items-center">
-            <div className="flex items-start gap-1.5">
-              {/* Ally Portraits (Left) */}
-              <div className="hidden items-start gap-1 pt-0.5 md:flex">
-                {leftRoster.slice(0, 5).map((p) => renderPortraitTile(p, true))}
-              </div>
-
-              {/* Translucent Teal Ally Score Plate */}
+            <div className="flex items-start gap-2">
+              {/* Left Tapered Wing: Ally Portraits + Crisp White Score */}
               <div
-                className="flex h-10 min-w-[44px] items-center justify-center px-2.5 val-text-shadow"
+                className="flex h-[38px] items-center justify-end gap-3 pl-6 pr-3.5"
                 style={{
+                  minWidth: '238px',
                   background:
-                    'linear-gradient(135deg, rgba(24,230,184,0.28) 0%, rgba(16,44,46,0.44) 100%)',
-                  clipPath: 'polygon(0 0, 100% 0, 100% 100%, 10% 100%)',
+                    'linear-gradient(270deg, rgba(18, 28, 36, 0.56) 0%, rgba(28, 66, 60, 0.36) 58%, rgba(44, 112, 96, 0.24) 100%)',
+                  clipPath: 'polygon(14px 0, 100% 0, 100% 100%, 14px 100%, 0 50%)',
+                  borderTop: '1px solid rgba(128, 232, 206, 0.24)',
+                  borderBottom: '1px solid rgba(255, 255, 255, 0.12)',
                 }}
               >
-                <span className="font-valorant text-[28px] font-bold leading-none text-[#18E6B8] tabular-nums">
+                <div className="hidden items-center gap-1 md:flex">
+                  {leftRoster.slice(0, 5).map((p) => renderPortraitTile(p, true))}
+                </div>
+                <span className="min-w-[24px] text-center font-valorant text-[26px] font-bold leading-none text-white tabular-nums val-text-shadow">
                   {leftScore}
                 </span>
               </div>
 
-              {/* Translucent Tapered Trapezoid Center Timer OR Planted Spike Diamond */}
-              <div className="relative flex flex-col items-center">
-                <div
-                  className="val-trapezoid-timer flex h-10 min-w-[94px] items-center justify-center px-5 val-text-shadow"
-                  style={{
-                    backgroundColor:
-                      hud.spikeState === 'planted'
-                        ? 'rgba(180, 30, 46, 0.72)'
-                        : 'rgba(14, 22, 32, 0.78)',
-                  }}
-                >
-                  {hud.spikeState === 'planted' ? (
-                    <div className="flex items-center gap-1.5">
-                      <SpikeIconSvg className="h-4 w-4 text-[#FF4655] animate-pulse" />
-                      <span className="font-valorant text-2xl font-bold leading-none text-white tabular-nums">
-                        {hud.spikeFuseRemaining.toFixed(1)}
-                      </span>
-                    </div>
-                  ) : (
+              {/* Center Emblem: Crimson Double-Triangle Planted Spike Shield OR Clean Round Timer + Delicate Geometric V-Chevron */}
+              <div className="relative flex flex-col items-center -mt-0.5">
+                {hud.spikeState === 'planted' ? (
+                  <div
+                    className="relative flex h-[48px] w-[54px] flex-col items-center justify-center"
+                    title={`Spike Fuse: ${hud.spikeFuseRemaining.toFixed(1)}s`}
+                  >
+                    <svg
+                      viewBox="0 0 64 58"
+                      className="h-full w-full drop-shadow-[0_0_10px_rgba(255,58,72,0.68)]"
+                    >
+                      <polygon
+                        points="32,55 4,7 60,7"
+                        fill="rgba(225, 42, 54, 0.88)"
+                        stroke="#ff5c6a"
+                        strokeWidth="2"
+                      />
+                      <polygon
+                        points="32,48 11,11 53,11"
+                        fill="none"
+                        stroke="rgba(255,255,255,0.85)"
+                        strokeWidth="1.6"
+                      />
+                      {/* Inner White Spike Core Emblem */}
+                      <circle
+                        cx="32"
+                        cy="25"
+                        r="8.5"
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth="2.2"
+                      />
+                      <circle cx="32" cy="25" r="3.4" fill="#ffffff" className="animate-pulse" />
+                      <line x1="32" y1="13" x2="32" y2="17" stroke="#ffffff" strokeWidth="2" />
+                      <line x1="21" y1="31" x2="25" y2="28" stroke="#ffffff" strokeWidth="2" />
+                      <line x1="43" y1="31" x2="39" y2="28" stroke="#ffffff" strokeWidth="2" />
+                    </svg>
+                  </div>
+                ) : (
+                  <div
+                    className="val-trapezoid-timer flex h-[38px] min-w-[78px] items-center justify-center px-4 val-text-shadow"
+                    style={{
+                      backgroundColor: 'rgba(14, 22, 30, 0.68)',
+                      borderTop: '1px solid rgba(255, 255, 255, 0.22)',
+                    }}
+                  >
                     <span
-                      className={`font-valorant text-[26px] font-bold leading-none tracking-[0.04em] tabular-nums ${
+                      className={`font-valorant text-[24px] font-bold leading-none tracking-[0.04em] tabular-nums ${
                         hud.phaseTimer < 15 && hud.phase === 'combat'
                           ? 'text-[#FF4655]'
                           : 'text-white'
@@ -567,48 +609,49 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                     >
                       {formatTimer(hud.phaseTimer, hud.phase === 'combat')}
                     </span>
-                  )}
-                </div>
+                  </div>
+                )}
 
-                {/* Delicate VALORANT Geometric V-Ornament Hairline below timer */}
+                {/* Delicate White Geometric V-Chevron Frame Directly Below Center Emblem */}
                 <svg
-                  width="116"
+                  width="86"
                   height="16"
-                  viewBox="0 0 116 16"
-                  className="-mt-0.5 pointer-events-none opacity-65"
+                  viewBox="0 0 86 16"
+                  className="-mt-1 pointer-events-none opacity-65"
                 >
                   <polyline
-                    points="2,1 46,1 58,13 70,1 114,1"
+                    points="6,2 43,14 80,2"
                     fill="none"
-                    stroke="rgba(255,255,255,0.65)"
-                    strokeWidth="1"
+                    stroke="rgba(255,255,255,0.72)"
+                    strokeWidth="1.1"
                   />
-                  <polygon points="58,6 61,9 58,12 55,9" fill="rgba(255,255,255,0.75)" />
+                  <polygon points="43,7 45.5,9.5 43,12 40.5,9.5" fill="rgba(255,255,255,0.85)" />
                 </svg>
                 {hud.phase === 'buy' && (
-                  <span className="-mt-1 font-mono text-[9px] font-bold tracking-[0.22em] text-[#ECE8A1] val-text-shadow">
+                  <span className="-mt-0.5 font-mono text-[9px] font-bold tracking-[0.22em] text-[#ECE8A1] val-text-shadow">
                     {resolvedQueue === 'competitive' ? 'COMPETITIVE · BUY' : 'BUY PHASE'}
                   </span>
                 )}
               </div>
 
-              {/* Translucent Coral-Red Enemy Score Plate */}
+              {/* Right Tapered Wing: Crisp White Score + Enemy Portraits */}
               <div
-                className="flex h-10 min-w-[44px] items-center justify-center px-2.5 val-text-shadow"
+                className="flex h-[38px] items-center justify-start gap-3 pl-3.5 pr-6"
                 style={{
+                  minWidth: '238px',
                   background:
-                    'linear-gradient(225deg, rgba(255,70,85,0.32) 0%, rgba(56,20,26,0.46) 100%)',
-                  clipPath: 'polygon(0 0, 100% 0, 90% 100%, 0 100%)',
+                    'linear-gradient(90deg, rgba(24, 22, 30, 0.56) 0%, rgba(112, 42, 50, 0.36) 58%, rgba(176, 58, 66, 0.26) 100%)',
+                  clipPath: 'polygon(0 0, calc(100% - 14px) 0, 100% 50%, calc(100% - 14px) 100%, 0 100%)',
+                  borderTop: '1px solid rgba(255, 118, 128, 0.24)',
+                  borderBottom: '1px solid rgba(255, 255, 255, 0.12)',
                 }}
               >
-                <span className="font-valorant text-[28px] font-bold leading-none text-[#FF4655] tabular-nums">
+                <span className="min-w-[24px] text-center font-valorant text-[26px] font-bold leading-none text-white tabular-nums val-text-shadow">
                   {rightScore}
                 </span>
-              </div>
-
-              {/* Enemy Portraits (Right) */}
-              <div className="hidden items-start gap-1 pt-0.5 md:flex">
-                {rightRoster.slice(0, 5).map((p) => renderPortraitTile(p, false))}
+                <div className="hidden items-center gap-1 md:flex">
+                  {rightRoster.slice(0, 5).map((p) => renderPortraitTile(p, false))}
+                </div>
               </div>
             </div>
             {settings?.colorblindLabels && (
@@ -626,8 +669,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
       </div>
       )}
 
-      {/* Top-Right: Reference-Matched Diagonal-Split Translucent Teal/Red Kill Feed Banners */}
-      <div className="fixed right-4 top-3 flex flex-col items-end gap-1">
+      {/* Top-Right: Reference-Matched Diagonal-Split Translucent Teal/Coral Kill Feed Banners */}
+      <div className="fixed right-3 top-12 flex flex-col items-end gap-1">
         {hud.killFeed
           .filter((entry) => Date.now() - entry.timestamp < 4500)
           .map((entry) => {
@@ -639,8 +682,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             hud.myRole === 'spectator'
               ? entry.victimTeam === 'attackers'
               : entry.victimTeam === hud.playerTeam;
-          const leftBg = killerIsAlly ? 'rgba(102, 195, 169, 0.80)' : 'rgba(241, 91, 86, 0.82)';
-          const rightBg = victimIsAlly ? 'rgba(102, 195, 169, 0.80)' : 'rgba(241, 91, 86, 0.82)';
+          const leftBg = killerIsAlly ? 'rgba(66, 154, 134, 0.84)' : 'rgba(205, 74, 72, 0.84)';
+          const rightBg = victimIsAlly ? 'rgba(66, 154, 134, 0.84)' : 'rgba(205, 74, 72, 0.84)';
           const isSelfKill = entry.killerName === 'YOU';
           const killerAgent = findAgentByName(entry.killerName);
           const victimAgent = findAgentByName(entry.victimName);
@@ -648,20 +691,19 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           return (
             <div
               key={entry.id}
-              className="val-killfeed-enter flex h-7 items-center gap-2 px-1.5 text-[11px] val-text-shadow"
+              className="val-killfeed-enter flex h-[26px] items-center gap-1.5 pr-1 pl-0.5 text-[11px] val-text-shadow"
               style={{
-                background: `linear-gradient(108deg, ${leftBg} 0%, ${leftBg} 49%, ${rightBg} 51%, ${rightBg} 100%)`,
-                border: isSelfKill ? '1px solid rgba(231, 236, 119, 0.88)' : undefined,
+                background: `linear-gradient(112deg, ${leftBg} 0%, ${leftBg} 51%, ${rightBg} 53%, ${rightBg} 100%)`,
+                border: isSelfKill ? '1px solid rgba(231, 236, 119, 0.88)' : '1px solid rgba(255,255,255,0.14)',
               }}
             >
-              {/* Killer Portrait + Name + Optional Assist / First Blood */}
               <OfficialAgentImg
                 agentId={killerAgent}
                 variant="display"
                 alt={entry.killerName}
-                className="h-6 w-6 object-contain object-bottom val-icon-shadow"
+                className="h-6 w-6 bg-black/25 object-contain object-bottom val-icon-shadow"
               />
-              <span className="font-display font-bold tracking-wide text-white">
+              <span className="font-sans text-[11px] font-semibold tracking-wide text-white">
                 {entry.killerName}
               </span>
               {entry.assisterName && (
@@ -675,8 +717,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 </span>
               )}
 
-              {/* White Weapon Silhouette / Ability Tag + Headshot Glyph */}
-              <span className="flex items-center gap-1 px-1.5">
+              <span className="flex items-center gap-1 px-2">
                 {entry.weaponId === 'ability' ? (
                   <span className="bg-black/35 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#65E8CB]">
                     {entry.abilityName || 'ABILITY'}
@@ -688,13 +729,13 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                     weaponId={entry.weaponId}
                     variant="killStream"
                     invertToWhite
-                    className="h-3.5 w-auto max-w-[54px] text-white val-icon-shadow"
+                    className="h-3.5 w-auto max-w-[50px] text-white val-icon-shadow"
                   />
                 )}
                 {entry.headshot && (
                   <svg
-                    width="13"
-                    height="13"
+                    width="12"
+                    height="12"
                     viewBox="0 0 16 16"
                     className="text-white val-icon-shadow"
                   >
@@ -707,15 +748,14 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 )}
               </span>
 
-              {/* Victim Name + Portrait */}
-              <span className="font-display font-bold tracking-wide text-white">
+              <span className="font-sans text-[11px] font-semibold tracking-wide text-white">
                 {entry.victimName}
               </span>
               <OfficialAgentImg
                 agentId={victimAgent}
                 variant="display"
                 alt={entry.victimName}
-                className="h-6 w-6 object-contain object-bottom val-icon-shadow"
+                className="h-6 w-6 bg-black/25 object-contain object-bottom val-icon-shadow"
               />
             </div>
           );
@@ -1130,7 +1170,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* Authentic Animated Winged VALORANT Kill Banner (Bottom-Center Expanding Geometric Wings + Skull + 1..5 Streak) */}
+      {/* Authentic Circular Double-Ring VALORANT Skull Kill Medallion (Bottom-Center Directly Above Fuel/Ability Bar) */}
       {showPlayerHud &&
         settings?.killIconEnabled !== false &&
         hud.killStreakBanner &&
@@ -1139,214 +1179,233 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           const kb = hud.killStreakBanner;
           const isAce = kb.count >= 5;
           const tier = getValorantKillTierTheme(kb.count);
-          const weaponName =
-            kb.weaponId && kb.weaponId !== 'ability' && kb.weaponId !== 'spike'
-              ? WEAPONS[kb.weaponId]?.name.toUpperCase()
-              : kb.weaponId
-              ? kb.weaponId.toUpperCase()
-              : null;
           return (
             <div
               key={kb.eventId ?? kb.timestamp}
-              className="val-killbanner-enter pointer-events-none fixed bottom-28 left-1/2 flex flex-col items-center"
+              className="val-killbanner-enter pointer-events-none fixed bottom-[106px] left-1/2 -translate-x-1/2 flex flex-col items-center"
             >
-              {isAce ? (
-                <div className="mb-1 px-4 py-0.5 font-mono text-[11px] font-black tracking-[0.34em] text-[#ECE8A1] val-text-shadow">
-                  ACE · 5 KILLS
-                </div>
-              ) : kb.isFinalKill ? (
-                <div className="mb-1 px-3 py-0.5 font-mono text-[10px] font-black tracking-[0.28em] text-[#ECE8A1] val-text-shadow">
-                  FINAL KILL
-                </div>
-              ) : kb.isFirstBlood ? (
-                <div className="mb-1 px-3 py-0.5 font-mono text-[10px] font-black tracking-[0.28em] text-[#FF4655] val-text-shadow">
-                  FIRST BLOOD
-                </div>
-              ) : null}
-
-              {/* Expanding Geometric Wing Emblem + Central Skull */}
-              <div className="relative flex items-center justify-center">
-                {/* Left Geometric Expanding Wing */}
-                <svg
-                  width="92"
-                  height="36"
-                  viewBox="0 0 92 36"
-                  className="val-wing-l -mr-4 val-icon-shadow"
+              <ValorantKillMedallionSvg
+                count={kb.count}
+                headshot={kb.headshot}
+                className={
+                  isAce
+                    ? 'h-[104px] w-[104px] drop-shadow-[0_0_16px_rgba(255,70,85,0.65)]'
+                    : 'h-[86px] w-[86px] drop-shadow-[0_2px_12px_rgba(0,0,0,0.6)]'
+                }
+              />
+              {(kb.count >= 2 || kb.isFirstBlood || kb.isFinalKill) && (
+                <div
+                  className="-mt-1 flex items-center gap-2 px-4 py-0.5 val-text-shadow"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, transparent 0%, rgba(12,18,26,0.62) 24%, rgba(12,18,26,0.62) 76%, transparent 100%)',
+                  }}
                 >
-                  <polygon
-                    points="92,16 32,6 6,16 36,20"
-                    fill={tier.primary}
-                    opacity="0.82"
-                  />
-                  <polygon
-                    points="88,22 44,24 22,30 56,28"
-                    fill={tier.primary}
-                    opacity="0.48"
-                  />
-                </svg>
-
-                <ValorantKillMedallionSvg
-                  count={kb.count}
-                  headshot={kb.headshot}
-                  className={
-                    isAce
-                      ? 'relative z-10 h-28 w-36'
-                      : kb.headshot
-                        ? 'relative z-10 h-24 w-28'
-                        : 'relative z-10 h-20 w-24'
-                  }
-                />
-
-                {/* Right Geometric Expanding Wing */}
-                <svg
-                  width="92"
-                  height="36"
-                  viewBox="0 0 92 36"
-                  className="val-wing-r -ml-4 val-icon-shadow"
-                >
-                  <polygon
-                    points="0,16 60,6 86,16 56,20"
-                    fill={tier.primary}
-                    opacity="0.82"
-                  />
-                  <polygon
-                    points="4,22 48,24 70,30 36,28"
-                    fill={tier.primary}
-                    opacity="0.48"
-                  />
-                </svg>
-              </div>
-
-              {/* Streak Emblem Pips + Label (Frameless Translucent Strip) */}
-              <div
-                className="-mt-1 flex items-center gap-2.5 px-5 py-0.5 val-text-shadow"
-                style={{
-                  background: `linear-gradient(90deg, transparent 0%, rgba(12,20,28,0.65) 22%, rgba(12,20,28,0.65) 78%, transparent 100%)`,
-                }}
-              >
-                <div className="flex items-center gap-1">
-                  {Array.from({ length: Math.min(5, Math.max(1, kb.count)) }).map((_, idx) => (
-                    <span
-                      key={idx}
-                      className="h-2 w-2 rotate-45"
-                      style={{
-                        backgroundColor: tier.primary,
-                        boxShadow: `0 0 8px ${tier.glow}`,
-                      }}
-                    />
-                  ))}
-                </div>
-                <span
-                  className={`font-valorant font-bold leading-none ${
-                    isAce ? 'text-3xl tracking-[0.22em]' : 'text-xl tracking-[0.16em]'
-                  }`}
-                  style={{ color: tier.primary }}
-                >
-                  {tier.label}
-                </span>
-                {kb.headshot && (
-                  <span className="border border-[#FF4655]/75 bg-[#FF4655]/25 px-1.5 py-0.5 font-mono text-[10px] font-black tracking-widest text-[#FACC15] shadow-[0_0_10px_rgba(255,70,85,0.45)]">
-                    HEADSHOT
+                  <span
+                    className="font-valorant text-sm font-bold tracking-[0.2em]"
+                    style={{ color: tier.primary }}
+                  >
+                    {isAce ? 'ACE' : kb.isFinalKill ? 'FINAL KILL' : tier.label}
                   </span>
-                )}
-              </div>
-              {(kb.victimName || weaponName) && (
-                <div className="mt-0.5 font-mono text-[10px] tracking-wider text-white/80 val-text-shadow">
-                  {kb.victimName ? `${kb.victimName}` : ''}
-                  {kb.victimName && weaponName ? ' · ' : ''}
-                  {weaponName || ''}
                 </div>
               )}
             </div>
           );
         })()}
 
-      {/* Right-Side Tactical Combat Report (Shown on Death or Round End) */}
+      {/* Right-Side Authentic VALORANT KILLED BY + Combat Report Panel (Shown on Death or Round End; [N] toggles) */}
       {showCombatReport &&
+        !reportHiddenByKey &&
         (!hud.playerAlive || hud.phase === 'roundEnd') &&
         hud.combatReport &&
-        hud.combatReport.length > 0 && (
-          <div
-            className="fixed right-4 top-1/2 -translate-y-1/2 w-76 border border-white/20 p-3 shadow-2xl rp-screen-enter"
-            style={{ backgroundColor: 'rgba(11, 17, 26, 0.94)' }}
-          >
-            <div className="flex items-center justify-between border-b border-white/15 pb-1.5 mb-2">
-              <span className="font-display text-xs font-bold tracking-[0.18em] text-[#ff4655] uppercase">
-                COMBAT REPORT
-              </span>
-              <span className="text-[10px] text-white/50">ダメージ詳細</span>
-            </div>
-            <div className="grid grid-cols-12 text-[9px] font-mono uppercase text-white/45 pb-1 border-b border-white/10">
-              <span className="col-span-4 text-left">与ダメ (DEALT)</span>
-              <span className="col-span-4 text-center">OPPONENT</span>
-              <span className="col-span-4 text-right">被ダメ (TAKEN)</span>
-            </div>
-            <div className="divide-y divide-white/10 max-h-64 overflow-y-auto">
-              {hud.combatReport.map((entry) => {
-                const oppAg = AGENTS[entry.opponentAgent] || AGENTS.jett;
-                const dealtHits =
-                  entry.hitsDealt.head + entry.hitsDealt.body + entry.hitsDealt.leg;
-                const takenHits =
-                  entry.hitsTaken.head + entry.hitsTaken.body + entry.hitsTaken.leg;
-                return (
+        hud.combatReport.length > 0 && (() => {
+          const killerEntry =
+            hud.combatReport.find((e) => e.killedByOpponent) ||
+            (!hud.playerAlive ? hud.combatReport[0] : null);
+          const killerAg = killerEntry ? AGENTS[killerEntry.opponentAgent] || AGENTS.jett : null;
+          return (
+            <div className="fixed right-3 top-1/2 -translate-y-1/2 w-[264px] select-none rp-screen-enter">
+              {/* Top KILLED BY Player Card (Matches Screenshot Header + Dark V-Banner) */}
+              {killerEntry && killerAg && !hud.playerAlive && (
+                <div className="mb-0.5 overflow-hidden shadow-xl">
                   <div
-                    key={entry.opponentName}
-                    className="grid grid-cols-12 items-center py-2 text-xs font-mono tabular-nums"
+                    className="flex h-[22px] items-center justify-center font-sans text-[10px] font-bold tracking-[0.22em] text-[#222831]"
+                    style={{
+                      background:
+                        'linear-gradient(90deg, rgba(226,222,202,0.88) 0%, rgba(242,238,220,0.95) 50%, rgba(218,212,190,0.88) 100%)',
+                    }}
                   >
-                    {/* Dealt + Hit-Zone Dots */}
-                    <div className="col-span-4 text-left">
-                      <div className="text-base font-bold text-[#4fd1c5] leading-none">
-                        {entry.dmgDealt}
+                    KILLED BY
+                  </div>
+                  <div
+                    className="relative flex h-[74px] flex-col items-center justify-center overflow-hidden px-3"
+                    style={{
+                      background:
+                        'linear-gradient(135deg, rgba(46, 52, 60, 0.92) 0%, rgba(30, 36, 44, 0.94) 55%, rgba(42, 48, 56, 0.92) 100%)',
+                    }}
+                  >
+                    <ValorantMarkSvg className="pointer-events-none absolute h-16 w-16 text-white/85 opacity-85" />
+                    <div className="relative z-10 text-center val-text-shadow">
+                      <div className="font-sans text-[13px] font-bold tracking-wide text-white">
+                        {killerEntry.opponentName}
                       </div>
-                      <div className="text-[9px] text-white/55 mt-0.5">
-                        {dealtHits} HIT{entry.hitsDealt.head > 0 ? ` · ${entry.hitsDealt.head} HS` : ''}
-                      </div>
-                      <div className="mt-1 flex items-center gap-1 text-[8px] text-white/60">
-                        <span className={entry.hitsDealt.head > 0 ? 'text-[#ff4655] font-bold' : ''}>
-                          H:{entry.hitsDealt.head}
-                        </span>
-                        <span className={entry.hitsDealt.body > 0 ? 'text-[#18e6b8]' : ''}>
-                          B:{entry.hitsDealt.body}
-                        </span>
-                        <span>L:{entry.hitsDealt.leg}</span>
-                      </div>
-                    </div>
-
-                    {/* Opponent Center */}
-                    <div className="col-span-4 flex flex-col items-center justify-center text-center">
-                      <OfficialAgentImg
-                        agentId={entry.opponentAgent}
-                        variant="display"
-                        alt={oppAg.nameJa}
-                        className="w-7 h-7 object-cover border border-white/20"
-                      />
-                      <span className="text-[10px] font-sans font-bold text-[#ece8e1] truncate max-w-[85px] mt-0.5">
-                        {entry.opponentName}
-                      </span>
-                    </div>
-
-                    {/* Taken + Hit-Zone Dots */}
-                    <div className="col-span-4 text-right">
-                      <div className="text-base font-bold text-[#ff4655] leading-none">
-                        {entry.dmgTaken}
-                      </div>
-                      <div className="text-[9px] text-white/55 mt-0.5">
-                        {takenHits} HIT{entry.hitsTaken.head > 0 ? ` · ${entry.hitsTaken.head} HS` : ''}
-                      </div>
-                      <div className="mt-1 flex items-center justify-end gap-1 text-[8px] text-white/60">
-                        <span className={entry.hitsTaken.head > 0 ? 'text-[#ff4655] font-bold' : ''}>
-                          H:{entry.hitsTaken.head}
-                        </span>
-                        <span>B:{entry.hitsTaken.body}</span>
-                        <span>L:{entry.hitsTaken.leg}</span>
+                      <div className="mt-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.18em] text-white/75">
+                        {killerAg.codename}
                       </div>
                     </div>
                   </div>
-                );
-              })}
+                </div>
+              )}
+
+              {/* OUTGOING | COMBAT REPORT | INCOMING Table */}
+              <div
+                className="overflow-hidden border border-white/15 shadow-2xl"
+                style={{ backgroundColor: 'rgba(20, 24, 30, 0.84)' }}
+              >
+                <div className="grid grid-cols-12 items-center border-b border-white/15 bg-black/30 px-2 py-1.5">
+                  <span className="col-span-3 text-left font-mono text-[8px] font-bold tracking-[0.12em] text-white/75">
+                    OUTGOING
+                  </span>
+                  <span className="col-span-6 text-center font-display text-[11px] font-bold tracking-[0.16em] text-white">
+                    COMBAT REPORT
+                  </span>
+                  <span className="col-span-3 text-right font-mono text-[8px] font-bold tracking-[0.12em] text-white/75">
+                    INCOMING
+                  </span>
+                </div>
+
+                <div className="divide-y divide-white/10 max-h-[210px] overflow-y-auto">
+                  {hud.combatReport.slice(0, 4).map((entry) => {
+                    const oppAg = AGENTS[entry.opponentAgent] || AGENTS.jett;
+                    const rowTint = entry.killedByOpponent
+                      ? 'rgba(255, 70, 85, 0.12)'
+                      : entry.killedOpponent
+                      ? 'rgba(24, 230, 184, 0.08)'
+                      : 'transparent';
+                    return (
+                      <div
+                        key={entry.opponentName}
+                        className="grid grid-cols-12 items-center px-2 py-1.5"
+                        style={{ backgroundColor: rowTint }}
+                      >
+                        {/* LEFT: Outgoing Damage + KILLED + 3-tier Hit Counts + Body Silhouette */}
+                        <div className="col-span-4 flex items-center justify-between pr-1">
+                          <div className="flex flex-col items-center min-w-[34px]">
+                            <span className="font-valorant text-[22px] font-bold leading-none text-white tabular-nums">
+                              {entry.dmgDealt}
+                            </span>
+                            {entry.killedOpponent && (
+                              <span className="mt-0.5 font-mono text-[7px] font-black tracking-[0.12em] text-white/90">
+                                KILLED
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-0.5">
+                            <div className="flex flex-col items-end font-mono text-[8px] leading-[9.5px] tabular-nums text-white/75">
+                              <span className={entry.hitsDealt.head > 0 ? 'font-bold text-white' : 'text-white/40'}>
+                                {entry.hitsDealt.head}
+                              </span>
+                              <span className={entry.hitsDealt.body > 0 ? 'font-bold text-white' : 'text-white/40'}>
+                                {entry.hitsDealt.body}
+                              </span>
+                              <span className={entry.hitsDealt.leg > 0 ? 'font-bold text-white' : 'text-white/40'}>
+                                {entry.hitsDealt.leg}
+                              </span>
+                            </div>
+                            <HitZoneBodySilhouetteSvg
+                              head={entry.hitsDealt.head}
+                              body={entry.hitsDealt.body}
+                              leg={entry.hitsDealt.leg}
+                              className="h-7 w-3.5"
+                            />
+                          </div>
+                        </div>
+
+                        {/* CENTER: Agent Square Portrait + Weapon Icon + Name */}
+                        <div className="col-span-4 flex flex-col items-center justify-center px-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <div
+                              className="h-8 w-8 shrink-0 overflow-hidden border border-white/25"
+                              style={{
+                                background: entry.killedByOpponent
+                                  ? 'rgba(180, 46, 56, 0.45)'
+                                  : 'rgba(120, 42, 48, 0.35)',
+                              }}
+                            >
+                              <OfficialAgentImg
+                                agentId={entry.opponentAgent}
+                                variant="display"
+                                alt={oppAg.nameJa}
+                                className="h-full w-full object-contain object-bottom"
+                              />
+                            </div>
+                            <div className="flex flex-col items-center">
+                              {entry.weaponId === 'ability' ? (
+                                <span className="font-mono text-[7px] font-bold text-[#65E8CB]">
+                                  SKILL
+                                </span>
+                              ) : entry.weaponId === 'spike' ? (
+                                <SpikeIconSvg className="h-3.5 w-3.5 text-[#ECE8A1]" />
+                              ) : (
+                                <OfficialWeaponIcon
+                                  weaponId={entry.weaponId}
+                                  variant="killStream"
+                                  invertToWhite
+                                  className="h-3.5 w-auto max-w-[34px] text-white/90"
+                                />
+                              )}
+                            </div>
+                          </div>
+                          <span className="mt-0.5 max-w-[78px] truncate font-sans text-[8px] font-semibold text-white/80">
+                            {entry.opponentName}
+                          </span>
+                        </div>
+
+                        {/* RIGHT: Body Silhouette + 3-tier Hit Counts + Incoming Damage + KILLED YOU */}
+                        <div className="col-span-4 flex items-center justify-between pl-1">
+                          <div className="flex items-center gap-0.5">
+                            <HitZoneBodySilhouetteSvg
+                              head={entry.hitsTaken.head}
+                              body={entry.hitsTaken.body}
+                              leg={entry.hitsTaken.leg}
+                              className="h-7 w-3.5"
+                            />
+                            <div className="flex flex-col items-start font-mono text-[8px] leading-[9.5px] tabular-nums text-white/75">
+                              <span className={entry.hitsTaken.head > 0 ? 'font-bold text-white' : 'text-white/40'}>
+                                {entry.hitsTaken.head}
+                              </span>
+                              <span className={entry.hitsTaken.body > 0 ? 'font-bold text-white' : 'text-white/40'}>
+                                {entry.hitsTaken.body}
+                              </span>
+                              <span className={entry.hitsTaken.leg > 0 ? 'font-bold text-white' : 'text-white/40'}>
+                                {entry.hitsTaken.leg}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex flex-col items-center min-w-[34px]">
+                            <span className="font-valorant text-[22px] font-bold leading-none text-white tabular-nums">
+                              {entry.dmgTaken}
+                            </span>
+                            {entry.killedByOpponent && (
+                              <span className="mt-0.5 font-mono text-[7px] font-black tracking-[0.06em] text-white/90 whitespace-nowrap">
+                                KILLED YOU
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Compact Footer Hint Matching Screenshot */}
+              <div className="mt-1 text-center font-mono text-[8px] font-bold tracking-[0.12em] text-white/80 val-text-shadow">
+                [N] SHOW/HIDE REPORT
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
       {/* Pointer-unlock menu bar intentionally omitted during active gameplay; ESC Pause Menu in App.tsx handles pause actions */}
 
@@ -1450,325 +1509,434 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         );
       })()}
 
-      {/* Reference-Matched Frameless Floating Bottom HUD (Zero Dark Boxes!) */}
+      {/* Reference-Matched VALORANT Unified Bottom HUD Strip + Far-Right Vertical Weapon Spine */}
       {showPlayerHud && (
         <>
-          {/* Bottom-Center Floating Cluster: [Shield + HP]  /  [C Q E X Abilities]  /  [Ammo + Stance] */}
-          <div className="fixed bottom-4 left-1/2 flex -translate-x-1/2 items-end gap-5 val-text-shadow">
-            {/* LEFT: Hex Shield + Oversized White HP with AimPro Low-HP Alert Glow */}
-            <div
-              className="flex items-end gap-2.5 px-2.5 py-1"
-              style={
-                hud.hp <= 25
-                  ? {
-                      background:
-                        'linear-gradient(90deg, rgba(255, 70, 85, 0.0) 0%, rgba(255, 70, 85, 0.36) 55%, rgba(255, 70, 85, 0.0) 100%)',
-                    }
-                  : undefined
-              }
-            >
-              <div className="relative flex h-9 w-9 items-center justify-center val-icon-shadow">
-                <ShieldCrestSvg
-                  active={hud.shield > 0}
-                  className={`h-8 w-8 ${hud.shield > 0 ? 'text-white/90' : 'text-white/30'}`}
-                />
-                <span
-                  className={`absolute font-valorant text-[13px] font-bold leading-none tabular-nums ${
-                    hud.shield > 0 ? 'text-white' : 'text-white/40'
-                  }`}
-                >
-                  {hud.shield}
-                </span>
-              </div>
-              <span
-                className={`font-valorant text-[54px] font-bold leading-[0.8] tracking-tight tabular-nums ${
-                  hud.hp <= 25 ? 'text-[#FF4655]' : 'text-white'
-                }`}
-              >
-                {hud.hp}
-              </span>
-            </div>
-
-            {/* Subtle Diagonal Hairline Divider */}
-            <div className="mb-2 h-8 w-px rotate-[22deg] bg-white/30" />
-
-            {/* CENTER: 4 Pure-White Ability Icons + Charge Bars + Keycaps + Dotted Ult Gauge */}
-            <div className="flex items-end gap-5 pb-0.5">
-              {basicAbilities.map((ab) => {
-                const st = hud.abilities.find((s) => s.key === ab.key);
-                const charges = st?.charges ?? 0;
-                const cd = st?.cooldownRemaining ?? 0;
-                const ready = charges > 0 && cd <= 0;
-                return (
-                  <div
-                    key={ab.key}
-                    className={`flex flex-col items-center transition-opacity ${
-                      ready ? 'opacity-100' : 'opacity-40'
-                    }`}
-                  >
-                    <div className="relative flex h-9 w-9 items-center justify-center">
-                      <img
-                        src={ab.iconUrl}
-                        alt={ab.nameJa}
-                        referrerPolicy="no-referrer"
-                        className="h-8 w-8 object-contain brightness-0 invert val-icon-shadow"
+          {/* Bottom-Center Cluster: Optional Agent Fuel Bar + Angled-Wing [HP | C Q E X Abilities | Ammo] */}
+          <div className="fixed bottom-3 left-1/2 flex -translate-x-1/2 flex-col items-center val-text-shadow">
+            {/* Sleek Horizontal Agent Fuel / Resource Bar (e.g. Viper Toxin / Neon Sprint — matches screenshot's emerald 100 bar) */}
+            {(hud.playerAgent === 'viper' || hud.playerAgent === 'neon') && (() => {
+              const sigState = hud.abilities.find((s) => s.key === 'E');
+              const fuelPct =
+                sigState && sigState.cooldownRemaining > 0
+                  ? Math.max(0, Math.min(100, Math.round((1 - sigState.cooldownRemaining / 12) * 100)))
+                  : 100;
+              return (
+                <div className="mb-1 flex flex-col items-center">
+                  <div className="flex items-center gap-1">
+                    <span className="h-2 w-[1.5px] bg-white/75" />
+                    <div className="h-[5px] w-[224px] overflow-hidden bg-black/40 border border-white/20">
+                      <div
+                        className="h-full transition-all duration-150"
+                        style={{
+                          width: `${fuelPct}%`,
+                          backgroundColor: hud.playerAgent === 'neon' ? '#38bdf8' : '#3ee09c',
+                          boxShadow:
+                            hud.playerAgent === 'neon'
+                              ? '0 0 8px rgba(56,189,248,0.6)'
+                              : '0 0 8px rgba(62,224,156,0.55)',
+                        }}
                       />
-                      {cd > 0 && (
-                        <span className="absolute inset-0 flex items-center justify-center font-mono-tabular text-xs font-black text-white">
-                          {Math.ceil(cd)}
-                        </span>
-                      )}
                     </div>
-                    {/* Charge Pips */}
-                    <div className="mt-1 flex items-center gap-1">
-                      {Array.from({ length: Math.max(1, ab.maxCharges) }).map((_, idx) => (
-                        <span
-                          key={idx}
-                          className={`h-[3px] w-2.5 ${
-                            idx < charges ? 'bg-white' : 'bg-white/25'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                    <span className="mt-0.5 px-1.5 py-[1px] font-mono text-[9px] font-bold tracking-wider text-white/85 bg-black/25">
-                      {abilityKeyLabel(ab.key as 'C' | 'Q' | 'E' | 'X')}
+                    <span className="h-2 w-[1.5px] bg-white/75" />
+                  </div>
+                  <span className="mt-0.5 font-mono-tabular text-[11px] font-bold leading-none text-white/95">
+                    {fuelPct}
+                  </span>
+                </div>
+              );
+            })()}
+
+            {/* Unified Angled-Wing Bottom Bar */}
+            <div
+              className="relative flex items-end gap-5 px-7 pt-2 pb-1.5"
+              style={{
+                background:
+                  'linear-gradient(90deg, transparent 0%, rgba(16, 22, 28, 0.42) 14%, rgba(14, 20, 26, 0.56) 50%, rgba(16, 22, 28, 0.42) 86%, transparent 100%)',
+              }}
+            >
+              {/* LEFT: Optional Shield Crest + Crisp Condensed White HP (100) */}
+              <div
+                className="flex items-end gap-2 pr-1 pb-0.5"
+                style={
+                  hud.hp <= 25
+                    ? {
+                        background:
+                          'linear-gradient(90deg, rgba(255, 70, 85, 0) 0%, rgba(255, 70, 85, 0.36) 55%, rgba(255, 70, 85, 0) 100%)',
+                      }
+                    : undefined
+                }
+              >
+                {hud.shield > 0 && (
+                  <div className="relative mb-0.5 flex h-7 w-7 items-center justify-center val-icon-shadow">
+                    <ShieldCrestSvg active className="h-6 w-6 text-white/90" />
+                    <span className="absolute font-valorant text-[11px] font-bold leading-none text-white tabular-nums">
+                      {hud.shield}
                     </span>
                   </div>
-                );
-              })}
+                )}
+                <span
+                  className={`font-valorant text-[44px] font-bold leading-[0.78] tracking-tight tabular-nums ${
+                    hud.hp <= 25 ? 'text-[#FF4655]' : 'text-white'
+                  }`}
+                >
+                  {hud.hp}
+                </span>
+              </div>
 
-              {/* Ultimate [X] Slot with Circular Dotted Gold Gauge */}
-              {ultAbility &&
-                (() => {
-                  const st = hud.abilities.find((s) => s.key === 'X');
-                  const ultCur = hud.ultPoints ?? 0;
-                  const ultMax = Math.max(1, hud.ultMaxPoints ?? 7);
+              {/* Left Angled Wing Hairline (\) */}
+              <svg
+                width="26"
+                height="44"
+                viewBox="0 0 26 44"
+                className="pointer-events-none shrink-0 -mx-2 mb-0.5 opacity-60"
+              >
+                <polyline
+                  points="2,42 22,6 26,6"
+                  fill="none"
+                  stroke="rgba(255,255,255,0.8)"
+                  strokeWidth="1.2"
+                />
+              </svg>
+
+              {/* CENTER: 4 Clean VALORANT Ability Slots (C / Q / E / X) with Continuous Bottom Hairline + Diamond Ult Pips */}
+              <div className="flex items-end gap-3.5">
+                {basicAbilities.map((ab) => {
+                  const st = hud.abilities.find((s) => s.key === ab.key);
+                  const charges = st?.charges ?? 0;
                   const cd = st?.cooldownRemaining ?? 0;
-                  const ready = ((st?.charges ?? 0) > 0 && cd <= 0) || ultCur >= ultMax;
-                  const segs = Array.from({ length: ultMax });
+                  const ready = charges > 0 && cd <= 0;
+                  const isSignature = ab.key === 'E';
                   return (
                     <div
-                      className={`flex flex-col items-center transition-opacity ${
-                        ready ? 'opacity-100' : 'opacity-70'
+                      key={ab.key}
+                      className={`flex w-[54px] flex-col items-center transition-opacity ${
+                        ready ? 'opacity-100' : 'opacity-38'
                       }`}
                     >
-                      <div className="relative flex h-10 w-10 items-center justify-center">
-                        {/* Dotted Circular Ult Progress Ring */}
-                        <svg width="42" height="42" viewBox="0 0 42 42" className="absolute inset-0">
-                          {segs.map((_, idx) => {
-                            const angle = -Math.PI / 2 + (idx / ultMax) * Math.PI * 2;
-                            const x = 21 + Math.cos(angle) * 18;
-                            const y = 21 + Math.sin(angle) * 18;
-                            const filled = ready || idx < ultCur;
-                            return (
-                              <circle
-                                key={idx}
-                                cx={x}
-                                cy={y}
-                                r={filled ? 2.1 : 1.5}
-                                fill={
-                                  ready
-                                    ? '#ECE8A1'
-                                    : filled
-                                    ? '#ffffff'
-                                    : 'rgba(255,255,255,0.28)'
-                                }
-                              />
-                            );
-                          })}
-                        </svg>
+                      <div
+                        className="relative flex h-9 w-9 items-center justify-center"
+                        style={
+                          isSignature && ready
+                            ? {
+                                background:
+                                  'radial-gradient(circle, rgba(255,255,255,0.22) 0%, transparent 72%)',
+                              }
+                            : undefined
+                        }
+                      >
                         <img
-                          src={ultAbility.iconUrl}
-                          alt={ultAbility.nameJa}
+                          src={ab.iconUrl}
+                          alt={ab.nameJa}
                           referrerPolicy="no-referrer"
-                          className="h-6 w-6 object-contain brightness-0 invert val-icon-shadow"
-                          style={
-                            ready
-                              ? {
-                                  filter:
-                                    'brightness(0) invert(92%) sepia(28%) saturate(580%) hue-rotate(12deg) drop-shadow(0 0 6px rgba(245,200,76,0.75))',
-                                }
-                              : undefined
-                          }
+                          className="h-7 w-7 object-contain brightness-0 invert val-icon-shadow"
                         />
+                        {cd > 0 && (
+                          <span className="absolute inset-0 flex items-center justify-center font-mono-tabular text-xs font-black text-white">
+                            {Math.ceil(cd)}
+                          </span>
+                        )}
                       </div>
+
+                      {/* Charge Pips Right Above Hairline */}
+                      <div className="mt-0.5 flex h-[6px] items-center justify-center gap-1">
+                        {Array.from({ length: Math.max(1, ab.maxCharges) }).map((_, idx) => (
+                          <span
+                            key={idx}
+                            className={`h-[4px] w-[4px] rotate-45 ${
+                              idx < charges ? 'bg-white' : 'bg-white/25'
+                            }`}
+                          />
+                        ))}
+                      </div>
+
+                      {/* Continuous Slot Divider Line (Bright White Active Highlight for Ready Signature) */}
+                      <div
+                        className={`mt-0.5 h-[2px] w-full ${
+                          isSignature && ready
+                            ? 'bg-white shadow-[0_0_6px_rgba(255,255,255,0.85)]'
+                            : 'bg-white/35'
+                        }`}
+                      />
+
+                      {/* Crisp Compact Keycap Chip */}
                       <span
-                        className={`mt-1 px-1.5 py-[1px] font-mono text-[9px] font-bold tracking-wider ${
-                          ready
-                            ? 'bg-[#ECE8A1]/25 text-[#ECE8A1]'
-                            : 'bg-black/25 text-white/80'
+                        className={`mt-1 px-2 py-[1px] font-mono text-[9px] font-bold tracking-wider ${
+                          isSignature && ready
+                            ? 'bg-white/90 text-[#101820]'
+                            : 'bg-white/20 text-white/90'
                         }`}
                       >
-                        {abilityKeyLabel('X')}
+                        {abilityKeyLabel(ab.key as 'C' | 'Q' | 'E' | 'X')}
                       </span>
                     </div>
                   );
-                })()}
-            </div>
+                })}
 
-            {/* Subtle Diagonal Hairline Divider */}
-            <div className="mb-2 h-8 w-px -rotate-[22deg] bg-white/30" />
-
-            {/* RIGHT: Oversized White Mag Ammo + Vertical Segmented Bars + Reserve + Stance Silhouette */}
-            <div
-              className="flex items-end gap-2.5 px-2.5 py-1"
-              style={
-                weapon.magSize > 0 && hud.ammoInMag <= Math.ceil(weapon.magSize * 0.25)
-                  ? {
-                      background:
-                        'linear-gradient(90deg, rgba(255, 70, 85, 0.0) 0%, rgba(255, 70, 85, 0.34) 45%, rgba(255, 70, 85, 0.0) 100%)',
-                    }
-                  : undefined
-              }
-            >
-              {weapon.magSize > 0 ? (
-                <div className="flex items-end gap-1.5">
-                  <span
-                    className={`font-valorant text-[54px] font-bold leading-[0.8] tracking-tight tabular-nums ${
-                      hud.ammoInMag <= Math.ceil(weapon.magSize * 0.25)
-                        ? 'text-[#FF4655]'
-                        : 'text-white'
-                    }`}
-                  >
-                    {hud.ammoInMag}
-                  </span>
-                  {/* Vertical Segmented Ammo Bars + Reserve Number */}
-                  <div className="flex flex-col items-start justify-end pb-0.5">
-                    <div className="flex items-end gap-[2px] h-3.5 mb-0.5">
-                      {Array.from({ length: 5 }).map((_, i) => {
-                        const pct = hud.ammoInMag / Math.max(1, weapon.magSize);
-                        const active = pct >= (i + 1) / 5 - 0.12;
-                        return (
-                          <span
-                            key={i}
-                            className={`w-[2.5px] ${
-                              active ? 'bg-white' : 'bg-white/25'
-                            }`}
-                            style={{ height: `${8 + i * 1.5}px` }}
+                {/* Ultimate [X] Slot with Horizontal Row of Tiny Diamond Pips (Matches Screenshot!) */}
+                {ultAbility &&
+                  (() => {
+                    const st = hud.abilities.find((s) => s.key === 'X');
+                    const ultCur = hud.ultPoints ?? 0;
+                    const ultMax = Math.max(1, hud.ultMaxPoints ?? 7);
+                    const cd = st?.cooldownRemaining ?? 0;
+                    const ready = ((st?.charges ?? 0) > 0 && cd <= 0) || ultCur >= ultMax;
+                    return (
+                      <div
+                        className={`flex w-[58px] flex-col items-center transition-opacity ${
+                          ready ? 'opacity-100' : 'opacity-65'
+                        }`}
+                      >
+                        <div
+                          className="relative flex h-9 w-9 items-center justify-center"
+                          style={
+                            ready
+                              ? {
+                                  background:
+                                    'radial-gradient(circle, rgba(101,232,203,0.32) 0%, transparent 72%)',
+                                }
+                              : undefined
+                          }
+                        >
+                          <img
+                            src={ultAbility.iconUrl}
+                            alt={ultAbility.nameJa}
+                            referrerPolicy="no-referrer"
+                            className="h-7 w-7 object-contain brightness-0 invert val-icon-shadow"
+                            style={
+                              ready
+                                ? {
+                                    filter:
+                                      'brightness(0) invert(92%) sepia(28%) saturate(580%) hue-rotate(12deg) drop-shadow(0 0 6px rgba(245,200,76,0.75))',
+                                  }
+                                : undefined
+                            }
                           />
-                        );
-                      })}
-                    </div>
-                    <span className="font-valorant text-lg font-bold leading-none text-white/75 tabular-nums">
-                      {hud.ammoReserve}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <span className="font-valorant text-3xl font-bold leading-none text-white/90">
-                  ∞
-                </span>
-              )}
+                        </div>
 
-              {/* Crisp White Standing / Crouching Agent Stance Silhouette */}
+                        {/* Horizontal Row of Tiny VALORANT Diamond Ult Pips (◇◇◇◇◇◇◇) */}
+                        <div className="mt-0.5 flex h-[6px] items-center justify-center gap-[3px]">
+                          {Array.from({ length: ultMax }).map((_, idx) => {
+                            const filled = ready || idx < ultCur;
+                            return (
+                              <span
+                                key={idx}
+                                className="h-[4px] w-[4px] rotate-45"
+                                style={{
+                                  backgroundColor: ready
+                                    ? '#ECE8A1'
+                                    : filled
+                                    ? '#ffffff'
+                                    : 'transparent',
+                                  border: filled
+                                    ? 'none'
+                                    : '1px solid rgba(255,255,255,0.55)',
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+
+                        <div
+                          className={`mt-0.5 h-[2px] w-full ${
+                            ready
+                              ? 'bg-[#ECE8A1] shadow-[0_0_6px_rgba(236,232,161,0.85)]'
+                              : 'bg-white/35'
+                          }`}
+                        />
+
+                        <span
+                          className={`mt-1 px-2 py-[1px] font-mono text-[9px] font-bold tracking-wider ${
+                            ready
+                              ? 'bg-[#ECE8A1] text-[#101820]'
+                              : 'bg-white/20 text-white/90'
+                          }`}
+                        >
+                          {abilityKeyLabel('X')}
+                        </span>
+                      </div>
+                    );
+                  })()}
+              </div>
+
+              {/* Right Angled Wing Hairline (/) */}
               <svg
-                width="20"
-                height="38"
-                viewBox="0 0 24 44"
-                className="mb-0.5 text-white/90 val-icon-shadow"
+                width="26"
+                height="44"
+                viewBox="0 0 26 44"
+                className="pointer-events-none shrink-0 -mx-2 mb-0.5 opacity-60"
               >
-                {hud.isCrouching ? (
-                  <g fill="currentColor">
-                    <circle cx="12" cy="14" r="3.6" />
-                    <path d="M8 20 L16 20 L18 30 L14 31 L14 40 L10 40 L10 31 L6 30 Z" />
-                  </g>
-                ) : (
-                  <g fill="currentColor">
-                    <circle cx="12" cy="6.5" r="3.8" />
-                    <path d="M7.5 12.5 L16.5 12.5 L17.5 25 L15 25.5 L15.5 41 L12.5 41 L12 28 L11.5 41 L8.5 41 L9 25.5 L6.5 25 Z" />
-                  </g>
-                )}
+                <polyline
+                  points="0,6 4,6 24,42"
+                  fill="none"
+                  stroke="rgba(255,255,255,0.8)"
+                  strokeWidth="1.2"
+                />
               </svg>
+
+              {/* RIGHT: Clean Crisp White Mag Count + 3-Bullet Icon (iii) + Reserve Count (Matches "6 iii 39") */}
+              <div
+                className="flex items-end gap-2 pl-1 pb-0.5"
+                style={
+                  weapon.magSize > 0 && hud.ammoInMag <= Math.ceil(weapon.magSize * 0.25)
+                    ? {
+                        background:
+                          'linear-gradient(90deg, rgba(255, 70, 85, 0) 0%, rgba(255, 70, 85, 0.34) 45%, rgba(255, 70, 85, 0) 100%)',
+                      }
+                    : undefined
+                }
+              >
+                {weapon.magSize > 0 ? (
+                  <div className="flex items-end gap-1.5">
+                    <span
+                      className={`font-valorant text-[44px] font-bold leading-[0.78] tracking-tight tabular-nums ${
+                        hud.ammoInMag <= Math.ceil(weapon.magSize * 0.25)
+                          ? 'text-[#FF4655]'
+                          : 'text-white'
+                      }`}
+                    >
+                      {hud.ammoInMag}
+                    </span>
+                    {/* 3-Bullet Vertical Icon Stack (iii) + Reserve Count */}
+                    <div className="mb-0.5 flex items-center gap-1.5">
+                      <svg
+                        width="12"
+                        height="16"
+                        viewBox="0 0 12 16"
+                        className="text-white/90 val-icon-shadow"
+                        aria-hidden="true"
+                      >
+                        {[0, 4, 8].map((bx, i) => {
+                          const pct = hud.ammoInMag / Math.max(1, weapon.magSize);
+                          const active = pct >= (i + 1) / 3 - 0.18;
+                          return (
+                            <g key={i} opacity={active ? 0.95 : 0.3}>
+                              <path d={`M${bx + 1.5} 1 L${bx + 2.8} 4.5 H${bx + 0.2} Z`} fill="currentColor" />
+                              <rect x={bx + 0.3} y="5.2" width="2.4" height="9.8" fill="currentColor" />
+                            </g>
+                          );
+                        })}
+                      </svg>
+                      <span className="font-valorant text-[20px] font-bold leading-none text-white/85 tabular-nums">
+                        {hud.ammoReserve}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <span className="font-valorant text-3xl font-bold leading-none text-white/90">
+                    ∞
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
-          {/* Far-Right & Bottom-Right: Frameless White Weapon Silhouettes Stack + Tiny ¤ Credits */}
-          <div className="fixed bottom-4 right-5 flex flex-col items-end gap-2 val-text-shadow">
-            <div className="flex flex-col items-end gap-2.5 mb-2">
+          {/* Far-Right Vertical Weapon Slot Spine (3 / 2 / 1) + Bottom-Right Minimalist ¤ Credits */}
+          <div className="fixed bottom-3 right-4 flex flex-col items-end val-text-shadow">
+            <div className="relative mb-6 flex flex-col items-end gap-3.5 pr-4">
+              {/* Thin Vertical Right Spine Line */}
+              <div className="pointer-events-none absolute right-[5px] top-2 bottom-2 w-px bg-white/30" />
+
               {hud.primaryWeapon && (
                 <div
-                  className={`flex flex-col items-end transition-opacity ${
+                  className={`relative flex flex-col items-end transition-opacity ${
                     hud.activeSlot === 1 ? 'opacity-100' : 'opacity-35'
                   }`}
                 >
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2">
                     <OfficialWeaponIcon
                       weaponId={hud.primaryWeapon}
                       variant="display"
                       invertToWhite
-                      className="h-7 w-auto max-w-[116px] text-white val-icon-shadow"
+                      className="h-6 w-auto max-w-[106px] text-white val-icon-shadow"
                     />
-                    <span className="font-mono text-[9px] font-bold text-white/75 bg-black/30 px-1 py-[1px]">
-                      {formatKeyCode(kb.equipPrimary, true)}
-                    </span>
                   </div>
                   {hud.activeSlot === 1 && (
-                    <span className="mt-0.5 font-display text-[10px] font-bold uppercase tracking-[0.18em] text-white/90">
+                    <span className="mt-0.5 font-sans text-[10px] font-bold uppercase tracking-[0.18em] text-white">
                       {WEAPONS[hud.primaryWeapon].name}
                     </span>
                   )}
+                  <span
+                    className={`absolute -right-[14px] top-2 h-[7px] w-[7px] rotate-45 ${
+                      hud.activeSlot === 1 ? 'bg-white shadow-[0_0_6px_#fff]' : 'bg-white/40'
+                    }`}
+                  />
+                  <span className="absolute -right-[23px] top-1 font-mono text-[9px] font-bold text-white/75">
+                    {formatKeyCode(kb.equipPrimary, true)}
+                  </span>
                 </div>
               )}
 
               <div
-                className={`flex flex-col items-end transition-opacity ${
+                className={`relative flex flex-col items-end transition-opacity ${
                   hud.activeSlot === 2 ? 'opacity-100' : 'opacity-35'
                 }`}
               >
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
                   <OfficialWeaponIcon
                     weaponId={hud.secondaryWeapon}
                     variant="display"
                     invertToWhite
-                    className="h-6 w-auto max-w-[82px] text-white val-icon-shadow"
+                    className="h-6 w-auto max-w-[78px] text-white val-icon-shadow"
                   />
-                  <span className="font-mono text-[9px] font-bold text-white/75 bg-black/30 px-1 py-[1px]">
-                    {formatKeyCode(kb.equipSecondary, true)}
-                  </span>
                 </div>
                 {hud.activeSlot === 2 && (
-                  <span className="mt-0.5 font-display text-[10px] font-bold uppercase tracking-[0.18em] text-white/90">
+                  <span className="mt-0.5 font-sans text-[10px] font-bold uppercase tracking-[0.18em] text-white">
                     {WEAPONS[hud.secondaryWeapon].name}
                   </span>
                 )}
+                <span
+                  className={`absolute -right-[14px] top-2 h-[7px] w-[7px] rotate-45 ${
+                    hud.activeSlot === 2 ? 'bg-white shadow-[0_0_6px_#fff]' : 'bg-white/40'
+                  }`}
+                />
+                <span className="absolute -right-[23px] top-1 font-mono text-[9px] font-bold text-white/75">
+                  {formatKeyCode(kb.equipSecondary, true)}
+                </span>
               </div>
 
               <div
-                className={`flex flex-col items-end transition-opacity ${
+                className={`relative flex flex-col items-end transition-opacity ${
                   hud.activeSlot === 3 ? 'opacity-100' : 'opacity-35'
                 }`}
               >
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
                   <OfficialWeaponIcon
                     weaponId="knife"
                     variant="display"
                     invertToWhite
-                    className="h-5 w-auto max-w-[74px] text-white val-icon-shadow"
+                    className="h-5 w-auto max-w-[68px] text-white val-icon-shadow"
                   />
-                  <span className="font-mono text-[9px] font-bold text-white/75 bg-black/30 px-1 py-[1px]">
-                    {formatKeyCode(kb.equipMelee, true)}
-                  </span>
                 </div>
                 {hud.activeSlot === 3 && (
-                  <span className="mt-0.5 font-display text-[10px] font-bold uppercase tracking-[0.18em] text-white/90">
+                  <span className="mt-0.5 font-sans text-[10px] font-bold uppercase tracking-[0.18em] text-white">
                     MELEE
                   </span>
                 )}
+                <span
+                  className={`absolute -right-[14px] top-1.5 h-[7px] w-[7px] rotate-45 ${
+                    hud.activeSlot === 3 ? 'bg-white shadow-[0_0_6px_#fff]' : 'bg-white/40'
+                  }`}
+                />
+                <span className="absolute -right-[23px] top-0.5 font-mono text-[9px] font-bold text-white/75">
+                  {formatKeyCode(kb.equipMelee, true)}
+                </span>
               </div>
 
               {isCarryingSpike && (
-                <div className="flex items-center gap-1 text-[#ECE8A1]">
+                <div className="relative flex items-center gap-1.5 text-[#ECE8A1]">
                   <SpikeIconSvg className="h-4 w-4 val-icon-shadow" />
-                  <span className="font-display text-[10px] font-bold tracking-[0.16em]">SPIKE</span>
-                  <span className="font-mono text-[9px] font-bold text-[#ECE8A1] bg-black/30 px-1 py-[1px]">
+                  <span className="font-sans text-[10px] font-bold tracking-[0.16em]">SPIKE</span>
+                  <span className="absolute -right-[14px] top-1 h-[7px] w-[7px] rotate-45 bg-[#ECE8A1]" />
+                  <span className="absolute -right-[23px] top-0 font-mono text-[9px] font-bold text-[#ECE8A1]">
                     {formatKeyCode(kb.equipSpike, true)}
                   </span>
                 </div>
               )}
             </div>
 
-            {/* Tiny Frameless Credits Counter Bottom-Right */}
-            <div className="font-mono-tabular text-xs font-bold tracking-wider text-white/90">
+            {/* Minimalist Bottom-Right ¤ Credits */}
+            <div className="font-mono-tabular text-[11px] font-bold tracking-wider text-white/90">
               ¤ {hud.credits.toLocaleString()}
             </div>
           </div>

@@ -400,29 +400,17 @@ const MinimapInner: React.FC<MinimapProps> = ({
     } translate(${(-pivotX).toFixed(1)} ${(-pivotY).toFixed(1)})`;
 
     return (
-      <div className="pointer-events-none select-none flex flex-col items-start">
-        {/* Floating frameless Map Name + Callout header */}
-        <div className="mb-1 flex w-full items-center justify-between gap-2 px-1 val-text-shadow">
-          <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#18E6B8]">
-            {mapDef.codename}
-          </span>
-          {showCallouts && (
-            <span className="truncate max-w-[140px] font-display text-[11px] font-bold uppercase tracking-[0.08em] text-[#ECE8E1]">
-              {jammed ? 'SIGNAL JAMMED' : hud.callout}
-            </span>
-          )}
-        </div>
-
-        {/* Circular Radar Ring (Zero dark square box) */}
+      <div className="pointer-events-none select-none flex flex-col items-center">
+        {/* Clean Frameless Circular Radar Ring (matching VALORANT screenshot) */}
         <div
           className="relative overflow-hidden rounded-full"
           style={{
             width: circleSize,
             height: circleSize,
-            border: '1px solid rgba(255, 255, 255, 0.24)',
+            border: '1px solid rgba(255, 255, 255, 0.26)',
             background:
-              'radial-gradient(circle, rgba(16, 26, 36, 0.26) 0%, rgba(12, 20, 29, 0.14) 72%, rgba(12, 20, 29, 0.04) 100%)',
-            boxShadow: 'inset 0 0 22px rgba(0, 0, 0, 0.22)',
+              'radial-gradient(circle, rgba(22, 28, 34, 0.34) 0%, rgba(16, 22, 28, 0.20) 70%, rgba(12, 18, 24, 0.08) 100%)',
+            boxShadow: 'inset 0 0 24px rgba(0, 0, 0, 0.26)',
           }}
         >
           <svg
@@ -631,6 +619,13 @@ const MinimapInner: React.FC<MinimapProps> = ({
             </div>
           )}
         </div>
+
+        {/* Centered Callout Directly Beneath Circular Minimap (e.g. "A Site") */}
+        {showCallouts && (
+          <div className="mt-1.5 max-w-[190px] truncate text-center font-sans text-[11px] font-semibold tracking-wide text-white/95 val-text-shadow">
+            {jammed ? 'SIGNAL JAMMED' : hud.callout || mapDef.codename}
+          </div>
+        )}
       </div>
     );
   }

@@ -9,8 +9,20 @@ export interface VmeshData {
   torsoGeometry: THREE.BufferGeometry;
   leftLegGeometry: THREE.BufferGeometry;
   rightLegGeometry: THREE.BufferGeometry;
+  leftArmGeometry: THREE.BufferGeometry | null;
+  rightArmGeometry: THREE.BufferGeometry | null;
   vertexCount: number;
   triangleCount: number;
+}
+
+export interface ExtractedGlbArmPart {
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material | THREE.Material[];
+}
+
+export interface ExtractedGlbArms {
+  left: ExtractedGlbArmPart | null;
+  right: ExtractedGlbArmPart | null;
 }
 
 export interface WeaponGlbMetadata {
@@ -419,7 +431,7 @@ export function isNativeExactUvAgent(agentId: string): boolean {
   ].includes(id);
 }
 
-function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): VmeshData | null {
+export function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): VmeshData | null {
   if (buf.byteLength < 16) return null;
   const view = new DataView(buf);
   const magic = String.fromCharCode(
@@ -524,6 +536,8 @@ function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): VmeshData |
       torsoGeometry: fullGeometry,
       leftLegGeometry: fullGeometry,
       rightLegGeometry: fullGeometry,
+      leftArmGeometry: null,
+      rightArmGeometry: null,
       vertexCount,
       triangleCount: indexCount / 3,
     };
@@ -646,6 +660,20 @@ function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): VmeshData |
     return splitCache;
   };
 
+  let armCache: {
+    leftArmGeometry: THREE.BufferGeometry | null;
+    rightArmGeometry: THREE.BufferGeometry | null;
+  } | null = null;
+
+  const ensureArmRig = () => {
+    if (armCache) return armCache;
+    armCache = {
+      leftArmGeometry: extractNormalizedArmGeometry(fullGeometry, 'left'),
+      rightArmGeometry: extractNormalizedArmGeometry(fullGeometry, 'right'),
+    };
+    return armCache;
+  };
+
   return {
     fullGeometry,
     get headGeometry() {
@@ -659,6 +687,12 @@ function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): VmeshData |
     },
     get rightLegGeometry() {
       return ensureSplitRig().rightLegGeometry;
+    },
+    get leftArmGeometry() {
+      return ensureArmRig().leftArmGeometry;
+    },
+    get rightArmGeometry() {
+      return ensureArmRig().rightArmGeometry;
     },
     vertexCount,
     triangleCount: indexCount / 3,
@@ -1265,3 +1299,449 @@ export function loadStlGeometry(url: string): Promise<THREE.BufferGeometry | nul
   stlCache.set(url, promise);
   return promise;
 }
+
+/**
+ * Extracts ONLY the 3D forearm + cuff + hand/glove triangles of a single side ('left' | 'right')
+ * from a normalized standing humanoid BufferGeometry (height ~1.75–1.80m, centered X=0, facing -Z).
+ * Re-orients the extracted arm into canonical first-person weapon-grip space:
+ *   - Origin (0, 0, 0) = palm / wrist grip anchor
+ *   - +Z = forearm extending back toward elbow / camera
+ *   - +Y = thumb / top edge of hand
+ *   - +X = outer side of right hand (palm faces -X onto weapon) / inner side of left hand (palm faces +X)
+ * Preserves original UVs and material groups so the selected agent's authentic PBR textures render directly.
+ */
+export function extractNormalizedArmGeometry(
+  sourceGeo: THREE.BufferGeometry,
+  side: 'left' | 'right',
+  options?: { allowedVertexMask?: Uint8Array | null }
+): THREE.BufferGeometry | null {
+  const posAttr = sourceGeo.getAttribute('position');
+  if (!posAttr || posAttr.count < 24) return null;
+
+  const normAttr = sourceGeo.getAttribute('normal');
+  const uvAttr = sourceGeo.getAttribute('uv');
+  const indexAttr = sourceGeo.getIndex();
+  const sideSign = side === 'right' ? 1 : -1;
+  const vCount = posAttr.count;
+  const allowedMask = options?.allowedVertexMask ?? null;
+
+  // Step 1: Dynamically locate the torso-to-arm gap valley along |x| in the forearm/hip band
+  const bins = new Int32Array(24); // 0.00m .. 0.48m in 0.02m bins
+  for (let i = 0; i < vCount; i++) {
+    const sx = sideSign * posAttr.getX(i);
+    const y = posAttr.getY(i);
+    if (sx > 0 && y >= 0.74 && y <= 1.24) {
+      const b = Math.min(23, Math.floor(sx / 0.02));
+      bins[b]++;
+    }
+  }
+  let gapBin = 10; // default 0.20m
+  let minBinCount = Number.POSITIVE_INFINITY;
+  for (let b = 8; b <= 13; b++) {
+    if (bins[b] < minBinCount) {
+      minBinCount = bins[b];
+      gapBin = b;
+    }
+  }
+  const gapX = THREE.MathUtils.clamp(gapBin * 0.02 + 0.008, 0.185, 0.255);
+
+  // Determine which material groups belong to the body/arms (exclude head/hair/eye/back-props)
+  const rawGroups =
+    sourceGeo.groups && sourceGeo.groups.length > 0
+      ? sourceGeo.groups
+      : [
+          {
+            start: 0,
+            count: indexAttr ? indexAttr.count : vCount,
+            materialIndex: 0,
+          },
+        ];
+
+  const isArmGroup = (matIdx: number, count: number): boolean => {
+    if (sourceGeo.groups.length === 0) return true;
+    // Exclude head (1), hair (2), eyes (3), and small eyewear/glasses (4 with <=600 tris)
+    if (matIdx === 1 || matIdx === 2 || matIdx === 3) return false;
+    if (matIdx === 4 && count / 3 <= 600) return false;
+    return true;
+  };
+
+  // Step 2: Gather candidate outer-arm vertices to measure hand/elbow endpoints & axis
+  let minArmY = Number.POSITIVE_INFINITY;
+  let maxArmY = Number.NEGATIVE_INFINITY;
+  const armVertIndices: number[] = [];
+  const seenVert = new Uint8Array(vCount);
+
+  for (const g of rawGroups) {
+    const matIdx = g.materialIndex ?? 0;
+    if (!isArmGroup(matIdx, g.count)) continue;
+    const end = g.start + g.count;
+    for (let k = g.start; k < end; k++) {
+      const vi = indexAttr ? indexAttr.getX(k) : k;
+      if (vi >= vCount || seenVert[vi]) continue;
+      seenVert[vi] = 1;
+      if (allowedMask && !allowedMask[vi]) continue;
+      const sx = sideSign * posAttr.getX(vi);
+      const y = posAttr.getY(vi);
+      const z = posAttr.getZ(vi);
+      if (y < 0.72 || y > 1.30) continue;
+      const torsoCutoff = allowedMask ? 0.10 : gapX + Math.max(0, (y - 1.04) * 0.24);
+      if (sx < torsoCutoff || z > 0.17) continue;
+      armVertIndices.push(vi);
+      if (y < minArmY) minArmY = y;
+      if (y > maxArmY) maxArmY = y;
+    }
+  }
+
+  if (armVertIndices.length < 18 || !Number.isFinite(minArmY) || maxArmY - minArmY < 0.10) {
+    return null;
+  }
+
+  const armSpanY = maxArmY - minArmY;
+  const handBandTop = minArmY + armSpanY * 0.26;
+  const elbowBandBot = minArmY + armSpanY * 0.74;
+
+  const handCenter = new THREE.Vector3();
+  let handCnt = 0;
+  const elbowCenter = new THREE.Vector3();
+  let elbowCnt = 0;
+
+  for (let i = 0; i < armVertIndices.length; i++) {
+    const vi = armVertIndices[i];
+    const x = posAttr.getX(vi);
+    const y = posAttr.getY(vi);
+    const z = posAttr.getZ(vi);
+    if (y <= handBandTop) {
+      handCenter.x += x;
+      handCenter.y += y;
+      handCenter.z += z;
+      handCnt++;
+    } else if (y >= elbowBandBot) {
+      elbowCenter.x += x;
+      elbowCenter.y += y;
+      elbowCenter.z += z;
+      elbowCnt++;
+    }
+  }
+  if (handCnt < 3 || elbowCnt < 3) return null;
+  handCenter.divideScalar(handCnt);
+  elbowCenter.divideScalar(elbowCnt);
+
+  const armVec = elbowCenter.clone().sub(handCenter);
+  const armLength = armVec.length();
+  if (armLength < 0.12) return null;
+
+  // Orthonormal First-Person Grip Basis:
+  // basisZ (+Z local) = hand -> elbow (forearm extends back toward camera)
+  // basisY (+Y local) = character forward (-Z = thumb edge of hand in A-pose)
+  // basisX (+X local) = cross(basisY, basisZ) (back of right hand / palm of left hand)
+  const basisZ = armVec.clone().normalize();
+  const thumbRef = new THREE.Vector3(0, 0, -1);
+  const basisY = thumbRef.clone().addScaledVector(basisZ, -thumbRef.dot(basisZ));
+  if (basisY.lengthSq() < 1e-4) {
+    basisY.set(0, 1, 0);
+  } else {
+    basisY.normalize();
+  }
+  const basisX = new THREE.Vector3().crossVectors(basisY, basisZ).normalize();
+  // Ensure strict right-handedness (det = +1)
+  basisY.crossVectors(basisZ, basisX).normalize();
+
+  // Anchor origin right at the palm/metacarpal grip point (~16% up from fingertips toward wrist)
+  const gripOrigin = handCenter.clone().addScaledVector(basisZ, armLength * 0.16);
+
+  // Step 3: Filter triangles strictly belonging to the forearm + cuff + hand cylinder
+  const maxPerpRadius = 0.118;
+  const maxBackZ = Math.min(0.42, armLength + 0.10);
+  const minForwardZ = -0.14;
+
+  const retainedGroups: Array<{ materialIndex: number; indices: number[] }> = [];
+  const oldToNew = new Int32Array(vCount);
+  oldToNew.fill(-1);
+  const newVerts: number[] = [];
+
+  const getIndexAt = (k: number) => (indexAttr ? indexAttr.getX(k) : k);
+  const dxVec = new THREE.Vector3();
+
+  for (const g of rawGroups) {
+    const matIdx = g.materialIndex ?? 0;
+    if (!isArmGroup(matIdx, g.count)) continue;
+    const outIndices: number[] = [];
+    const end = g.start + g.count;
+
+    for (let k = g.start; k + 2 < end; k += 3) {
+      const i0 = getIndexAt(k);
+      const i1 = getIndexAt(k + 1);
+      const i2 = getIndexAt(k + 2);
+      if (i0 >= vCount || i1 >= vCount || i2 >= vCount) continue;
+
+      if (allowedMask && !(allowedMask[i0] && allowedMask[i1] && allowedMask[i2])) {
+        continue;
+      }
+
+      const x0 = posAttr.getX(i0), y0 = posAttr.getY(i0), z0 = posAttr.getZ(i0);
+      const x1 = posAttr.getX(i1), y1 = posAttr.getY(i1), z1 = posAttr.getZ(i1);
+      const x2 = posAttr.getX(i2), y2 = posAttr.getY(i2), z2 = posAttr.getZ(i2);
+
+      const cx = (x0 + x1 + x2) / 3;
+      const cy = (y0 + y1 + y2) / 3;
+      const cz = (z0 + z1 + z2) / 3;
+
+      if (!allowedMask) {
+        if (cy < 0.70 || cy > 1.32 || cz > 0.18) continue;
+        const torsoCutoff = gapX + Math.max(0, (cy - 1.04) * 0.24);
+        if (sideSign * cx < torsoCutoff) continue;
+        // Reject long bridging triangles reaching back into torso
+        const minSideV = Math.min(sideSign * x0, sideSign * x1, sideSign * x2);
+        if (minSideV < gapX - 0.032) continue;
+      }
+
+      // Check axial & radial bounds relative to the forearm axis
+      dxVec.set(cx - gripOrigin.x, cy - gripOrigin.y, cz - gripOrigin.z);
+      const alongZ = dxVec.dot(basisZ);
+      if (alongZ < minForwardZ || alongZ > maxBackZ) continue;
+      const lx = dxVec.dot(basisX);
+      const ly = dxVec.dot(basisY);
+      if (lx * lx + ly * ly > maxPerpRadius * maxPerpRadius) continue;
+
+      const tri = [i0, i1, i2];
+      for (let t = 0; t < 3; t++) {
+        const oldIdx = tri[t];
+        let mapped = oldToNew[oldIdx];
+        if (mapped === -1) {
+          mapped = newVerts.length;
+          oldToNew[oldIdx] = mapped;
+          newVerts.push(oldIdx);
+        }
+        outIndices.push(mapped);
+      }
+    }
+
+    if (outIndices.length > 0) {
+      retainedGroups.push({ materialIndex: matIdx, indices: outIndices });
+    }
+  }
+
+  const totalIndices = retainedGroups.reduce((acc, g) => acc + g.indices.length, 0);
+  if (newVerts.length < 18 || totalIndices < 36) return null;
+
+  // Step 4: Build compact transformed BufferGeometry in FP grip space
+  const outPos = new Float32Array(newVerts.length * 3);
+  const outNorm = new Float32Array(newVerts.length * 3);
+  const outUv = uvAttr ? new Float32Array(newVerts.length * 2) : null;
+
+  for (let i = 0; i < newVerts.length; i++) {
+    const oldIdx = newVerts[i];
+    const px = posAttr.getX(oldIdx) - gripOrigin.x;
+    const py = posAttr.getY(oldIdx) - gripOrigin.y;
+    const pz = posAttr.getZ(oldIdx) - gripOrigin.z;
+
+    outPos[i * 3] = px * basisX.x + py * basisX.y + pz * basisX.z;
+    outPos[i * 3 + 1] = px * basisY.x + py * basisY.y + pz * basisY.z;
+    outPos[i * 3 + 2] = px * basisZ.x + py * basisZ.y + pz * basisZ.z;
+
+    if (normAttr) {
+      const nx = normAttr.getX(oldIdx);
+      const ny = normAttr.getY(oldIdx);
+      const nz = normAttr.getZ(oldIdx);
+      const lnx = nx * basisX.x + ny * basisX.y + nz * basisX.z;
+      const lny = nx * basisY.x + ny * basisY.y + nz * basisY.z;
+      const lnz = nx * basisZ.x + ny * basisZ.y + nz * basisZ.z;
+      const len = Math.hypot(lnx, lny, lnz) || 1;
+      outNorm[i * 3] = lnx / len;
+      outNorm[i * 3 + 1] = lny / len;
+      outNorm[i * 3 + 2] = lnz / len;
+    }
+
+    if (outUv && uvAttr) {
+      outUv[i * 2] = uvAttr.getX(oldIdx);
+      outUv[i * 2 + 1] = uvAttr.getY(oldIdx);
+    }
+  }
+
+  const flatIndices = new Uint32Array(totalIndices);
+  let writeOff = 0;
+  const armGeo = new THREE.BufferGeometry();
+  armGeo.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  if (normAttr) {
+    armGeo.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+  }
+  if (outUv) {
+    armGeo.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+    armGeo.setAttribute('uv1', new THREE.BufferAttribute(outUv, 2));
+    armGeo.setAttribute('uv2', new THREE.BufferAttribute(outUv, 2));
+  }
+  for (const g of retainedGroups) {
+    const start = writeOff;
+    for (let k = 0; k < g.indices.length; k++) {
+      flatIndices[writeOff++] = g.indices[k];
+    }
+    armGeo.addGroup(start, g.indices.length, g.materialIndex);
+  }
+  armGeo.setIndex(new THREE.BufferAttribute(flatIndices, 1));
+  if (!normAttr) {
+    armGeo.computeVertexNormals();
+  }
+  armGeo.computeBoundingBox();
+  armGeo.computeBoundingSphere();
+  armGeo.userData.sharedVmesh = true;
+  armGeo.userData.isExtractedArm = true;
+  armGeo.userData.armLength = armLength;
+  armGeo.userData.armSide = side;
+  return armGeo;
+}
+
+const glbArmCache = new WeakMap<THREE.Object3D, ExtractedGlbArms>();
+
+/**
+ * Extracts ONLY the left & right 3D arms (forearm + cuff + hand) from a normalized custom or optional .glb character.
+ * Supports both rigged SkinnedMesh (using forearm/hand bone weights when present) and static GLB meshes
+ * (such as oishi.glb, ube.glb, ito.glb) while preserving their authentic PBR materials & textures.
+ */
+export function extractAgentGlbArmParts(scene: THREE.Object3D): ExtractedGlbArms {
+  const cached = glbArmCache.get(scene);
+  if (cached) return cached;
+
+  scene.updateMatrixWorld(true);
+  const rootInv = scene.matrixWorld.clone().invert();
+  const rootBox = new THREE.Box3().setFromObject(scene);
+  const rootSize = new THREE.Vector3();
+  const rootCenter = new THREE.Vector3();
+  rootBox.getSize(rootSize);
+  rootBox.getCenter(rootCenter);
+  const normScale = rootSize.y > 0.05 ? 1.78 / rootSize.y : 1;
+
+  // Build normalized character-space geometry per mesh and pick the richest valid left/right arm
+  const best: {
+    left: { part: ExtractedGlbArmPart; verts: number } | null;
+    right: { part: ExtractedGlbArmPart; verts: number } | null;
+  } = { left: null, right: null };
+
+  const isSideArmBone = (boneName: string, side: 'left' | 'right'): boolean => {
+    const n = boneName.toLowerCase();
+    const isSide =
+      side === 'right'
+        ? n.includes('right') || n.endsWith('_r') || n.endsWith('.r') || n.includes('r_')
+        : n.includes('left') || n.endsWith('_l') || n.endsWith('.l') || n.includes('l_');
+    if (!isSide) return false;
+    return (
+      n.includes('forearm') ||
+      n.includes('lowerarm') ||
+      n.includes('wrist') ||
+      n.includes('hand') ||
+      n.includes('finger') ||
+      n.includes('thumb') ||
+      n.includes('index') ||
+      n.includes('middle') ||
+      n.includes('ring') ||
+      n.includes('pinky')
+    );
+  };
+
+  scene.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+    const srcGeo = obj.geometry;
+    const posAttr = srcGeo.getAttribute('position');
+    if (!posAttr || posAttr.count < 24) return;
+
+    const toRoot = new THREE.Matrix4().multiplyMatrices(rootInv, obj.matrixWorld);
+    const normalMat = new THREE.Matrix3().getNormalMatrix(toRoot);
+    const normGeo = new THREE.BufferGeometry();
+    const vCount = posAttr.count;
+    const normPos = new Float32Array(vCount * 3);
+    const v = new THREE.Vector3();
+    for (let i = 0; i < vCount; i++) {
+      v.fromBufferAttribute(posAttr, i).applyMatrix4(toRoot);
+      normPos[i * 3] = (v.x - rootCenter.x) * normScale;
+      normPos[i * 3 + 1] = (v.y - rootBox.min.y) * normScale;
+      normPos[i * 3 + 2] = (v.z - rootCenter.z) * normScale;
+    }
+    normGeo.setAttribute('position', new THREE.BufferAttribute(normPos, 3));
+
+    const srcNorm = srcGeo.getAttribute('normal');
+    if (srcNorm) {
+      const outN = new Float32Array(vCount * 3);
+      for (let i = 0; i < vCount; i++) {
+        v.fromBufferAttribute(srcNorm, i).applyMatrix3(normalMat).normalize();
+        outN[i * 3] = v.x;
+        outN[i * 3 + 1] = v.y;
+        outN[i * 3 + 2] = v.z;
+      }
+      normGeo.setAttribute('normal', new THREE.BufferAttribute(outN, 3));
+    }
+    const srcUv = srcGeo.getAttribute('uv');
+    if (srcUv) normGeo.setAttribute('uv', srcUv.clone());
+    const srcIdx = srcGeo.getIndex();
+    if (srcIdx) normGeo.setIndex(srcIdx.clone());
+    for (const g of srcGeo.groups) {
+      normGeo.addGroup(g.start, g.count, g.materialIndex ?? 0);
+    }
+
+    // Check optional SkinnedMesh forearm/hand bone masks
+    let leftMask: Uint8Array | null = null;
+    let rightMask: Uint8Array | null = null;
+    const skinned = obj as THREE.SkinnedMesh;
+    if (skinned.isSkinnedMesh && skinned.skeleton && srcGeo.getAttribute('skinIndex') && srcGeo.getAttribute('skinWeight')) {
+      const sIdx = srcGeo.getAttribute('skinIndex');
+      const sWgt = srcGeo.getAttribute('skinWeight');
+      const bones = skinned.skeleton.bones;
+      const lBones = new Set<number>();
+      const rBones = new Set<number>();
+      for (let b = 0; b < bones.length; b++) {
+        if (isSideArmBone(bones[b].name || '', 'left')) lBones.add(b);
+        if (isSideArmBone(bones[b].name || '', 'right')) rBones.add(b);
+      }
+      if (lBones.size > 0) {
+        leftMask = new Uint8Array(vCount);
+        for (let i = 0; i < vCount; i++) {
+          let w = 0;
+          if (lBones.has(sIdx.getX(i))) w += sWgt.getX(i);
+          if (lBones.has(sIdx.getY(i))) w += sWgt.getY(i);
+          if (lBones.has(sIdx.getZ(i))) w += sWgt.getZ(i);
+          if (lBones.has(sIdx.getW(i))) w += sWgt.getW(i);
+          if (w >= 0.45) leftMask[i] = 1;
+        }
+      }
+      if (rBones.size > 0) {
+        rightMask = new Uint8Array(vCount);
+        for (let i = 0; i < vCount; i++) {
+          let w = 0;
+          if (rBones.has(sIdx.getX(i))) w += sWgt.getX(i);
+          if (rBones.has(sIdx.getY(i))) w += sWgt.getY(i);
+          if (rBones.has(sIdx.getZ(i))) w += sWgt.getZ(i);
+          if (rBones.has(sIdx.getW(i))) w += sWgt.getW(i);
+          if (w >= 0.45) rightMask[i] = 1;
+        }
+      }
+    }
+
+    const leftGeo =
+      (leftMask ? extractNormalizedArmGeometry(normGeo, 'left', { allowedVertexMask: leftMask }) : null) ||
+      extractNormalizedArmGeometry(normGeo, 'left');
+    const rightGeo =
+      (rightMask ? extractNormalizedArmGeometry(normGeo, 'right', { allowedVertexMask: rightMask }) : null) ||
+      extractNormalizedArmGeometry(normGeo, 'right');
+
+    const mat = obj.material;
+    if (leftGeo) {
+      const cnt = leftGeo.getAttribute('position').count;
+      if (!best.left || cnt > best.left.verts) {
+        best.left = { part: { geometry: leftGeo, material: mat }, verts: cnt };
+      }
+    }
+    if (rightGeo) {
+      const cnt = rightGeo.getAttribute('position').count;
+      if (!best.right || cnt > best.right.verts) {
+        best.right = { part: { geometry: rightGeo, material: mat }, verts: cnt };
+      }
+    }
+    normGeo.dispose();
+  });
+
+  const result: ExtractedGlbArms = {
+    left: best.left?.part ?? null,
+    right: best.right?.part ?? null,
+  };
+  glbArmCache.set(scene, result);
+  return result;
+}
+

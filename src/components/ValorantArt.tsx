@@ -443,9 +443,38 @@ export function getFlashOverlayStyle(
 }
 
 /**
- * Authentic VALORANT Winged Skull/Radiant Kill Banner Medallion (Bottom-Center above Ability Dock)
- * Color progression: 1K Silver -> 2K Emerald -> 3K Electric Blue -> 4K Radiant Purple -> 5K/ACE Gold+Red
- * Headshots display a dedicated precision crosshair reticle + glowing crimson eye-socket mark.
+ * Compact VALORANT Combat Report human-body hit-zone silhouette (head / chest / legs).
+ * Highlights each body region in crisp white when hit count > 0.
+ */
+export const HitZoneBodySilhouetteSvg: React.FC<{
+  head: number;
+  body: number;
+  leg: number;
+  className?: string;
+}> = ({ head, body, leg, className = 'w-4 h-7' }) => {
+  const headFill = head > 0 ? '#ffffff' : 'rgba(255,255,255,0.28)';
+  const bodyFill = body > 0 ? '#ffffff' : 'rgba(255,255,255,0.28)';
+  const legFill = leg > 0 ? '#ffffff' : 'rgba(255,255,255,0.28)';
+  return (
+    <svg viewBox="0 0 20 34" fill="none" className={className} aria-hidden="true">
+      {/* Head */}
+      <circle cx="10" cy="4.8" r="3.1" fill={headFill} />
+      {/* Torso + Shoulders */}
+      <path
+        d="M5.2 9.4 C5.2 8.7 5.8 8.3 6.6 8.3 H13.4 C14.2 8.3 14.8 8.7 14.8 9.4 L15.5 18.2 H13.2 L12.9 19.6 H7.1 L6.8 18.2 H4.5 Z"
+        fill={bodyFill}
+      />
+      {/* Legs */}
+      <path d="M7.0 20.8 H9.6 L9.2 32.5 H6.8 Z" fill={legFill} />
+      <path d="M10.4 20.8 H13.0 L13.2 32.5 H10.8 Z" fill={legFill} />
+    </svg>
+  );
+};
+
+/**
+ * Authentic VALORANT Circular Double-Ring Skull Kill Medallion (Bottom-Center above Fuel/Ability Bar)
+ * Matches the crisp white circular double-ring + stylized angular skull + side wing-ticks from VALORANT HUD.
+ * Color progression: 1K Crisp White -> 2K Emerald -> 3K Electric Blue -> 4K Radiant Purple -> 5K/ACE Gold+Crimson.
  */
 export const ValorantKillMedallionSvg: React.FC<{
   count: number;
@@ -453,114 +482,104 @@ export const ValorantKillMedallionSvg: React.FC<{
   className?: string;
 }> = ({ count, headshot = false, className = 'w-20 h-20' }) => {
   const isAce = count >= 5;
+  const isSingle = count <= 1;
   const tier = getValorantKillTierTheme(count);
-  const strokeColor = tier.primary;
-  const accentColor = headshot && count === 1 ? '#ff4655' : tier.secondary;
-  const hsMarkColor = isAce ? '#fbbf24' : '#ff4655';
+  const skullColor = isSingle ? '#ffffff' : tier.primary;
+  const ringColor = isSingle ? 'rgba(255,255,255,0.92)' : tier.primary;
+  const accentColor = isSingle ? (headshot ? '#ff4655' : 'rgba(255,255,255,0.58)') : tier.secondary;
 
   return (
-    <svg viewBox="0 0 160 130" fill="none" className={className} aria-hidden="true">
-      {/* Rotating / Expanding Outer Geometric Ring */}
-      <g className="val-killring-enter" style={{ transformOrigin: '80px 62px' }}>
-        <polygon
-          points="80,6 122,24 134,62 118,100 80,118 42,100 26,62 38,24"
-          fill="none"
-          stroke={accentColor}
-          strokeWidth={isAce ? '2.6' : '1.5'}
-          strokeDasharray={isAce ? 'none' : '8 4'}
-          opacity={count >= 3 ? '0.92' : '0.78'}
+    <svg viewBox="0 0 140 140" fill="none" className={className} aria-hidden="true">
+      {/* Subtle Radial Soft Backdrop Halo */}
+      <circle
+        cx="70"
+        cy="70"
+        r="52"
+        fill="rgba(12, 18, 26, 0.42)"
+      />
+
+      {/* Outer Crisp Circular Ring + Cardinal/Diagonal Ticks */}
+      <g className="val-killring-enter" style={{ transformOrigin: '70px 70px' }}>
+        <circle
+          cx="70"
+          cy="70"
+          r="56"
+          stroke={ringColor}
+          strokeWidth="1.2"
+          strokeOpacity="0.42"
         />
-        {/* Expanding Side Wing Blades based on Kill Count */}
-        <polygon
-          points="8,54 36,40 30,62 36,84"
-          fill={accentColor}
-          fillOpacity={count >= 2 ? 0.92 : 0.44}
+        <circle
+          cx="70"
+          cy="70"
+          r="46"
+          stroke={ringColor}
+          strokeWidth={isAce ? '2.8' : '2.1'}
+          strokeOpacity="0.92"
         />
-        <polygon
-          points="152,54 124,40 130,62 124,84"
-          fill={accentColor}
-          fillOpacity={count >= 2 ? 0.92 : 0.44}
-        />
-        {count >= 3 && (
+        {/* Cardinal Accent Brackets */}
+        <line x1="70" y1="8" x2="70" y2="20" stroke={ringColor} strokeWidth="2" strokeOpacity="0.88" />
+        <line x1="70" y1="120" x2="70" y2="132" stroke={ringColor} strokeWidth="2" strokeOpacity="0.88" />
+        <line x1="8" y1="70" x2="20" y2="70" stroke={ringColor} strokeWidth="1.8" strokeOpacity="0.72" />
+        <line x1="120" y1="70" x2="132" y2="70" stroke={ringColor} strokeWidth="1.8" strokeOpacity="0.72" />
+
+        {/* Subtle Side Wing Arcs Scaling with Kill Count */}
+        {count >= 2 && (
           <>
-            <polygon points="2,38 28,26 23,46" fill={strokeColor} fillOpacity="0.88" />
-            <polygon points="158,38 132,26 137,46" fill={strokeColor} fillOpacity="0.88" />
+            <path d="M18 52 L6 70 L18 88" stroke={accentColor} strokeWidth="2.4" strokeOpacity="0.88" />
+            <path d="M122 52 L134 70 L122 88" stroke={accentColor} strokeWidth="2.4" strokeOpacity="0.88" />
           </>
         )}
-        {count >= 4 && (
+        {count >= 3 && (
           <>
-            <polygon points="2,86 28,98 23,78" fill={strokeColor} fillOpacity="0.84" />
-            <polygon points="158,86 132,98 137,78" fill={strokeColor} fillOpacity="0.84" />
+            <polygon points="4,64 15,56 12,70 15,84 4,76" fill={ringColor} fillOpacity="0.85" />
+            <polygon points="136,64 125,56 128,70 125,84 136,76" fill={ringColor} fillOpacity="0.85" />
           </>
         )}
         {isAce && (
-          <>
-            <polygon points="12,18 40,22 28,36" fill="#fbbf24" fillOpacity="0.92" />
-            <polygon points="148,18 120,22 132,36" fill="#fbbf24" fillOpacity="0.92" />
-          </>
+          <circle
+            cx="70"
+            cy="70"
+            r="52"
+            stroke="#fbbf24"
+            strokeWidth="2.2"
+            strokeDasharray="10 5"
+          />
         )}
       </g>
 
-      {/* Center Octagonal Medallion Base */}
-      <polygon
-        points="80,14 114,28 124,62 110,96 80,112 50,96 36,62 46,28"
-        fill="#0b111b"
-        stroke={strokeColor}
-        strokeWidth={isAce ? '3.5' : '2.8'}
+      {/* Stylized Crisp VALORANT Angular Skull Emblem */}
+      <path
+        d="M44 62 C44 43 55 34 70 34 C85 34 96 43 96 62 L94 74 L84 82 V95 H56 V82 L46 74 Z"
+        fill={skullColor}
       />
-      <polygon
-        points="80,21 108,33 116,62 104,90 80,104 56,90 44,62 52,33"
-        fill={accentColor}
-        fillOpacity={isAce ? '0.34' : headshot ? '0.26' : '0.2'}
-        stroke={headshot ? hsMarkColor : accentColor}
-        strokeWidth={headshot ? '1.8' : '1.5'}
-      />
+      {/* Left & Right Angled Eye Sockets */}
+      <polygon points="52,61 65,65 55,74 49,68" fill={headshot ? '#ff384c' : '#10161e'} />
+      <polygon points="88,61 75,65 85,74 91,68" fill={headshot ? '#ff384c' : '#10161e'} />
+      {/* Nasal Cavity */}
+      <polygon points="70,71 66,80 74,80" fill="#10161e" />
+      {/* Jaw Teeth Dividers */}
+      <rect x="61.5" y="84" width="2.4" height="11" fill="#10161e" />
+      <rect x="68.8" y="84" width="2.4" height="11" fill="#10161e" />
+      <rect x="76.1" y="84" width="2.4" height="11" fill="#10161e" />
 
-      {/* Headshot / ACE Crown Spike */}
-      {(headshot || isAce) && (
+      {/* Subtle Headshot Crown Sparkle */}
+      {headshot && (
         <polygon
-          points="60,17 80,1 100,17 89,21 80,11 71,21"
-          fill={headshot ? '#fbbf24' : hsMarkColor}
-          stroke={headshot ? '#ff2a3c' : 'none'}
-          strokeWidth={headshot ? '1.2' : '0'}
+          points="70,22 74,29 70,33 66,29"
+          fill="#ff4655"
         />
       )}
 
-      {/* Stylized VALORANT Angular Skull Emblem */}
-      <path
-        d="M62 44L80 34L98 44L100 64L90 74V84H70V74L60 64L62 44Z"
-        fill={strokeColor}
-      />
-      <polygon points="67,54 76,58 68,63" fill={headshot ? '#ff2a3c' : '#090d14'} />
-      <polygon points="93,54 84,58 92,63" fill={headshot ? '#ff2a3c' : '#090d14'} />
-      <polygon points="80,62 76,70 84,70" fill="#090d14" />
-      <line x1="75" y1="75" x2="75" y2="83" stroke="#090d14" strokeWidth="2.5" />
-      <line x1="80" y1="75" x2="80" y2="83" stroke="#090d14" strokeWidth="2.5" />
-      <line x1="85" y1="75" x2="85" y2="83" stroke="#090d14" strokeWidth="2.5" />
-
-      {/* Dedicated Headshot Precision Target Crosshair Mark */}
-      {headshot && (
-        <g stroke={hsMarkColor} strokeWidth="2.6" strokeLinecap="square">
-          <circle cx="80" cy="57" r="26" stroke="#facc15" strokeWidth="1.4" strokeOpacity="0.85" />
-          <circle cx="80" cy="57" r="24" strokeOpacity="0.95" strokeDasharray="10 5" />
-          <line x1="80" y1="22" x2="80" y2="35" />
-          <line x1="80" y1="79" x2="80" y2="92" />
-          <line x1="45" y1="57" x2="58" y2="57" />
-          <line x1="102" y1="57" x2="115" y2="57" />
-          <circle cx="80" cy="46" r="3.2" fill="#facc15" stroke={hsMarkColor} strokeWidth="1.2" />
-        </g>
-      )}
-
-      {/* Kill Count Pips Beneath Skull */}
+      {/* Kill Count Diamond Pips along Bottom Ring */}
       <g>
         {Array.from({ length: Math.min(5, Math.max(1, count)) }).map((_, idx) => {
           const total = Math.min(5, Math.max(1, count));
-          const cx = 80 + (idx - (total - 1) / 2) * 11;
+          const cx = 70 + (idx - (total - 1) / 2) * 11;
           return (
             <polygon
               key={idx}
-              points={`${cx},94 ${cx + 4},98 ${cx},102 ${cx - 4},98`}
-              fill={isAce ? '#fbbf24' : accentColor}
+              points={`${cx},104 ${cx + 3.6},107.6 ${cx},111.2 ${cx - 3.6},107.6`}
+              fill={isAce ? '#fbbf24' : skullColor}
             />
           );
         })}
@@ -568,3 +587,4 @@ export const ValorantKillMedallionSvg: React.FC<{
     </svg>
   );
 };
+

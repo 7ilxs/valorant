@@ -67,11 +67,8 @@ const SpectatorOverlayInner: React.FC<SpectatorOverlayProps> = ({
         { id: 'third', label: '3RD 三人称' },
       ];
 
-  const isAttackerTeam = hud.playerTeam === 'attackers';
-  const allies = hud.scoreboard.filter((s) => s.team === hud.playerTeam);
   const attackersRoster = hud.scoreboard.filter((s) => s.team === 'attackers');
   const defendersRoster = hud.scoreboard.filter((s) => s.team === 'defenders');
-  const alliesAlive = isAttackerTeam ? hud.attackersAlive : hud.defendersAlive;
 
   const replay = isCustomObserver ? hud.replayState ?? null : null;
 
@@ -142,19 +139,145 @@ const SpectatorOverlayInner: React.FC<SpectatorOverlayProps> = ({
     );
   };
 
+  // Clean Frameless VALORANT Live-Match Ally Spectate HUD (matches screenshot's bottom-left BxnjiFN / SWITCH PLAYER)
+  if (!isCustomObserver) {
+    const targetAgent = hud.spectateTargetAgent ? AGENTS[hud.spectateTargetAgent] || AGENTS.jett : null;
+    const targetWeapon = hud.spectateTargetWeapon ? WEAPONS[hud.spectateTargetWeapon] : null;
+    return (
+      <div className="pointer-events-none fixed inset-0 z-20">
+        {/* Bottom-Left Clean Frameless Spectated Player Card */}
+        {hud.spectateTargetName && (
+          <div className="pointer-events-auto fixed bottom-24 left-4 flex items-center gap-2.5 val-text-shadow">
+            {hud.spectateTargetAgent && (
+              <div className="h-12 w-12 overflow-hidden bg-black/35 border border-white/15">
+                <OfficialAgentImg
+                  agentId={hud.spectateTargetAgent}
+                  variant="display"
+                  alt={hud.spectateTargetName}
+                  className="h-full w-full object-contain object-bottom val-icon-shadow"
+                />
+              </div>
+            )}
+            <div className="flex flex-col">
+              <span className="font-sans text-base font-bold leading-tight text-white">
+                {hud.spectateTargetName}
+              </span>
+              <div className="mt-0.5 flex items-center gap-1.5 text-[10px] font-bold tracking-[0.14em] text-white/80">
+                <button
+                  type="button"
+                  onClick={() => onCycleTarget(-1)}
+                  className="cursor-pointer px-1 text-white/80 hover:text-white"
+                  title="前の味方"
+                >
+                  ◀
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onCycleTarget(1)}
+                  className="cursor-pointer uppercase hover:text-white"
+                >
+                  SWITCH PLAYER
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onCycleTarget(1)}
+                  className="cursor-pointer px-1 text-white/80 hover:text-white"
+                  title="次の味方"
+                >
+                  ▶
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Bottom-Center Unified VALORANT Spectate Telemetry Bar (HP | Abilities | Ammo) */}
+        {hud.spectateTargetName && (
+          <div className="fixed bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center val-text-shadow">
+            <div
+              className="flex items-end gap-5 px-7 pt-2 pb-1.5"
+              style={{
+                background:
+                  'linear-gradient(90deg, transparent 0%, rgba(16, 22, 28, 0.42) 14%, rgba(14, 20, 26, 0.56) 50%, rgba(16, 22, 28, 0.42) 86%, transparent 100%)',
+              }}
+            >
+              <div className="flex items-end gap-1.5 pb-0.5">
+                {hud.spectateTargetShield > 0 && (
+                  <span className="font-valorant text-lg font-bold leading-none text-white/80 tabular-nums">
+                    +{hud.spectateTargetShield}
+                  </span>
+                )}
+                <span className="font-valorant text-[44px] font-bold leading-[0.78] text-white tabular-nums">
+                  {hud.spectateTargetHp}
+                </span>
+              </div>
+
+              <svg width="24" height="40" viewBox="0 0 24 40" className="opacity-55">
+                <polyline points="2,38 20,4 24,4" fill="none" stroke="rgba(255,255,255,0.8)" strokeWidth="1.2" />
+              </svg>
+
+              {targetAgent && (
+                <div className="flex items-end gap-3.5">
+                  {targetAgent.abilities.map((ab) => {
+                    const st = hud.spectateTargetAbilities?.find((s) => s.key === ab.key);
+                    const ready = st ? st.ready : true;
+                    return (
+                      <div
+                        key={ab.key}
+                        className={`flex w-[48px] flex-col items-center ${ready ? 'opacity-100' : 'opacity-40'}`}
+                      >
+                        <img
+                          src={ab.iconUrl}
+                          alt={ab.nameJa}
+                          referrerPolicy="no-referrer"
+                          className="h-7 w-7 object-contain brightness-0 invert val-icon-shadow"
+                        />
+                        <div className="mt-1 h-[2px] w-full bg-white/35" />
+                        <span className="mt-1 bg-white/20 px-1.5 py-[1px] font-mono text-[9px] font-bold text-white/90">
+                          {ab.key}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <svg width="24" height="40" viewBox="0 0 24 40" className="opacity-55">
+                <polyline points="0,4 4,4 22,38" fill="none" stroke="rgba(255,255,255,0.8)" strokeWidth="1.2" />
+              </svg>
+
+              <div className="flex items-end gap-1.5 pb-0.5">
+                {targetWeapon && targetWeapon.magSize > 0 ? (
+                  <>
+                    <span className="font-valorant text-[44px] font-bold leading-[0.78] text-white tabular-nums">
+                      {hud.spectateTargetAmmo ?? hud.spectateTargetMaxMag ?? targetWeapon.magSize}
+                    </span>
+                    <span className="mb-0.5 font-valorant text-[20px] font-bold leading-none text-white/80 tabular-nums">
+                      {hud.spectateTargetReserve ?? 0}
+                    </span>
+                  </>
+                ) : (
+                  <span className="font-valorant text-3xl font-bold leading-none text-white/90">∞</span>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="pointer-events-none fixed inset-0 z-20">
-      {/* Top-Left Spectator / Custom Observer Status Bar (Below Minimap) */}
+      {/* Top-Left Custom Observer Status Bar (Below Minimap) */}
       <div className="fixed left-4 top-[256px] flex flex-wrap items-center gap-2">
         <div
           className="border border-amber-400/70 px-3 py-1.5 text-xs font-bold tracking-wider text-amber-300"
           style={{ backgroundColor: 'rgba(13, 21, 31, 0.94)' }}
         >
-          {isCustomObserver
-            ? replay?.active
-              ? `REPLAY · ROUND ${replay.roundNumber} · ${mapDef.codename}`
-              : `OBSERVER · ${mapDef.codename}${hud.roomId ? ` · ${hud.roomId}` : ''}`
-            : '味方観戦中（生存中の味方視点のみ表示）'}
+          {replay?.active
+            ? `REPLAY · ROUND ${replay.roundNumber} · ${mapDef.codename}`
+            : `OBSERVER · ${mapDef.codename}${hud.roomId ? ` · ${hud.roomId}` : ''}`}
         </div>
         <button
           type="button"
@@ -165,41 +288,23 @@ const SpectatorOverlayInner: React.FC<SpectatorOverlayProps> = ({
         </button>
       </div>
 
-      {/* Left Roster: Normal Dead Player -> Allies ONLY; Custom Observer -> Attackers */}
+      {/* Left Roster: Custom Observer Attackers */}
       <div className="pointer-events-auto fixed bottom-32 left-4 flex w-60 flex-col gap-1">
-        <div
-          className={`flex items-center justify-between border-b bg-[#0f1923]/92 px-2.5 py-1 text-[10px] font-bold tracking-widest ${
-            isCustomObserver || isAttackerTeam
-              ? 'border-[#18e6b8]/45 text-[#18e6b8]'
-              : 'border-[#ff4655]/45 text-[#ff4655]'
-          }`}
-        >
-          <span>
-            {isCustomObserver
-              ? 'ATTACKERS'
-              : isAttackerTeam
-              ? 'ALLY ATTACKERS'
-              : 'ALLY DEFENDERS'}
-          </span>
-          <span className="font-mono-tabular">
-            {isCustomObserver ? `${hud.attackersAlive} ALIVE` : `${alliesAlive} ALIVE`}
-          </span>
+        <div className="flex items-center justify-between border-b border-[#18e6b8]/45 bg-[#0f1923]/92 px-2.5 py-1 text-[10px] font-bold tracking-widest text-[#18e6b8]">
+          <span>ATTACKERS</span>
+          <span className="font-mono-tabular">{hud.attackersAlive} ALIVE</span>
         </div>
-        {(isCustomObserver ? attackersRoster : allies).map((p) =>
-          renderRosterCard(p, isCustomObserver || isAttackerTeam ? 'teal' : 'crimson')
-        )}
+        {attackersRoster.map((p) => renderRosterCard(p, 'teal'))}
       </div>
 
-      {/* Right Roster: Strictly Custom Observer ONLY (never shown to normal dead players) */}
-      {isCustomObserver && (
-        <div className="pointer-events-auto fixed bottom-32 right-4 flex w-60 flex-col gap-1">
-          <div className="flex items-center justify-between border-b border-[#ff4655]/45 bg-[#0f1923]/92 px-2.5 py-1 text-[10px] font-bold tracking-widest text-[#ff4655]">
-            <span>DEFENDERS</span>
-            <span className="font-mono-tabular">{hud.defendersAlive} ALIVE</span>
-          </div>
-          {defendersRoster.map((p) => renderRosterCard(p, 'crimson'))}
+      {/* Right Roster: Custom Observer Defenders */}
+      <div className="pointer-events-auto fixed bottom-32 right-4 flex w-60 flex-col gap-1">
+        <div className="flex items-center justify-between border-b border-[#ff4655]/45 bg-[#0f1923]/92 px-2.5 py-1 text-[10px] font-bold tracking-widest text-[#ff4655]">
+          <span>DEFENDERS</span>
+          <span className="font-mono-tabular">{hud.defendersAlive} ALIVE</span>
         </div>
-      )}
+        {defendersRoster.map((p) => renderRosterCard(p, 'crimson'))}
+      </div>
 
       {/* Live Chat Box (Custom Observer Only) */}
       {isCustomObserver && (

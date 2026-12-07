@@ -7,6 +7,8 @@ import { AGENT_PBR_MANIFEST, AgentSlotPbrTextures } from './agentTextureManifest
 import {
   cloneOptionalAgentGlbScene,
   cloneWeaponGlbScene,
+  extractAgentGlbArmParts,
+  ExtractedGlbArms,
   getAgentVmeshSlug,
   getCachedAgentVmeshSync,
   getCachedOptionalAgentGlbSync,
@@ -121,6 +123,7 @@ export interface WeaponViewModel {
   rightArmBasePos: THREE.Vector3;
   hasRealVmesh?: boolean;
   hasRealGlb?: boolean;
+  hasRealAgentArms?: boolean;
   glbSlug?: string;
   glbMixer?: THREE.AnimationMixer | null;
   glbClipActions?: Partial<Record<WeaponGlbAnimKind, THREE.AnimationAction>>;
@@ -130,6 +133,7 @@ export interface WeaponViewModel {
   playGlbClip?: (kind: WeaponGlbAnimKind, durationOverrideSec?: number) => boolean;
   updateGlbMixer?: (dt: number) => void;
   ensureVmeshLoaded?: (priority?: AssetPriority, signal?: AbortSignal) => void;
+  mountAgentArmVmesh?: (vmesh: VmeshData) => boolean;
 }
 
 export interface AgentVisualTraits {
@@ -2715,6 +2719,13 @@ export function buildWeaponViewModel(
     false
   );
   rightHand.position.set(rgX, rgY, rgZ);
+  const proceduralRightArmParts: THREE.Object3D[] = [
+    rightForearm,
+    rightJacketFold,
+    rightCuff,
+    rightWrist,
+    rightHand,
+  ];
   rightArmGroup.add(rightForearm, rightJacketFold, rightCuff, rightWrist, rightHand);
 
   // Special agent forearm straps (Omen shadow wraps)
@@ -2723,16 +2734,19 @@ export function buildWeaponViewModel(
       const band = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.0045, 6, 16), cuffMat);
       band.position.set(rgX + 0.036 + s * 0.01, rgY - 0.032 - s * 0.006, rgZ + 0.08 + s * 0.04);
       rightArmGroup.add(band);
+      proceduralRightArmParts.push(band);
     }
   }
   rightArmGroup.traverse((o) => {
     o.userData.isHandPart = true;
+    o.userData.isProceduralArmFallback = true;
   });
   rightArmGroup.userData.isHandPart = true;
   group.add(rightArmGroup);
 
   // Sculpted Left Support Arm & Hand (including two-handed pistol grip on Classic/Ghost/Sheriff/Frenzy!)
   let leftArmGroup: THREE.Group | null = null;
+  const proceduralLeftArmParts: THREE.Object3D[] = [];
   if (fpPose.leftSupportPos) {
     const [lsX, lsY, lsZ] = fpPose.leftSupportPos;
     const isCuppingSidearm = isSidearm && weaponId !== 'shorty';
@@ -2783,9 +2797,11 @@ export function buildWeaponViewModel(
     );
     leftHand.position.set(lsX, lsY, lsZ);
 
+    proceduralLeftArmParts.push(leftForearm, leftCuff, leftWrist, leftHand);
     leftArmGroup.add(leftForearm, leftCuff, leftWrist, leftHand);
     leftArmGroup.traverse((o) => {
       o.userData.isHandPart = true;
+      o.userData.isProceduralArmFallback = true;
     });
     leftArmGroup.userData.isHandPart = true;
     group.add(leftArmGroup);
@@ -3966,6 +3982,314 @@ export function buildWeaponViewModel(
 
     vmResult.ensureVmeshLoaded = ensureVmeshLoaded;
     ensureVmeshLoaded(priority, signal);
+  }
+
+  // Mount ONLY the selected character's real 3D arm/forearm/hand geometry (.glb or .vmesh)
+  // onto rightArmGroup & leftArmGroup with authentic per-agent PBR textures!
+  {
+    const isCuppingSidearm = isSidearm && weaponId !== 'shorty';
+    const hideProceduralRightArm = () => {
+      for (const p of proceduralRightArmParts) p.visible = false;
+    };
+    const hideProceduralLeftArm = () => {
+      for (const p of proceduralLeftArmParts) p.visible = false;
+    };
+
+    const buildVmeshArmMaterials = (): THREE.MeshStandardMaterial[] => {
+      const slug = getAgentVmeshSlug(agentId);
+      const pbrSpec = AGENT_PBR_MANIFEST[slug];
+      const legacyTex = VMESH_SLUG_TEXTURES[slug];
+      const fallbackDfUrl = pbrSpec?.body?.df || legacyTex?.diffuse;
+      const fallbackNmUrl = pbrSpec?.body?.nm || legacyTex?.normal;
+      const isRobotLike = traits.build === 'robot';
+      const texAnisotropy = 8;
+
+      const makeSlotMat = (
+        slotTex: AgentSlotPbrTextures | undefined,
+        fallbackColor: number,
+        roughness = 0.62,
+        metalness = 0.12
+      ): THREE.MeshStandardMaterial => {
+        const dfUrl = slotTex?.df || fallbackDfUrl;
+        const nmUrl = slotTex?.nm || (slotTex?.df ? undefined : fallbackNmUrl);
+        const ormUrl = slotTex?.orm;
+        const emUrl = slotTex?.em;
+        const readyDfImg = dfUrl ? LOADED_IMAGES.get(dfUrl) : undefined;
+
+        const mat = new THREE.MeshStandardMaterial({
+          color: readyDfImg ? 0xffffff : fallbackColor,
+          roughness,
+          metalness,
+          envMapIntensity: isRobotLike ? 1.08 : 0.96,
+          emissive: fallbackColor,
+          emissiveIntensity: 0.14,
+          side: THREE.DoubleSide,
+        });
+
+        const applyDiffuse = (url: string, img: HTMLImageElement) => {
+          const tex = getScopedUrlTexture(textureScope, url, true, img, texAnisotropy, true);
+          mat.color.setHex(0xffffff);
+          mat.map = tex;
+          mat.emissive.setHex(0xffffff);
+          mat.emissiveMap = tex;
+          mat.emissiveIntensity = 0.15;
+        };
+
+        if (dfUrl && readyDfImg) {
+          applyDiffuse(dfUrl, readyDfImg);
+        } else if (dfUrl && typeof window !== 'undefined') {
+          fetchCachedImage(dfUrl).then(async (img) => {
+            if (group.userData.disposed || signal?.aborted) return;
+            if (img) {
+              applyDiffuse(dfUrl, img);
+              mat.needsUpdate = true;
+            } else if (fallbackDfUrl && fallbackDfUrl !== dfUrl) {
+              const fb = await fetchCachedImage(fallbackDfUrl);
+              if (group.userData.disposed || signal?.aborted || !fb) return;
+              applyDiffuse(fallbackDfUrl, fb);
+              mat.needsUpdate = true;
+            }
+          });
+        }
+
+        if (typeof window !== 'undefined') {
+          if (nmUrl) {
+            const readyNm = LOADED_IMAGES.get(nmUrl);
+            if (readyNm) {
+              mat.normalMap = getScopedUrlTexture(textureScope, nmUrl, false, readyNm, texAnisotropy, true);
+              mat.normalScale.set(0.8, 0.8);
+            } else {
+              fetchCachedImage(nmUrl).then((img) => {
+                if (!img || group.userData.disposed || signal?.aborted) return;
+                mat.normalMap = getScopedUrlTexture(textureScope, nmUrl, false, img, texAnisotropy, true);
+                mat.normalScale.set(0.8, 0.8);
+                mat.needsUpdate = true;
+              });
+            }
+          }
+          if (ormUrl) {
+            const applyOrm = (img: HTMLImageElement) => {
+              const ormTex = getScopedUrlTexture(textureScope, ormUrl, false, img, texAnisotropy, true);
+              ormTex.channel = 0;
+              mat.roughnessMap = ormTex;
+              mat.metalnessMap = ormTex;
+              mat.roughness = 0.82;
+              mat.metalness = isRobotLike ? 0.50 : 0.24;
+            };
+            const readyOrm = LOADED_IMAGES.get(ormUrl);
+            if (readyOrm) {
+              applyOrm(readyOrm);
+            } else {
+              fetchCachedImage(ormUrl).then((img) => {
+                if (!img || group.userData.disposed || signal?.aborted) return;
+                applyOrm(img);
+                mat.needsUpdate = true;
+              });
+            }
+          }
+          if (emUrl) {
+            const applyEm = (img: HTMLImageElement) => {
+              if (!isSafeEmissiveImage(emUrl, img)) return;
+              const emTex = getScopedUrlTexture(textureScope, emUrl, true, img, texAnisotropy, true);
+              mat.emissive.setHex(0xffffff);
+              mat.emissiveMap = emTex;
+              mat.emissiveIntensity = 0.55;
+            };
+            const readyEm = LOADED_IMAGES.get(emUrl);
+            if (readyEm) {
+              applyEm(readyEm);
+            } else {
+              fetchCachedImage(emUrl).then((img) => {
+                if (!img || group.userData.disposed || signal?.aborted) return;
+                applyEm(img);
+                mat.needsUpdate = true;
+              });
+            }
+          }
+        }
+
+        attachAimProGameContrastShader(mat, 0.36);
+        return mat;
+      };
+
+      const bodyMat = makeSlotMat(pbrSpec?.body, traits.sleeveHex, isRobotLike ? 0.44 : 0.62, isRobotLike ? 0.38 : 0.12);
+      const fpMat = pbrSpec?.fp?.df
+        ? makeSlotMat(pbrSpec.fp, traits.sleeveHex, 0.58, 0.14)
+        : bodyMat;
+      const prop1Mat = pbrSpec?.prop1?.df
+        ? makeSlotMat(pbrSpec.prop1, traits.signatureGlowHex, 0.52, 0.22)
+        : bodyMat;
+      const prop2Mat = pbrSpec?.prop2?.df
+        ? makeSlotMat(pbrSpec.prop2, traits.signatureGlowHex, 0.52, 0.22)
+        : prop1Mat;
+
+      // Indexed by vmesh matCategory (0=body, 1=head, 2=hair, 3=eye, 4=fp, 5=prop1, 6=prop2)
+      return [bodyMat, bodyMat, bodyMat, bodyMat, fpMat, prop1Mat, prop2Mat];
+    };
+
+    const mountArmMeshPair = (
+      rightGeo: THREE.BufferGeometry | null,
+      rightMat: THREE.Material | THREE.Material[] | null,
+      leftGeo: THREE.BufferGeometry | null,
+      leftMat: THREE.Material | THREE.Material[] | null
+    ): boolean => {
+      if (group.userData.disposed || (!rightGeo && !leftGeo)) return false;
+      let mountedAny = false;
+
+      if (rightGeo && rightMat) {
+        const prevR = rightArmGroup.getObjectByName('extractedAgentRightArm');
+        if (prevR) rightArmGroup.remove(prevR);
+
+        const armMeshR = new THREE.Mesh(rightGeo, rightMat);
+        armMeshR.name = 'extractedAgentRightArm';
+        armMeshR.frustumCulled = false;
+        armMeshR.castShadow = false;
+        armMeshR.receiveShadow = true;
+        armMeshR.userData.isHandPart = true;
+        armMeshR.userData.isExtractedAgentArm = true;
+        armMeshR.userData.extractedAgentId = agentId;
+
+        if (isSidearm) {
+          armMeshR.position.set(rgX + 0.016, rgY - 0.014, rgZ + 0.030);
+          armMeshR.rotation.set(-0.24, 0.24, 0.42);
+          armMeshR.scale.setScalar(1.14);
+        } else if (weaponCategory === 'melee') {
+          armMeshR.position.set(rgX + 0.012, rgY - 0.012, rgZ + 0.028);
+          armMeshR.rotation.set(-0.18, 0.22, 0.28);
+          armMeshR.scale.setScalar(1.08);
+        } else {
+          armMeshR.position.set(rgX + 0.016, rgY - 0.016, rgZ + 0.034);
+          armMeshR.rotation.set(-0.22, 0.26, 0.34);
+          armMeshR.scale.setScalar(1.06);
+        }
+        rightArmGroup.add(armMeshR);
+        hideProceduralRightArm();
+        mountedAny = true;
+      }
+
+      if (leftArmGroup && fpPose.leftSupportPos && leftGeo && leftMat) {
+        const [lsX, lsY, lsZ] = fpPose.leftSupportPos;
+        const prevL = leftArmGroup.getObjectByName('extractedAgentLeftArm');
+        if (prevL) leftArmGroup.remove(prevL);
+
+        const armMeshL = new THREE.Mesh(leftGeo, leftMat);
+        armMeshL.name = 'extractedAgentLeftArm';
+        armMeshL.frustumCulled = false;
+        armMeshL.castShadow = false;
+        armMeshL.receiveShadow = true;
+        armMeshL.userData.isHandPart = true;
+        armMeshL.userData.isExtractedAgentArm = true;
+        armMeshL.userData.extractedAgentId = agentId;
+
+        if (isCuppingSidearm) {
+          armMeshL.position.set(lsX - 0.014, lsY - 0.024, lsZ + 0.044);
+          armMeshL.rotation.set(-0.26, -0.42, -0.44);
+          armMeshL.scale.setScalar(1.02);
+        } else {
+          armMeshL.position.set(lsX - 0.018, lsY - 0.020, lsZ + 0.032);
+          armMeshL.rotation.set(-0.16, -0.56, -0.62);
+          armMeshL.scale.setScalar(1.06);
+        }
+        leftArmGroup.add(armMeshL);
+        hideProceduralLeftArm();
+        mountedAny = true;
+      }
+
+      if (mountedAny) {
+        vmResult.hasRealAgentArms = true;
+      }
+      return mountedAny;
+    };
+
+    const cloneGlbArmMaterial = (
+      mat: THREE.Material | THREE.Material[]
+    ): THREE.Material | THREE.Material[] => {
+      const upgradeOne = (m: THREE.Material): THREE.Material => {
+        const cloned = m.clone();
+        cloned.side = THREE.DoubleSide;
+        if (cloned instanceof THREE.MeshStandardMaterial) {
+          cloned.envMapIntensity = Math.max(0.88, cloned.envMapIntensity || 0.88);
+          attachAimProGameContrastShader(cloned, 0.34);
+        }
+        return cloned;
+      };
+      return Array.isArray(mat) ? mat.map(upgradeOne) : upgradeOne(mat);
+    };
+
+    const mountAgentArmGlb = (glbScene: THREE.Object3D): boolean => {
+      if (group.userData.disposed || signal?.aborted) return false;
+      const extracted: ExtractedGlbArms = extractAgentGlbArmParts(glbScene);
+      if (!extracted.right && !extracted.left) return false;
+      return mountArmMeshPair(
+        extracted.right?.geometry ?? null,
+        extracted.right ? cloneGlbArmMaterial(extracted.right.material) : null,
+        extracted.left?.geometry ?? null,
+        extracted.left ? cloneGlbArmMaterial(extracted.left.material) : null
+      );
+    };
+
+    const mountAgentArmVmesh = (vmesh: VmeshData): boolean => {
+      if (group.userData.disposed || signal?.aborted) return false;
+      const rGeo = vmesh.rightArmGeometry;
+      const lGeo = vmesh.leftArmGeometry;
+      if (!rGeo && !lGeo) return false;
+      const mats = buildVmeshArmMaterials();
+      return mountArmMeshPair(rGeo, mats, lGeo, mats);
+    };
+
+    vmResult.mountAgentArmVmesh = mountAgentArmVmesh;
+
+    // 1) Google Drive user override model (if mapped for this agent)
+    const driveOverride = getAgentDriveModelOverride(agentId);
+    if (driveOverride && mountAgentArmGlb(driveOverride.templateGroup)) {
+      // Mounted synchronously from Drive custom 3D model
+    } else if (isCustomGlbAgent(agentId)) {
+      // 2) Built-in custom .glb agent (oishi.glb / ube.glb / ito.glb)
+      const syncCustom = getCachedCustomGlbAgentSync(agentId);
+      if (syncCustom) {
+        mountAgentArmGlb(syncCustom.templateGroup);
+      } else if (typeof window !== 'undefined') {
+        loadCustomGlbAgent(agentId, priority, signal).then((loaded) => {
+          if (loaded && !group.userData.disposed && !signal?.aborted) {
+            mountAgentArmGlb(loaded.templateGroup);
+          }
+        });
+      }
+    } else {
+      // 3) Optional <agentId>.glb -> 4) Standard official VALORANT <agentId>.vmesh
+      const syncOptGlb = getCachedOptionalAgentGlbSync(agentId);
+      if (syncOptGlb && mountAgentArmGlb(syncOptGlb.scene)) {
+        // Mounted synchronously from optional agent GLB
+      } else {
+        const mountVmeshArms = () => {
+          if (vmResult.hasRealAgentArms || group.userData.disposed || signal?.aborted) return;
+          const syncVmesh = getCachedAgentVmeshSync(agentId);
+          if (syncVmesh) {
+            mountAgentArmVmesh(syncVmesh);
+          } else if (typeof window !== 'undefined') {
+            loadAgentVmesh(agentId, priority, signal).then((vmesh) => {
+              if (vmesh && !vmResult.hasRealAgentArms && !group.userData.disposed && !signal?.aborted) {
+                mountAgentArmVmesh(vmesh);
+              }
+            });
+          }
+        };
+
+        if (typeof window !== 'undefined' && !isOptionalAgentGlbKnownUnavailable(agentId)) {
+          loadOptionalAgentGlb(agentId, priority, signal)
+            .then((glbAsset) => {
+              if (group.userData.disposed || signal?.aborted) return;
+              if (glbAsset && mountAgentArmGlb(glbAsset.scene)) return;
+              mountVmeshArms();
+            })
+            .catch(() => {
+              mountVmeshArms();
+            });
+        } else {
+          mountVmeshArms();
+        }
+      }
+    }
   }
 
   return vmResult;
