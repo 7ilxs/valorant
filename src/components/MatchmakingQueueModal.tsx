@@ -47,7 +47,9 @@ export const MatchmakingQueueModal: React.FC<MatchmakingQueueModalProps> = ({
               <span aria-hidden="true" className="text-white/25">
                 ·
               </span>
-              <span className="text-xs font-medium text-[#cbd5e1]">{mapLabel}</span>
+              <span className="text-xs font-medium text-[#cbd5e1]">
+                マップ: ASCENT (アセント) · 攻守ランダム
+              </span>
             </div>
 
             <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[#9fb2c5]">
@@ -56,13 +58,23 @@ export const MatchmakingQueueModal: React.FC<MatchmakingQueueModalProps> = ({
                 ·
               </span>
               <span className="font-mono font-bold text-[#ece8e1] tabular-nums">
-                待機プレイヤー: {status.foundPlayers} / {status.neededPlayers} 名
+                対人戦待機プレイヤー: {status.foundPlayers} / {status.neededPlayers} 名
               </span>
+              {remainingSlots > 0 && status.botBackfillInSec > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-white/25">
+                    ·
+                  </span>
+                  <span className="font-mono text-[11px] font-semibold text-[#fbbf24] tabular-nums">
+                    自動BOT補充まで {status.botBackfillInSec}秒
+                  </span>
+                </>
+              )}
               <span aria-hidden="true" className="text-white/25">
                 ·
               </span>
               <span className="text-[11px] text-[#8ea3b8]">
-                {backendMode === 'supabase' ? 'オンラインキュー接続中' : 'ローカル / P2P待機中'}
+                {backendMode === 'supabase' ? 'オンライン対人戦キュー接続中' : 'P2P対人戦待機中'}
               </span>
             </div>
 

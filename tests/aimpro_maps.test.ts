@@ -41,7 +41,8 @@ import {
   shouldEmitActorFootstep,
   SPRINT_FOOTSTEP_SPEED_THRESHOLD,
 } from '../src/game/audio.ts';
-import { MAP_IDS } from '../src/game/mapsData.ts';
+import { MAP_IDS, pickRandomMapId } from '../src/game/mapsData.ts';
+import { SupabaseMatchmaker } from '../src/game/supabaseOnline.ts';
 import {
   CROUCH_TRANSITION_SEC,
   CharacterAnimationController,
@@ -2270,14 +2271,43 @@ describe('3D Selected Character Arm-Only Extraction & First-Person Mounting', ()
   });
 });
 
+describe('Matchmaking & Map Pool Lock: Ascent Only, Random Sides, PvP First with Bot Backfill', () => {
+  it('always resolves pickRandomMapId() to ascent', () => {
+    for (let i = 0; i < 20; i++) {
+      assert.equal(pickRandomMapId(), 'ascent');
+    }
+  });
 
+  it('locks SupabaseMatchmaker map to ascent and supports immediate bot backfill when requested', async () => {
+    const mm = new SupabaseMatchmaker();
+    let latestStatus: any = null;
+    let matchedResult: any = null;
 
+    await mm.startQueue({
+      userId: 'user_test_1',
+      displayTag: 'TEST#1234',
+      peerId: 'valp-test1234',
+      mode: 'tactical',
+      queueType: 'unrated',
+      isCompetitive: false,
+      mapPref: 'random',
+      botBackfillTimeoutSec: 12,
+      onStatus: (st) => {
+        latestStatus = st;
+      },
+      onMatched: (res) => {
+        matchedResult = res;
+      },
+    });
 
+    assert.ok(latestStatus, 'Should emit initial matchmaking queue status');
+    assert.equal(latestStatus.mapPref, 'ascent');
+    assert.equal(latestStatus.botBackfillInSec, 12);
 
-
-
-
-
-
-
-
+    mm.forceStartWithBots();
+    assert.ok(matchedResult, 'forceStartWithBots should complete match');
+    assert.equal(matchedResult.mapId, 'ascent');
+    assert.equal(matchedResult.fillBots, true);
+    mm.cancel();
+  });
+});

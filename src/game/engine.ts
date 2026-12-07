@@ -2435,8 +2435,8 @@ export class TacticalGameEngine {
     this.myRole = 'player';
     this.running = true;
     this.lastTime = performance.now();
-    this.selectedMapPref = mapPref;
-    const chosenMap = mapPref === 'random' ? pickRandomMapId() : mapPref;
+    this.selectedMapPref = 'ascent';
+    const chosenMap: MapId = 'ascent';
     if (mode === 'practice') {
       this.startPracticeRange(undefined, chosenMap, agent);
       return;
@@ -2447,7 +2447,7 @@ export class TacticalGameEngine {
     audioEngine.setMatchAudioSuppressed(false);
     audioEngine.unlock();
     this.unlockPointer();
-    const effectiveTeam: TeamPreference = inferredQueue === 'competitive' ? 'random' : team;
+    const effectiveTeam: TeamPreference = 'random';
     this.setupSoloMatch(mode, agent, effectiveTeam, false);
     this.ensureLoopRunning();
   }
@@ -2456,34 +2456,35 @@ export class TacticalGameEngine {
   public startCustomMatch(
     config: CustomMatchConfig,
     agent: AgentId,
-    team: TeamPreference
+    _team: TeamPreference
   ) {
     this.disconnectMultiplayer();
     this.isMultiplayer = false;
     this.practiceController.stop();
     this.queueType = 'custom';
-    this.customMatchConfig = { ...config, queueType: 'custom', isCompetitive: false };
+    this.customMatchConfig = { ...config, mapPref: 'ascent', queueType: 'custom', isCompetitive: false };
     this.myRole = 'player';
     this.running = true;
     this.lastTime = performance.now();
-    this.selectedMapPref = config.mapPref;
-    const chosenMap = config.mapPref === 'random' ? pickRandomMapId() : config.mapPref;
+    this.selectedMapPref = 'ascent';
+    const chosenMap: MapId = 'ascent';
     if (chosenMap !== this.currentMapId || !this.driveArena) {
       this.switchMap(chosenMap);
     }
     audioEngine.setMatchAudioSuppressed(false);
     audioEngine.unlock();
     this.unlockPointer();
-    this.setupSoloMatch(config.mode, agent, team, false);
+    this.setupSoloMatch(config.mode, agent, 'random', false);
     this.ensureLoopRunning();
   }
 
   // --- Practice Range Launcher & Controls ---
   public startPracticeRange(
     config?: Partial<PracticeConfig>,
-    mapId: MapId = 'ascent',
+    _mapId: MapId = 'ascent',
     agentId: AgentId = this.playerAgent
   ) {
+    const resolvedMapId: MapId = 'ascent';
     this.disconnectMultiplayer();
     this.isMultiplayer = false;
     this.customMatchConfig = null;
@@ -2498,8 +2499,8 @@ export class TacticalGameEngine {
     if (agentId !== this.viewModelAgentId) {
       this.rebuildViewModels(agentId);
     }
-    if (mapId !== this.currentMapId || !this.driveArena) {
-      this.switchMap(mapId);
+    if (resolvedMapId !== this.currentMapId || !this.driveArena) {
+      this.switchMap(resolvedMapId);
     }
 
     audioEngine.setMatchAudioSuppressed(false);

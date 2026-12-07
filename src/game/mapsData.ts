@@ -2015,5 +2015,6 @@ export const MAPS_DATA: Record<MapId, MapDefinition> = {
 };
 
 export function pickRandomMapId(): MapId {
-  return MAP_IDS[Math.floor(Math.random() * MAP_IDS.length)];
+  return 'ascent';
 }
+

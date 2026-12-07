@@ -311,7 +311,6 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
   const [navTab, setNavTab] = useState<MenuNavTab>(() => initialNavTab || 'play');
   const [progression, setProgression] = useState<ProgressionState>(() => loadProgressionState());
   const [lobbyReady, setLobbyReady] = useState<boolean>(true);
-  const [lobbyQueueRouting, setLobbyQueueRouting] = useState<'solo' | 'online'>('solo');
   const [lobbyChatDraft, setLobbyChatDraft] = useState<string>('');
   const [lobbyChatLog, setLobbyChatLog] = useState<Array<{ sender: string; text: string; time: string }>>([]);
   const [lobbyChatFocused, setLobbyChatFocused] = useState<boolean>(false);
@@ -344,10 +343,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
   const [focusedWeaponId, setFocusedWeaponId] = useState<WeaponId>('vandal');
   const [skinUpdateTick, setSkinUpdateTick] = useState<number>(0);
   const [practiceSubMode, setPracticeSubMode] = useState<PracticeSubMode>('aim');
-  const [practiceMapId, setPracticeMapId] = useState<MapId>('ascent');
-  const [focusedMapId, setFocusedMapId] = useState<MapId>(
-    selectedMap === 'random' ? 'ascent' : selectedMap
-  );
+  const [focusedMapId, setFocusedMapId] = useState<MapId>('ascent');
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [supabaseRooms, setSupabaseRooms] = useState<OnlineCustomRoomListing[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
@@ -626,10 +622,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
     setSelectedQueueLabelKey(q);
   };
 
-  const mapBadgeLabel =
-    selectedMap === 'random'
-      ? 'RANDOM (全13マップ)'
-      : `${MAPS_DATA[selectedMap].codename} (${MAPS_DATA[selectedMap].nameJa})`;
+  const mapBadgeLabel = `${MAPS_DATA.ascent.codename} (${MAPS_DATA.ascent.nameJa})`;
 
   const filteredAgents = allAgents.filter((ag) => {
     if (agentRoleFilter === 'FAV') return progression.favoriteAgentIds?.includes(ag.id as AgentId);
@@ -661,7 +654,6 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
 
   const dailyCheckpointsDone = progression.dailyCheckpoints ?? 0;
   const completedMissionsCount = progression.missions.filter((m) => m.progress >= m.target).length;
-  const effectiveLobbyOnline = lobbyQueueRouting === 'online' || partyMembers.length > 1;
   const activeContractAgent = AGENTS[progression.activeContractAgentId] || AGENTS.jett;
 
   const railUsers: SocialUserProfile[] = (() => {
@@ -741,10 +733,10 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
       setNavTab('custom');
       return;
     }
-    if (effectiveLobbyOnline && onStartOnlineMatchmaking) {
+    if (onStartOnlineMatchmaking) {
       onStartOnlineMatchmaking();
     } else {
-      onLaunchSolo();
+      onQuickMatch();
     }
   };
 
@@ -1253,45 +1245,26 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                       </span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        audioEngine.playUiClick(true);
-                        setLobbyQueueRouting((prev) => (prev === 'solo' ? 'online' : 'solo'));
-                      }}
-                      className="flex h-10 w-full cursor-pointer items-center justify-between border border-white/15 bg-[#101c28]/88 px-3.5 text-xs font-semibold text-[#ece8e1] transition-colors hover:border-white/45 hover:bg-[#182838]"
-                    >
-                      <span>{effectiveLobbyOnline ? 'パーティー公開中' : 'パーティー非公開中'}</span>
-                      <span
-                        className={`relative inline-flex h-4 w-8 items-center rounded-full border transition-colors ${
-                          effectiveLobbyOnline
-                            ? 'border-[#18e6b8]/70 bg-[#13423d]'
-                            : 'border-white/30 bg-white/15'
-                        }`}
-                      >
-                        <span
-                          className={`inline-flex h-3 w-3 items-center justify-center rounded-full bg-white text-[7px] font-bold text-[#0f1923] transition-transform ${
-                            effectiveLobbyOnline ? 'translate-x-4' : 'translate-x-0.5'
-                          }`}
-                        >
-                          {effectiveLobbyOnline ? '●' : '🔒'}
+                    <div className="flex h-10 w-full items-center justify-between border border-[#18e6b8]/45 bg-[#101c28]/88 px-3.5 text-xs font-semibold text-[#ece8e1]">
+                      <span>対人戦マッチング固定</span>
+                      <span className="relative inline-flex h-4 w-8 items-center rounded-full border border-[#18e6b8]/70 bg-[#13423d]">
+                        <span className="inline-flex h-3 w-3 translate-x-4 items-center justify-center rounded-full bg-white text-[7px] font-bold text-[#0f1923]">
+                          ●
                         </span>
                       </span>
-                    </button>
+                    </div>
 
                     <button
                       type="button"
-                      disabled={partyMembers.length <= 1 && !effectiveLobbyOnline}
+                      disabled={partyMembers.length <= 1}
                       onClick={() => {
                         audioEngine.playUiClick(true);
                         if (partyMembers.length > 1 && onLeaveParty) {
                           onLeaveParty();
-                        } else if (effectiveLobbyOnline) {
-                          setLobbyQueueRouting('solo');
                         }
                       }}
                       className={`flex h-10 w-full items-center justify-between border px-3.5 text-xs font-semibold transition-colors ${
-                        partyMembers.length > 1 || effectiveLobbyOnline
+                        partyMembers.length > 1
                           ? 'cursor-pointer border-[#ff4655]/45 bg-[#29141b]/88 text-[#ffd5d9] hover:border-[#ff4655]'
                           : 'cursor-default border-white/10 bg-[#0d1620]/70 text-white/35'
                       }`}
@@ -1571,28 +1544,13 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                       </div>
                     )}
 
-                    {/* Clean Inline Map / Side / Solo-vs-Online Controls */}
-                    <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 rounded bg-[#0a131c]/65 px-4 py-1 text-[11px] text-[#cbd5e1] backdrop-blur-sm">
+                    {/* Locked Match Parameters: Map = Ascent (Random Pool), Side = Random, Match = PvP Online */}
+                    <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 rounded bg-[#0a131c]/75 px-4 py-1.5 text-[11px] text-[#cbd5e1] backdrop-blur-sm">
                       <div className="flex items-center gap-1.5">
                         <span className="text-[#8ea3b8]">マップ:</span>
-                        <select
-                          value={selectedMap}
-                          onChange={(e) => {
-                            audioEngine.playUiClick(true);
-                            onSelectMap(e.target.value as MapPreference);
-                          }}
-                          aria-label="出撃マップ選択"
-                          className="cursor-pointer border-b border-white/30 bg-transparent py-0.5 text-[11px] font-bold text-white focus:border-[#18e6b8] focus:outline-none"
-                        >
-                          <option value="random" className="bg-[#0d1722] text-[#ece8e1]">
-                            ランダム (全13マップ)
-                          </option>
-                          {MAP_IDS.map((mId) => (
-                            <option key={mId} value={mId} className="bg-[#0d1722] text-[#ece8e1]">
-                              {MAPS_DATA[mId].codename} ({MAPS_DATA[mId].nameJa})
-                            </option>
-                          ))}
-                        </select>
+                        <span className="border-b border-[#18e6b8]/60 py-0.5 font-bold text-white">
+                          ランダム選出 (ASCENT // アセント固定)
+                        </span>
                       </div>
 
                       {selectedMode === 'tactical' && effectiveTacticalQueue === 'competitive' && (
@@ -1610,59 +1568,19 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                         </div>
                       )}
 
-                      {selectedMode === 'tactical' && effectiveTacticalQueue !== 'competitive' && (
-                        <div className="flex items-center gap-1">
-                          <span className="text-[#8ea3b8]">陣営:</span>
-                          {(
-                            [
-                              { id: 'random', label: 'ランダム' },
-                              { id: 'attackers', label: '攻撃' },
-                              { id: 'defenders', label: '防衛' },
-                            ] as const
-                          ).map((side) => (
-                            <button
-                              key={side.id}
-                              type="button"
-                              onClick={() => onSelectTeam(side.id)}
-                              className={`cursor-pointer px-1.5 py-0.5 text-[11px] font-medium ${
-                                selectedTeam === side.id
-                                  ? 'border-b border-[#18e6b8] text-white'
-                                  : 'text-[#8ea3b8] hover:text-white'
-                              }`}
-                            >
-                              {side.label}
-                            </button>
-                          ))}
+                      {selectedMode === 'tactical' && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[#8ea3b8]">攻守:</span>
+                          <span className="font-bold text-white">ランダム自動決定</span>
                         </div>
                       )}
 
-                      {onStartOnlineMatchmaking && (
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[#8ea3b8]">出撃:</span>
-                          <button
-                            type="button"
-                            onClick={() => setLobbyQueueRouting('solo')}
-                            className={`cursor-pointer px-1.5 py-0.5 text-[11px] font-medium ${
-                              !effectiveLobbyOnline
-                                ? 'border-b border-[#18e6b8] text-white'
-                                : 'text-[#8ea3b8] hover:text-white'
-                            }`}
-                          >
-                            ソロ (AI戦)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setLobbyQueueRouting('online')}
-                            className={`cursor-pointer px-1.5 py-0.5 text-[11px] font-medium ${
-                              effectiveLobbyOnline
-                                ? 'border-b border-[#ff4655] text-white'
-                                : 'text-[#8ea3b8] hover:text-white'
-                            }`}
-                          >
-                            オンライン自動マッチ
-                          </button>
-                        </div>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[#8ea3b8]">形式:</span>
+                        <span className="font-bold text-[#18e6b8]">
+                          対人戦 (人数不足時・埋める押下時のみBOT補充)
+                        </span>
+                      </div>
                     </div>
 
                     {/* Crimson Double-Border CTA: 対戦を検索 */}
@@ -2465,7 +2383,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onStartPracticeRange({ subMode: practiceSubMode }, practiceMapId)}
+                  onClick={() => onStartPracticeRange({ subMode: practiceSubMode }, 'ascent')}
                   className="cursor-pointer bg-[#ece8e1] px-8 py-3 font-valorant text-2xl font-bold tracking-[0.14em] text-[#0f1923] hover:bg-white"
                 >
                   射撃場へ出撃
@@ -2503,17 +2421,9 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-4 border border-white/15 bg-[#0f1923] px-5 py-3.5">
                 <div className="flex items-center gap-3">
                   <span className="text-xs font-bold text-[#9fb2c5]">練習マップ</span>
-                  <select
-                    value={practiceMapId}
-                    onChange={(e) => setPracticeMapId(e.target.value as MapId)}
-                    className="cursor-pointer border border-white/15 bg-[#0a1119] px-3 py-1.5 text-xs font-bold text-[#18e6b8]"
-                  >
-                    {MAP_IDS.map((mId) => (
-                      <option key={mId} value={mId}>
-                        {MAPS_DATA[mId].codename} ({MAPS_DATA[mId].nameJa})
-                      </option>
-                    ))}
-                  </select>
+                  <span className="border border-white/15 bg-[#0a1119] px-3 py-1.5 text-xs font-bold text-[#18e6b8]">
+                    ASCENT (アセント // 固定)
+                  </span>
                 </div>
                 <span className="text-xs text-[#9fb2c5]">
                   ※ 射撃練習場の記録はローカル戦績（CAREER）の公式勝敗には含まれません
@@ -2742,21 +2652,21 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                     <div className="relative z-10 mt-4 flex flex-wrap items-center gap-3 border-t border-white/15 pt-4">
                       <button
                         type="button"
-                        onClick={() => onLaunchSolo(focusedMap.id)}
+                        onClick={() => {
+                          setNavTab('play');
+                          if (onStartOnlineMatchmaking) {
+                            onStartOnlineMatchmaking();
+                          } else {
+                            onQuickMatch();
+                          }
+                        }}
                         className="cursor-pointer bg-[#ff4655] px-6 py-2 font-valorant text-2xl font-bold leading-none tracking-wider text-white hover:bg-[#ff5e6c]"
                       >
-                        {focusedMap.codename} で今すぐ対戦
+                        ASCENT (アセント) で対人戦を検索
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSelectMap(focusedMap.id);
-                          setNavTab('play');
-                        }}
-                        className="cursor-pointer bg-[#ece8e1] px-5 py-2 font-valorant text-xl font-bold leading-none tracking-wider text-[#0f1923] hover:bg-white"
-                      >
-                        ロビーに設定して戻る
-                      </button>
+                      <span className="text-xs text-[#9fb2c5]">
+                        ※ 現在のランダムマッププールは高精度マップ「アセント (ASCENT)」のみ有効です
+                      </span>
                     </div>
                   </div>
 

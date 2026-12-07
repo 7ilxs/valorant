@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { MAPS_DATA, MAP_IDS } from '../game/mapsData';
+import { MAPS_DATA } from '../game/mapsData';
 import type { ParticipantRole } from '../game/netTypes';
 import {
   fetchOnlineCustomRooms,
@@ -12,7 +12,6 @@ import type {
   CustomMatchConfig,
   CustomModePreset,
   CustomRoomVisibility,
-  MapPreference,
 } from '../game/types';
 
 interface CustomMatchViewProps {
@@ -46,7 +45,7 @@ const DEFAULT_CUSTOM_CONFIG: CustomMatchConfig = {
   invulnerable: false,
   allowCheats: false,
   overtimeWinByTwo: true,
-  autoBalance: true,
+  autoBalance: false,
   roomVisibility: 'open',
   roundTimeSec: 100,
   buyTimeSec: 15,
@@ -64,7 +63,6 @@ const MODE_PRESETS: Array<{
 ];
 
 export const CustomMatchView: React.FC<CustomMatchViewProps> = ({
-  onStartLocalCustom,
   onCreateOnlineRoom,
   onJoinOnlineRoom,
   onLaunchPracticeRange,
@@ -232,18 +230,11 @@ export const CustomMatchView: React.FC<CustomMatchViewProps> = ({
           )}
           <button
             type="button"
-            onClick={() => onStartLocalCustom(cfg)}
-            className="cursor-pointer border border-white/20 bg-white/8 px-4 py-2.5 text-xs font-bold tracking-wider text-[#ece8e1] transition hover:bg-white/15 whitespace-nowrap"
-          >
-            オフラインソロ開始
-          </button>
-          <button
-            type="button"
             disabled={busyAction !== null}
             onClick={() => void handleCreateRoom()}
             className="cursor-pointer bg-[#ff4655] px-7 py-2.5 font-valorant text-2xl font-bold leading-none tracking-[0.14em] text-white transition hover:bg-[#ff5c6a] disabled:opacity-50 whitespace-nowrap"
           >
-            {busyAction === 'create' ? '作成中...' : 'カスタムロビーを作成'}
+            {busyAction === 'create' ? '作成中...' : 'カスタムロビーを作成 (対人戦)'}
           </button>
         </div>
       </div>
@@ -377,21 +368,12 @@ export const CustomMatchView: React.FC<CustomMatchViewProps> = ({
           {/* Map Selection + Preview */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
             <div className="sm:col-span-6">
-              <label className="mb-1.5 block text-[11px] font-bold tracking-[0.2em] text-[#65e8cb]">
-                MAP · マップ選択（全13マップ）
-              </label>
-              <select
-                value={cfg.mapPref}
-                onChange={(e) => patch({ mapPref: e.target.value as MapPreference })}
-                className="w-full border border-white/18 bg-[#08101a] px-3 py-2 text-sm font-bold text-white focus:border-[#65e8cb] focus:outline-none"
-              >
-                <option value="random">ランダム（全13マップ）</option>
-                {MAP_IDS.map((mId) => (
-                  <option key={mId} value={mId}>
-                    {MAPS_DATA[mId].codename} — {MAPS_DATA[mId].nameJa}
-                  </option>
-                ))}
-              </select>
+              <div className="mb-1.5 block text-[11px] font-bold tracking-[0.2em] text-[#65e8cb]">
+                MAP · マップ（ランダム選出 // アセント固定）
+              </div>
+              <div className="w-full border border-[#65e8cb]/45 bg-[#08101a] px-3 py-2 text-sm font-bold text-white">
+                {MAPS_DATA.ascent.codename} — {MAPS_DATA.ascent.nameJa}（攻守ランダム・選択不可）
+              </div>
 
               <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
                 <div>

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { AGENTS } from '../game/constants';
-import { MAP_IDS, MAPS_DATA } from '../game/mapsData';
+import { MAPS_DATA } from '../game/mapsData';
 import type {
   ChatMessage,
   NetPlayerState,
@@ -105,7 +105,6 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
 
   const me = snapshot.players.find((p) => p.id === myClientId);
   const isHost = snapshot.hostId === myClientId;
-  const mapDef = MAPS_DATA[snapshot.mapId] || MAPS_DATA.ascent;
   const visibility: CustomRoomVisibility =
     snapshot.visibility || snapshot.customConfig?.roomVisibility || 'open';
 
@@ -259,9 +258,6 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
     const isAtk = team === 'attackers';
     const accentBorder = isAtk ? 'border-[#4fd1c5]/40' : 'border-[#ff4655]/40';
     const accentText = isAtk ? 'text-[#4fd1c5]' : 'text-[#ff4655]';
-    const joinBtnCls = isAtk
-      ? 'border-[#4fd1c5]/45 bg-[#4fd1c5]/10 text-[#4fd1c5] hover:bg-[#4fd1c5]/22'
-      : 'border-[#ff4655]/45 bg-[#ff4655]/10 text-[#ff8b94] hover:bg-[#ff4655]/22';
 
     if (!occupant) {
       return (
@@ -271,23 +267,16 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
         >
           <div className="flex items-center gap-2 text-xs text-[#64788c]">
             <span className="font-mono text-[10px]">#{slotIdx + 1}</span>
-            <span>空きスロット</span>
+            <span>空きスロット (攻守ランダム割当)</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => onSwitchRole('player', team, me?.agentId || 'jett', slotIdx)}
-              className={`cursor-pointer border px-2.5 py-1 text-[11px] font-bold transition whitespace-nowrap ${joinBtnCls}`}
-            >
-              ここに移動
-            </button>
             {isHost && onAddBot && (
               <button
                 type="button"
                 onClick={() => onAddBot(team, slotIdx)}
                 className="cursor-pointer border border-white/18 bg-white/8 px-2 py-1 text-[11px] font-bold text-[#cbd5e1] transition hover:border-[#65e8cb] hover:text-white whitespace-nowrap"
               >
-                + BOT追加
+                + BOTで埋める
               </button>
             )}
           </div>
@@ -436,13 +425,13 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
               )}
             </div>
             <p className="mt-1 text-xs text-[#9fb2c5]">
-              MAP: {mapDef.codename} ({mapDef.nameJa}) ·{' '}
+              MAP: {MAPS_DATA.ascent.codename} ({MAPS_DATA.ascent.nameJa} // ランダム選出固定) ·{' '}
               {activePreset === 'standard'
                 ? 'スタンダード (13勝先取)'
                 : activePreset === 'deathmatch'
                 ? 'デスマッチ'
                 : 'スイフトプレイ (5勝先取)'}{' '}
-              · 空きスロットの「ここに移動」でパーティーメンバーも個別に攻撃・防衛・観戦を自由移動できます
+              · 攻守はランダムで自動決定されます（人数不足時は「BOTで埋める」ボタンで補充可能）
             </p>
           </div>
 
@@ -529,13 +518,9 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
                   {attackerSlots.filter(Boolean).length} / {teamCapacity}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => onSwitchRole('player', 'attackers', me?.agentId || 'jett')}
-                className="cursor-pointer border border-[#4fd1c5]/50 bg-[#4fd1c5]/15 px-2.5 py-1 text-[11px] font-bold text-[#4fd1c5] hover:bg-[#4fd1c5]/25 whitespace-nowrap"
-              >
-                攻撃側へ移動
-              </button>
+              <span className="border border-[#4fd1c5]/35 bg-[#4fd1c5]/10 px-2.5 py-1 text-[11px] font-bold text-[#4fd1c5] whitespace-nowrap">
+                攻守ランダム割当
+              </span>
             </div>
             <div className="space-y-2">
               {attackerSlots.map((occ, idx) => renderTeamSlot('attackers', idx, occ))}
@@ -544,46 +529,29 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
 
           {/* CENTER: Map, Mode, Custom Options & Chat */}
           <div className="flex flex-col gap-3 lg:col-span-4">
-            {/* Map Card + Map Dropdown */}
+            {/* Map Card (Locked to Ascent) */}
             <div className="relative overflow-hidden border border-white/15 bg-[#0b131c] p-3.5">
               <img
-                src={mapDef.splashUrl}
-                alt={mapDef.codename}
+                src={MAPS_DATA.ascent.splashUrl}
+                alt={MAPS_DATA.ascent.codename}
                 referrerPolicy="no-referrer"
                 className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-22"
               />
               <div className="relative z-10">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[10px] font-bold tracking-widest text-[#65e8cb]">
-                    MAP · {mapDef.coordinates}
+                    MAP · {MAPS_DATA.ascent.coordinates}
                   </span>
-                  <span className="text-[10px] font-bold text-white/60">
-                    {isHost ? 'ホスト変更可' : '閲覧のみ'}
+                  <span className="text-[10px] font-bold text-[#65e8cb]">
+                    ランダム選出 (アセント固定)
                   </span>
                 </div>
                 <div className="mt-0.5 font-valorant text-2xl font-bold leading-none text-white">
-                  {mapDef.codename} ({mapDef.nameJa})
+                  {MAPS_DATA.ascent.codename} ({MAPS_DATA.ascent.nameJa})
                 </div>
-                <select
-                  disabled={!isHost}
-                  value={snapshot.mapPref}
-                  onChange={(e) =>
-                    patchCustomRule(
-                      { mapPref: e.target.value as MapPreference },
-                      undefined,
-                      undefined,
-                      e.target.value as MapPreference
-                    )
-                  }
-                  className="mt-2.5 w-full border border-white/20 bg-[#0d1824]/95 px-2.5 py-1.5 text-xs font-bold text-white focus:border-[#65e8cb] focus:outline-none disabled:opacity-65"
-                >
-                  <option value="random">ランダム（全13マップ）</option>
-                  {MAP_IDS.map((mId) => (
-                    <option key={mId} value={mId}>
-                      {MAPS_DATA[mId].codename} ({MAPS_DATA[mId].nameJa})
-                    </option>
-                  ))}
-                </select>
+                <div className="mt-2.5 w-full border border-[#65e8cb]/40 bg-[#0d1824]/95 px-2.5 py-1.5 text-xs font-bold text-white">
+                  {MAPS_DATA.ascent.codename} ({MAPS_DATA.ascent.nameJa}) — マップ選択不可
+                </div>
               </div>
             </div>
 
@@ -856,13 +824,9 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
                   {defenderSlots.filter(Boolean).length} / {teamCapacity}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => onSwitchRole('player', 'defenders', me?.agentId || 'jett')}
-                className="cursor-pointer border border-[#ff4655]/50 bg-[#ff4655]/15 px-2.5 py-1 text-[11px] font-bold text-[#ff8b94] hover:bg-[#ff4655]/25 whitespace-nowrap"
-              >
-                防衛側へ移動
-              </button>
+              <span className="border border-[#ff4655]/35 bg-[#ff4655]/10 px-2.5 py-1 text-[11px] font-bold text-[#ff8b94] whitespace-nowrap">
+                攻守ランダム割当
+              </span>
             </div>
             <div className="space-y-2">
               {defenderSlots.map((occ, idx) => renderTeamSlot('defenders', idx, occ))}
