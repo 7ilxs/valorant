@@ -160,7 +160,7 @@
       "enemyHighlightWidth": 1,
       "enemyHighlightIntensity": 1,
       "enemyHighlightWidenAtDistance": true,
-      "botModelStyle": "training_bot",
+      "botModelStyle": "agent",
       "hitFlashEnabled": true,
       "deathMarkerEnabled": true,
       "weaponTracersEnabled": true,
@@ -174,7 +174,7 @@
       "viewModelFov": 70,
       "viewModelHand": "right",
       "viewModelVisible": true,
-      "useLegacyWeaponVmesh": false,
+      "useLegacyWeaponVmesh": true,
       "volume": 0.68,
       "masterMuted": false,
       "weaponVolume": 0.85,
@@ -279,6 +279,6 @@
       "groundGridOverlay": false,
       "botDifficulty": "normal"
     },
-    "updatedAt": 1796343106680
+    "updatedAt": 1796607116380
   }
 }

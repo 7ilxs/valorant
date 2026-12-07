@@ -10414,7 +10414,8 @@ export class TacticalGameEngine {
       this.playerVel.z * dt,
       PLAYER_RADIUS,
       this.playerVel,
-      activePlayerHeight
+      activePlayerHeight,
+      wasGrounded
     );
 
     const steppedUpThisFrame = this.playerPos.y > preSlideY + 0.01;
@@ -10436,15 +10437,32 @@ export class TacticalGameEngine {
     }
     this.playerPos.y = nextY;
 
-    const stepAllowance = this.driveArena ? DRIVE_3D_STEP_HEIGHT : PLAYER_STEP_HEIGHT;
-    const sweepMaxSupportY = Math.max(preSlideY, this.playerPos.y) + stepAllowance;
+    const isRisingJump = !wasGrounded && this.playerVel.y > 0.25;
+    const stepAllowance = this.driveArena
+      ? isRisingJump
+        ? 0.04
+        : wasGrounded
+        ? DRIVE_3D_STEP_HEIGHT
+        : 0.24
+      : PLAYER_STEP_HEIGHT;
+    const sweepTopY = Math.max(preSlideY, this.playerPos.y);
+    const sweepMaxSupportY = sweepTopY + stepAllowance;
     const supportY = this.getSupportHeight(
       this.playerPos.x,
       this.playerPos.z,
       sweepMaxSupportY,
-      PLAYER_RADIUS
+      PLAYER_RADIUS,
+      this.playerPos.y,
+      wasGrounded
     );
-    if (this.playerPos.y <= supportY) {
+    // Stick smoothly when descending ramps/stairs while grounded (within 0.42m), and land cleanly on crates/slopes
+    const stickDownSlope =
+      this.driveArena !== null &&
+      wasGrounded &&
+      this.playerVel.y <= 0.05 &&
+      this.playerPos.y > supportY &&
+      this.playerPos.y - supportY <= 0.42;
+    if (this.playerPos.y <= supportY || stickDownSlope) {
       this.playerPos.y = supportY;
       this.playerVel.y = 0;
       this.playerGrounded = true;
@@ -10654,7 +10672,8 @@ export class TacticalGameEngine {
     dz: number,
     radius: number,
     velToSlide?: THREE.Vector3,
-    capsuleHeight = PLAYER_HEIGHT
+    capsuleHeight = PLAYER_HEIGHT,
+    isGrounded = true
   ) {
     if (this.driveArena) {
       const slide = this.driveArena.physics.resolveCapsuleSlide(
@@ -10663,7 +10682,8 @@ export class TacticalGameEngine {
         dz,
         radius,
         capsuleHeight,
-        DRIVE_3D_STEP_HEIGHT - 0.02
+        DRIVE_3D_STEP_HEIGHT - 0.02,
+        isGrounded
       );
 
       // Project horizontal velocity onto wall tangent so diagonal contact slides smoothly without snagging
@@ -10830,23 +10850,34 @@ export class TacticalGameEngine {
     this.customAbilities?.resolveWallCollision(pos, radius);
   }
 
-  private getSupportHeight(x: number, z: number, maxStepY: number, radius: number): number {
+  private getSupportHeight(
+    x: number,
+    z: number,
+    maxStepY: number,
+    radius: number,
+    fallMinY?: number,
+    allowStepRetry = true
+  ): number {
     if (this.driveArena) {
       const footY = maxStepY - DRIVE_3D_STEP_HEIGHT;
-      const triY = this.driveArena.physics.getGroundHeight(x, z, footY, DRIVE_3D_STEP_HEIGHT);
+      const lowY = fallMinY !== undefined ? Math.min(footY, fallMinY) : footY;
+      const triY = this.driveArena.physics.getGroundHeight(x, z, footY, DRIVE_3D_STEP_HEIGHT, lowY);
       if (triY !== null) return triY;
-      const gentleStepRetry = this.driveArena.physics.getGroundHeight(
-        x,
-        z,
-        footY + 0.3,
-        DRIVE_3D_STEP_HEIGHT + 0.35
-      );
-      if (gentleStepRetry !== null) return gentleStepRetry;
+      if (allowStepRetry) {
+        const gentleStepRetry = this.driveArena.physics.getGroundHeight(
+          x,
+          z,
+          footY + 0.3,
+          DRIVE_3D_STEP_HEIGHT + 0.35,
+          lowY
+        );
+        if (gentleStepRetry !== null) return gentleStepRetry;
+      }
       // Hold safe grounded elevation across tiny mesh seams so player never falls through the world
       if (this.hasLastSafePlayerPos) {
-        return Math.max(footY, this.lastSafePlayerPos.y);
+        return Math.max(lowY, this.lastSafePlayerPos.y);
       }
-      return Math.max(this.driveArena.meta.bounds.floorY - 2.0, footY);
+      return Math.max(this.driveArena.meta.bounds.floorY - 2.0, lowY);
     }
 
     let inChasm = false;

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import * as THREE from 'three';
 import {
@@ -2019,6 +2021,135 @@ describe('Full .glb Character & Weapon Replacement Pipeline (SkeletonUtils, Anim
       boltGeo.dispose();
       recMat.dispose();
     }
+  });
+});
+
+describe('Ascent Rear Cliff Attacker Spawn & Slope/Crate Anti-Penetration Physics', () => {
+  it('places Ascent Attacker spawns on the rear cliff terrace and guards the cliff edge while allowing A-Heaven elevations', () => {
+    const meta = JSON.parse(
+      fs.readFileSync(path.resolve('public/models/maps/drive_ascent.meta.json'), 'utf8')
+    );
+    assert.ok(meta.bounds.maxZ >= 74, `Ascent bounds.maxZ (${meta.bounds.maxZ}) must cover rear cliff terrace`);
+    assert.ok(Array.isArray(meta.attackerSpawns) && meta.attackerSpawns.length >= 5);
+    for (const sp of meta.attackerSpawns) {
+      assert.ok(sp.z >= 66 && sp.z <= 73, `Attacker spawn z=${sp.z} should be on the rear cliff terrace`);
+      assert.ok(sp.x >= -17 && sp.x <= -8, `Attacker spawn x=${sp.x} should be on the rear cliff terrace`);
+    }
+
+    const root = new THREE.Group();
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial());
+    floor.rotation.x = -Math.PI / 2;
+    floor.userData.__isCollidable = true;
+    root.add(floor);
+    const phys = new DriveMapPhysics(root, meta.bounds, 'ascent');
+
+    assert.equal(phys.isWithinOfficialMapFootprint(-13.5, 1.5, 71.0, true), true);
+    assert.equal(phys.isWithinOfficialMapFootprint(-13.5, 1.5, 75.5, true), false);
+    assert.equal(phys.isWithinOfficialMapFootprint(-5.0, 1.5, 72.0, true), false);
+    assert.equal(phys.isWithinOfficialMapFootprint(32.0, 5.8, -42.5, true), true);
+    assert.equal(phys.isWithinOfficialMapFootprint(56.0, 6.4, -25.0, true), true);
+  });
+
+  it('supports inverted-winding crate tops and ramps without dropping through to the floor underneath', () => {
+    const root = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial();
+
+    const floorGeo = new THREE.PlaneGeometry(20, 20);
+    floorGeo.rotateX(-Math.PI / 2);
+    const floorMesh = new THREE.Mesh(floorGeo, mat);
+    floorMesh.userData.__isCollidable = true;
+    root.add(floorMesh);
+
+    const crateTopGeo = new THREE.PlaneGeometry(2.4, 2.4);
+    crateTopGeo.rotateX(Math.PI / 2);
+    const crateTopMesh = new THREE.Mesh(crateTopGeo, mat);
+    crateTopMesh.position.set(0, 1.25, 0);
+    crateTopMesh.userData.__isCollidable = true;
+    root.add(crateTopMesh);
+
+    const rampGeo = new THREE.PlaneGeometry(3.0, Math.hypot(4.0, 2.0));
+    rampGeo.rotateX(Math.PI / 2 - Math.atan2(2.0, 4.0));
+    const rampMesh = new THREE.Mesh(rampGeo, mat);
+    rampMesh.position.set(0, 1.0, 6.0);
+    rampMesh.userData.__isCollidable = true;
+    root.add(rampMesh);
+
+    root.updateMatrixWorld(true);
+    const phys = new DriveMapPhysics(
+      root,
+      { minX: -12, maxX: 12, minZ: -12, maxZ: 12, floorY: 0 },
+      'ascent'
+    );
+
+    const crateGy = phys.getGroundHeight(0, 0, 1.25, 0.66, 1.2);
+    assert.ok(crateGy !== null && Math.abs(crateGy - 1.25) < 0.05, `Expected crate top 1.25m, got ${crateGy}`);
+
+    const landGy = phys.getGroundHeight(0, 0, 1.5, 0.24, 1.1);
+    assert.ok(landGy !== null && Math.abs(landGy - 1.25) < 0.05, `Expected swept landing 1.25m, got ${landGy}`);
+
+    const recY = phys.recoverSunkSurfaceY(0, 0, 0.6, 1.75);
+    assert.ok(recY !== null && Math.abs(recY - 1.25) < 0.05, `Expected sunk recovery to 1.25m, got ${recY}`);
+
+    let curY = phys.getGroundHeight(0, 4.5, 0.3, 0.66) ?? 0;
+    for (let z = 4.6; z <= 7.5; z += 0.2) {
+      const nextGy = phys.getGroundHeight(0, z, curY, 0.66, curY);
+      assert.ok(nextGy !== null && nextGy >= curY - 0.05, `Ramp dropped at z=${z.toFixed(1)}: ${curY} -> ${nextGy}`);
+      curY = nextGy;
+    }
+    assert.ok(curY > 1.5, `Expected climbing ramp above 1.5m, ended at ${curY}`);
+
+    floorGeo.dispose();
+    crateTopGeo.dispose();
+    rampGeo.dispose();
+    mat.dispose();
+  });
+
+  it('blocks airborne capsules from penetrating horizontally through the side wall of a hollow crate', () => {
+    const root = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial();
+
+    const floorGeo = new THREE.PlaneGeometry(20, 20);
+    floorGeo.rotateX(-Math.PI / 2);
+    const floor = new THREE.Mesh(floorGeo, mat);
+    floor.userData.__isCollidable = true;
+    root.add(floor);
+
+    const crateGeo = new THREE.BoxGeometry(2.0, 1.3, 2.0);
+    const crate = new THREE.Mesh(crateGeo, mat);
+    crate.position.set(0, 0.65, -3.0);
+    crate.userData.__isCollidable = true;
+    root.add(crate);
+
+    root.updateMatrixWorld(true);
+    const phys = new DriveMapPhysics(
+      root,
+      { minX: -12, maxX: 12, minZ: -12, maxZ: 12, floorY: 0 },
+      'ascent'
+    );
+
+    const airPos = new THREE.Vector3(0, 0.72, -1.4);
+    for (let i = 0; i < 12; i++) {
+      phys.resolveCapsuleSlide(airPos, 0, -0.15, 0.35, 1.75, 0.64, false);
+    }
+    assert.ok(
+      airPos.z >= -1.68,
+      `Airborne capsule should stop outside crate wall (z >= -1.68), got z=${airPos.z.toFixed(2)}`
+    );
+
+    const topPos = new THREE.Vector3(0, 1.34, -1.4);
+    for (let i = 0; i < 12; i++) {
+      phys.resolveCapsuleSlide(topPos, 0, -0.15, 0.35, 1.75, 0.64, false);
+    }
+    assert.ok(topPos.z < -2.4, `High jump should clear crate top, got z=${topPos.z.toFixed(2)}`);
+    const topSupport = phys.getGroundHeight(topPos.x, topPos.z, topPos.y, 0.24, 1.25);
+    assert.ok(
+      topSupport !== null && Math.abs(topSupport - 1.3) < 0.05,
+      `Expected solid crate top support at 1.30m, got ${topSupport}`
+    );
+
+    floorGeo.dispose();
+    crateGeo.dispose();
+    mat.dispose();
   });
 });
 

@@ -481,10 +481,10 @@ export class DriveMapPhysics {
       if (maxCx - minCx > 120 || maxCz - minCz > 120) continue;
 
       // Strict non-overlapping floor/wall partition:
-      // Walkable floors, stair treads & ramps (<= ~61 deg slope) NEVER enter wallCells,
+      // Walkable floors, stair treads & ramps (<= ~63 deg slope) NEVER enter wallCells,
       // eliminating backward wall-push snagging on sloped ramps & beveled 3D staircases.
-      const isFloor = absNy >= 0.48;
-      const isWall = absNy < 0.48;
+      const isFloor = absNy >= 0.45;
+      const isWall = absNy < 0.45;
 
       for (let gx = minCx; gx <= maxCx; gx++) {
         for (let gz = minCz; gz <= maxCz; gz++) {
@@ -543,14 +543,24 @@ export class DriveMapPhysics {
 
     if (this.mapId === 'ascent') {
       if (y < -3.8) return false;
-      if (checkFloorElevation && y > 4.45) return false;
+      // Allow Ascent A-Heaven ramp/deck (up to ~6.3m) and A-Site stacked crates (up to ~6.5m) while excluding rooftops
+      if (checkFloorElevation && y > 7.6) return false;
       // West of B Site: deep Venice canal water/seabed below the B Boathouse walkway is out-of-bounds
       if (x < -53.2 && y < -1.55) {
         return false;
       }
+      // Rear Attacker Spawn floating-island cliff terrace perimeter (z > 59.0):
+      // Keeps players safely on the rear cliff-side terrace without dropping off the open cliff into the sky void.
+      if (z > 59.0) {
+        if (z > 74.2) return false;
+        if (x < -17.8) return false;
+        const maxTerraceX = z > 69.2 ? -10.5 : -3.8;
+        if (x > maxTerraceX) return false;
+      }
     } else if (this.mapId === 'bind') {
       if (y < -1.6) return false;
-      if (checkFloorElevation && y > 4.75) return false;
+      // Allow Bind elevated Heaven/Hookah walkways & stacked crates (up to ~7.1m) while excluding outer rooftops
+      if (checkFloorElevation && y > 7.6) return false;
     }
 
     return true;
@@ -620,14 +630,30 @@ export class DriveMapPhysics {
   }
 
   /**
-   * Samples exact walkable floor/ramp/grass surface height beneath (x, z) within [footY - 8, footY + stepUp].
-   * Prioritizes upward-facing walkable surfaces (ny >= 0.48) near footY before falling back to lower decks,
-   * outer seam-bridging rings, or inverted-winding faces so players never lock onto undersides or drop through seams.
+   * Samples exact walkable floor/ramp/crate surface height beneath (x, z) within [minFootY - 8, footY + stepUp].
+   * Handles both upward-facing (ny >= 0.45) and inverted-winding/double-sided GLB crate tops & ramps (ny <= -0.45)
+   * without dropping through to deeper floors underneath, while still preferring the upward top face of thin slabs.
    */
-  public getGroundHeight(x: number, z: number, footY: number, stepUp = 0.66): number | null {
+  public getGroundHeight(
+    x: number,
+    z: number,
+    footY: number,
+    stepUp = 0.66,
+    fallMinY = footY
+  ): number | null {
     const maxYAllowed = footY + stepUp;
-    const minYAllowed = footY - 8.0;
-    const nearFloorCutoff = footY - 0.95;
+    const baseLowY = Math.min(footY, fallMinY);
+    const minYAllowed = baseLowY - 8.0;
+    const nearFloorCutoff = baseLowY - 0.95;
+
+    const pickSurface = (upY: number, anyY: number): number => {
+      if (upY > -Infinity && anyY > -Infinity) {
+        // Keep a genuinely higher inverted-winding surface (e.g. crate top / ramp above main floor),
+        // while preferring the upward-facing top surface over a nearly coplanar slab underside.
+        return anyY > upY + 0.08 ? anyY : upY;
+      }
+      return upY > -Infinity ? upY : anyY;
+    };
 
     const samplePoint = (sx: number, sz: number) => {
       let upNear = -Infinity;
@@ -639,7 +665,7 @@ export class DriveMapPhysics {
       const gz = Math.floor(sz / CELL_SIZE);
       const arr = this.floorCells.get(cellKey(gx, gz));
       if (!arr) {
-        return { upNear, upDeep, anyNear, anyDeep };
+        return { near: -Infinity, deep: -Infinity };
       }
 
       for (let i = 0; i < arr.length; i++) {
@@ -673,7 +699,7 @@ export class DriveMapPhysics {
         if (hy > maxYAllowed || hy < minYAllowed) continue;
         if (!this.isWithinOfficialMapFootprint(sx, hy, sz, true)) continue;
 
-        const isUpward = this.tris[o + 10] >= 0.48;
+        const isUpward = this.tris[o + 10] >= 0.45;
         if (hy >= nearFloorCutoff) {
           if (isUpward && hy > upNear) upNear = hy;
           if (hy > anyNear) anyNear = hy;
@@ -683,7 +709,10 @@ export class DriveMapPhysics {
         }
       }
 
-      return { upNear, upDeep, anyNear, anyDeep };
+      return {
+        near: pickSurface(upNear, anyNear),
+        deep: pickSurface(upDeep, anyDeep),
+      };
     };
 
     const center = samplePoint(x, z);
@@ -699,28 +728,24 @@ export class DriveMapPhysics {
       [-0.16, -0.16],
     ];
 
-    let innerUpNear = -Infinity;
-    let innerUpDeep = -Infinity;
-    let innerAnyNear = -Infinity;
-    let innerAnyDeep = -Infinity;
+    let innerNear = -Infinity;
+    let innerDeep = -Infinity;
     for (let s = 0; s < innerOffsets.length; s++) {
       const r = samplePoint(x + innerOffsets[s][0], z + innerOffsets[s][1]);
-      if (r.upNear > innerUpNear) innerUpNear = r.upNear;
-      if (r.upDeep > innerUpDeep) innerUpDeep = r.upDeep;
-      if (r.anyNear > innerAnyNear) innerAnyNear = r.anyNear;
-      if (r.anyDeep > innerAnyDeep) innerAnyDeep = r.anyDeep;
+      if (r.near > innerNear) innerNear = r.near;
+      if (r.deep > innerDeep) innerDeep = r.deep;
     }
 
-    // Prefer exact center upward near floor; allow gentle seam/slope smoothing from inner ring (<= +0.24m),
+    // Prefer exact center near floor; allow gentle seam/slope/crate-rim smoothing from inner ring (<= +0.34m),
     // and bridge seamlessly if center lies over a tiny triangle gap
-    if (center.upNear > -Infinity) {
-      if (innerUpNear > center.upNear && innerUpNear - center.upNear <= 0.24) {
-        return innerUpNear;
+    if (center.near > -Infinity) {
+      if (innerNear > center.near && innerNear - center.near <= 0.34) {
+        return innerNear;
       }
-      return center.upNear;
+      return center.near;
     }
-    if (innerUpNear > -Infinity) {
-      return innerUpNear;
+    if (innerNear > -Infinity) {
+      return innerNear;
     }
 
     // Secondary wider seam-bridge ring (only reached when neither center nor 0.22m ring hits a near floor)
@@ -738,30 +763,18 @@ export class DriveMapPhysics {
       [0, 0.68],
       [0, -0.68],
     ];
-    let outerUpNear = -Infinity;
-    let outerUpDeep = -Infinity;
-    let outerAnyNear = -Infinity;
-    let outerAnyDeep = -Infinity;
+    let outerNear = -Infinity;
+    let outerDeep = -Infinity;
     for (let s = 0; s < fallbackOffsets.length; s++) {
       const r = samplePoint(x + fallbackOffsets[s][0], z + fallbackOffsets[s][1]);
-      if (r.upNear > outerUpNear) outerUpNear = r.upNear;
-      if (r.upDeep > outerUpDeep) outerUpDeep = r.upDeep;
-      if (r.anyNear > outerAnyNear) outerAnyNear = r.anyNear;
-      if (r.anyDeep > outerAnyDeep) outerAnyDeep = r.anyDeep;
+      if (r.near > outerNear) outerNear = r.near;
+      if (r.deep > outerDeep) outerDeep = r.deep;
     }
 
-    if (outerUpNear > -Infinity) return outerUpNear;
-    if (center.upDeep > -Infinity) return center.upDeep;
-    if (innerUpDeep > -Infinity) return innerUpDeep;
-    if (outerUpDeep > -Infinity) return outerUpDeep;
-
-    // Last resort for single-sided GLB faces with inverted triangle winding
-    if (center.anyNear > -Infinity) return center.anyNear;
-    if (innerAnyNear > -Infinity) return innerAnyNear;
-    if (outerAnyNear > -Infinity) return outerAnyNear;
-    if (center.anyDeep > -Infinity) return center.anyDeep;
-    if (innerAnyDeep > -Infinity) return innerAnyDeep;
-    if (outerAnyDeep > -Infinity) return outerAnyDeep;
+    if (outerNear > -Infinity) return outerNear;
+    if (center.deep > -Infinity) return center.deep;
+    if (innerDeep > -Infinity) return innerDeep;
+    if (outerDeep > -Infinity) return outerDeep;
     return null;
   }
 
@@ -803,7 +816,7 @@ export class DriveMapPhysics {
 
       for (let i = 0; i < arr.length; i++) {
         const o = arr[i] * TRI_STRIDE;
-        if (this.tris[o + 10] < 0.48) continue;
+        if (Math.abs(this.tris[o + 10]) < 0.45) continue;
         if (this.tris[o + 12] > maxSearchY || this.tris[o + 13] < minSearchY) continue;
 
         const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
@@ -907,7 +920,7 @@ export class DriveMapPhysics {
         for (let si = 0; si < sweepYs.length; si++) {
           sweepOrig.set(prevX, sweepYs[si], prevZ);
           const hit = this.raycast(sweepOrig, sweepDir, probeRange);
-          if (hit && Math.abs(hit.normal.y) < 0.48 && hit.dist < nearestHitDist) {
+          if (hit && Math.abs(hit.normal.y) < 0.45 && hit.dist < nearestHitDist) {
             nearestHitDist = hit.dist;
             hitNx = hit.normal.x;
             hitNz = hit.normal.z;
@@ -1071,7 +1084,7 @@ export class DriveMapPhysics {
         sweepDir.set(finalDx / finalDist, 0, finalDz / finalDist);
         sweepOrig.set(prevX, midProbeY, prevZ);
         const crossHit = this.raycast(sweepOrig, sweepDir, finalDist + 0.04);
-        if (crossHit && Math.abs(crossHit.normal.y) < 0.48 && crossHit.dist <= finalDist) {
+        if (crossHit && Math.abs(crossHit.normal.y) < 0.45 && crossHit.dist <= finalDist) {
           const safeBack = Math.max(0, crossHit.dist - 0.04);
           pos.x = prevX + sweepDir.x * safeBack;
           pos.z = prevZ + sweepDir.z * safeBack;
@@ -1106,10 +1119,11 @@ export class DriveMapPhysics {
 
   /**
    * Sub-stepped capsule-vs-wall-triangle movement with true Source/VALORANT Slide-and-Step stair climbing:
-   * - Tests horizontal slide first; if obstructed by a low stair riser/curb/threshold, lifts capsule by
-   *   stepHeight (with ceiling headroom verification), advances horizontally, and snaps down onto the
-   *   valid walkable stair tread (<= startY + stepHeight + 0.08m).
-   * - Real walls & 1m+ cover boxes remain 100% solid while every 3D staircase climbs smoothly with zero snag.
+   * - Tests horizontal slide FIRST at true feet clearance (0.18m grounded, 0.05m airborne) so capsules
+   *   NEVER penetrate horizontally through the side walls of hollow crates or ramps while jumping or walking.
+   * - If obstructed by a stair riser, curb, or climbable crate lip, lifts capsule by effectiveStep
+   *   (with ceiling headroom verification), advances horizontally, and ONLY commits the step-up if a
+   *   verified walkable surface (`landY`) exists directly underneath with clear headroom.
    */
   public resolveCapsuleSlide(
     pos: THREE.Vector3,
@@ -1117,41 +1131,66 @@ export class DriveMapPhysics {
     dz: number,
     radius = 0.35,
     height = 1.75,
-    stepHeight = 0.64
+    stepHeight = 0.64,
+    isGrounded = true
   ): CapsuleSlideResult {
     const startX = pos.x;
     const startY = pos.y;
     const startZ = pos.z;
     const reqDist = Math.hypot(dx, dz);
 
-    const baseRes = this.runCapsuleSlideAtY(pos, dx, dz, radius, height, stepHeight);
-    if (!baseRes.hitWall || reqDist < 1e-4 || stepHeight <= 0.05) {
+    // True feet clearance prevents skipping crate/ramp side walls without verifying a walkable top surface
+    const baseFootClearance = isGrounded ? Math.min(0.18, Math.max(0.05, stepHeight)) : 0.05;
+    const baseRes = this.runCapsuleSlideAtY(pos, dx, dz, radius, height, baseFootClearance);
+
+    const effectiveStep = isGrounded ? stepHeight : Math.min(0.24, stepHeight);
+    if (!baseRes.hitWall || reqDist < 1e-4 || effectiveStep <= baseFootClearance + 0.02) {
       return baseRes;
     }
 
-    const baseMoved = Math.hypot(pos.x - startX, pos.z - startZ);
-    if (baseMoved >= reqDist * 0.9) {
+    const dirX = reqDist > 1e-6 ? dx / reqDist : 0;
+    const dirZ = reqDist > 1e-6 ? dz / reqDist : 0;
+    // Measure SIGNED forward progress along intended movement direction (backward pushout counts as negative!)
+    const baseProgress = (pos.x - startX) * dirX + (pos.z - startZ) * dirZ;
+    if (baseProgress >= reqDist * 0.9) {
       return baseRes;
     }
 
-    // Verify overhead clearance before attempting stair step-up so we never clip into low lintels
+    // Verify overhead clearance before attempting stair/ledge step-up so we never clip into low lintels
     _vA.set(startX, startY + 0.6, startZ);
     _vB.set(0, 1, 0);
-    const ceilAtStart = this.raycast(_vA, _vB, height + stepHeight - 0.5);
+    const ceilAtStart = this.raycast(_vA, _vB, height + effectiveStep - 0.5);
     const maxLift = ceilAtStart
-      ? Math.min(stepHeight, Math.max(0, ceilAtStart.dist - (height - 0.58)))
-      : stepHeight;
-    if (maxLift < 0.16) {
+      ? Math.min(effectiveStep, Math.max(0, ceilAtStart.dist - (height - 0.58)))
+      : effectiveStep;
+    if (maxLift < 0.12) {
       return baseRes;
     }
 
     const tryPos = new THREE.Vector3(startX, startY + maxLift, startZ);
-    this.runCapsuleSlideAtY(tryPos, dx, dz, radius, height, 0.12);
-    const stepMoved = Math.hypot(tryPos.x - startX, tryPos.z - startZ);
+    this.runCapsuleSlideAtY(tryPos, dx, dz, radius, height, 0.08);
+    const stepProgress = (tryPos.x - startX) * dirX + (tryPos.z - startZ) * dirZ;
 
-    if (stepMoved > baseMoved + 0.012) {
-      const landY = this.getGroundHeight(tryPos.x, tryPos.z, startY, maxLift + 0.14);
-      if (landY !== null && landY <= startY + maxLift + 0.08 && landY >= startY - 0.25) {
+    if (stepProgress > Math.max(0, baseProgress) + 0.012) {
+      const centerLandY = this.getGroundHeight(tryPos.x, tryPos.z, startY, maxLift + 0.12);
+      // Also probe leading edge of the foot capsule so stepping over a stair riser onto a tread
+      // within `radius` ahead lifts smoothly onto the tread instead of snagging on the next frame
+      const leadLandY = this.getGroundHeight(
+        tryPos.x + dirX * radius * 0.85,
+        tryPos.z + dirZ * radius * 0.85,
+        startY,
+        maxLift + 0.12
+      );
+      let landY = centerLandY;
+      if (
+        leadLandY !== null &&
+        leadLandY <= startY + maxLift + 0.08 &&
+        (landY === null || leadLandY > landY)
+      ) {
+        landY = leadLandY;
+      }
+      const minAcceptableLandY = isGrounded ? startY - 0.25 : startY - 0.04;
+      if (landY !== null && landY <= startY + maxLift + 0.08 && landY >= minAcceptableLandY) {
         // Verify headroom at landing tread so player doesn't wedge under a low ceiling
         _vA.set(tryPos.x, landY + 0.5, tryPos.z);
         _vB.set(0, 1, 0);
