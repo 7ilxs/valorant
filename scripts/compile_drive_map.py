@@ -475,7 +475,7 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
         totvert = struct.unpack_from('<i', data, mds + me_totvert_off)[0]
         totpoly = struct.unpack_from('<i', data, mds + me_totpoly_off)[0]
         totloop = struct.unpack_from('<i', data, mds + me_totloop_off)[0]
-        if totvert <= 2 or totpoly <= 0 or totloop <= 2 or totpoly > 25000:
+        if totvert <= 2 or totpoly <= 0 or totloop <= 2 or totpoly > 45000:
             continue
 
         # Positions from vdata 'position' (type 48 = CD_PROP_FLOAT3)
@@ -654,9 +654,17 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
             })
 
         if prims:
+            tri_cnt = sum(len(pr['idx']) // 3 for pr in prims)
+            byte_est = sum(
+                (len(pr['pos']) + len(pr['norm']) + len(pr['uv'])) * 4
+                + len(pr['idx']) * (2 if (max(pr['idx']) < 65536) else 4)
+                for pr in prims
+            )
             parsed_meshes[mptr] = {
                 'bbox': (min_x, min_y, min_z, max_x, max_y, max_z),
                 'extent': extent,
+                'tris': tri_cnt,
+                'byte_est': byte_est,
                 'prims': prims,
             }
 
@@ -821,27 +829,45 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
                     if ztag:
                         zone_pts[ztag].append((tx, ty, tz))
 
-    # Determine dominant main ground floor Y (lowest major percentile of horizontal surfaces, avoiding roofs!)
+    # Determine dominant main ground floor Y using vertical histogram mode (avoids deep ocean/chasm/roof skew!)
     cell_low_ys = []
     cell_coords = []
     for (gx, gz), ys in floor_cells.items():
-        # Filter out roof heights (> 6m above median) by taking lower cluster
         ys.sort()
         y_low = ys[0]
         cell_low_ys.append(y_low)
         cell_coords.append((gx * 1.5, y_low, gz * 1.5))
 
-    cell_low_ys.sort()
-    if cell_low_ys:
-        floor_y_ref = cell_low_ys[int(len(cell_low_ys) * 0.28)]
+    def dominant_floor_y(ys_list):
+        if not ys_list:
+            return med_z
+        # 1.5m vertical histogram bins; favor dense main ground tier over roofs or deep abyssal floors
+        bins = {}
+        for yv in ys_list:
+            b = int(math.floor(yv / 1.5))
+            bins[b] = bins.get(b, 0) + 1
+        # Pick the densest 3m window (b and b+1)
+        best_bin = max(bins.keys(), key=lambda b: bins.get(b, 0) + bins.get(b + 1, 0))
+        cluster = sorted(yv for yv in ys_list if best_bin * 1.5 <= yv <= (best_bin + 2) * 1.5)
+        return cluster[len(cluster) // 3] if cluster else sorted(ys_list)[int(len(ys_list) * 0.28)]
+
+    all_zone_ys = [
+        p[1]
+        for zkey in ('atk', 'def', 'siteA', 'siteB', 'siteC', 'mid')
+        for p in zone_pts.get(zkey, [])
+    ]
+    if len(all_zone_ys) >= 40:
+        floor_y_ref = dominant_floor_y(all_zone_ys)
+    elif cell_low_ys:
+        floor_y_ref = dominant_floor_y(cell_low_ys)
     else:
         floor_y_ref = med_z
 
-    # Filter walkable cells near playable floor height [-3.5m .. +5.5m above floor_y_ref]
+    # Filter walkable cells near playable floor height [-4.0m .. +7.0m above floor_y_ref]
     walkable = [
         (x, y, z)
         for (x, y, z) in cell_coords
-        if (floor_y_ref - 3.5) <= y <= (floor_y_ref + 5.5)
+        if (floor_y_ref - 4.0) <= y <= (floor_y_ref + 7.0)
     ]
     if not walkable:
         walkable = cell_coords or [(med_x, floor_y_ref, -med_y)]
@@ -857,8 +883,8 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
         return (pt[0] - center_tx, pt[1] - floor_y_ref, pt[2] - center_tz)
 
     walkable_shifted = [shift_pt(p) for p in walkable]
-    # Keep inner walkable set within 52m of center
-    walkable_core = [p for p in walkable_shifted if math.hypot(p[0], p[2]) <= 55.0]
+    # Keep inner walkable set within 62m of center (large maps like Breeze/Icebox/Lotus span ~100-115m)
+    walkable_core = [p for p in walkable_shifted if math.hypot(p[0], p[2]) <= 62.0]
     if len(walkable_core) < 20:
         walkable_core = walkable_shifted
 
@@ -877,8 +903,40 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
     scored_walk = [(openness_score(p), p) for p in walkable_core]
     open_walk = [p for sc, p in scored_walk if sc >= 7] or walkable_core
 
+    # Keep only cells belonging to major connected floor regions (eliminates stray floating vista islands)
+    cell_to_pt = {(int(round(p[0] / 1.5)), int(round(p[2] / 1.5))): p for p in open_walk}
+    visited_c = set()
+    components = []
+    for ckey in cell_to_pt.keys():
+        if ckey in visited_c:
+            continue
+        comp = []
+        q = [ckey]
+        visited_c.add(ckey)
+        while q:
+            cx_g, cz_g = q.pop()
+            comp.append(cell_to_pt[(cx_g, cz_g)])
+            for dx in (-2, -1, 0, 1, 2):
+                for dz in (-2, -1, 0, 1, 2):
+                    if dx == 0 and dz == 0:
+                        continue
+                    nb = (cx_g + dx, cz_g + dz)
+                    if nb in cell_to_pt and nb not in visited_c:
+                        visited_c.add(nb)
+                        q.append(nb)
+        components.append(comp)
+    if components:
+        components.sort(key=len, reverse=True)
+        largest_len = len(components[0])
+        main_open_walk = []
+        for comp in components:
+            if len(comp) >= max(16, int(largest_len * 0.12)):
+                main_open_walk.extend(comp)
+        if len(main_open_walk) >= 24:
+            open_walk = main_open_walk
+
     def pick_zone_center(ztag, fallback_filter):
-        pts = [shift_pt(p) for p in zone_pts.get(ztag, []) if (floor_y_ref - 3.5) <= p[1] <= (floor_y_ref + 5.5)]
+        pts = [shift_pt(p) for p in zone_pts.get(ztag, []) if (floor_y_ref - 4.0) <= p[1] <= (floor_y_ref + 6.5)]
         if pts:
             mx = sum(p[0] for p in pts) / len(pts)
             mz = sum(p[2] for p in pts) / len(pts)
@@ -907,6 +965,29 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
         site_a_center = min(open_walk, key=lambda p: p[0])
         site_b_center = max(open_walk, key=lambda p: p[0])
 
+    is_three_site = map_id.lower() in ('haven', 'lotus')
+    site_c_center = None
+    if is_three_site:
+        site_c_center = pick_zone_center(
+            'siteC',
+            lambda p: min(
+                math.hypot(p[0] - site_a_center[0], p[2] - site_a_center[2]),
+                math.hypot(p[0] - site_b_center[0], p[2] - site_b_center[2]),
+            ) > 12.0,
+        )
+        if (
+            math.hypot(site_c_center[0] - site_a_center[0], site_c_center[2] - site_a_center[2]) < 10.0
+            or math.hypot(site_c_center[0] - site_b_center[0], site_c_center[2] - site_b_center[2]) < 10.0
+        ):
+            site_c_center = max(
+                open_walk,
+                key=lambda p: min(
+                    math.hypot(p[0] - site_a_center[0], p[2] - site_a_center[2]),
+                    math.hypot(p[0] - site_b_center[0], p[2] - site_b_center[2]),
+                    math.hypot(p[0] - atk_center[0], p[2] - atk_center[2]),
+                ),
+            )
+
     def pick_cluster_spawns(center, count=5):
         # Pick `count` open walkable points near `center`, spaced >= 1.6m apart
         by_dist = sorted(open_walk, key=lambda p: math.hypot(p[0] - center[0], p[2] - center[2]))
@@ -926,6 +1007,8 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
     # Pick 32 evenly distributed walkable waypoints across corridors, mid, sites, and spawns
     waypoints = []
     wp_seeds = [atk_center, def_center, site_a_center, site_b_center]
+    if site_c_center is not None:
+        wp_seeds.append(site_c_center)
     for p in wp_seeds:
         waypoints.append(p)
     # Greedily pick farthest-point samples from open_walk
@@ -1027,6 +1110,117 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
             'radius': 6.0,
         },
     ]
+    if site_c_center is not None:
+        sites_meta.append({
+            'id': 'C',
+            'label': 'SITE C',
+            'x': round(site_c_center[0], 2),
+            'y': round(site_c_center[1], 2),
+            'z': round(site_c_center[2], 2),
+            'radius': 6.0,
+        })
+
+    # 7b. Cloudflare Pages 25 MiB Size Guard (target <= 22.8 MiB)
+    # Preserves ALL structural floors, walls, ramps, stairs, cover crates, and doors while trimming tiny ultra-high-poly clutter if needed.
+    MAX_TARGET_BYTES = int(22.6 * 1024 * 1024)
+    STRUCTURAL_KEEP_RE = re.compile(
+        r'(floor|wall|ground|ramp|stair|step|crate|box|radianite|pillar|column|door|gate|arch|bridge|platform|deck|roof|ceil|site|terrain|curb|ledge|walkway|tunnel|hall|mid|spawn|tower|heaven|hell|main|hookah|shower|elbow|kitchen|boiler|tube|nest|dish|arcade|tree|rubble|mound|zip|tp|teleporter)',
+        re.IGNORECASE,
+    )
+    CLUTTER_NAME_RE = re.compile(
+        r'(foliage|plant|tree_?leaf|leaf|leaves|grass|vine|ivy|bush|flower|pot|wire|cable|rope|chain|debris|trash|paper|bottle|mug|book|chair|stool|lamp|lantern|sign|banner|cloth|curtain|awning|flag|pipe_?small|bolt|screw|vent_?small|graffiti|decal|rope|bird|fish|pigeon)',
+        re.IGNORECASE,
+    )
+
+    used_final_mesh_ptrs = set(o['data'] for _, o, _, _ in final_objs)
+    mesh_bytes = sum(parsed_meshes[mptr]['byte_est'] for mptr in used_final_mesh_ptrs)
+    tex_bytes = sum(len(v) for v in jpeg_by_img_ptr.values())
+    json_est_bytes = len(final_objs) * 190 + len(used_final_mesh_ptrs) * 420 + 180_000
+
+    # If textures + geometry exceed budget, first compress textures slightly (192px q70, top 140)
+    if mesh_bytes + tex_bytes + json_est_bytes > MAX_TARGET_BYTES and len(top_imgs) > 0:
+        slim_imgs = top_imgs[:140]
+        slim_jobs = []
+        for idx, iptr in enumerate(slim_imgs):
+            _, _, _, _, ids, _ = blocks[iptr]
+            pf_ptr = struct.unpack_from('<Q', data, ids + im_pf_off)[0]
+            _, _, _, _, pds, _ = blocks[pf_ptr]
+            psz = struct.unpack_from('<i', data, pds + pf_sz_off)[0]
+            pd_ptr = struct.unpack_from('<Q', data, pds + pf_data_off)[0]
+            if pd_ptr in blocks and psz > 32:
+                _, _, _, _, dds, dde = blocks[pd_ptr]
+                slim_jobs.append((idx, data[dds : min(dde, dds + psz)], 192, 68))
+        new_jpegs = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+            for idx, jpg in ex.map(convert_png_to_jpeg, slim_jobs):
+                if jpg:
+                    new_jpegs[slim_imgs[idx]] = jpg
+        jpeg_by_img_ptr = new_jpegs
+        tex_bytes = sum(len(v) for v in jpeg_by_img_ptr.values())
+        print(f'[compile] Size guard compressed textures -> {len(jpeg_by_img_ptr)} @ 192px ({tex_bytes/1048576:.2f} MB)')
+
+    # If STILL over budget, prune highest-cost small/decorative clutter unique meshes (never dropping core structure)
+    if mesh_bytes + tex_bytes + json_est_bytes > MAX_TARGET_BYTES:
+        mesh_names = {}
+        mesh_max_world_ext = {}
+        mesh_inst_count = {}
+        mesh_min_dist = {}
+        for _, o, wm, _ in final_objs:
+            mp = o['data']
+            mesh_inst_count[mp] = mesh_inst_count.get(mp, 0) + 1
+            mesh_names.setdefault(mp, o['name'])
+            sx = math.sqrt(wm[0] ** 2 + wm[1] ** 2 + wm[2] ** 2)
+            sy = math.sqrt(wm[4] ** 2 + wm[5] ** 2 + wm[6] ** 2)
+            sz = math.sqrt(wm[8] ** 2 + wm[9] ** 2 + wm[10] ** 2)
+            w_ext = parsed_meshes[mp]['extent'] * max(sx, sy, sz)
+            if w_ext > mesh_max_world_ext.get(mp, 0.0):
+                mesh_max_world_ext[mp] = w_ext
+            tx_o = wm[12] - center_tx
+            tz_o = -wm[13] - center_tz
+            d_o = math.hypot(tx_o, tz_o)
+            if d_o < mesh_min_dist.get(mp, 1e9):
+                mesh_min_dist[mp] = d_o
+
+        prune_candidates = []
+        for mp in used_final_mesh_ptrs:
+            pm = parsed_meshes[mp]
+            nm = mesh_names.get(mp, '')
+            w_ext = mesh_max_world_ext.get(mp, pm['extent'])
+            d_min = mesh_min_dist.get(mp, 0.0)
+            is_clutter = bool(CLUTTER_NAME_RE.search(nm))
+            is_struct = bool(STRUCTURAL_KEEP_RE.search(nm)) and not is_clutter
+            # Priority tier: 0 = far outer vista/ring (>56m from center), 1 = clutter props, 2 = small/medium non-structural props, 3 = very dense non-structural meshes
+            if d_min > 58.0 and not is_struct:
+                tier = 0
+            elif is_clutter:
+                tier = 1
+            elif not is_struct and w_ext < 2.4:
+                tier = 2
+            elif not is_struct and pm['byte_est'] > 45_000:
+                tier = 3
+            elif pm['byte_est'] > 120_000 and w_ext < 5.0:
+                tier = 4
+            else:
+                continue
+            # Within same tier, drop highest bytes-per-instance-extent first
+            score = pm['byte_est'] / max(0.35, w_ext)
+            prune_candidates.append((tier, -score, mp))
+
+        prune_candidates.sort()
+        dropped_mesh_ptrs = set()
+        for tier, _, mp in prune_candidates:
+            if mesh_bytes + tex_bytes + json_est_bytes <= MAX_TARGET_BYTES:
+                break
+            dropped_mesh_ptrs.add(mp)
+            mesh_bytes -= parsed_meshes[mp]['byte_est']
+
+        if dropped_mesh_ptrs:
+            final_objs = [item for item in final_objs if item[1]['data'] not in dropped_mesh_ptrs]
+            used_final_mesh_ptrs = set(o['data'] for _, o, _, _ in final_objs)
+            print(
+                f'[compile] Size guard pruned {len(dropped_mesh_ptrs)} heavy decorative meshes -> '
+                f'meshes={len(used_final_mesh_ptrs)} instances={len(final_objs)} est={(mesh_bytes+tex_bytes+json_est_bytes)/1048576:.2f} MB'
+            )
 
     # 8. Assemble glTF 2.0 Binary (.glb)
     bin_chunks = bytearray()
@@ -1178,6 +1372,7 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
         nidx = len(nodes)
         child_indices.append(nidx)
         nodes.append({
+            'name': o['name'][:64],
             'mesh': mesh_ptr_to_gltf_idx[o['data']],
             'matrix': [round(v, 5) for v in wm],
         })
