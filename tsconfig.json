@@ -24,5 +24,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist"]
+  "exclude": ["dist", "node_modules", ".phase2-backup", ".phase3-backup", ".phase4-backup", ".phase5-backup"]
 }

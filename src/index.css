@@ -1,4 +1,5 @@
-@import "tailwindcss";
+@import "tailwindcss" source("../src");
+@source "../index.html";
 
 @theme {
   --font-valorant: "Oswald", "Rajdhani", "Teko", "Chakra Petch", sans-serif;

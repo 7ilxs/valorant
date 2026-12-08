@@ -63,6 +63,7 @@ import {
   WEAPON_TARGET_LENGTH_M,
 } from '../src/game/vmeshLoader.ts';
 import { DeathMarkerManager } from '../src/game/deathMarkers.ts';
+import { CUSTOM_GLB_AGENTS } from '../src/game/assetManager.ts';
 import { AimProSpring2D } from '../src/game/aimProPhysics.ts';
 import { PRACTICE_SUBMODE_PRESETS, PracticeRangeController } from '../src/game/practiceRange.ts';
 import { sanitizeGameSettings } from '../src/game/settingsSanitizer.ts';
@@ -2311,3 +2312,66 @@ describe('Matchmaking & Map Pool Lock: Ascent Only, Random Sides, PvP First with
     mm.cancel();
   });
 });
+
+describe('Yuri (oishi) Custom 3D GLB with Baked Front + Back Textures', () => {
+  it('ships valid GLB 2.0 under 25 MiB with embedded front/back atlas texture, full UVs, and extractable 1st-person arms', () => {
+    const spec = CUSTOM_GLB_AGENTS.oishi;
+    assert.ok(spec, 'CUSTOM_GLB_AGENTS.oishi must be defined');
+    assert.equal(spec.projTextureUrl, undefined, 'Stale old-mesh frontal projection must be removed');
+    assert.equal(spec.projCalib, undefined, 'Stale old-mesh projCalib must be removed');
+
+    const glbPath = path.resolve(process.cwd(), 'public/models/agents/oishi.glb');
+    assert.ok(fs.existsSync(glbPath), 'public/models/agents/oishi.glb must exist');
+    const buf = fs.readFileSync(glbPath);
+    assert.ok(buf.byteLength > 100_000, 'oishi.glb must contain mesh + texture data');
+    assert.ok(buf.byteLength < 25 * 1024 * 1024, 'oishi.glb must remain under Cloudflare Pages 25 MiB limit');
+    assert.equal(buf.subarray(0, 4).toString('ascii'), 'glTF', 'Must have valid glTF binary magic');
+
+    const jsonLen = buf.readUInt32LE(12);
+    const gltf = JSON.parse(buf.subarray(20, 20 + jsonLen).toString('utf8'));
+    assert.ok(gltf.images?.length >= 1, 'GLB must embed baseColor texture image');
+    assert.equal(gltf.images[0].mimeType, 'image/jpeg');
+    const prim = gltf.meshes[0].primitives[0];
+    assert.notEqual(prim.attributes.TEXCOORD_0, undefined, 'GLB must include TEXCOORD_0 UVs');
+
+    const bin = buf.subarray(20 + jsonLen + 8);
+    const readAttr = (accIdx: number) => {
+      const acc = gltf.accessors[accIdx];
+      const bv = gltf.bufferViews[acc.bufferView];
+      const off = (bv.byteOffset || 0) + (acc.byteOffset || 0);
+      const comp = acc.type === 'VEC3' ? 3 : acc.type === 'VEC2' ? 2 : 1;
+      if (acc.componentType === 5126) return new Float32Array(bin.buffer, bin.byteOffset + off, acc.count * comp);
+      if (acc.componentType === 5123) return new Uint16Array(bin.buffer, bin.byteOffset + off, acc.count * comp);
+      return new Uint32Array(bin.buffer, bin.byteOffset + off, acc.count * comp);
+    };
+
+    const uvs = readAttr(prim.attributes.TEXCOORD_0) as Float32Array;
+    let frontUvVerts = 0;
+    let backUvVerts = 0;
+    for (let i = 0; i < uvs.length; i += 2) {
+      if (uvs[i] < 0.5) frontUvVerts++;
+      else backUvVerts++;
+    }
+    assert.ok(frontUvVerts > 3000, `Expected front-side UVs (<0.5), got ${frontUvVerts}`);
+    assert.ok(backUvVerts > 3000, `Expected back-side UVs (>=0.5), got ${backUvVerts}`);
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(readAttr(prim.attributes.POSITION) as Float32Array, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(readAttr(prim.attributes.NORMAL) as Float32Array, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(new THREE.BufferAttribute(readAttr(prim.indices) as Uint16Array, 1));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ roughness: 0.82, metalness: 0.02 }));
+    const group = new THREE.Group();
+    group.add(mesh);
+    group.rotation.y = Math.PI;
+    group.updateMatrixWorld(true);
+
+    const arms = extractAgentGlbArmParts(group);
+    assert.ok(arms.left && arms.left.geometry.getAttribute('position').count > 200, 'Left arm must extract cleanly');
+    assert.ok(arms.right && arms.right.geometry.getAttribute('position').count > 200, 'Right arm must extract cleanly');
+    assert.ok(arms.left.geometry.getAttribute('uv'), 'Left arm must preserve UVs');
+    assert.ok(arms.right.geometry.getAttribute('uv'), 'Right arm must preserve UVs');
+    geo.dispose();
+  });
+});
+

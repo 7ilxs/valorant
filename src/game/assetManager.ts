@@ -44,21 +44,9 @@ export interface CustomGlbAgentSpec {
 export const CUSTOM_GLB_AGENTS: Partial<Record<AgentId, CustomGlbAgentSpec>> = {
   oishi: {
     id: 'oishi',
-    glbUrl: '/models/agents/oishi.glb',
+    glbUrl: '/models/agents/oishi.glb?v=5',
     portraitUrl: '/images/agents/oishi_portrait.png?v=4',
-    projTextureUrl: '/images/agents/oishi_3d_proj.png?v=4',
-    projCalib: {
-      uOffset: 0.499512,
-      uScale: 0.841797,
-      vOffset: -0.001172,
-      vScale: -0.815589,
-      faceUOffset: 0.506012,
-      faceUScale: 0.955798,
-      faceVOffset: -0.135327,
-      faceVScale: -0.944692,
-      zmin: -1.153,
-    },
-    estimatedBytes: 16 * 1024 * 1024,
+    estimatedBytes: 2 * 1024 * 1024,
   },
   ube: {
     id: 'ube',
@@ -1089,10 +1077,10 @@ function normalizeGlbAgentScene(
       const tuneMat = (m: THREE.Material): THREE.Material => {
         if (m instanceof THREE.MeshStandardMaterial) {
           m.side = THREE.DoubleSide;
-          m.envMapIntensity = 0.86;
+          m.envMapIntensity = projTexture ? 0.86 : 0.45;
           if (m.map) {
             m.map.colorSpace = THREE.SRGBColorSpace;
-            m.map.anisotropy = 8;
+            m.map.anisotropy = 16;
             m.map.userData.sharedCache = true;
             m.map.needsUpdate = true;
           }
