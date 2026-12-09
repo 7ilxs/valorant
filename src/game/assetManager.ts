@@ -45,13 +45,13 @@ export const CUSTOM_GLB_AGENTS: Partial<Record<AgentId, CustomGlbAgentSpec>> = {
   oishi: {
     id: 'oishi',
     glbUrl: '/models/agents/oishi.glb?v=7',
-    portraitUrl: '/images/agents/oishi_portrait.png?v=5',
+    portraitUrl: '/images/agents/oishi_portrait.png?v=6',
     estimatedBytes: 2 * 1024 * 1024,
   },
   ube: {
     id: 'ube',
     glbUrl: '/models/agents/ube.glb',
-    portraitUrl: '/images/agents/ube_portrait.png?v=5',
+    portraitUrl: '/images/agents/ube_portrait.png?v=6',
     projTextureUrl: '/images/agents/ube_3d_proj.png?v=4',
     projCalib: {
       uOffset: 0.501736,
@@ -69,7 +69,7 @@ export const CUSTOM_GLB_AGENTS: Partial<Record<AgentId, CustomGlbAgentSpec>> = {
   ito: {
     id: 'ito',
     glbUrl: '/models/agents/ito.glb',
-    portraitUrl: '/images/agents/ito_portrait.png?v=5',
+    portraitUrl: '/images/agents/ito_portrait.png?v=6',
     projTextureUrl: '/images/agents/ito_3d_proj.png?v=4',
     projCalib: {
       uOffset: 0.50217,

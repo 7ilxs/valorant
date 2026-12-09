@@ -139,9 +139,21 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
   const [stageModelError, setStageModelError] = useState<boolean>(false);
   const [stageRetryNonce, setStageRetryNonce] = useState<number>(0);
 
+  const STANDING_PORTRAIT_AGENT_IDS = useMemo(
+    () => new Set<AgentId>(['oishi', 'ube', 'ito']),
+    []
+  );
+  const [stageViewMode, setStageViewMode] = useState<'portrait' | '3d'>(
+    STANDING_PORTRAIT_AGENT_IDS.has(hud.playerAgent) ? 'portrait' : '3d'
+  );
+
   useEffect(() => {
     setPreviewAgentId(hud.playerAgent);
   }, [hud.playerAgent]);
+
+  useEffect(() => {
+    setStageViewMode(STANDING_PORTRAIT_AGENT_IDS.has(previewAgentId) ? 'portrait' : '3d');
+  }, [previewAgentId, STANDING_PORTRAIT_AGENT_IDS]);
 
   const stageMountRef = useRef<HTMLDivElement | null>(null);
   const stageAgentGroupRef = useRef<THREE.Group | null>(null);
@@ -644,24 +656,65 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
       </div>
 
       {/* =====================================================================
-          CENTER 3D AGENT PREVIEW STAGE (Full-Viewport Interactive Canvas)
+          CENTER AGENT PREVIEW STAGE (Standing 2D Portrait or Interactive 3D Canvas)
          ===================================================================== */}
       <div
         ref={stageMountRef}
         title="左右ドラッグで3Dモデルを回転"
-        className="absolute inset-0 z-10 cursor-grab active:cursor-grabbing"
+        className={`absolute inset-0 z-10 cursor-grab active:cursor-grabbing transition-opacity duration-200 ${
+          stageViewMode === 'portrait' ? 'pointer-events-none opacity-0' : 'opacity-100'
+        }`}
       />
 
+      {stageViewMode === 'portrait' && (
+        <div className="pointer-events-none absolute inset-x-0 top-6 bottom-[198px] z-10 flex items-end justify-center sm:bottom-[212px]">
+          <img
+            src={activeAgent.portraitUrl}
+            alt={activeAgent.nameJa}
+            referrerPolicy="no-referrer"
+            draggable={false}
+            className="h-full max-h-[68vh] w-auto object-contain object-bottom drop-shadow-[0_18px_36px_rgba(0,0,0,0.55)]"
+          />
+        </div>
+      )}
+
+      {STANDING_PORTRAIT_AGENT_IDS.has(previewAgentId) && (
+        <div className="pointer-events-auto absolute left-1/2 top-4 z-30 flex -translate-x-1/2 items-center gap-1 border border-white/25 bg-[#0d1926]/82 p-1 text-[11px] font-bold backdrop-blur-xs shadow-lg">
+          <button
+            type="button"
+            onClick={() => setStageViewMode('portrait')}
+            className={`cursor-pointer px-2.5 py-1 transition-colors ${
+              stageViewMode === 'portrait'
+                ? 'bg-[#18e6b8] text-[#071018]'
+                : 'text-white/80 hover:text-white'
+            }`}
+          >
+            立ち絵 (2D)
+          </button>
+          <button
+            type="button"
+            onClick={() => setStageViewMode('3d')}
+            className={`cursor-pointer px-2.5 py-1 transition-colors ${
+              stageViewMode === '3d'
+                ? 'bg-[#18e6b8] text-[#071018]'
+                : 'text-white/80 hover:text-white'
+            }`}
+          >
+            3Dモデル
+          </button>
+        </div>
+      )}
+
       {/* Clean 3D Model Loading / Error Toast */}
-      {stageModelLoading && (
-        <div className="pointer-events-none absolute left-1/2 top-6 z-30 -translate-x-1/2">
+      {stageViewMode === '3d' && stageModelLoading && (
+        <div className="pointer-events-none absolute left-1/2 top-14 z-30 -translate-x-1/2">
           <div className="border border-white/25 bg-[#0d1926]/82 px-4 py-1.5 backdrop-blur-sm shadow-xl">
             <RpLoadingSpinner label={`${activeAgent.nameJa} 3Dモデル読込中...`} />
           </div>
         </div>
       )}
-      {stageModelError && !stageModelLoading && (
-        <div className="absolute left-1/2 top-6 z-30 -translate-x-1/2">
+      {stageViewMode === '3d' && stageModelError && !stageModelLoading && (
+        <div className="absolute left-1/2 top-14 z-30 -translate-x-1/2">
           <RpErrorBanner
             message={`${activeAgent.nameJa} の3Dモデル読込に失敗しました`}
             retryLabel="再読込"
