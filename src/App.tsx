@@ -616,19 +616,31 @@ export default function App() {
     prevHudPhaseRef.current = curr;
 
     if (
-      prev === 'agentSelect' &&
-      (curr === 'buy' || curr === 'combat') &&
       hasStarted &&
       !menuOpen &&
-      hud?.mode !== 'practice'
+      !inLobby &&
+      !inAgentSelect &&
+      hud?.mode !== 'practice' &&
+      ((prev === 'agentSelect' && (curr === 'buy' || curr === 'combat')) ||
+        Boolean(hud?.driveMapLoadingStatus) ||
+        Boolean(hud?.roomLoadingHold))
     ) {
       setMatchIntroActive(true);
     } else if (!hasStarted || menuOpen || curr === 'agentSelect' || curr === 'matchEnd') {
       setMatchIntroActive(false);
     }
-  }, [hud?.phase, hud?.mode, hasStarted, menuOpen]);
+  }, [
+    hud?.phase,
+    hud?.mode,
+    hud?.driveMapLoadingStatus,
+    hud?.roomLoadingHold,
+    hasStarted,
+    menuOpen,
+    inLobby,
+    inAgentSelect,
+  ]);
 
-  // Hold Round 1 timers while 3D map loading or MatchIntroOverlay waits for all participants to reach 100%
+  // Hold Round 1 timers while 3D map loading or MatchIntroOverlay waits for all participants to be ready
   useEffect(() => {
     const introHeld = Boolean(
       hud &&
@@ -638,7 +650,7 @@ export default function App() {
         !inAgentSelect &&
         !waitingForRoomNow &&
         !isMatchEnd &&
-        (Boolean(hud.driveMapLoadingStatus) || matchIntroActive)
+        (Boolean(hud.driveMapLoadingStatus) || Boolean(hud.roomLoadingHold) || matchIntroActive)
     );
     engineRef.current?.setIntroHold(introHeld);
     return () => {
@@ -664,7 +676,13 @@ export default function App() {
 
   // Release pointer lock and close buy/chat/tactical menus on matchEnd, agentSelect, or pre-match intro loading
   useEffect(() => {
-    if (isMatchEnd || inAgentSelect || matchIntroActive || Boolean(hud?.driveMapLoadingStatus)) {
+    if (
+      isMatchEnd ||
+      inAgentSelect ||
+      matchIntroActive ||
+      Boolean(hud?.driveMapLoadingStatus) ||
+      Boolean(hud?.roomLoadingHold)
+    ) {
       setBuyMenuOpen(false);
       setChatOpen(false);
       setPauseMenuOpen(false);
@@ -673,7 +691,13 @@ export default function App() {
       setPingWheelOpen(false);
       engineRef.current?.unlockPointer();
     }
-  }, [isMatchEnd, inAgentSelect, matchIntroActive, hud?.driveMapLoadingStatus]);
+  }, [
+    isMatchEnd,
+    inAgentSelect,
+    matchIntroActive,
+    hud?.driveMapLoadingStatus,
+    hud?.roomLoadingHold,
+  ]);
 
   // Open Pause Menu ONLY when player explicitly exits pointer lock mid-match (e.g. pressing ESC in browser)
   useEffect(() => {
@@ -1063,7 +1087,14 @@ export default function App() {
               : tacticalQueueType);
       const resolvedIsCompetitive =
         params.isCompetitive ?? resolvedQueueType === 'competitive';
-      const resolvedMapPref: MapPreference = params.mapId ?? params.mapPref ?? 'random';
+      const resolvedMapPref: MapPreference =
+        params.mapPref ?? params.customConfig?.mapPref ?? params.mapId ?? 'random';
+      const resolvedInitialMapId: MapId | undefined =
+        params.mapId && MAP_IDS.includes(params.mapId)
+          ? params.mapId
+          : resolvedMapPref !== 'random' && MAP_IDS.includes(resolvedMapPref)
+            ? resolvedMapPref
+            : undefined;
       const resolvedFillBots = params.fillBots ?? fillBots;
 
       setRoomConnectionError(null);
@@ -1107,9 +1138,10 @@ export default function App() {
           isCompetitive: resolvedIsCompetitive,
           fillBots: resolvedFillBots,
           mapPref: resolvedMapPref,
+          initialMapId: resolvedInitialMapId,
           visibility: params.visibility ?? params.customConfig?.roomVisibility,
           customConfig: params.customConfig
-            ? { ...params.customConfig, mapPref: params.customConfig.mapPref ?? 'random' }
+            ? { ...params.customConfig, mapPref: params.customConfig.mapPref ?? resolvedMapPref }
             : undefined,
           transport: 'peerjs',
           hostPeerId: params.hostPeerId,
@@ -1294,8 +1326,13 @@ export default function App() {
     const cleanRoom = targetRoomId.trim().toUpperCase() || generateRoomCode('VAL');
     const visibility: CustomRoomVisibility =
       visibilityOverride ?? config.roomVisibility ?? 'open';
-    const resolvedMapId: MapId = pickRandomMapId();
-    setSelectedMap('random');
+    const requestedMapPref: MapPreference =
+      config.mapPref && config.mapPref !== 'random' && MAP_IDS.includes(config.mapPref)
+        ? config.mapPref
+        : 'random';
+    const resolvedMapId: MapId =
+      requestedMapPref !== 'random' ? requestedMapPref : pickRandomMapId();
+    setSelectedMap(requestedMapPref);
     setSelectedTeam('random');
     setSelectedMode(config.mode);
     setFillBots(bots);
@@ -1307,7 +1344,7 @@ export default function App() {
       hostDisplayTag: socialState?.me?.displayTag || `${playerName}#${playerTag}`,
       mode: config.mode,
       modePreset: config.modePreset,
-      mapPref: 'random',
+      mapPref: requestedMapPref,
       mapId: resolvedMapId,
       fillBots: bots,
       visibility,
@@ -1339,20 +1376,25 @@ export default function App() {
       roomCode: cleanRoom,
       hostPeerId: registered.hostPeerId,
       mapId: resolvedMapId,
-      mapPref: 'random',
+      mapPref: requestedMapPref,
       mode: config.mode,
       fillBots: bots,
       visibility,
       preferHost: true,
       autoStartAgentSelect: false,
-      customConfig: { ...config, mapPref: 'random', roomVisibility: visibility, autoBalance: bots },
+      customConfig: {
+        ...config,
+        mapPref: requestedMapPref,
+        roomVisibility: visibility,
+        autoBalance: bots,
+      },
     });
   };
 
   const handleStartCustomMatch = (config: CustomMatchConfig) => {
     void handleCreateOnlineCustomRoom(
       roomId || generateRoomCode('VAL'),
-      { ...config, mapPref: 'random' },
+      config,
       Boolean(config.autoBalance),
       config.roomVisibility
     );
@@ -1838,15 +1880,16 @@ export default function App() {
             onRemoveBot={(botId) => engineRef.current?.removeLobbyBot(botId)}
             onKickPlayer={(targetId) => engineRef.current?.kickLobbyPlayer(targetId)}
             onTransferHost={(targetId) => engineRef.current?.transferRoomHost(targetId)}
-            onUpdateConfig={(mode, bots, _mapPref, customConfig, visibility) =>
+            onUpdateConfig={(mode, bots, mapPref, customConfig, visibility) => {
+              const resolvedPref: MapPreference = mapPref ?? customConfig?.mapPref ?? 'random';
               engineRef.current?.updateRoomConfig(
                 mode,
                 bots,
-                'random',
-                customConfig ? { ...customConfig, mapPref: 'random' } : undefined,
+                resolvedPref,
+                customConfig ? { ...customConfig, mapPref: resolvedPref } : undefined,
                 visibility
-              )
-            }
+              );
+            }}
             onStartMatch={() => engineRef.current?.startMultiplayerMatch()}
             onSendChat={(text) => engineRef.current?.sendChat(text, 'all')}
             onLeave={handleLeaveRoom}
@@ -1884,11 +1927,14 @@ export default function App() {
         !waitingForRoom &&
         !hud.webglError &&
         !isMatchEnd &&
-        (Boolean(hud.driveMapLoadingStatus) || matchIntroActive) && (
+        (Boolean(hud.driveMapLoadingStatus) || Boolean(hud.roomLoadingHold) || matchIntroActive) && (
           <Suspense fallback={OVERLAY_LOADING_FALLBACK}>
             <MatchIntroOverlay
               hud={hud}
               isLoadingMap={Boolean(hud.driveMapLoadingStatus)}
+              onLocalReady={() => {
+                engineRef.current?.reportMatchLoadReady();
+              }}
               onDismiss={() => {
                 setMatchIntroActive(false);
                 if (!hud.spectating) {

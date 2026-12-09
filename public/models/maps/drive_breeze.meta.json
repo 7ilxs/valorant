@@ -1,0 +1,385 @@
+{
+  "mapId": "breeze",
+  "sourceBlend": "breeze.blend",
+  "glbUrl": "/models/maps/drive_breeze.glb",
+  "uniqueMeshes": 798,
+  "placedObjects": 5737,
+  "uniqueTriangles": 502029,
+  "embeddedTextures": 180,
+  "bounds": {
+    "minX": -67.29,
+    "maxX": 67.29,
+    "minZ": -68.4,
+    "maxZ": 68.41,
+    "floorY": 0
+  },
+  "attackerSpawns": [
+    {
+      "x": -54.2,
+      "y": -2.9,
+      "z": -9.48
+    },
+    {
+      "x": -54.2,
+      "y": -2.9,
+      "z": -11.48
+    },
+    {
+      "x": -56.2,
+      "y": -2.9,
+      "z": -9.48
+    },
+    {
+      "x": -54.2,
+      "y": -2.9,
+      "z": -7.48
+    },
+    {
+      "x": -52.2,
+      "y": -2.9,
+      "z": -9.48
+    }
+  ],
+  "defenderSpawns": [
+    {
+      "x": 36.8,
+      "y": 5.1,
+      "z": 30.52
+    },
+    {
+      "x": 36.8,
+      "y": 5.1,
+      "z": 32.52
+    },
+    {
+      "x": 36.8,
+      "y": 5.1,
+      "z": 28.52
+    },
+    {
+      "x": 35.8,
+      "y": 5.1,
+      "z": 29.52
+    },
+    {
+      "x": 37.8,
+      "y": 5.1,
+      "z": 29.52
+    }
+  ],
+  "deathmatchSpawns": [
+    {
+      "x": -54.2,
+      "y": -2.9,
+      "z": -9.48
+    },
+    {
+      "x": 36.8,
+      "y": 5.1,
+      "z": 30.52
+    },
+    {
+      "x": 9.8,
+      "y": 0.1,
+      "z": 55.52
+    },
+    {
+      "x": 24.8,
+      "y": 1.15,
+      "z": -53.48
+    },
+    {
+      "x": 0.8,
+      "y": -0.76,
+      "z": 18.52
+    },
+    {
+      "x": 41.8,
+      "y": 4.1,
+      "z": -12.48
+    },
+    {
+      "x": -7.2,
+      "y": -0.82,
+      "z": -0.48
+    },
+    {
+      "x": 11.8,
+      "y": -0.17,
+      "z": -0.48
+    },
+    {
+      "x": 45.1,
+      "y": 1.17,
+      "z": -2.73
+    },
+    {
+      "x": -24.2,
+      "y": -2.03,
+      "z": -43.48
+    },
+    {
+      "x": -13.2,
+      "y": -2.93,
+      "z": -49.48
+    },
+    {
+      "x": -5.2,
+      "y": -2.89,
+      "z": -34.48
+    }
+  ],
+  "sites": [
+    {
+      "id": "A",
+      "label": "SITE A",
+      "x": 9.8,
+      "y": 0,
+      "z": 55.52,
+      "radius": 6
+    },
+    {
+      "id": "B",
+      "label": "SITE B",
+      "x": 24.8,
+      "y": 1.05,
+      "z": -53.48,
+      "radius": 6
+    }
+  ],
+  "waypoints": [
+    {
+      "x": -54.2,
+      "y": -2.9,
+      "z": -9.48
+    },
+    {
+      "x": 36.8,
+      "y": 5.1,
+      "z": 30.52
+    },
+    {
+      "x": 9.8,
+      "y": 0.1,
+      "z": 55.52
+    },
+    {
+      "x": 24.8,
+      "y": 1.15,
+      "z": -53.48
+    },
+    {
+      "x": 0.8,
+      "y": -0.76,
+      "z": 18.52
+    },
+    {
+      "x": 41.8,
+      "y": 4.1,
+      "z": -12.48
+    },
+    {
+      "x": -7.2,
+      "y": -0.82,
+      "z": -0.48
+    },
+    {
+      "x": 11.8,
+      "y": -0.17,
+      "z": -0.48
+    },
+    {
+      "x": 45.1,
+      "y": 1.17,
+      "z": -2.73
+    },
+    {
+      "x": -24.2,
+      "y": -2.03,
+      "z": -43.48
+    },
+    {
+      "x": -13.2,
+      "y": -2.93,
+      "z": -49.48
+    },
+    {
+      "x": -5.2,
+      "y": -2.89,
+      "z": -34.48
+    },
+    {
+      "x": 15.8,
+      "y": 0.1,
+      "z": -61.48
+    },
+    {
+      "x": 14.8,
+      "y": 1.1,
+      "z": -20.48
+    },
+    {
+      "x": 22.8,
+      "y": 5.1,
+      "z": 21.52
+    },
+    {
+      "x": 25.8,
+      "y": 2.1,
+      "z": -62.48
+    },
+    {
+      "x": 36.8,
+      "y": 1.1,
+      "z": -35.48
+    },
+    {
+      "x": -20.2,
+      "y": -2.9,
+      "z": -23.48
+    },
+    {
+      "x": -32.2,
+      "y": -2.9,
+      "z": -0.48
+    },
+    {
+      "x": -51.2,
+      "y": -1.9,
+      "z": 27.52
+    },
+    {
+      "x": -27.2,
+      "y": 1.1,
+      "z": 37.52
+    },
+    {
+      "x": -0.2,
+      "y": 0.1,
+      "z": 58.52
+    },
+    {
+      "x": 2.8,
+      "y": 0.1,
+      "z": 49.52
+    },
+    {
+      "x": 65.8,
+      "y": 1.15,
+      "z": 18.52
+    },
+    {
+      "x": 58.8,
+      "y": 1.11,
+      "z": -28.48
+    },
+    {
+      "x": -21.2,
+      "y": 12.95,
+      "z": 57.52
+    },
+    {
+      "x": -20.2,
+      "y": 5.6,
+      "z": 18.52
+    },
+    {
+      "x": 44.8,
+      "y": 0.1,
+      "z": -55.48
+    },
+    {
+      "x": 26.8,
+      "y": -5.36,
+      "z": 46.52
+    },
+    {
+      "x": 47.8,
+      "y": 2.54,
+      "z": 14.52
+    },
+    {
+      "x": -46.2,
+      "y": 5.38,
+      "z": 9.52
+    },
+    {
+      "x": 60.8,
+      "y": 1.15,
+      "z": 2.52
+    },
+    {
+      "x": 11.3,
+      "y": 10.83,
+      "z": -41.48
+    },
+    {
+      "x": 9.8,
+      "y": 1.1,
+      "z": 33.52
+    },
+    {
+      "x": -38.2,
+      "y": -2.62,
+      "z": -15.98
+    },
+    {
+      "x": 53.45,
+      "y": 1.1,
+      "z": 30.17
+    },
+    {
+      "x": -11.2,
+      "y": 10.12,
+      "z": 40.52
+    },
+    {
+      "x": 26.8,
+      "y": 1.1,
+      "z": -6.48
+    },
+    {
+      "x": -36.2,
+      "y": -1.79,
+      "z": 21.52
+    },
+    {
+      "x": 1.8,
+      "y": -0.92,
+      "z": -54.48
+    },
+    {
+      "x": 34.8,
+      "y": 4.1,
+      "z": 8.52
+    },
+    {
+      "x": 56.8,
+      "y": 1.08,
+      "z": -13.48
+    },
+    {
+      "x": 29.8,
+      "y": 1.08,
+      "z": -21.48
+    },
+    {
+      "x": -64.2,
+      "y": -2.9,
+      "z": 1.52
+    }
+  ],
+  "officialPlayableMask": {
+    "width": 128,
+    "height": 128,
+    "xMul": 0.00007,
+    "yMul": -0.00007,
+    "xAdd": 0.465123,
+    "yAdd": 0.833078,
+    "centerTx": 48.7,
+    "centerTz": 4.98,
+    "minFloorY": -6.72,
+    "maxFloorY": 11,
+    "bitsB64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+P8HAAAAAAAAAAAAAAAAAPj/BwAAAAAAAAAAAAAAAAD8/wcAAAAAAAAAAAAAAAAA/P8HAAAAAAAAAAAAAAAAAP7/BwAAAAAAAAAAAAAAAAD+/wcAAAAAAAAAAAD4//////8HAAAAAAAAAAAA/P//////HwAAAAAAAAAAAP7///////8HAAAAAAAAAAD+////////DwAAAAAAAAAA/P///////w8AAAAAAAAAAP7///////8fAAAAAAAAAAD/////////PwAAAAAAAACA/////////38AAAAAAAAAwP////////9/AAAAAAAAAOD//////////wAAAAAAAADw//7///////8BAAAAAAAA+H+4////////AQAAAID///8/AAD8/////wMAAADA////PwAA/P////8DAAAA4P///x8A+P//H4D/AwAAAPD///8fAPj//x+A/wMAAADw////HwD4//8fAP8DAAAA8P///x8A+P//HwD+AwAAAPD///8fAPj//////wMAAADw////HwD4//////8DAAAA8P///x8A+P//////AwAAAPD///8fAPj//////wMAAADw////HwDg//////8DAAAA8P///x+A/wcAgA//AwAAAPD///////8HAICP/wMAAADw////////BwCAj/8DAAAA8P/x/////z8AgI//AwAAAPD/8f////9/AICP//8BAADw//H/////fwCAj///AwAA8P/x/////38AgI///wcAAPD///////9/AICP//8PAADw//8fAID/fwCAj///HwAA8P//DwCA/38AgP///z8AAPD//wcAgP9/AID///9/AADw//8DAID/fwCA/////wAA8P//AwCA/38AgP////8BAPD//wcAgP9/AAD/////AwDw//8HAID/fwAAgP///wMA8P//B/z//38AAID/////D/D//wf+////AACA/////w/g//8H/////wAAgP////8PwP//h/////8AAID/////D4D//8f/////AQCA/////w8AgB/A/////wEAAPz///8PAIAf4P////8BAAD8////DwCAH+D//9////d//P///w8AgB/gBwDA///3//z///8PAIAf4AcAwP//////////DwD4//8HAMD//////////w8A+P//BwDA//////////8PAPj//wcAwP//////////AQD4//8HAMD//////////wEA+P//BwDA///fn/////8BAPj//wcAwI//j5//////AAD4//AHAMCH/wOA/////wAA+P/wBwDAh/8DgP////8AAPj/8AcAwM//A4D///9/AAD4//AHAMD//wOA////fwAA+P/wBwDA//8DgP///38AAPj/8A8AwP///wcA8P8/AAD4//AfAMD///8HAPD/PwAA+P/wfwDA////BwDw/z8AAPj/8P8AwP///wcA8P8fAAD4//D/AcD///8HAPD/HwAA+P/w/wMA/gOABwDw/wAAAPj/8P8HAP4DgAcA8P8AAAD4//D/HwD+A4AHAAD8AAAA+H/w/z8A/gOAB8D//wAAAPg/8P9/AP4DgAfA//8HAADwP/D7/wD+A4AHwP//DwAA8P//8/8B/gOAB8D//w8AAPD//+P/////gf/A//8PAADw///D/////4P/wP//DwAA8P//g/////+D/8D//w8AAPD//wP+////g//A//8PAADw//8D/P///4P/4f//BwAA4P//A/j///+D//EPAAAAAAAAAADw////g///DwAAAAAAAAAA4P///4P//w8AAAAAAAAAAID///+D//8HAAAAAAAAAAAA////g///AQAAAAAAAAAAAP7//4P/fwAAAAAAAAAAAAD+//+D/z8AAAAAAAAAAAAA/v//g/8/AAAAAAAAAAAAAP4D/oP/PwAAAAAAAAAAAAD+A/6D/z8AAAAAAAAAAAAA/gP+g/8/AAAAAAAAAAAAAP7//4H/PwAAAAAAAAAAAAD+/////z8AAAAAAAAAAAAA/v////8/AAAAAAAAAAAAAP7/////PwAAAAAAAAAAAAD+/////z8AAAAAAAAAAAAA/v////8/AAAAAAAAAAAAAP7/////PwAAAAAAAAAAAAD+/////z8AAAAAAAAAAAAA/v////8/AAAAAAAAAAAAAP7/A8D/PwAAAAAAAAAAAAD+/wEA/z8AAAAAAAAAAAAA/v8BAP4/AAAAAAAAAAAAAP7/AQD8PwAAAAAAAAAAAAD+/wMA+A8AAAAAAAAAAAAA/v8DAPAHAAAAAAAAAAAAAP7/AwAAAAAAAAAAAAAAAAD+/wMAAAAAAAAAAAAAAAAA/v8DAAAAAAAAAAAAAAAAAP7/AwAAAAAAAAAAAAAAAAD+/wMAAAAAAAAAAAAAAAAA/v8DAAAAAAAAAAAAAAAAAP7/AwAAAAAAAAAAAAAAAAD+/wMAAAAAAAAAAAAAAAAA/v8DAAAAAAAAAAAAAAAAAPD/AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  }
+}

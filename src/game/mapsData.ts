@@ -2012,7 +2012,41 @@ export const MAPS_DATA: Record<MapId, MapDefinition> = {
   },
 };
 
-export function pickRandomMapId(): MapId {
-  return MAP_IDS[Math.floor(Math.random() * MAP_IDS.length)] || 'ascent';
+let lastPickedRandomMapId: MapId | null = null;
+const LAST_RANDOM_MAP_STORAGE_KEY = 'rp_last_random_map_v1';
+
+function readLastRandomMapId(): MapId | null {
+  if (lastPickedRandomMapId) return lastPickedRandomMapId;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const saved = window.sessionStorage.getItem(LAST_RANDOM_MAP_STORAGE_KEY) as MapId | null;
+      if (saved && MAP_IDS.includes(saved)) {
+        lastPickedRandomMapId = saved;
+        return saved;
+      }
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return null;
 }
+
+export function pickRandomMapId(excludeMapId?: MapId | null): MapId {
+  const exclude = excludeMapId ?? readLastRandomMapId();
+  const pool =
+    MAP_IDS.length > 1 && exclude
+      ? MAP_IDS.filter((id) => id !== exclude)
+      : MAP_IDS;
+  const picked = pool[Math.floor(Math.random() * pool.length)] || MAP_IDS[0] || 'ascent';
+  lastPickedRandomMapId = picked;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(LAST_RANDOM_MAP_STORAGE_KEY, picked);
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return picked;
+}
+
 

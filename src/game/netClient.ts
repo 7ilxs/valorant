@@ -126,6 +126,7 @@ export class TacticalNetClient {
       isCompetitive: joinMsg.isCompetitive,
       fillBots: joinMsg.fillBots,
       mapPref: joinMsg.mapPref,
+      initialMapId: joinMsg.initialMapId,
       visibility: joinMsg.visibility,
       customConfig: joinMsg.customConfig,
       hostPeerId: joinMsg.hostPeerId,

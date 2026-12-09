@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { AGENTS } from '../game/constants';
-import { MAPS_DATA } from '../game/mapsData';
+import { MAP_IDS, MAPS_DATA } from '../game/mapsData';
 import type {
   ChatMessage,
   NetPlayerState,
@@ -530,29 +530,69 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
 
           {/* CENTER: Map, Mode, Custom Options & Chat */}
           <div className="flex flex-col gap-3 lg:col-span-4">
-            {/* Map Card (Randomly Selected from 11-Map 3D Pool) */}
+            {/* Map Card (Host can choose any of the 11 maps or Random in Custom Lobby) */}
             <div className="relative overflow-hidden border border-white/15 bg-[#0b131c] p-3.5">
-              <img
-                src={activeMap.splashUrl}
-                alt={activeMap.codename}
-                referrerPolicy="no-referrer"
-                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-22"
-              />
+              {snapshot.mapPref !== 'random' ? (
+                <img
+                  src={activeMap.splashUrl}
+                  alt={activeMap.codename}
+                  referrerPolicy="no-referrer"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-25"
+                />
+              ) : (
+                <div
+                  className="pointer-events-none absolute inset-0 opacity-25"
+                  style={{
+                    background:
+                      'linear-gradient(135deg, rgba(24,230,184,0.22) 0%, rgba(11,19,28,0.92) 55%, rgba(255,70,85,0.22) 100%)',
+                  }}
+                />
+              )}
               <div className="relative z-10">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[10px] font-bold tracking-widest text-[#65e8cb]">
-                    MAP · {activeMap.coordinates}
+                    {snapshot.mapPref === 'random'
+                      ? `RANDOM POOL · ${MAP_IDS.length} MAPS`
+                      : `MAP · ${activeMap.coordinates}`}
                   </span>
                   <span className="text-[10px] font-bold text-[#65e8cb]">
-                    ランダム選出 (全11マップ)
+                    {isHost ? 'ホスト変更可' : 'ホスト設定'}
                   </span>
                 </div>
                 <div className="mt-0.5 font-valorant text-2xl font-bold leading-none text-white">
-                  {activeMap.codename} ({activeMap.nameJa})
+                  {snapshot.mapPref === 'random'
+                    ? 'RANDOM MAP'
+                    : `${activeMap.codename} (${activeMap.nameJa})`}
                 </div>
-                <div className="mt-2.5 w-full border border-[#65e8cb]/40 bg-[#0d1824]/95 px-2.5 py-1.5 text-xs font-bold text-white">
-                  {activeMap.codename} ({activeMap.nameJa}) — マップ選択不可
-                </div>
+                {isHost ? (
+                  <select
+                    aria-label="カスタムマップ選択"
+                    value={snapshot.mapPref}
+                    onChange={(e) => {
+                      const next = e.target.value as MapPreference;
+                      patchCustomRule({ mapPref: next }, undefined, undefined, next);
+                    }}
+                    className="mt-2.5 w-full cursor-pointer border border-[#65e8cb]/55 bg-[#0d1824]/95 px-2.5 py-1.5 text-xs font-bold text-white focus:border-[#ff4655] focus:outline-none"
+                  >
+                    <option value="random" className="bg-[#0b131c] text-white">
+                      ランダム選出（全{MAP_IDS.length}マップ）
+                    </option>
+                    {MAP_IDS.map((id) => {
+                      const m = MAPS_DATA[id];
+                      return (
+                        <option key={id} value={id} className="bg-[#0b131c] text-white">
+                          {m.codename} ({m.nameJa}) — {m.sites.length}サイト
+                        </option>
+                      );
+                    })}
+                  </select>
+                ) : (
+                  <div className="mt-2.5 w-full border border-[#65e8cb]/40 bg-[#0d1824]/95 px-2.5 py-1.5 text-xs font-bold text-white">
+                    {snapshot.mapPref === 'random'
+                      ? `ランダム選出（全${MAP_IDS.length}マップ · 開始時に決定）`
+                      : `${activeMap.codename} (${activeMap.nameJa})`}
+                  </div>
+                )}
               </div>
             </div>
 

@@ -1,7 +1,7 @@
 import React from 'react';
 import lobbyHangarBg from '../assets/images/rp_lobby_hangar_bg_1795661927846.jpg';
 import { audioEngine } from '../game/audio';
-import { MAPS_DATA } from '../game/mapsData';
+import { MAP_IDS, MAPS_DATA } from '../game/mapsData';
 import { OnlineBackendMode, PartyMember } from '../game/netTypes';
 import {
   BATTLE_PASS_TIERS,
@@ -52,7 +52,7 @@ const PRIMARY_NAV_ITEMS: Array<{
   { id: 'battlepass', labelEn: 'BATTLE PASS', labelJa: 'バトルパス', accent: 'mint' },
   { id: 'store', labelEn: 'STORE', labelJa: 'ストア', accent: 'gold' },
   { id: 'career', labelEn: 'CAREER', labelJa: '戦績・履歴' },
-  { id: 'maps', labelEn: 'MAPS', labelJa: 'マップ一覧 (13)' },
+  { id: 'maps', labelEn: 'MAPS', labelJa: `マップ一覧 (${MAP_IDS.length})` },
   { id: 'practice', labelEn: 'PRACTICE', labelJa: '射撃練習場' },
   { id: 'custom', labelEn: 'CUSTOM', labelJa: 'カスタムマッチ' },
   { id: 'settings', labelEn: 'SETTINGS', labelJa: '設定' },
@@ -208,7 +208,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
                   </span>
                 </div>
                 <h2 className="mt-2 font-valorant text-4xl font-bold leading-tight tracking-wider text-white sm:text-5xl">
-                  30 エージェント × 13 マップ、実戦展開中
+                  30 エージェント × {MAP_IDS.length} マップ、実戦展開中
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-[#cbd5e1]">
                   コンペティティブ (ランク戦)・アンレート (13勝先取)・スイフトプレイ (5勝先取)・デスマッチ・カスタム5v5・射撃練習場に対応。ロビーからパーティ編成やマップ選択を行い、そのままエージェント選択へ移行できます。
@@ -219,7 +219,9 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
                   <span>
                     マップ:{' '}
                     <strong className="text-white">
-                      {selectedMap === 'random' ? 'ランダム (13)' : `${mapPreview.codename} (${mapPreview.nameJa})`}
+                      {selectedMap === 'random'
+                        ? `ランダム (${MAP_IDS.length})`
+                        : `${mapPreview.codename} (${mapPreview.nameJa})`}
                     </strong>
                   </span>
                   <span aria-hidden="true">·</span>

@@ -115,6 +115,10 @@ export interface CharacterLocomotionUniforms {
   /** Measured bind-pose unit arm vectors (right / left) for twist-free Rodrigues parallel transport */
   uRpArmBindDirR: { value: THREE.Vector3 };
   uRpArmBindDirL: { value: THREE.Vector3 };
+  /** Per-model calibrated lower-torso / hip-gear exclusion half-width (protects wide pants/holsters from arm IK) */
+  uRpTorsoEdgeLow: { value: number };
+  /** Per-model calibrated minimum hand/fingertip height Y (protects thighs/pants below fingertips from arm IK) */
+  uRpArmMinY: { value: number };
   /** Solved 2-bone analytical IK joints in character local space (post-crouch, post-pitch) */
   uRpRShoulder: { value: THREE.Vector3 };
   uRpRElbow: { value: THREE.Vector3 };
@@ -311,6 +315,8 @@ export function createCharacterLocomotionUniforms(): CharacterLocomotionUniforms
     uRpArmBindLen: { value: 0.56 },
     uRpArmBindDirR: { value: new THREE.Vector3(0.32, -0.94, -0.10).normalize() },
     uRpArmBindDirL: { value: new THREE.Vector3(-0.32, -0.94, -0.10).normalize() },
+    uRpTorsoEdgeLow: { value: 0.222 },
+    uRpArmMinY: { value: 0.62 },
     uRpRShoulder: { value: new THREE.Vector3(0.178, 1.40, 0.015) },
     uRpRElbow: { value: new THREE.Vector3(0.27, 1.18, -0.09) },
     uRpRHand: { value: new THREE.Vector3(0.12, 1.22, -0.27) },
@@ -355,12 +361,14 @@ export interface MeasuredArmBindProfile {
   bindLen: number;
   bindDirR: THREE.Vector3;
   bindDirL: THREE.Vector3;
+  torsoEdgeLow: number;
+  armMinY: number;
 }
 
 /**
- * Empirically measures the normalized character A-pose arm geometry (shoulder-to-wrist direction & length)
- * so every static model (.vmesh or GLB) receives exact adduction AND exact 2-bone GPU arm IK retargeting
- * without shoulder tearing or hand offset drift.
+ * Empirically measures the normalized character A-pose arm geometry (shoulder-to-wrist direction, length,
+ * hip/cargo-pants exclusion width, and lowest fingertip Y) so every static model (.vmesh or GLB) receives
+ * exact adduction AND exact 2-bone GPU arm IK retargeting without grabbing wide pants/holsters.
  */
 export function measureModelArmBindProfile(
   root: THREE.Group,
@@ -370,40 +378,70 @@ export function measureModelArmBindProfile(
   const v = new THREE.Vector3();
 
   let maxArmHalfWidth = 0;
-  let rHandSumX = 0, rHandSumY = 0, rHandSumZ = 0, rHandCnt = 0;
-  let lHandSumX = 0, lHandSumY = 0, lHandSumZ = 0, lHandCnt = 0;
+  const lowerThighAbsX: number[] = [];
+  const sampledVerts: Array<{ x: number; y: number; z: number }> = [];
 
   visualGroup.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
     const posAttr = obj.geometry.getAttribute('position');
     if (!posAttr || posAttr.count === 0) return;
     computeLocalToCharMatrix(root, obj, toChar);
-    const step = Math.max(1, Math.floor(posAttr.count / 2600));
+    const step = Math.max(1, Math.floor(posAttr.count / 3200));
     for (let i = 0; i < posAttr.count; i += step) {
       v.fromBufferAttribute(posAttr, i).applyMatrix4(toChar);
       if (!Number.isFinite(v.x) || !Number.isFinite(v.y) || !Number.isFinite(v.z)) continue;
+      const ax = Math.abs(v.x);
       if (v.y >= 0.72 && v.y <= 1.38) {
-        const ax = Math.abs(v.x);
         if (ax > maxArmHalfWidth && ax < 1.35) {
           maxArmHalfWidth = ax;
         }
       }
-      // Collect wrist/hand cluster around y in [0.78, 1.00] outside torso width
-      if (v.y >= 0.78 && v.y <= 1.00 && Math.abs(v.x) >= 0.23 && Math.abs(v.x) <= 0.95) {
-        if (v.x > 0) {
-          rHandSumX += v.x;
-          rHandSumY += v.y;
-          rHandSumZ += v.z;
+      // Measure pure thigh/cargo-pants half-width strictly below fingertips (Y in [0.54, 0.71])
+      if (v.y >= 0.54 && v.y <= 0.71 && ax < 0.45) {
+        lowerThighAbsX.push(ax);
+      }
+      if (v.y >= 0.60 && v.y <= 1.06 && ax >= 0.21 && ax <= 0.95) {
+        sampledVerts.push({ x: v.x, y: v.y, z: v.z });
+      }
+    }
+  });
+
+  // Compute 98th-percentile thigh half-width so wide cargo pants & drop-leg hip pouches are excluded from arm IK
+  let hipHalfWidth = 0.16;
+  if (lowerThighAbsX.length >= 12) {
+    lowerThighAbsX.sort((a, b) => a - b);
+    hipHalfWidth = lowerThighAbsX[Math.min(lowerThighAbsX.length - 1, Math.floor(lowerThighAbsX.length * 0.98))];
+  }
+  const torsoEdgeLow = THREE.MathUtils.clamp(Math.max(0.222, hipHalfWidth + 0.048), 0.222, 0.295);
+
+  let rHandSumX = 0, rHandSumY = 0, rHandSumZ = 0, rHandCnt = 0;
+  let lHandSumX = 0, lHandSumY = 0, lHandSumZ = 0, lHandCnt = 0;
+  let minHandY = Infinity;
+  const handMinAbsX = torsoEdgeLow + 0.012;
+
+  for (const sv of sampledVerts) {
+    const ax = Math.abs(sv.x);
+    if (ax >= handMinAbsX) {
+      if (sv.y < minHandY) minHandY = sv.y;
+      if (sv.y >= 0.74 && sv.y <= 1.02) {
+        if (sv.x > 0) {
+          rHandSumX += sv.x;
+          rHandSumY += sv.y;
+          rHandSumZ += sv.z;
           rHandCnt++;
         } else {
-          lHandSumX += v.x;
-          lHandSumY += v.y;
-          lHandSumZ += v.z;
+          lHandSumX += sv.x;
+          lHandSumY += sv.y;
+          lHandSumZ += sv.z;
           lHandCnt++;
         }
       }
     }
-  });
+  }
+
+  const armMinY = Number.isFinite(minHandY)
+    ? THREE.MathUtils.clamp(minHandY - 0.02, 0.62, 0.78)
+    : 0.62;
 
   let relaxAngle = 0.24;
   if (Number.isFinite(maxArmHalfWidth) && maxArmHalfWidth > 0.24) {
@@ -429,7 +467,7 @@ export function measureModelArmBindProfile(
   const bindDirR = vecR.lengthSq() > 1e-4 ? vecR.normalize() : new THREE.Vector3(0.32, -0.94, -0.10).normalize();
   const bindDirL = vecL.lengthSq() > 1e-4 ? vecL.normalize() : new THREE.Vector3(-0.32, -0.94, -0.10).normalize();
 
-  return { relaxAngle, bindLen, bindDirR, bindDirL };
+  return { relaxAngle, bindLen, bindDirR, bindDirL, torsoEdgeLow, armMinY };
 }
 
 export function measureModelArmRelaxAngle(
@@ -525,7 +563,7 @@ export function attachCharacterAnimShaderToMaterial(
 
   mat.customProgramCacheKey = () => {
     const base = prevCacheKey ? prevCacheKey() : '';
-    return base ? `${base}_rp_anim_v5` : 'rp_anim_v5';
+    return base ? `${base}_rp_anim_v6` : 'rp_anim_v6';
   };
 
   mat.onBeforeCompile = (shader, renderer) => {
@@ -547,6 +585,8 @@ export function attachCharacterAnimShaderToMaterial(
     shader.uniforms.uRpArmBindLen = sharedUniforms.uRpArmBindLen;
     shader.uniforms.uRpArmBindDirR = sharedUniforms.uRpArmBindDirR;
     shader.uniforms.uRpArmBindDirL = sharedUniforms.uRpArmBindDirL;
+    shader.uniforms.uRpTorsoEdgeLow = sharedUniforms.uRpTorsoEdgeLow;
+    shader.uniforms.uRpArmMinY = sharedUniforms.uRpArmMinY;
     shader.uniforms.uRpRShoulder = sharedUniforms.uRpRShoulder;
     shader.uniforms.uRpRElbow = sharedUniforms.uRpRElbow;
     shader.uniforms.uRpRHand = sharedUniforms.uRpRHand;
@@ -581,6 +621,8 @@ uniform float uRpWeaponPoseWeight;
 uniform float uRpArmBindLen;
 uniform vec3 uRpArmBindDirR;
 uniform vec3 uRpArmBindDirL;
+uniform float uRpTorsoEdgeLow;
+uniform float uRpArmMinY;
 uniform vec3 uRpRShoulder;
 uniform vec3 uRpRElbow;
 uniform vec3 uRpRHand;
@@ -641,9 +683,9 @@ vec3 rpRotateVec(vec3 v, vec3 fromDir, vec3 toDir) {
 
   // Anatomical masks computed from bind-pose rpP0 BEFORE limb rotations
   float rpAbsX = abs(rpP0.x);
-  float rpTorsoEdge = mix(0.222, 0.168, smoothstep(0.74, 1.36, rpP0.y));
-  float rpArmX = smoothstep(rpTorsoEdge, rpTorsoEdge + 0.068, rpAbsX);
-  float rpArmY = smoothstep(0.62, 0.78, rpP0.y) * rpSmoothRev(1.52, 1.37, rpP0.y);
+  float rpTorsoEdge = mix(uRpTorsoEdgeLow, 0.170, smoothstep(0.92, 1.26, rpP0.y));
+  float rpArmX = smoothstep(rpTorsoEdge, rpTorsoEdge + 0.048, rpAbsX);
+  float rpArmY = smoothstep(uRpArmMinY, uRpArmMinY + 0.06, rpP0.y) * rpSmoothRev(1.52, 1.37, rpP0.y);
   float rpArmW = rpArmX * rpArmY;
   float rpForearmW = rpSmoothRev(1.18, 0.90, rpP0.y) * rpArmW;
   float rpRightArmW = rpArmW * rpWR;
@@ -1617,6 +1659,8 @@ export class CharacterAnimationController {
     this.uniforms.uRpArmBindLen.value = profile.bindLen;
     this.uniforms.uRpArmBindDirR.value.copy(profile.bindDirR);
     this.uniforms.uRpArmBindDirL.value.copy(profile.bindDirL);
+    this.uniforms.uRpTorsoEdgeLow.value = profile.torsoEdgeLow;
+    this.uniforms.uRpArmMinY.value = profile.armMinY;
     attachCharacterAnimShaderToHierarchy(root, visualGroup, this.uniforms);
     this.backendMode = 'vertex-shader';
     return this.backendMode;

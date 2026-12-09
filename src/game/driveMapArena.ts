@@ -185,6 +185,20 @@ export function withBaseUrl(relOrAbsPath: string): string {
   return `${base}${trimmed}`;
 }
 
+export interface OfficialPlayableMaskMeta {
+  width: number;
+  height: number;
+  xMul: number;
+  yMul: number;
+  xAdd: number;
+  yAdd: number;
+  centerTx: number;
+  centerTz: number;
+  minFloorY: number;
+  maxFloorY: number;
+  bitsB64: string;
+}
+
 export interface DriveMapMeta {
   mapId: string;
   sourceBlend: string;
@@ -201,6 +215,7 @@ export interface DriveMapMeta {
     maxZ: number;
     floorY: number;
   };
+  officialPlayableMask?: OfficialPlayableMaskMeta;
   attackerSpawns: Array<{ x: number; y: number; z: number }>;
   defenderSpawns: Array<{ x: number; y: number; z: number }>;
   deathmatchSpawns: Array<{ x: number; y: number; z: number }>;
@@ -263,8 +278,12 @@ const SOLID_CLOSED_BOUNDARY_DOOR_RE =
   /(FTDoor_0_M0_A_MI|Metal_M0_SlatedDoorAscent_MI|Metal_M0_SlatedDoor_MI|Metal_M0_SlatedDoorIndoor_MI|Gate_2_M0_MI|CanalGate_0_M0_Wood_MI|Kingdom_3_M0_ConstructionBarrier_MI|Door_11_M0_KingdomBlastDoor_MI|DefSpawn_0_M0_DoorsLgRed_MI|Door_6_M0_WoodenRoundedC_MI|Door_0_M0_KingdomSmallA_MI|Door_2_M0_MediumWood_MI|Door_9_M0_ASide_MI|Door_0_M0_PizzaB_MI|Door_0_M0_Pizza_MI|Door_1_M0_Pizza_MI|Door_2_M0_Church_MI|Door_0_M0_Panel_MI|Door_0_M0_PanelB_MI|Door_0_M0_PanelBlue|DefArch_2_M0_Door_MI|DefArch_1_M0_Grate_MI|DefArch_0_M0_A_MI|Door_3_M0_Knocker_MI|Door_0_M0_Knocker_MI|MidButcher_0_M0_Curtain_MI|Awning_0_M0_LargeDoorway_MI|Construction_M0_WalkwayFenceVent_MI|Teleporter_0_M0_MI|KingdomTech_1_M0_Teleporter_MI|KingdomTech_1_M2_Teleporter_MI|WindowFrameKit_0_Panes_MI|Glass_M0_OpaqueShinyDarkB_MI)/i;
 
 
+const SOLID_ARCH_OVERRIDE_RE =
+  /(floorstone|sewerstone|tilewater|hexagonwater|watertank|opaqueshiny|hourglass|shell_0_.*glass|csite_floor|wallwindow|walkway|stair|ramp|bridge)/i;
+
 function isNonCollidableName(rawName: string): boolean {
   if (!rawName) return false;
+  if (SOLID_ARCH_OVERRIDE_RE.test(rawName)) return false;
   if (NON_COLLIDABLE_PREFIX_RE.test(rawName)) return true;
   if (NON_COLLIDABLE_NAME_RE.test(rawName)) return true;
   if (NON_COLLIDABLE_SUBSTR_RE.test(rawName)) return true;
@@ -362,6 +381,9 @@ export class DriveMapPhysics {
   private playableMinZ = 0;
   private playableWorldW = 1;
   private playableWorldH = 1;
+  private officialMask: OfficialPlayableMaskMeta | null = null;
+  private officialMaskGrid: Uint8Array | null = null;
+  private officialMaskDilated: Uint8Array | null = null;
   private cachedRadarLayout: {
     W: number;
     H: number;
@@ -376,15 +398,25 @@ export class DriveMapPhysics {
     playable: Uint8Array;
   } | null = null;
 
-  constructor(root: THREE.Object3D, bounds: DriveMapMeta['bounds'], mapId = '') {
+  constructor(
+    root: THREE.Object3D,
+    bounds: DriveMapMeta['bounds'],
+    mapId = '',
+    officialMask?: OfficialPlayableMaskMeta | null
+  ) {
     this.bounds = bounds;
     this.mapId = (mapId || '').toLowerCase();
+    this.initOfficialMask(officialMask ?? null);
     root.updateMatrixWorld(true);
 
     const sceneBox = new THREE.Box3().setFromObject(root);
     const triData: number[] = [];
-    const minPlayY = bounds.floorY - 8.5;
-    const maxPlayY = bounds.floorY + 14.5;
+    const minPlayY = officialMask
+      ? Math.min(bounds.floorY - 8.5, officialMask.minFloorY - 4.0)
+      : bounds.floorY - 8.5;
+    const maxPlayY = officialMask
+      ? Math.max(bounds.floorY + 14.5, officialMask.maxFloorY + 7.0)
+      : bounds.floorY + 14.5;
     const maxHorizX = Math.max(Math.abs(bounds.minX), Math.abs(bounds.maxX)) + 16;
     const maxHorizZ = Math.max(Math.abs(bounds.minZ), Math.abs(bounds.maxZ)) + 16;
 
@@ -547,10 +579,76 @@ export class DriveMapPhysics {
     return this.triCount;
   }
 
+  private initOfficialMask(mask: OfficialPlayableMaskMeta | null): void {
+    this.officialMask = mask;
+    this.officialMaskGrid = null;
+    this.officialMaskDilated = null;
+    if (!mask || !mask.bitsB64 || mask.width <= 0 || mask.height <= 0) return;
+
+    const total = mask.width * mask.height;
+    let bytes: Uint8Array;
+    if (typeof atob === 'function') {
+      const bin = atob(mask.bitsB64);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    } else if (typeof Buffer !== 'undefined') {
+      bytes = Uint8Array.from(Buffer.from(mask.bitsB64, 'base64'));
+    } else {
+      return;
+    }
+
+    const grid = new Uint8Array(total);
+    for (let i = 0; i < total; i++) {
+      const byteIdx = i >> 3;
+      if (byteIdx < bytes.length && (bytes[byteIdx] & (1 << (i & 7))) !== 0) {
+        grid[i] = 1;
+      }
+    }
+
+    // 1-cell border dilation so players walking flush along interior walls never get snagged
+    const dilated = new Uint8Array(grid);
+    const W = mask.width;
+    const H = mask.height;
+    for (let py = 0; py < H; py++) {
+      for (let px = 0; px < W; px++) {
+        if (!grid[py * W + px]) continue;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = py + dy;
+          if (ny < 0 || ny >= H) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = px + dx;
+            if (nx < 0 || nx >= W) continue;
+            dilated[ny * W + nx] = 1;
+          }
+        }
+      }
+    }
+
+    this.officialMaskGrid = grid;
+    this.officialMaskDilated = dilated;
+  }
+
   /**
-   * Returns true if (x, y, z) lies inside the official VALORANT playable map elevation & outer bounds
-   * (relying on the actual 3D architectural walls and closed exterior doors/gates/shutters rather than
-   * artificial rectangular invisible walls that clip off playable corridors).
+   * Checks whether world (x, z) falls inside the exact official VALORANT minimap silhouette
+   * decoded from `meta.officialPlayableMask`.
+   */
+  public isWithinOfficialMinimapMask(x: number, z: number, useDilated = true): boolean {
+    const m = this.officialMask;
+    const grid = useDilated ? this.officialMaskDilated : this.officialMaskGrid;
+    if (!m || !grid) return true;
+    const ue4X = (x + m.centerTx) * 100.0;
+    const ue4Y = (z + m.centerTz) * 100.0;
+    const u = ue4Y * m.xMul + m.xAdd;
+    const v = ue4X * m.yMul + m.yAdd;
+    const px = Math.floor(u * m.width);
+    const py = Math.floor(v * m.height);
+    if (px < 0 || px >= m.width || py < 0 || py >= m.height) return false;
+    return grid[py * m.width + px] !== 0;
+  }
+
+  /**
+   * Returns true if (x, y, z) lies inside the official VALORANT playable map silhouette,
+   * elevation band, and outer bounds.
    */
   public isWithinOfficialMapFootprint(
     x: number,
@@ -583,9 +681,14 @@ export class DriveMapPhysics {
         const maxTerraceX = z > 69.2 ? -10.5 : -3.8;
         if (x > maxTerraceX) return false;
       }
+    } else if (this.officialMask && this.officialMaskGrid) {
+      if (!this.isWithinOfficialMinimapMask(x, z, !checkFloorElevation)) {
+        return false;
+      }
+      if (y < this.officialMask.minFloorY - 2.6) return false;
+      if (checkFloorElevation && y > this.officialMask.maxFloorY + 3.6) return false;
     } else if (this.mapId === 'bind') {
-      if (y < -1.6) return false;
-      // Allow Bind elevated Heaven/Hookah walkways & stacked crates (up to ~7.1m) while excluding outer rooftops
+      if (y < -3.6) return false;
       if (checkFloorElevation && y > 7.6) return false;
     } else if (this.mapId === 'abyss') {
       if (y < this.bounds.floorY - 8.0) return false;
@@ -848,7 +951,8 @@ export class DriveMapPhysics {
           const nIdx = nz * W + nx;
           if (playable[nIdx] || !hasFloor[nIdx]) continue;
           if (wallMask[nIdx] === 2) continue;
-          if (seedDist[nIdx] > 26.0) continue;
+          const maxSeedReach = this.officialMask ? 44.0 : 26.0;
+          if (seedDist[nIdx] > maxSeedReach) continue;
           if (Math.abs(floorY[nIdx] - curY) > 1.95) continue;
           playable[nIdx] = 1;
           queue[qTail++] = nIdx;
@@ -858,7 +962,7 @@ export class DriveMapPhysics {
 
     if (qTail < 300) {
       for (let i = 0; i < total; i++) {
-        if (hasFloor[i] && seedDist[i] <= 22.0) playable[i] = 1;
+        if (hasFloor[i] && seedDist[i] <= (this.officialMask ? 38.0 : 22.0)) playable[i] = 1;
       }
     }
 
@@ -3333,6 +3437,16 @@ export function sanitizeDriveMapMaterial(
   pendingNormals?: PendingNormalJob[]
 ): void {
   mat.side = THREE.DoubleSide;
+  const labelForOpacity = `${mat.name || ''} ${fallbackName || ''}`;
+  const isLegitTranslucent =
+    /(^|[_\-\s./])(glass|windowglass|decal|foliage|leaf|leaves|vine|ivy|fx|vfx|particle|smoke|steam|water|puddle|cloud|fog)([_\-\s./0-9]|$)/i.test(
+      labelForOpacity
+    ) && !SOLID_ARCH_OVERRIDE_RE.test(labelForOpacity);
+  if (!isLegitTranslucent) {
+    mat.transparent = false;
+    mat.opacity = 1.0;
+    mat.depthWrite = true;
+  }
   if (mat instanceof THREE.MeshStandardMaterial) {
     // Configure existing non-color data maps with full anisotropy & mipmaps
     configureHighQualityTexture(mat.normalMap, maxAniso, false);
@@ -4576,7 +4690,12 @@ export async function loadDriveMapArena(
     }
 
     onProgress?.(`衝突判定メッシュ（不要コリジョン除外）& ナビゲーション構築中...`, 94);
-    const physics = new DriveMapPhysics(instancedGroup, calibratedMeta.bounds, String(mapId));
+    const physics = new DriveMapPhysics(
+      instancedGroup,
+      calibratedMeta.bounds,
+      String(mapId),
+      calibratedMeta.officialPlayableMask ?? null
+    );
     physics.initPlayableAreaMask([
       ...calibratedMeta.attackerSpawns,
       ...calibratedMeta.defenderSpawns,

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { MAPS_DATA } from '../game/mapsData';
+import { MAP_IDS, MAPS_DATA } from '../game/mapsData';
 import type { ParticipantRole } from '../game/netTypes';
 import {
   fetchOnlineCustomRooms,
@@ -12,6 +12,7 @@ import type {
   CustomMatchConfig,
   CustomModePreset,
   CustomRoomVisibility,
+  MapPreference,
 } from '../game/types';
 
 interface CustomMatchViewProps {
@@ -193,7 +194,7 @@ export const CustomMatchView: React.FC<CustomMatchViewProps> = ({
   };
 
   const previewMap =
-    cfg.mapPref !== 'random' && MAPS_DATA[cfg.mapPref] ? MAPS_DATA[cfg.mapPref] : MAPS_DATA.ascent;
+    cfg.mapPref !== 'random' && MAPS_DATA[cfg.mapPref] ? MAPS_DATA[cfg.mapPref] : null;
   const activePreset: CustomModePreset =
     cfg.modePreset ||
     (cfg.mode === 'deathmatch'
@@ -368,12 +369,30 @@ export const CustomMatchView: React.FC<CustomMatchViewProps> = ({
           {/* Map Selection + Preview */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
             <div className="sm:col-span-6">
-              <div className="mb-1.5 block text-[11px] font-bold tracking-[0.2em] text-[#65e8cb]">
-                MAP · マップ（全11マップ ランダム選出）
-              </div>
-              <div className="w-full border border-[#65e8cb]/45 bg-[#08101a] px-3 py-2 text-sm font-bold text-white">
-                ランダム選出 — 全11マップ 3Dプール（攻守ランダム・選択不可）
-              </div>
+              <label
+                htmlFor="custom-map-select"
+                className="mb-1.5 block text-[11px] font-bold tracking-[0.2em] text-[#65e8cb]"
+              >
+                MAP · マップ選択（全{MAP_IDS.length}マップ対応）
+              </label>
+              <select
+                id="custom-map-select"
+                value={cfg.mapPref}
+                onChange={(e) => patch({ mapPref: e.target.value as MapPreference })}
+                className="w-full cursor-pointer border border-[#65e8cb]/55 bg-[#08101a] px-3 py-2 text-sm font-bold text-white focus:border-[#ff4655] focus:outline-none"
+              >
+                <option value="random" className="bg-[#08101a] text-white">
+                  ランダム選出（全{MAP_IDS.length}マップ）
+                </option>
+                {MAP_IDS.map((id) => {
+                  const m = MAPS_DATA[id];
+                  return (
+                    <option key={id} value={id} className="bg-[#08101a] text-white">
+                      {m.codename} ({m.nameJa}) — {m.sites.length}サイト
+                    </option>
+                  );
+                })}
+              </select>
 
               <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
                 <div>
@@ -430,27 +449,37 @@ export const CustomMatchView: React.FC<CustomMatchViewProps> = ({
             </div>
 
             <div className="relative overflow-hidden border border-white/15 bg-[#08101a] p-3.5 sm:col-span-6">
-              <img
-                src={previewMap.splashUrl}
-                alt={previewMap.codename}
-                referrerPolicy="no-referrer"
-                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30"
-              />
+              {previewMap ? (
+                <img
+                  src={previewMap.splashUrl}
+                  alt={previewMap.codename}
+                  referrerPolicy="no-referrer"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35"
+                />
+              ) : (
+                <div
+                  className="pointer-events-none absolute inset-0 opacity-30"
+                  style={{
+                    background:
+                      'linear-gradient(135deg, rgba(24,230,184,0.22) 0%, rgba(15,25,35,0.92) 55%, rgba(255,70,85,0.22) 100%)',
+                  }}
+                />
+              )}
               <div className="relative z-10 flex h-full flex-col justify-between">
                 <div>
                   <div className="font-mono text-[10px] font-bold tracking-widest text-[#65e8cb]">
-                    {cfg.mapPref === 'random' ? 'RANDOM SELECTION' : previewMap.coordinates}
+                    {previewMap ? previewMap.coordinates : `RANDOM POOL · ${MAP_IDS.length} MAPS`}
                   </div>
                   <div className="mt-0.5 font-valorant text-3xl font-bold leading-none text-white">
-                    {cfg.mapPref === 'random'
-                      ? 'RANDOM MAP'
-                      : `${previewMap.codename} (${previewMap.nameJa})`}
+                    {previewMap
+                      ? `${previewMap.codename} (${previewMap.nameJa})`
+                      : 'RANDOM MAP'}
                   </div>
                 </div>
                 <p className="mt-2 line-clamp-2 text-[11px] leading-relaxed text-[#d7e1ec]">
-                  {cfg.mapPref === 'random'
-                    ? '試合開始時に全13種類の3Dマップからランダムに選出されます。'
-                    : previewMap.tacticalDescription}
+                  {previewMap
+                    ? previewMap.tacticalDescription
+                    : `試合開始時に全${MAP_IDS.length}種類の3Dマップからランダムに選出されます。`}
                 </p>
               </div>
             </div>

@@ -1,0 +1,385 @@
+{
+  "mapId": "fracture",
+  "sourceBlend": "fracture.blend",
+  "glbUrl": "/models/maps/drive_fracture.glb",
+  "uniqueMeshes": 609,
+  "placedObjects": 4935,
+  "uniqueTriangles": 427835,
+  "embeddedTextures": 180,
+  "bounds": {
+    "minX": -57.09,
+    "maxX": 57.09,
+    "minZ": -60.09,
+    "maxZ": 60.1,
+    "floorY": 0
+  },
+  "attackerSpawns": [
+    {
+      "x": -41.09,
+      "y": -2.28,
+      "z": 1.81
+    },
+    {
+      "x": -39.59,
+      "y": -2.28,
+      "z": 1.81
+    },
+    {
+      "x": -38.34,
+      "y": -2.53,
+      "z": 2.61
+    },
+    {
+      "x": -43.09,
+      "y": -2.51,
+      "z": 2.81
+    },
+    {
+      "x": -41.09,
+      "y": -2.28,
+      "z": 3.31
+    }
+  ],
+  "defenderSpawns": [
+    {
+      "x": 6.91,
+      "y": -4.2,
+      "z": 4.31
+    },
+    {
+      "x": 6.91,
+      "y": -4.2,
+      "z": 2.81
+    },
+    {
+      "x": 6.91,
+      "y": -4.03,
+      "z": 6.31
+    },
+    {
+      "x": 8.91,
+      "y": -4.2,
+      "z": 4.31
+    },
+    {
+      "x": 8.91,
+      "y": -4.03,
+      "z": 6.31
+    }
+  ],
+  "deathmatchSpawns": [
+    {
+      "x": -41.09,
+      "y": -2.28,
+      "z": 1.81
+    },
+    {
+      "x": 6.91,
+      "y": -4.2,
+      "z": 4.31
+    },
+    {
+      "x": -1.09,
+      "y": 0.1,
+      "z": 51.31
+    },
+    {
+      "x": -1.09,
+      "y": 2.12,
+      "z": -44.69
+    },
+    {
+      "x": 47.91,
+      "y": -5.91,
+      "z": 3.31
+    },
+    {
+      "x": 29.91,
+      "y": -1.35,
+      "z": -17.69
+    },
+    {
+      "x": 18.38,
+      "y": 1.62,
+      "z": -32.71
+    },
+    {
+      "x": 6.91,
+      "y": 4.51,
+      "z": -45.69
+    },
+    {
+      "x": -1.59,
+      "y": 0.15,
+      "z": -23.69
+    },
+    {
+      "x": 8.91,
+      "y": 1.15,
+      "z": -15.69
+    },
+    {
+      "x": -13.09,
+      "y": 5.56,
+      "z": -20.69
+    },
+    {
+      "x": 0.91,
+      "y": 1.15,
+      "z": 24.31
+    }
+  ],
+  "sites": [
+    {
+      "id": "A",
+      "label": "SITE A",
+      "x": -1.09,
+      "y": 0,
+      "z": 51.31,
+      "radius": 6
+    },
+    {
+      "id": "B",
+      "label": "SITE B",
+      "x": -1.09,
+      "y": 2.02,
+      "z": -44.69,
+      "radius": 6
+    }
+  ],
+  "waypoints": [
+    {
+      "x": -41.09,
+      "y": -2.28,
+      "z": 1.81
+    },
+    {
+      "x": 6.91,
+      "y": -4.2,
+      "z": 4.31
+    },
+    {
+      "x": -1.09,
+      "y": 0.1,
+      "z": 51.31
+    },
+    {
+      "x": -1.09,
+      "y": 2.12,
+      "z": -44.69
+    },
+    {
+      "x": 47.91,
+      "y": -5.91,
+      "z": 3.31
+    },
+    {
+      "x": 29.91,
+      "y": -1.35,
+      "z": -17.69
+    },
+    {
+      "x": 18.38,
+      "y": 1.62,
+      "z": -32.71
+    },
+    {
+      "x": 6.91,
+      "y": 4.51,
+      "z": -45.69
+    },
+    {
+      "x": -1.59,
+      "y": 0.15,
+      "z": -23.69
+    },
+    {
+      "x": 8.91,
+      "y": 1.15,
+      "z": -15.69
+    },
+    {
+      "x": -13.09,
+      "y": 5.56,
+      "z": -20.69
+    },
+    {
+      "x": 0.91,
+      "y": 1.15,
+      "z": 24.31
+    },
+    {
+      "x": -22.09,
+      "y": -0.79,
+      "z": -43.69
+    },
+    {
+      "x": -34.32,
+      "y": -2.14,
+      "z": -28.84
+    },
+    {
+      "x": -10.09,
+      "y": -4.38,
+      "z": -29.69
+    },
+    {
+      "x": -34.09,
+      "y": 0.65,
+      "z": 31.31
+    },
+    {
+      "x": -27.59,
+      "y": 0.65,
+      "z": 30.31
+    },
+    {
+      "x": -18.09,
+      "y": -0.42,
+      "z": 21.31
+    },
+    {
+      "x": -26.09,
+      "y": 0.15,
+      "z": 45.31
+    },
+    {
+      "x": -3.09,
+      "y": 0.15,
+      "z": 44.31
+    },
+    {
+      "x": 8.41,
+      "y": 3.15,
+      "z": 39.31
+    },
+    {
+      "x": 27.91,
+      "y": 0.09,
+      "z": 25.31
+    },
+    {
+      "x": 44.91,
+      "y": -0.91,
+      "z": 26.31
+    },
+    {
+      "x": 53.91,
+      "y": 9.48,
+      "z": -19.69
+    },
+    {
+      "x": -54.74,
+      "y": 5.66,
+      "z": 19.96
+    },
+    {
+      "x": -44.59,
+      "y": -2.35,
+      "z": -15.69
+    },
+    {
+      "x": -6.09,
+      "y": 5.62,
+      "z": -6.69
+    },
+    {
+      "x": -38.44,
+      "y": 9.3,
+      "z": 15.96
+    },
+    {
+      "x": 38.41,
+      "y": -8.08,
+      "z": 13.31
+    },
+    {
+      "x": -55.09,
+      "y": -2.34,
+      "z": -4.19
+    },
+    {
+      "x": -6.44,
+      "y": 1.24,
+      "z": 11.66
+    },
+    {
+      "x": 42.14,
+      "y": 6.94,
+      "z": -12.54
+    },
+    {
+      "x": -36.37,
+      "y": -2.35,
+      "z": -42.28
+    },
+    {
+      "x": 21.41,
+      "y": 0.13,
+      "z": 39.31
+    },
+    {
+      "x": -11.86,
+      "y": 8.48,
+      "z": -53.31
+    },
+    {
+      "x": 40.91,
+      "y": 9.53,
+      "z": -26.19
+    },
+    {
+      "x": -10.09,
+      "y": 0.15,
+      "z": 32.31
+    },
+    {
+      "x": 10.2,
+      "y": -8.08,
+      "z": 17.02
+    },
+    {
+      "x": 51.91,
+      "y": -5.91,
+      "z": 14.31
+    },
+    {
+      "x": -47.44,
+      "y": 10.04,
+      "z": -34.04
+    },
+    {
+      "x": -52.09,
+      "y": -2.28,
+      "z": 8.31
+    },
+    {
+      "x": -34.59,
+      "y": -2.02,
+      "z": -5.69
+    },
+    {
+      "x": 53.91,
+      "y": -5.91,
+      "z": -6.69
+    },
+    {
+      "x": -25.99,
+      "y": -2.32,
+      "z": -26.91
+    }
+  ],
+  "officialPlayableMask": {
+    "width": 128,
+    "height": 128,
+    "xMul": 0.000078,
+    "yMul": -0.000078,
+    "xAdd": 0.556952,
+    "yAdd": 1.155886,
+    "centerTx": 84.59,
+    "centerTz": -10.81,
+    "minFloorY": -8.36,
+    "maxFloorY": 9.55,
+    "bitsB64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP7//38AAAAAAAAAAAAAAAD/////AQAAAAAAAAAAAACA/////wMAAAAAAAAAAAAAwP//////AAAAAAAAAAAAAOD///////8DAAAAAAAAAADw////////BwAAAAAAAAAA+P///////wcAAAAAAAAAAPz///////8PAAAAAAAAAAD8////////HwAAAAAAAAAA/P///////x8AAAAAAAAAAPz///////8fAAAAAAAAAAD8////////HwAAAAAAAAAA/P///////x8AAAAAAAAAAPz/AP7/A/gfAAAAAAAAAAD8fwD+/wP4HwAAAAAAAAAA/D8A/v8D+AcAAAAAAAAAAPwfAP7/A/gHAAAAAAAAAAD8DwD+/wP4BwAAAAAAAAAA/A8A/v8D+AcAAAAAAAAAAPwPAAAAAPwPAAAAAAAAAAD8DwBgBAD8DwAAAAAAAAAA/P8AIAQA+A8AAAAAAAAAAPz/ASAEAPgPAAAAAAAAAAD8/wMgBAD4HwAAAAAAAAAA4P8HIAQA+B8AAAAAAAAAAOD/ByAEAPg/AAAAAAAAAADg/w8gBAD4PwAAAAAAAAAA4P8PIAQA+D8AAAAAAAAAAOD/DyAEAPA/AAAAAAAAAADg/w8gBADwPwAAAAAAAAD///8PIAQA4P8BAAAAAACA////DyAEAMD/BwAAAAAAwP///w8gBADA/w8AAAAAAOD///8PIAQAgP8/AAAAAADw////ByAEAAD/fwAAAAAA+P//DwAgBAAA/v8AAAAAAPj//w8AIAQAAP7/AQAAAAD///8PACAEAAAA/gEAAACA////DwAgBAAAwP8BAAAAwP//8Q8AIAQAAMD/AQAAAMD///EPACAEAADA/wEAAADA///xDwAgBAAAwP8BAAAAwP//8f8PIAQAAMD/AQAAAMD//8H/PyAEAADA/wEAAADAB//B//////8PwP8BAAAAwAf/wf//////H8D/AQAA+P8H/8H//////z/A/wEAAPz/B//B//////9/wP8BAAD8/wf/wf///////8D//X8A/P8H/8H//v////8A/v1/APz/A/jB//7/////wP/9fwDw/z/4wf/+/////+D//X8A8P8/+P///v/////g//1/APD///////5//D/84P//fwDw/////3/+f/w//P///38A8P////8//n/8P/z///9/APD/////H/5//D/8////fwDw/////x//f/w//P///38A8P////+f/3/8P/z///9/APD/////3/9//D/8////fwDw////////f/w//////38A8P///////3/8v/////9/APD//////z8ghO//////fwDw//////8fIIT//////38A8P//////DyCE//////9/APD//////wcghP///8P/fwDw3/////8DIIT///+D/38AwM//////ASCE////A/9/AMDP/////wAghP8/AAD/PwAAwP///38AIIT/PwAAPwAAAMD///8/ACCE/z8AAD8AAADwH/j/HwAghP8/AMB/AAAA+B/4/w8AIIT/fwDgfwAAAPgf+AcAACCE//8A4H8AAAD4H/gHAAAghP//AeB/AAAA+B/4BwAAIIT//wPgfwAAAPgf+AcAACAEwP8H4H8AAADwH/gHAAAgBMD/D+B/AAAA4B/4BwAAIATA/w/gfwAAAOAf+A8AACAEwP8P4H8AAADAP/gPAAAgBID//+B/AAAAwH/8HwAAIAQA///hfwAAAIB//h8AACAEAP7/4X8AAAAA//8/AAAgBAD8/+F/AAAAAP//PwAAIAAAAP//fwAAAAD+/z8AACAG8P///38AAAAA/v9/AAAABPD///9/AAAAAP//fwAA/x/w////PwAAAID///8AAP8/8P///x8AAADA////AP//P/D///8PAAAAwP///4H//z/w////BwAAAMD///+B//8/8P///wMAAACA////w///P/D///8BAAAAAAD8/8P//z/wD/D/AAAAAAAA/P////8/8A/wfwAAAAAAAPz/////P/AP8D8AAAAAAAD8/////z/wDwAAAAAAAAAA/P////8/8A8AAAAAAAAAAPz/////P/APAAAAAAAAAAD8////////fwAAAAAAAAAA/P//f////38AAAAAAAAAAPz/4X////9/AAAAAAAAAAD8f+B/////fwAAAAAAAAAAAAAAAP///38AAAAAAAAAAAAAAAD///9/AAAAAAAAAAAAAAAA////fwAAAAAAAAAAAAAAAP///38AAAAAAAAAAAAAAAD///9/AAAAAAAAAAAAAAAA////fwAAAAAAAAAAAAAAAP///z8AAAAAAAAAAAAAAAD///8PAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  }
+}

@@ -29,6 +29,7 @@ export interface NetPlayerState {
   team: Team;
   slotIndex?: number;
   ready?: boolean;
+  matchLoadReady?: boolean;
   invulnerable?: boolean;
   agentId: AgentId;
   agentLocked: boolean;
@@ -93,6 +94,7 @@ export interface RoomSnapshot {
     tone: 'attackers' | 'defenders' | 'neutral';
   } | null;
   visibility?: 'open' | 'closed';
+  loadingHold?: boolean;
   players: NetPlayerState[];
   killFeed: KillFeedEntry[];
   customConfig?: CustomMatchConfig;
@@ -113,6 +115,7 @@ export type ClientToServerMessage =
       isCompetitive?: boolean;
       fillBots: boolean;
       mapPref?: MapPreference;
+      initialMapId?: MapId;
       customConfig?: Partial<CustomMatchConfig>;
       partyId?: string;
       visibility?: 'open' | 'closed';
@@ -175,6 +178,7 @@ export type ClientToServerMessage =
     }
   | { type: 'room:startMatch' }
   | { type: 'room:skipBuy' }
+  | { type: 'room:loadingReady'; ready?: boolean }
   | {
       type: 'player:move';
       x: number;

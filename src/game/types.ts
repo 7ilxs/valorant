@@ -804,6 +804,7 @@ export interface HudSnapshot {
   driveMapSourceName?: string | null;
   driveMapLoadingStatus?: string | null;
   driveMapLoadingProgress?: number | null;
+  roomLoadingHold?: boolean;
   driveMapError?: { url: string; status: number | null; detail: string } | null;
   realMinimap?: {
     dataUrl: string;

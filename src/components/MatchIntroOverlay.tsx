@@ -11,9 +11,13 @@ import {
 import { AgentId, HudSnapshot } from '../game/types';
 import { OfficialAgentImg, ValorantMark } from './ValorantArt';
 
+/** Minimum time (seconds) the match loading screen must remain visible even if all players are ready sooner */
+export const MIN_MATCH_LOADING_SEC = 10;
+
 interface MatchIntroOverlayProps {
   hud: HudSnapshot;
   isLoadingMap?: boolean;
+  onLocalReady?: () => void;
   onDismiss: () => void;
   onCancelToLobby?: () => void;
 }
@@ -55,36 +59,11 @@ const BANNER_THEMES = [
   },
 ];
 
-type StorageTier = 'NVMe SSD' | 'SATA SSD' | 'HDD';
-
-interface ParticipantLoadPlan {
-  id: string;
-  tier: StorageTier;
-  durationSec: number;
-  stutterPhase: number;
-}
-
-function hashSeed(input: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-function seededUnit(seed: number): number {
-  let x = (seed ^ 0x9e3779b9) >>> 0;
-  x = Math.imul(x ^ (x >>> 16), 0x85ebca6b) >>> 0;
-  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
-  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
-}
-
 const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
   hud,
   isLoadingMap = false,
+  onLocalReady,
   onDismiss,
-  onCancelToLobby,
 }) => {
   const mapDef = MAPS_DATA[hud.mapId] || MAPS_DATA.ascent;
   const defenders = hud.scoreboard.filter((s) => s.team === 'defenders');
@@ -103,7 +82,7 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
   const [prewarmPct, setPrewarmPct] = useState(isLoadingMap ? 20 : 55);
   const [elapsedSec, setElapsedSec] = useState(0);
   const dismissedRef = useRef(false);
-  const mountTimestampRef = useRef<number>(Date.now());
+  const reportedLocalReadyRef = useRef(false);
   const tipIndex = useMemo(
     () => Math.abs(hud.roundNumber + hud.mapId.length) % TACTICAL_TIPS.length,
     [hud.roundNumber, hud.mapId]
@@ -151,71 +130,7 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
       ? 'STANDARD'
       : 'SWIFTPLAY';
 
-  // Mode & map complexity multiplier: 10-player Standard/Competitive takes slightly longer than smaller modes
-  const modeMultiplier = useMemo(() => {
-    const activeCount = Math.max(2, activeParticipants.length);
-    const playerRatio = 0.72 + (activeCount / 10) * 0.28;
-    const modeFactor =
-      hud.mode === 'deathmatch'
-        ? 0.92
-        : hud.customConfig?.maxRoundsToWin === 13
-        ? 1.06
-        : 0.95;
-    return playerRatio * modeFactor;
-  }, [activeParticipants.length, hud.mode, hud.customConfig?.maxRoundsToWin]);
-
-  // Deterministic per-match hardware & storage load plan for every participating slot
-  const participantPlans = useMemo(() => {
-    const sessionSeed = `${hud.mapId}_${hud.mode}_${activeParticipants.length}_${mountTimestampRef.current}`;
-    const hasMixedHdd =
-      !hud.isMultiplayer &&
-      activeParticipants.length >= 6 &&
-      seededUnit(hashSeed(sessionSeed + '_hdd_lobby')) < 0.22;
-    const hddSlotSeedIdx = hasMixedHdd
-      ? 1 +
-        Math.floor(
-          seededUnit(hashSeed(sessionSeed + '_hdd_pick')) *
-            Math.max(1, activeParticipants.length - 1)
-        )
-      : -1;
-
-    const plans = new Map<string, ParticipantLoadPlan>();
-    activeParticipants.forEach((p, idx) => {
-      const r1 = seededUnit(hashSeed(`${sessionSeed}_${p.id}_${idx}_tier`));
-      const r2 = seededUnit(hashSeed(`${sessionSeed}_${p.id}_${idx}_dur`));
-      let tier: StorageTier = 'NVMe SSD';
-      let baseSec = 4.2 + r2 * 2.6; // 4.2s .. 6.8s
-
-      if (hud.isMultiplayer) {
-        // Keep multiplayer intro responsive so client stays in sync with host buy timer
-        tier = r1 < 0.7 ? 'NVMe SSD' : 'SATA SSD';
-        baseSec = 3.6 + r2 * 2.4;
-      } else if (p.isPlayer) {
-        tier = 'NVMe SSD';
-        baseSec = 4.0 + r2 * 1.8;
-      } else if (hasMixedHdd && idx === hddSlotSeedIdx) {
-        // Rare HDD / low-spec PC participant (can take 32s .. 66s -> 1+ minute bottleneck)
-        tier = 'HDD';
-        baseSec = 32 + r2 * 34;
-      } else if (r1 < 0.68) {
-        tier = 'NVMe SSD';
-        baseSec = 4.4 + r2 * 3.1; // 4.4s .. 7.5s
-      } else {
-        tier = 'SATA SSD';
-        baseSec = 6.2 + r2 * 2.6; // 6.2s .. 8.8s (still < 10s in all-SSD matches)
-      }
-
-      plans.set(p.id, {
-        id: p.id,
-        tier,
-        durationSec: Number((baseSec * modeMultiplier).toFixed(2)),
-        stutterPhase: r1 * Math.PI * 2,
-      });
-    });
-    return plans;
-  }, [hud.mapId, hud.mode, hud.isMultiplayer, activeParticipants, modeMultiplier]);
-
-  // Prewarm selected match agents cleanly to cut initial round stutter
+  // Prewarm selected match agents cleanly to eliminate initial round stutter
   useEffect(() => {
     const uniqueAgents = Array.from(
       new Set(hud.scoreboard.map((p) => p.agentId).filter(Boolean))
@@ -245,9 +160,11 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
     };
   }, [hud.mapId, hud.scoreboard.length]);
 
-  // Tick loading clock at 10Hz for smooth per-player load bars
+  // Track elapsed loading time to enforce minimum 10s display
   useEffect(() => {
     dismissedRef.current = false;
+    reportedLocalReadyRef.current = false;
+    setElapsedSec(0);
     const startMs = performance.now();
     const timer = window.setInterval(() => {
       setElapsedSec((performance.now() - startMs) / 1000);
@@ -255,107 +172,51 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
     return () => window.clearInterval(timer);
   }, [hud.mapId, hud.mode]);
 
-  const participantProgressMap = useMemo(() => {
-    const map = new Map<string, { pct: number; tier: StorageTier; ready: boolean }>();
-    const realLocalMax = isLoadingMap
-      ? Math.max(8, Math.min(99, hud.driveMapLoadingProgress ?? 25))
-      : prewarmPct;
+  const localReady = !isLoadingMap && prewarmPct >= 100;
 
-    activeParticipants.forEach((p) => {
-      const plan = participantPlans.get(p.id) || {
-        id: p.id,
-        tier: 'NVMe SSD' as StorageTier,
-        durationSec: 5.5,
-        stutterPhase: 0,
-      };
-      const rawRatio = Math.min(1, elapsedSec / Math.max(1, plan.durationSec));
-      // Subtle realistic non-linear curve (faster initial shader read, steady streaming, final handshake)
-      const shapedRatio = Math.min(
-        1,
-        rawRatio < 1
-          ? rawRatio * (0.94 + 0.06 * Math.sin(rawRatio * Math.PI * 3 + plan.stutterPhase))
-          : 1
-      );
-      let pct = Math.min(100, Math.max(4, Math.round(shapedRatio * 100)));
-      if (p.isPlayer) {
-        pct = Math.min(pct, realLocalMax);
-        if (!isLoadingMap && prewarmPct >= 100 && elapsedSec >= plan.durationSec) {
-          pct = 100;
-        }
-      }
-      map.set(p.id, {
-        pct,
-        tier: plan.tier,
-        ready: pct >= 100,
-      });
-    });
-    return map;
-  }, [
-    activeParticipants,
-    participantPlans,
-    elapsedSec,
-    isLoadingMap,
-    hud.driveMapLoadingProgress,
-    prewarmPct,
-  ]);
+  // Notify multiplayer host immediately once this client finishes loading map & agent assets
+  useEffect(() => {
+    if (!localReady || reportedLocalReadyRef.current) return;
+    reportedLocalReadyRef.current = true;
+    onLocalReady?.();
+  }, [localReady, onLocalReady]);
 
-  const readyCount = useMemo(() => {
-    let count = 0;
-    participantProgressMap.forEach((v) => {
-      if (v.ready) count += 1;
-    });
-    return count;
-  }, [participantProgressMap]);
+  // All players are ready when local assets are loaded AND (in multiplayer) host has released loadingHold
+  const allPlayersReady = localReady && (!hud.isMultiplayer || !hud.roomLoadingHold);
+  const minTimeSatisfied = elapsedSec >= MIN_MATCH_LOADING_SEC;
+  const canStartMatch = allPlayersReady && minTimeSatisfied;
+
+  // Immediately start match once every player is ready AND minimum 10s display has elapsed (no skip)
+  useEffect(() => {
+    if (!canStartMatch || dismissedRef.current) return;
+    dismissedRef.current = true;
+    onDismiss();
+  }, [canStartMatch, onDismiss]);
 
   const totalActive = Math.max(1, activeParticipants.length);
-  const allParticipantsReady = readyCount >= totalActive && !isLoadingMap && prewarmPct >= 100;
-
-  const slowestParticipant = useMemo(() => {
-    let minPct = 100;
-    let tier: StorageTier = 'NVMe SSD';
-    participantProgressMap.forEach((v) => {
-      if (v.pct < minPct) {
-        minPct = v.pct;
-        tier = v.tier;
-      }
-    });
-    return { pct: minPct, tier };
-  }, [participantProgressMap]);
-
-  // Auto-transition to Round 1 Buy Phase once EVERY participant has completed loading
-  useEffect(() => {
-    if (!allParticipantsReady || dismissedRef.current) return;
-    const t = window.setTimeout(() => {
-      if (dismissedRef.current) return;
-      dismissedRef.current = true;
-      onDismiss();
-    }, 650);
-    return () => window.clearTimeout(t);
-  }, [allParticipantsReady, onDismiss]);
-
-  const displayProgress = isLoadingMap
-    ? Math.min(slowestParticipant.pct, Math.max(8, Math.min(99, hud.driveMapLoadingProgress ?? 25)))
-    : slowestParticipant.pct;
-
   const elapsedMmSs = `${Math.floor(elapsedSec / 60)}:${String(
     Math.floor(elapsedSec) % 60
   ).padStart(2, '0')}`;
 
-  const hasSlowHddParticipant = useMemo(() => {
-    let found = false;
-    participantPlans.forEach((p) => {
-      if (p.tier === 'HDD') found = true;
-    });
-    return found;
-  }, [participantPlans]);
+  const localPct = isLoadingMap
+    ? Math.max(8, Math.min(99, hud.driveMapLoadingProgress ?? 25))
+    : prewarmPct;
+  const minTimePct = Math.min(100, Math.round((elapsedSec / MIN_MATCH_LOADING_SEC) * 100));
+  const displayProgress = canStartMatch
+    ? 100
+    : hud.isMultiplayer && hud.roomLoadingHold
+    ? Math.min(99, Math.min(localPct, Math.max(minTimePct, 85)))
+    : Math.min(localPct, minTimePct);
 
   const statusText = isLoadingMap
-    ? hud.driveMapLoadingStatus || '3Dマップ地形データ読込中...'
-    : allParticipantsReady
-    ? '全員読み込み完了 — 第1ラウンド購入フェーズへ移行中'
-    : `全員の読み込み完了待ち (${readyCount}/${totalActive}人) · ${
-        hasSlowHddParticipant ? '一部低速ストレージ待機中' : '全環境SSD高速ロード中'
-      }`;
+    ? hud.driveMapLoadingStatus || '3Dマップデータ読込中...'
+    : !localReady
+    ? 'キャラクターアセット読込中...'
+    : hud.isMultiplayer && hud.roomLoadingHold
+    ? '全プレイヤーの準備完了を待機中...'
+    : !minTimeSatisfied
+    ? '全員準備完了 — まもなく試合を開始します...'
+    : '試合を開始しています...';
 
   const renderBannerArt = (
     agentId: AgentId,
@@ -376,11 +237,11 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
       >
         <div className="pointer-events-none absolute inset-0" style={{ background: theme.glow }} />
         {!isEmpty && (
-          <img
-            src={ag.portraitUrl || ag.iconUrl}
+          <OfficialAgentImg
+            agentId={ag.id}
+            variant="display"
             alt={ag.codename}
-            referrerPolicy="no-referrer"
-            className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover object-[50%_20%] opacity-30 mix-blend-luminosity"
+            className="pointer-events-none absolute inset-0 h-full w-full scale-[1.24] object-cover object-[50%_18%] opacity-25 mix-blend-luminosity"
           />
         )}
         <div
@@ -419,7 +280,7 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
       />
 
       {/* =====================================================================
-          TOP HEADER: CENTERED COORDINATES + GIANT MAP CODENAME + MODE
+          TOP HEADER: CENTERED COORDINATES + GIANT MAP CODENAME + MODE (NO SKIP)
          ===================================================================== */}
       <header className="relative z-10 flex shrink-0 items-start justify-between">
         <div className="w-[155px] shrink-0 font-mono text-[10px] text-white/65 tabular-nums">
@@ -439,33 +300,11 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
           </div>
         </div>
 
-        <div className="flex w-[155px] shrink-0 justify-end">
-          {isLoadingMap && onCancelToLobby ? (
-            <button
-              type="button"
-              onClick={onCancelToLobby}
-              className="cursor-pointer border border-white/25 bg-[#0c1622]/75 px-3 py-1.5 text-[11px] font-bold tracking-wider text-white/90 hover:border-white/60 hover:bg-[#142334]"
-            >
-              ロビーへ戻る
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                if (dismissedRef.current) return;
-                dismissedRef.current = true;
-                onDismiss();
-              }}
-              className="cursor-pointer border border-white/25 bg-[#0c1622]/75 px-3 py-1.5 text-[11px] font-bold tracking-wider text-white/90 hover:border-[#4ce8c8] hover:text-[#4ce8c8]"
-            >
-              スキップ →
-            </button>
-          )}
-        </div>
+        <div className="w-[155px] shrink-0" aria-hidden="true" />
       </header>
 
       {/* =====================================================================
-          CENTER SYMMETRICAL 5v5 FACE-OFF ROSTER (Larger Agent Portraits + Per-Player Load State)
+          CENTER SYMMETRICAL 5v5 FACE-OFF ROSTER (Face-Only Portraits, No Per-Player Bars)
          ===================================================================== */}
       <div className="relative z-10 mx-auto my-auto grid w-full max-w-[1440px] grid-cols-1 items-center gap-3 lg:grid-cols-[minmax(0,1fr)_124px_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_164px_minmax(0,1fr)]">
         {/* LEFT COLUMN: DEFENDING (Mint Teal) */}
@@ -477,7 +316,6 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
             {leftRows.map((p, idx) => {
               const isEmpty = p.id.startsWith('empty_');
               const ag = AGENTS[p.agentId] || AGENTS.jett;
-              const loadInfo = participantProgressMap.get(p.id);
               const titleText = p.isPlayer
                 ? equippedTitle.text
                 : CURATED_TITLES[idx % CURATED_TITLES.length];
@@ -491,15 +329,15 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
                   {/* Outer-Left Mint Team Bar */}
                   <div className="w-[4px] shrink-0 bg-[#48e6c4]" />
 
-                  {/* Enlarged Agent Bust Portrait + Nameplate */}
+                  {/* Face-Only Agent Portrait + Nameplate */}
                   <div className="flex w-[112px] shrink-0 flex-col overflow-hidden bg-[#12303c] sm:w-[132px] xl:w-[152px]">
                     <div className="relative flex-1 overflow-hidden bg-gradient-to-b from-[#2b7a73]/60 to-[#0d1c27]">
                       {!isEmpty && (
                         <OfficialAgentImg
                           agentId={ag.id}
-                          variant="bust"
+                          variant="display"
                           alt={ag.nameJa}
-                          className="h-full w-full scale-[1.08] object-cover object-[50%_12%]"
+                          className="h-full w-full scale-[1.28] object-cover object-[50%_18%]"
                         />
                       )}
                     </div>
@@ -514,39 +352,14 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
                     </div>
                   </div>
 
-                  {/* Wide Player Card Banner + Per-Player Load Status */}
+                  {/* Wide Player Card Banner */}
                   <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden border-y border-r border-white/12 bg-[#0d1621]">
                     {renderBannerArt(p.agentId, Boolean(p.isPlayer), idx, isEmpty)}
-                    <div className="relative flex h-[21px] items-center justify-between border-t border-white/10 bg-[#151f2b]/95 px-2.5">
+                    <div className="relative flex h-[21px] items-center justify-start border-t border-white/10 bg-[#151f2b]/95 px-2.5">
                       <span className="truncate font-mono text-[9px] font-semibold tracking-[0.16em] text-[#9eb0c2] uppercase">
                         {isEmpty ? 'STANDBY' : titleText}
                       </span>
-                      {!isEmpty && loadInfo && (
-                        <span
-                          className={`ml-2 shrink-0 font-mono text-[9px] font-bold tabular-nums ${
-                            loadInfo.ready
-                              ? 'text-[#48e6c4]'
-                              : loadInfo.tier === 'HDD'
-                              ? 'text-amber-300'
-                              : 'text-white/75'
-                          }`}
-                        >
-                          {loadInfo.ready
-                            ? `READY · ${loadInfo.tier}`
-                            : `${loadInfo.pct}% · ${loadInfo.tier}`}
-                        </span>
-                      )}
                     </div>
-                    {!isEmpty && loadInfo && (
-                      <div className="h-[2.5px] w-full bg-white/10">
-                        <div
-                          className={`h-full transition-[width] duration-150 ${
-                            loadInfo.ready ? 'bg-[#48e6c4]' : 'bg-amber-300'
-                          }`}
-                          style={{ width: `${loadInfo.pct}%` }}
-                        />
-                      </div>
-                    )}
                   </div>
                 </div>
               );
@@ -574,7 +387,6 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
             {rightRows.map((p, idx) => {
               const isEmpty = p.id.startsWith('empty_');
               const ag = AGENTS[p.agentId] || AGENTS.jett;
-              const loadInfo = participantProgressMap.get(p.id);
               const titleText = p.isPlayer
                 ? equippedTitle.text
                 : CURATED_TITLES[idx % CURATED_TITLES.length];
@@ -585,52 +397,25 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
                     isEmpty ? 'opacity-35' : ''
                   }`}
                 >
-                  {/* Wide Player Card Banner + Per-Player Load Status */}
+                  {/* Wide Player Card Banner */}
                   <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden border-y border-l border-white/12 bg-[#0d1621]">
                     {renderBannerArt(p.agentId, Boolean(p.isPlayer), idx, isEmpty)}
-                    <div className="relative flex h-[21px] items-center justify-between border-t border-white/10 bg-[#151f2b]/95 px-2.5">
-                      {!isEmpty && loadInfo ? (
-                        <span
-                          className={`mr-2 shrink-0 font-mono text-[9px] font-bold tabular-nums ${
-                            loadInfo.ready
-                              ? 'text-[#48e6c4]'
-                              : loadInfo.tier === 'HDD'
-                              ? 'text-amber-300'
-                              : 'text-white/75'
-                          }`}
-                        >
-                          {loadInfo.ready
-                            ? `READY · ${loadInfo.tier}`
-                            : `${loadInfo.pct}% · ${loadInfo.tier}`}
-                        </span>
-                      ) : (
-                        <span />
-                      )}
+                    <div className="relative flex h-[21px] items-center justify-end border-t border-white/10 bg-[#151f2b]/95 px-2.5">
                       <span className="truncate font-mono text-[9px] font-semibold tracking-[0.16em] text-[#9eb0c2] uppercase">
                         {isEmpty ? 'STANDBY' : titleText}
                       </span>
                     </div>
-                    {!isEmpty && loadInfo && (
-                      <div className="h-[2.5px] w-full bg-white/10">
-                        <div
-                          className={`h-full transition-[width] duration-150 ${
-                            loadInfo.ready ? 'bg-[#48e6c4]' : 'bg-[#ff4655]'
-                          }`}
-                          style={{ width: `${loadInfo.pct}%` }}
-                        />
-                      </div>
-                    )}
                   </div>
 
-                  {/* Enlarged Agent Bust Portrait + Nameplate */}
+                  {/* Face-Only Agent Portrait + Nameplate */}
                   <div className="flex w-[112px] shrink-0 flex-col overflow-hidden bg-[#3b151f] sm:w-[132px] xl:w-[152px]">
                     <div className="relative flex-1 overflow-hidden bg-gradient-to-b from-[#a82d3e]/60 to-[#180d14]">
                       {!isEmpty && (
                         <OfficialAgentImg
                           agentId={ag.id}
-                          variant="bust"
+                          variant="display"
                           alt={ag.nameJa}
-                          className="h-full w-full scale-[1.08] object-cover object-[50%_12%]"
+                          className="h-full w-full scale-[1.28] object-cover object-[50%_18%]"
                         />
                       )}
                     </div>
@@ -655,7 +440,7 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
       </div>
 
       {/* =====================================================================
-          BOTTOM COMPACT BRAND + ALL-PARTICIPANTS LOAD PROGRESS STRIP
+          BOTTOM COMPACT BRAND + MATCH LOAD STATUS STRIP
          ===================================================================== */}
       <footer className="relative z-10 mx-auto flex w-full max-w-[1440px] shrink-0 flex-col gap-1.5 pt-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -670,7 +455,7 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
             </span>
           </div>
           <span className="font-mono text-[11px] font-bold tracking-wider text-[#5ce8c9] tabular-nums">
-            {statusText} · {displayProgress}%
+            {statusText}
           </span>
         </div>
         <div className="h-[3px] w-full overflow-hidden bg-white/12">

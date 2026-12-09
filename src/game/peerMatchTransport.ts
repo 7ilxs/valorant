@@ -17,7 +17,7 @@ import {
   Vec3Like,
 } from './botTacticalAI';
 import { AGENT_IDS, AGENTS, WEAPONS } from './constants';
-import { MAP_IDS, MAPS_DATA } from './mapsData';
+import { MAP_IDS, MAPS_DATA, pickRandomMapId } from './mapsData';
 import type {
   ChatMessage,
   ClientToServerMessage,
@@ -73,6 +73,7 @@ export interface PeerJoinOptions {
   isCompetitive?: boolean;
   fillBots: boolean;
   mapPref?: MapPreference;
+  initialMapId?: MapId;
   visibility?: CustomRoomVisibility;
   customConfig?: Partial<CustomMatchConfig>;
   /** Explicit Host Peer ID (kept for compatibility with matchmaking & directory lookups). */
@@ -194,6 +195,8 @@ interface HostRoomState {
   customConfig: CustomMatchConfig;
   roundEndHoldTimer: number;
   halftimeSwapped: boolean;
+  loadingHold: boolean;
+  loadingHoldElapsedSec: number;
 }
 
 interface SerializedHostRoomState {
@@ -225,6 +228,8 @@ interface SerializedHostRoomState {
   customConfig: CustomMatchConfig;
   roundEndHoldTimer: number;
   halftimeSwapped: boolean;
+  loadingHold?: boolean;
+  loadingHoldElapsedSec?: number;
 }
 
 interface RoomPresencePayload {
@@ -260,9 +265,9 @@ function makeClientId(): string {
   return `cli_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function pickMap(pref?: MapPreference): MapId {
+function pickMap(pref?: MapPreference, excludeMapId?: MapId | null): MapId {
   if (pref && pref !== 'random' && MAP_IDS.includes(pref)) return pref;
-  return MAP_IDS[Math.floor(Math.random() * MAP_IDS.length)] || 'ascent';
+  return pickRandomMapId(excludeMapId);
 }
 
 function applyModePresetToConfig(
@@ -1077,8 +1082,13 @@ export class PeerMatchTransport {
     this.hostPeerId = hostClientId;
     this.lastWindowResetMs = nowMs();
 
-    const mapPref: MapPreference = opts.mapPref || 'random';
-    const mapId = pickMap(mapPref);
+    const mapPref: MapPreference = opts.mapPref || opts.customConfig?.mapPref || 'random';
+    const mapId: MapId =
+      mapPref !== 'random' && MAP_IDS.includes(mapPref)
+        ? mapPref
+        : opts.initialMapId && MAP_IDS.includes(opts.initialMapId)
+        ? opts.initialMapId
+        : pickMap('random');
     const visibility: CustomRoomVisibility =
       opts.visibility || opts.customConfig?.roomVisibility || 'open';
 
@@ -1148,6 +1158,8 @@ export class PeerMatchTransport {
       customConfig,
       roundEndHoldTimer: 0,
       halftimeSwapped: false,
+      loadingHold: false,
+      loadingHoldElapsedSec: 0,
     };
     this.hostState = room;
 
@@ -1172,7 +1184,7 @@ export class PeerMatchTransport {
     });
 
     if (opts.autoStartAgentSelect) {
-      this.startMatchInHostRoom();
+      this.startMatchInHostRoom(true);
     }
 
     this.startHostTickLoop();
@@ -1237,6 +1249,8 @@ export class PeerMatchTransport {
       hostId: this.myClientId,
       players,
       botBrains,
+      loadingHold: Boolean(state.loadingHold),
+      loadingHoldElapsedSec: state.loadingHoldElapsedSec ?? 0,
     };
     this.isHost = true;
     this.connected = true;
@@ -1285,6 +1299,8 @@ export class PeerMatchTransport {
       customConfig: { ...r.customConfig },
       roundEndHoldTimer: r.roundEndHoldTimer,
       halftimeSwapped: r.halftimeSwapped,
+      loadingHold: r.loadingHold,
+      loadingHoldElapsedSec: r.loadingHoldElapsedSec,
     };
   }
 
@@ -1370,6 +1386,7 @@ export class PeerMatchTransport {
       isCompetitive: r.isCompetitive,
       fillBots: r.fillBots,
       visibility: r.visibility,
+      loadingHold: r.loadingHold,
       phase: r.phase,
       roundNumber: r.roundNumber,
       maxRoundsToWin: r.maxRoundsToWin,
@@ -1663,10 +1680,14 @@ export class PeerMatchTransport {
     });
   }
 
-  private startMatchInHostRoom(): void {
+  private startMatchInHostRoom(preserveInitialMap = false): void {
     const r = this.hostState;
     if (!r) return;
-    r.mapId = pickMap(r.mapPref);
+    if (r.mapPref !== 'random' && MAP_IDS.includes(r.mapPref)) {
+      r.mapId = r.mapPref;
+    } else if (!preserveInitialMap || !MAP_IDS.includes(r.mapId)) {
+      r.mapId = pickMap('random', r.mapId);
+    }
     r.roundNumber = 0;
     r.attackersScore = 0;
     r.defendersScore = 0;
@@ -1743,6 +1764,16 @@ export class PeerMatchTransport {
     r.phase = r.mode === 'deathmatch' ? 'combat' : 'buy';
     r.phaseTimer =
       r.mode === 'deathmatch' ? 300 : Math.max(5, r.customConfig.buyTimeSec || 12);
+    if (r.roundNumber === 1) {
+      r.loadingHold = true;
+      r.loadingHoldElapsedSec = 0;
+      r.players.forEach((p) => {
+        p.matchLoadReady = p.isBot || p.role !== 'player';
+      });
+    } else {
+      r.loadingHold = false;
+      r.loadingHoldElapsedSec = 0;
+    }
     r.spikeState = 'carried';
     r.spikeSite = null;
     r.spikeFuseRemaining = 45;
@@ -2228,10 +2259,15 @@ export class PeerMatchTransport {
           r.visibility = msg.visibility;
           r.customConfig.roomVisibility = msg.visibility;
         }
-        if (msg.mapPref) {
-          r.mapPref = msg.mapPref;
-          r.mapId = pickMap(msg.mapPref);
-          r.customConfig.mapPref = msg.mapPref;
+        const requestedMapPref: MapPreference | undefined =
+          msg.mapPref ?? msg.customConfig?.mapPref;
+        if (requestedMapPref) {
+          r.mapPref = requestedMapPref;
+          r.mapId =
+            requestedMapPref !== 'random' && MAP_IDS.includes(requestedMapPref)
+              ? requestedMapPref
+              : pickMap('random', r.mapId);
+          r.customConfig.mapPref = requestedMapPref;
         }
         if (msg.customConfig) {
           let nextCfg: CustomMatchConfig = { ...r.customConfig, ...msg.customConfig };
@@ -2250,6 +2286,9 @@ export class PeerMatchTransport {
           }
           if (msg.customConfig.roomVisibility) {
             r.visibility = msg.customConfig.roomVisibility;
+          }
+          if (requestedMapPref) {
+            nextCfg.mapPref = requestedMapPref;
           }
           r.customConfig = nextCfg;
           r.maxRoundsToWin = nextCfg.maxRoundsToWin || (r.mode === 'deathmatch' ? 1 : 5);
@@ -2516,11 +2555,27 @@ export class PeerMatchTransport {
       }
 
       case 'room:skipBuy': {
-        if (r.phase === 'buy') {
+        if (r.phase === 'buy' && !r.loadingHold) {
           r.phase = 'combat';
           r.phaseTimer = r.customConfig.roundTimeSec || 95;
           r.roundBanner = null;
           this.broadcastSnapshot();
+        }
+        break;
+      }
+
+      case 'room:loadingReady': {
+        sender.matchLoadReady = msg.ready !== false;
+        if (r.loadingHold) {
+          const humans = Array.from(r.players.values()).filter(
+            (p) => !p.isBot && p.role === 'player'
+          );
+          const allHumansReady =
+            humans.length === 0 || humans.every((h) => Boolean(h.matchLoadReady));
+          if (allHumansReady && r.loadingHoldElapsedSec >= 10) {
+            r.loadingHold = false;
+            this.broadcastSnapshot();
+          }
         }
         break;
       }
@@ -2796,6 +2851,22 @@ export class PeerMatchTransport {
         return;
       }
       if (now - this.lastPeriodicBroadcastMs >= 1000) {
+        this.broadcastSnapshot();
+      }
+      return;
+    }
+
+    if (r.loadingHold) {
+      r.loadingHoldElapsedSec += dt;
+      const humans = Array.from(r.players.values()).filter(
+        (p) => !p.isBot && p.role === 'player'
+      );
+      const allHumansReady =
+        humans.length === 0 || humans.every((h) => Boolean(h.matchLoadReady));
+      if ((allHumansReady && r.loadingHoldElapsedSec >= 10) || r.loadingHoldElapsedSec >= 90) {
+        r.loadingHold = false;
+        this.broadcastSnapshot();
+      } else if (now - this.lastPeriodicBroadcastMs >= 1000) {
         this.broadcastSnapshot();
       }
       return;

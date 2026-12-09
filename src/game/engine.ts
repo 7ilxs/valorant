@@ -503,6 +503,7 @@ export class TacticalGameEngine {
   private contextLost = false;
   private renderPaused = false;
   private introHold = false;
+  private roomLoadingHold = false;
   private hudAccum = 0;
   private netSyncAccum = 0;
   private webglError: string | null = null;
@@ -1260,6 +1261,12 @@ export class TacticalGameEngine {
     this.introHold = held;
     if (!held) {
       this.lastTime = performance.now();
+    }
+  }
+
+  public reportMatchLoadReady() {
+    if (this.isMultiplayer) {
+      this.netClient?.send({ type: 'room:loadingReady', ready: true });
     }
   }
 
@@ -2904,6 +2911,7 @@ export class TacticalGameEngine {
     isCompetitive?: boolean;
     fillBots: boolean;
     mapPref?: MapPreference;
+    initialMapId?: MapId;
     visibility?: CustomRoomVisibility;
     customConfig?: Partial<CustomMatchConfig>;
     transport?: 'peerjs' | 'websocket';
@@ -3551,6 +3559,7 @@ export class TacticalGameEngine {
     const nowSnapMs = Date.now();
     this.killFeed = (snap.killFeed || []).filter((k) => nowSnapMs - k.timestamp < 4500);
     this.remotePlayersMeta = snap.players;
+    this.roomLoadingHold = Boolean(snap.loadingHold);
 
     if (snap.phase === 'agentSelect') {
       this.unlockPointer();
@@ -4488,6 +4497,7 @@ export class TacticalGameEngine {
     this.resetCareerMatchTracking();
 
     this.introHold = false;
+    this.roomLoadingHold = false;
     this.clearActors();
     // During Agent Select, load bot 3D meshes at LOW priority so they never starve the player's selected agent preview
     this.createSoloBots(skipAgentSelect ? AssetPriority.HIGH : AssetPriority.LOW);
@@ -14743,6 +14753,7 @@ export class TacticalGameEngine {
       driveMapSourceName: this.driveArena?.meta.sourceBlend ?? null,
       driveMapLoadingStatus: this.driveMapLoadingStatus,
       driveMapLoadingProgress: this.driveMapLoadingProgress,
+      roomLoadingHold: this.isMultiplayer ? this.roomLoadingHold : false,
       driveMapError: this.driveMapError,
       realMinimap: this.driveArena?.radarMap ?? null,
       practiceStats: this.mode === 'practice' ? this.practiceController.getStats() : undefined,

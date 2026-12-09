@@ -44,7 +44,7 @@ export interface CustomGlbAgentSpec {
 export const CUSTOM_GLB_AGENTS: Partial<Record<AgentId, CustomGlbAgentSpec>> = {
   oishi: {
     id: 'oishi',
-    glbUrl: '/models/agents/oishi.glb?v=6',
+    glbUrl: '/models/agents/oishi.glb?v=7',
     portraitUrl: '/images/agents/oishi_portrait.png?v=5',
     estimatedBytes: 2 * 1024 * 1024,
   },

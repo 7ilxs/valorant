@@ -1637,8 +1637,8 @@ export async function updateOnlineCustomRoom(params: {
     hostPeerId: prev?.hostPeerId ?? makeDeterministicRoomPeerId(cleanCode),
     mode: params.mode ?? prev?.mode ?? 'tactical',
     modePreset: params.modePreset ?? prev?.modePreset,
-    mapId: params.mapId ?? prev?.mapId ?? 'ascent',
-    mapPref: params.mapPref ?? prev?.mapPref ?? 'ascent',
+    mapId: params.mapId ?? prev?.mapId ?? pickRandomMapId(),
+    mapPref: params.mapPref ?? prev?.mapPref ?? 'random',
     fillBots: params.fillBots ?? prev?.fillBots ?? true,
     visibility,
     status,
@@ -1795,8 +1795,11 @@ export async function lookupOnlineCustomRoom(roomCode: string): Promise<{
             visibility: st === 'closed' ? 'closed' : 'open',
             status: st,
             mode: (data.mode as GameMode) || 'tactical',
-            mapPref: (data.map_pref as MapPreference) || 'ascent',
-            mapId: (data.map_id as MapId) || 'ascent',
+            mapPref: (data.map_pref as MapPreference) || 'random',
+            mapId:
+              typeof data.map_id === 'string' && MAP_IDS.includes(data.map_id as MapId)
+                ? (data.map_id as MapId)
+                : pickRandomMapId(),
             fillBots: typeof data.fill_bots === 'boolean' ? data.fill_bots : true,
           };
         }
@@ -1857,8 +1860,11 @@ export async function fetchOnlineCustomRooms(): Promise<OnlineCustomRoomListing[
               hostDisplayTag: String(row.host_display_tag || 'HOST'),
               hostPeerId: String(row.host_peer_id || makeDeterministicRoomPeerId(code)),
               mode: (row.mode as GameMode) || 'tactical',
-              mapId: (row.map_id as MapId) || 'ascent',
-              mapPref: (row.map_pref as MapPreference) || 'ascent',
+              mapId:
+                typeof row.map_id === 'string' && MAP_IDS.includes(row.map_id as MapId)
+                  ? (row.map_id as MapId)
+                  : pickRandomMapId(),
+              mapPref: (row.map_pref as MapPreference) || 'random',
               fillBots: Boolean(row.fill_bots),
               visibility: 'open',
               status: 'lobby',

@@ -50,6 +50,7 @@ import {
   attachAimProCharacterShaderToMaterial,
   attachEnemyHighlightShaderToMaterial,
   createEnemyHighlightUniforms,
+  measureModelArmBindProfile,
 } from '../src/game/characterAnimator.ts';
 import {
   cloneOptionalAgentGlbScene,
@@ -2277,15 +2278,24 @@ describe('3D Selected Character Arm-Only Extraction & First-Person Mounting', ()
 });
 
 describe('Matchmaking & 11-Map 3D Pool: Random Map Selection, Random Sides, PvP First with Bot Backfill', () => {
-  it('picks random maps across all 11 bundled full-3D maps in MAP_IDS', () => {
+  it('picks random maps across all 11 bundled full-3D maps in MAP_IDS without getting stuck on Ascent', () => {
     const seen = new Set<string>();
+    let prev: string | null = null;
     for (let i = 0; i < 120; i++) {
       const picked = pickRandomMapId();
       assert.ok(MAP_IDS.includes(picked), `Unexpected map id ${picked}`);
       assert.ok(DRIVE_GLB_MAP_IDS.has(picked), `${picked} must be in DRIVE_GLB_MAP_IDS`);
+      if (prev !== null) {
+        assert.notEqual(picked, prev, `pickRandomMapId() should avoid immediate repeat (${picked})`);
+      }
+      prev = picked;
       seen.add(picked);
     }
-    assert.ok(seen.size >= 5, `Expected pickRandomMapId() to cover multiple maps, got ${seen.size}`);
+    assert.ok(seen.size >= 9, `Expected pickRandomMapId() to cover nearly all 11 maps, got ${seen.size}`);
+    assert.ok(
+      [...seen].some((id) => id !== 'ascent'),
+      'pickRandomMapId() must select maps other than ascent'
+    );
   });
 
   it('ships valid GLB 2.0 + metadata under Cloudflare 25 MiB cap for all 11 maps (including 3-site Haven & Lotus)', () => {
@@ -2309,6 +2319,44 @@ describe('Matchmaking & 11-Map 3D Pool: Random Map Selection, Random Sides, PvP 
       assert.ok(meta.attackerSpawns?.length >= 3, `${mapId} missing attacker spawns`);
       assert.ok(meta.defenderSpawns?.length >= 3, `${mapId} missing defender spawns`);
       assert.ok(meta.waypoints?.length >= 10, `${mapId} missing waypoints`);
+
+      if (mapId !== 'ascent') {
+        const glbBuf = fs.readFileSync(glbPath);
+        const jsonLen = glbBuf.readUInt32LE(12);
+        const gltf = JSON.parse(glbBuf.subarray(20, 20 + jsonLen).toString('utf8'));
+        assert.ok(
+          gltf.extensionsUsed?.includes('KHR_mesh_quantization'),
+          `${mapId} GLB must use KHR_mesh_quantization`
+        );
+        assert.ok(
+          (gltf.nodes?.length ?? 0) >= 3500,
+          `${mapId} GLB must retain full architectural mesh instances (got ${gltf.nodes?.length})`
+        );
+        const blendMats = (gltf.materials || []).filter((m: any) => m.alphaMode === 'BLEND');
+        assert.equal(blendMats.length, 0, `${mapId} GLB should not export transparent BLEND materials`);
+
+        const mask = meta.officialPlayableMask;
+        assert.ok(mask && mask.bitsB64, `${mapId} must include officialPlayableMask`);
+        const rawBits = Buffer.from(mask.bitsB64, 'base64');
+        const inOfficialMask = (x: number, z: number) => {
+          const u = (z + mask.centerTz) * 100.0 * mask.xMul + mask.xAdd;
+          const v = (x + mask.centerTx) * 100.0 * mask.yMul + mask.yAdd;
+          if (u < 0 || u >= 1 || v < 0 || v >= 1) return false;
+          const gx = Math.min(mask.width - 1, Math.max(0, Math.floor(u * mask.width)));
+          const gz = Math.min(mask.height - 1, Math.max(0, Math.floor(v * mask.height)));
+          const bit = gz * mask.width + gx;
+          return (rawBits[bit >> 3] & (1 << (bit & 7))) !== 0;
+        };
+        for (const sp of meta.attackerSpawns) {
+          assert.ok(inOfficialMask(sp.x, sp.z), `${mapId} attacker spawn (${sp.x},${sp.z}) must lie inside official VALORANT minimap mask`);
+        }
+        for (const sp of meta.defenderSpawns) {
+          assert.ok(inOfficialMask(sp.x, sp.z), `${mapId} defender spawn (${sp.x},${sp.z}) must lie inside official VALORANT minimap mask`);
+        }
+        for (const site of meta.sites) {
+          assert.ok(inOfficialMask(site.x, site.z), `${mapId} site ${site.id} (${site.x},${site.z}) must lie inside official VALORANT minimap mask`);
+        }
+      }
     }
   });
 
@@ -2404,6 +2452,51 @@ describe('Yuri (oishi) Custom 3D GLB with Baked Front + Back Textures', () => {
     assert.ok(arms.right && arms.right.geometry.getAttribute('position').count > 200, 'Right arm must extract cleanly');
     assert.ok(arms.left.geometry.getAttribute('uv'), 'Left arm must preserve UVs');
     assert.ok(arms.right.geometry.getAttribute('uv'), 'Right arm must preserve UVs');
+
+    // Verify BOTH hands are topologically detached from hips/cargo pants below Y=1.10 (fixes stretched pants)
+    const pos = readAttr(prim.attributes.POSITION) as Float32Array;
+    const idx = readAttr(prim.indices) as Uint16Array | Uint32Array;
+    const vCount = pos.length / 3;
+    const adj: number[][] = Array.from({ length: vCount }, () => []);
+    for (let t = 0; t < idx.length; t += 3) {
+      const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+      if (pos[a * 3 + 1] > 1.10 || pos[b * 3 + 1] > 1.10 || pos[c * 3 + 1] > 1.10) continue;
+      adj[a].push(b, c);
+      adj[b].push(a, c);
+      adj[c].push(a, b);
+    }
+    const bfsMinY = (seed: number) => {
+      const vis = new Uint8Array(vCount);
+      const q = [seed];
+      vis[seed] = 1;
+      let minY = Infinity;
+      while (q.length) {
+        const u = q.pop()!;
+        if (pos[u * 3 + 1] < minY) minY = pos[u * 3 + 1];
+        for (const v of adj[u]) {
+          if (!vis[v]) { vis[v] = 1; q.push(v); }
+        }
+      }
+      return minY;
+    };
+    let seedR = -1;
+    let seedL = -1;
+    for (let i = 0; i < vCount; i++) {
+      const x = pos[i * 3], y = pos[i * 3 + 1];
+      if (seedR < 0 && y > 0.74 && y < 0.79 && x > 0.31) seedR = i;
+      if (seedL < 0 && y > 0.74 && y < 0.79 && x < -0.31) seedL = i;
+    }
+    assert.ok(seedR >= 0 && seedL >= 0, 'Must locate both hand vertex seeds');
+    assert.ok(bfsMinY(seedR) > 0.70, '+X hand must be detached from hip holster/pants');
+    assert.ok(bfsMinY(seedL) > 0.70, '-X hand must be detached from hip pouch/pants');
+
+    // Verify measureModelArmBindProfile calibrates torsoEdgeLow & armMinY to protect cargo pants/holsters
+    const root = new THREE.Group();
+    root.add(group);
+    const armProfile = measureModelArmBindProfile(root, group);
+    assert.ok(armProfile.torsoEdgeLow >= 0.27, `Expected torsoEdgeLow >= 0.27 for oishi cargo pants, got ${armProfile.torsoEdgeLow}`);
+    assert.ok(armProfile.armMinY >= 0.71, `Expected armMinY >= 0.71 for oishi fingertips, got ${armProfile.armMinY}`);
+
     geo.dispose();
   });
 });

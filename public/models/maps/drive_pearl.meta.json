@@ -2,456 +2,389 @@
   "mapId": "pearl",
   "sourceBlend": "pearl.blend",
   "glbUrl": "/models/maps/drive_pearl.glb",
-  "uniqueMeshes": 561,
-  "placedObjects": 3094,
-  "uniqueTriangles": 358652,
-  "embeddedTextures": 120,
+  "uniqueMeshes": 1001,
+  "placedObjects": 7573,
+  "uniqueTriangles": 615022,
+  "embeddedTextures": 108,
   "bounds": {
-    "minX": -47.5,
-    "maxX": 50.5,
-    "minZ": -61.0,
-    "maxZ": 65.5,
-    "floorY": 0.0
+    "minX": -61.6,
+    "maxX": 61.59,
+    "minZ": -65.6,
+    "maxZ": 65.61,
+    "floorY": 0
   },
   "attackerSpawns": [
     {
-      "x": -28.5,
-      "y": 1.1,
-      "z": 4.5
+      "x": -51.38,
+      "y": 7.56,
+      "z": -7.27
     },
     {
-      "x": -27.0,
-      "y": 1.09,
-      "z": 6.0
+      "x": -53.84,
+      "y": 7.1,
+      "z": -5
     },
     {
-      "x": -30.0,
-      "y": 1.11,
-      "z": 6.0
+      "x": -55.84,
+      "y": 7.1,
+      "z": -3
     },
     {
-      "x": -27.0,
-      "y": 1.1,
-      "z": 3.0
+      "x": -57.19,
+      "y": 7.9,
+      "z": -6.65
     },
     {
-      "x": -30.0,
-      "y": 1.05,
-      "z": 3.0
+      "x": -54.84,
+      "y": 7.1,
+      "z": -7
     }
   ],
   "defenderSpawns": [
     {
-      "x": 43.5,
-      "y": -3.41,
-      "z": 3.0
+      "x": 52.81,
+      "y": 0.56,
+      "z": 4.65
     },
     {
-      "x": 42.0,
-      "y": 5.47,
-      "z": 1.5
+      "x": 50.81,
+      "y": 1.1,
+      "z": 4.65
     },
     {
-      "x": 42.0,
-      "y": -3.09,
-      "z": 4.5
+      "x": 52.16,
+      "y": 0.67,
+      "z": 7
     },
     {
-      "x": 43.5,
-      "y": -3.55,
-      "z": 6.0
+      "x": 55.87,
+      "y": 0.1,
+      "z": 5.29
     },
     {
-      "x": 40.5,
-      "y": -2.41,
-      "z": 3.0
+      "x": 53.51,
+      "y": 0.32,
+      "z": 3.35
     }
   ],
   "deathmatchSpawns": [
     {
-      "x": -28.5,
+      "x": -58.74,
+      "y": 12.48,
+      "z": -4.22
+    },
+    {
+      "x": 52.81,
+      "y": 0.56,
+      "z": 4.65
+    },
+    {
+      "x": 23.16,
+      "y": 0.1,
+      "z": 46.5
+    },
+    {
+      "x": 13.94,
+      "y": 3.88,
+      "z": -37.1
+    },
+    {
+      "x": 19.98,
+      "y": -0.4,
+      "z": -54.74
+    },
+    {
+      "x": -5.84,
+      "y": 5.1,
+      "z": 2
+    },
+    {
+      "x": 9.16,
+      "y": 2.1,
+      "z": 18
+    },
+    {
+      "x": 28.16,
+      "y": 1.98,
+      "z": 10
+    },
+    {
+      "x": 43.41,
       "y": 1.1,
-      "z": 4.5
+      "z": 17.1
     },
     {
-      "x": 43.5,
-      "y": -3.41,
-      "z": 3.0
+      "x": 50.16,
+      "y": 1.92,
+      "z": 36
     },
     {
-      "x": -25.5,
-      "y": 1.11,
-      "z": -19.5
+      "x": 13.16,
+      "y": 0.1,
+      "z": 53
     },
     {
-      "x": 19.5,
-      "y": -0.89,
-      "z": -3.0
-    },
-    {
-      "x": 1.5,
-      "y": 0.65,
-      "z": 61.5
-    },
-    {
-      "x": -19.5,
-      "y": 0.89,
-      "z": -57.0
-    },
-    {
-      "x": 25.5,
-      "y": 4.73,
-      "z": 33.0
-    },
-    {
-      "x": 6.0,
-      "y": 3.8,
-      "z": -33.0
-    },
-    {
-      "x": -7.5,
-      "y": -0.89,
-      "z": 30.0
-    },
-    {
-      "x": -24.0,
-      "y": -1.32,
-      "z": 52.5
+      "x": 34.75,
+      "y": 2.1,
+      "z": -15.59
     }
   ],
   "sites": [
     {
       "id": "A",
       "label": "SITE A",
-      "x": -25.5,
-      "y": 0.96,
-      "z": -19.5,
-      "radius": 6.0
+      "x": 23.16,
+      "y": 0,
+      "z": 46.5,
+      "radius": 6
     },
     {
       "id": "B",
       "label": "SITE B",
-      "x": 19.5,
-      "y": -1.04,
-      "z": -3.0,
-      "radius": 6.0
+      "x": 13.94,
+      "y": 3.78,
+      "z": -37.1,
+      "radius": 6
     }
   ],
   "waypoints": [
     {
-      "id": "wp_0",
-      "x": -28.5,
-      "y": 1.05,
-      "z": 4.5,
-      "neighbors": [
-        "wp_28",
-        "wp_24"
-      ]
+      "x": -58.74,
+      "y": 12.48,
+      "z": -4.22
     },
     {
-      "id": "wp_1",
-      "x": 43.5,
-      "y": -3.46,
-      "z": 3.0,
-      "neighbors": [
-        "wp_29",
-        "wp_20"
-      ]
+      "x": 52.81,
+      "y": 0.56,
+      "z": 4.65
     },
     {
-      "id": "wp_2",
-      "x": -25.5,
-      "y": 1.06,
-      "z": -19.5,
-      "neighbors": [
-        "wp_28",
-        "wp_23"
-      ]
+      "x": 23.16,
+      "y": 0.1,
+      "z": 46.5
     },
     {
-      "id": "wp_3",
-      "x": 19.5,
-      "y": -0.94,
-      "z": -3.0,
-      "neighbors": [
-        "wp_29",
-        "wp_25"
-      ]
+      "x": 13.94,
+      "y": 3.88,
+      "z": -37.1
     },
     {
-      "id": "wp_4",
-      "x": 1.5,
-      "y": 0.6,
-      "z": 61.5,
-      "neighbors": [
-        "wp_26",
-        "wp_16"
-      ]
+      "x": 19.98,
+      "y": -0.4,
+      "z": -54.74
     },
     {
-      "id": "wp_5",
-      "x": -19.5,
-      "y": 0.84,
-      "z": -57.0,
-      "neighbors": [
-        "wp_14",
-        "wp_15"
-      ]
+      "x": -5.84,
+      "y": 5.1,
+      "z": 2
     },
     {
-      "id": "wp_6",
-      "x": 25.5,
-      "y": 4.68,
-      "z": 33.0,
-      "neighbors": [
-        "wp_27",
-        "wp_16"
-      ]
+      "x": 9.16,
+      "y": 2.1,
+      "z": 18
     },
     {
-      "id": "wp_7",
-      "x": 6.0,
-      "y": 3.75,
-      "z": -33.0,
-      "neighbors": [
-        "wp_22",
-        "wp_23"
-      ]
+      "x": 28.16,
+      "y": 1.98,
+      "z": 10
     },
     {
-      "id": "wp_8",
-      "x": -7.5,
-      "y": -0.94,
-      "z": 30.0,
-      "neighbors": [
-        "wp_27"
-      ]
+      "x": 43.41,
+      "y": 1.1,
+      "z": 17.1
     },
     {
-      "id": "wp_9",
-      "x": -24.0,
-      "y": -1.37,
-      "z": 52.5,
-      "neighbors": [
-        "wp_26"
-      ]
+      "x": 50.16,
+      "y": 1.92,
+      "z": 36
     },
     {
-      "id": "wp_10",
-      "x": 31.5,
-      "y": 1.95,
-      "z": -30.0,
-      "neighbors": [
-        "wp_25",
-        "wp_21"
-      ]
+      "x": 19.45,
+      "y": 0.1,
+      "z": 53.29
     },
     {
-      "id": "wp_11",
-      "x": -6.0,
-      "y": -0.94,
-      "z": -4.5,
-      "neighbors": [
-        "wp_30",
-        "wp_28"
-      ]
+      "x": 13.16,
+      "y": 0.1,
+      "z": 53
     },
     {
-      "id": "wp_12",
-      "x": 24.0,
-      "y": -2.94,
-      "z": 57.0,
-      "neighbors": [
-        "wp_16"
-      ]
+      "x": 34.75,
+      "y": 2.1,
+      "z": -15.59
     },
     {
-      "id": "wp_13",
-      "x": 10.5,
-      "y": -1.94,
-      "z": 16.5,
-      "neighbors": [
-        "wp_27",
-        "wp_30"
-      ]
+      "x": -32.1,
+      "y": 12.97,
+      "z": 7.18
     },
     {
-      "id": "wp_14",
-      "x": -33.0,
-      "y": 6.61,
-      "z": -40.5,
-      "neighbors": [
-        "wp_15",
-        "wp_5"
-      ]
+      "x": 33.39,
+      "y": 2.1,
+      "z": -23.85
     },
     {
-      "id": "wp_15",
-      "x": -13.5,
-      "y": -2.44,
-      "z": -36.0,
-      "neighbors": [
-        "wp_23",
-        "wp_7"
-      ]
+      "x": 32.16,
+      "y": 2.1,
+      "z": -29.5
     },
     {
-      "id": "wp_16",
-      "x": 9.0,
-      "y": -2.62,
-      "z": 43.5,
-      "neighbors": [
-        "wp_27",
-        "wp_4"
-      ]
+      "x": 12.16,
+      "y": 0.1,
+      "z": 40
     },
     {
-      "id": "wp_17",
-      "x": -42.0,
-      "y": 1.04,
-      "z": -9.0,
-      "neighbors": [
-        "wp_0",
-        "wp_2"
-      ]
+      "x": -6.99,
+      "y": 4.1,
+      "z": 27.35
     },
     {
-      "id": "wp_18",
-      "x": -31.5,
-      "y": 3.47,
-      "z": 22.5,
-      "neighbors": [
-        "wp_31",
-        "wp_24"
-      ]
+      "x": -3.84,
+      "y": 2.35,
+      "z": -15
     },
     {
-      "id": "wp_19",
-      "x": -12.0,
-      "y": 1.06,
-      "z": 12.0,
-      "neighbors": [
-        "wp_30",
-        "wp_31"
-      ]
+      "x": -6.99,
+      "y": 4.06,
+      "z": 30.65
     },
     {
-      "id": "wp_20",
-      "x": 28.5,
-      "y": -2.91,
-      "z": 12.0,
-      "neighbors": [
-        "wp_29",
-        "wp_1"
-      ]
+      "x": -20.04,
+      "y": 5.1,
+      "z": -2.25
     },
     {
-      "id": "wp_21",
-      "x": 40.5,
-      "y": 4.91,
-      "z": -15.0,
-      "neighbors": [
-        "wp_29",
-        "wp_10"
-      ]
+      "x": -43.84,
+      "y": 5.66,
+      "z": -21
     },
     {
-      "id": "wp_22",
-      "x": 7.5,
-      "y": -0.77,
-      "z": -15.0,
-      "neighbors": [
-        "wp_25",
-        "wp_23"
-      ]
+      "x": -33.84,
+      "y": 2.1,
+      "z": -44
     },
     {
-      "id": "wp_23",
-      "x": -7.5,
-      "y": -0.93,
-      "z": -21.0,
-      "neighbors": [
-        "wp_15",
-        "wp_22"
-      ]
+      "x": -12.84,
+      "y": -0.4,
+      "z": -48
     },
     {
-      "id": "wp_24",
-      "x": -43.5,
-      "y": 1.58,
-      "z": 12.0,
-      "neighbors": [
-        "wp_18",
-        "wp_0"
-      ]
+      "x": 7.16,
+      "y": -0.28,
+      "z": -32
     },
     {
-      "id": "wp_25",
-      "x": 22.5,
-      "y": -1.94,
-      "z": -18.0,
-      "neighbors": [
-        "wp_10",
-        "wp_3"
-      ]
+      "x": 9.16,
+      "y": 2.56,
+      "z": -53.5
     },
     {
       "id": "wp_26",
-      "x": -9.0,
-      "y": 3.45,
-      "z": 52.5,
+      "x": -14.84,
+      "y": 11.93,
+      "z": 58,
       "neighbors": [
-        "wp_9"
+        "wp_36",
+        "wp_34"
       ]
     },
     {
-      "id": "wp_27",
-      "x": 7.5,
-      "y": -1.94,
-      "z": 30.0,
-      "neighbors": [
-        "wp_8"
-      ]
+      "x": -34.84,
+      "y": 6.9,
+      "z": 32
     },
     {
-      "id": "wp_28",
-      "x": -19.5,
-      "y": 1.06,
-      "z": -6.0,
-      "neighbors": [
-        "wp_11",
-        "wp_0"
-      ]
+      "x": -59.48,
+      "y": 12.48,
+      "z": 15.94
     },
     {
-      "id": "wp_29",
-      "x": 33.0,
-      "y": -1.99,
-      "z": -4.5,
-      "neighbors": [
-        "wp_1",
-        "wp_21"
-      ]
+      "x": 16.16,
+      "y": 7.14,
+      "z": -8
     },
     {
-      "id": "wp_30",
-      "x": 0.0,
-      "y": -0.91,
-      "z": 7.5,
-      "neighbors": [
-        "wp_19",
-        "wp_11"
-      ]
+      "x": -25.84,
+      "y": 13.86,
+      "z": -27
     },
     {
-      "id": "wp_31",
-      "x": -19.5,
-      "y": 5.49,
-      "z": 27.0,
-      "neighbors": [
-        "wp_8",
-        "wp_18"
-      ]
+      "x": -21.43,
+      "y": 5.09,
+      "z": 16.59
+    },
+    {
+      "x": -26.34,
+      "y": 11.31,
+      "z": -59
+    },
+    {
+      "x": 38.81,
+      "y": 2.03,
+      "z": 51.35
+    },
+    {
+      "x": -2.84,
+      "y": 2.83,
+      "z": 49
+    },
+    {
+      "x": -9.49,
+      "y": 1.23,
+      "z": -63.65
+    },
+    {
+      "x": -0.34,
+      "y": 8.97,
+      "z": 64
+    },
+    {
+      "x": -42.84,
+      "y": 11.06,
+      "z": 19
+    },
+    {
+      "x": 21.66,
+      "y": 2.1,
+      "z": 27
+    },
+    {
+      "x": 38.16,
+      "y": 2.1,
+      "z": -1.5
+    },
+    {
+      "x": 32.86,
+      "y": 8.17,
+      "z": 36.75
+    },
+    {
+      "x": 19.91,
+      "y": 3.35,
+      "z": -24.3
+    },
+    {
+      "x": -16.84,
+      "y": 10.5,
+      "z": 43
+    },
+    {
+      "x": -32.84,
+      "y": 5.1,
+      "z": -12
     }
-  ]
+  ],
+  "officialPlayableMask": {
+    "width": 128,
+    "height": 128,
+    "xMul": 0.000078,
+    "yMul": -0.000078,
+    "xAdd": 0.480469,
+    "yAdd": 0.916016,
+    "centerTx": 53.34,
+    "centerTz": 2.5,
+    "minFloorY": -3.63,
+    "maxFloorY": 12,
+    "bitsB64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAcAAAAAAAAAAAAAAAAAAOAfAAAAAAAAAAAAAAAAAAD4fwAAAAAAAAAAAAAAAAAA+H8AAAAAAAAAAAAAAAAAAPz/AAAAAAAAAAAAAAAAAAD+/wEAAAAAAAAAAAAAAAAA/v8BAAAAAAAAAAAAAAAAAP7/AQAAAAAAAAAAAAAAAAD+/wEAAAAAAAAAAAAAAAAA/v////8AAAAAAAAAAAAAAP7/////AQAAAAAAAAAAAAD+/////wMAAAAAAAAAAAAA/v////8HAAAAAAAAAAAAAP7/////DwAAAAAAAAAAAAD+////8R8AAAAAAAAAAAAA/v////E/AAAAAAAAAAAAAP7////hfwAAAAAAAAAAAAD+////4f8AAAAAAAAAAAAA/v///+H/AQAAAAAAAAAAAP7////h/wMAAAAAAAAAAAD+///7w/8HAAAAAAAAAPz///8A+If/DwAAAAAAAID/////APgH/x8AAAAAAADw/////wD4B/4/AAAAAAAA/P////8A+Af8fwAAAAAA/P//////APgP+P8AAAAAAP7//////wDwH8D/AQAAAAD+//////8AYP///wEAAAAA/v//////AAD///8BAAAAAP7//3+ADwCA////AQAAAAD+//9/gA8AAP///wEA+P//////f4APAAD+//8BAPj//////3/ADwAA+P//AQD4////f/h/wA8AAPj//wEA+P///3/4f8APAAD4//8BAPj///9/AADAD/AB+P//AQD4A/D/fwAA4A/wB/j//wHg+wPw/38AAPAP8P////8B4P8D8P9/AAD+H/D/////AeD/////fwDA/x/w/////wDg/////38A/P8/8P///38A4P////9/AP//P/D///9/AOD/////fwD//z/w////fwDg/////38A//8/8P///38A4P////9/AP//P/D///9/AOD/////AAD//z/wP+D/fwDg/////wAA/x8+8D/g/38A4P////8AAP8HPvA/4P9/AOD/////AAD/Af7/P+D/fwDg/////wAAfwD+/z/A/z8A4P////8AAA8A/v8/gD8AAOD/////AAAPAP7/P4A/AADg/////wAADwD+/z+Av/8B4P///wMAAA8AAMA/gP//A+D///8DAAAPAADwP4D//wfg/3/gA4D//w8A8D/w//8P4P8A4AOA//8PAPA/8P//H+D/APgDgP//DwDwP/D//z/g/wD4/////w8A8D/w//9/4P8D+P////8PAPA/8P///+D/A/j/////j///f8D////g/wP4/////4////8A/v//4P8D+P////+P////APj//+D/A/j/////j////wDA///g/wP4//8DgI////8AAP7/8P8DAOD/A4CP////AAD8//j/AwCA/wP8j////wAA/3/8/wMAAP8D/P////8A8P9//vcDAAAAAPz/PwD8////P//3AwAAAAD8/z8A/v///x//9wMAAAAA/P//Af7///8P//cDAAAAAPz//wP+////D///AwAAAAD8//8D/v///wfg/wMAAAAA/P//A/7///8D4P8DAACA//3//wP+////A+D/AwAAwP////8D/v/P/wHg/wMAAMD/////A/7/h/8A4P8DAADA/////wP+HwAAAOD/AwAAwP////8D/h8AAADg/wMAAMD/////A/4fAAAA4P8DAADAf/j//wP+HwAAAOD/AwAAwH/w//8D/h8AAADg/wMAAMB/4P//A/4fAAAA4P8DAADAf8D/PwD+HwAAAOD/AwAAwH+A/z8A/h8AAADg/////8d/AP8/AP4fAAAA4P/////HfwCA/3/+HwAAAOD/////x/8BgP9//h8AAADg/////8f/A4D/f/4fAAAA4P/////H/wOA/3/+HwAAAOD////fx/8DgP9//h8AAADg////38f/A4D/f/4fAAAA4P8/4P/H/wOA/3/+DwAAAOD/P+D/x//j//97/gcAAADg/z/g/8f/4///e/8DAAAA4P8/4P/H/+P/////AQAAAAAAAOD/x//j/////wAAAAAAAADg/8f/4////38AAAAAAAAA4P/H/+P///8/AAAAAAAAAOD////j////HwAAAAAAAADg////4////w8AAAAAAAAA4P///+P///8HAAAAAAAAAOD////h////AwAAAAAAAADg////8///AQAAAAAAAAAA4P///////wEAAAAAAAAAAOD///////8BAAAAAAAAAAAAAADA////AQAAAAAAAAAAAAAAgP///wEAAAAAAAAAAAAAAID///8BAAAAAAAAAAAAAACA////AQAAAAAAAAAAAAAAgP///wEAAAAAAAAAAAAAAID///8BAAAAAAAAAAAAAACA////AQAAAAAAAAAAAAAAgP///wEAAAAAAAAAAAAAAID///8BAAAAAAAAAAAAAACA////AQAAAAAAAAAAAAAAgP///wEAAAAAAAAAAAAAAID///8BAAAAAAAAAAAAAACA////AQAAAAAAAAAAAAAAAP///wEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  }
 }
