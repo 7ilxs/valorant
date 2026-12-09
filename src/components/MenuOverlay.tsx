@@ -205,17 +205,17 @@ const PRACTICE_MODES: Array<{ id: PracticeSubMode; title: string; desc: string }
 
 const CUSTOM_3D_AGENT_IDS = new Set(['oishi', 'ube', 'ito', 'hush', 'chamber', 'miks']);
 const VALTRAINER_IN_GAME_MAPS = new Set([
-  'haven',
-  'split',
   'ascent',
   'bind',
-  'breeze',
+  'haven',
+  'split',
   'icebox',
+  'breeze',
+  'fracture',
+  'pearl',
   'lotus',
   'sunset',
   'abyss',
-  'corrode',
-  'summit',
 ]);
 
 const ALL_WEAPON_IDS: WeaponId[] = [
@@ -622,7 +622,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
     setSelectedQueueLabelKey(q);
   };
 
-  const mapBadgeLabel = `${MAPS_DATA.ascent.codename} (${MAPS_DATA.ascent.nameJa})`;
+  const mapBadgeLabel = `ランダム選出 (全${MAP_IDS.length}マップ)`;
 
   const filteredAgents = allAgents.filter((ag) => {
     if (agentRoleFilter === 'FAV') return progression.favoriteAgentIds?.includes(ag.id as AgentId);
@@ -1544,12 +1544,12 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                       </div>
                     )}
 
-                    {/* Locked Match Parameters: Map = Ascent (Random Pool), Side = Random, Match = PvP Online */}
+                    {/* Locked Match Parameters: Map = Random 11-Map 3D Pool, Side = Random, Match = PvP Online */}
                     <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 rounded bg-[#0a131c]/75 px-4 py-1.5 text-[11px] text-[#cbd5e1] backdrop-blur-sm">
                       <div className="flex items-center gap-1.5">
                         <span className="text-[#8ea3b8]">マップ:</span>
                         <span className="border-b border-[#18e6b8]/60 py-0.5 font-bold text-white">
-                          ランダム選出 (ASCENT // アセント固定)
+                          ランダム選出 (全{MAP_IDS.length}マップ 3Dプール)
                         </span>
                       </div>
 
@@ -2662,10 +2662,10 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                         }}
                         className="cursor-pointer bg-[#ff4655] px-6 py-2 font-valorant text-2xl font-bold leading-none tracking-wider text-white hover:bg-[#ff5e6c]"
                       >
-                        ASCENT (アセント) で対人戦を検索
+                        全{MAP_IDS.length}マップからランダムで対人戦を検索
                       </button>
                       <span className="text-xs text-[#9fb2c5]">
-                        ※ 現在のランダムマッププールは高精度マップ「アセント (ASCENT)」のみ有効です
+                        ※ マップは全{MAP_IDS.length}種の高精度3Dマッププールからランダム自動選出されます
                       </span>
                     </div>
                   </div>
@@ -2690,7 +2690,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                   </div>
                 </div>
 
-                <div className="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-13">
+                <div className="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-11">
                   {MAP_IDS.map((mId) => {
                     const m = MAPS_DATA[mId];
                     const isFocused = focusedMapId === mId;

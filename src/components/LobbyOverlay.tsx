@@ -107,6 +107,7 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
   const isHost = snapshot.hostId === myClientId;
   const visibility: CustomRoomVisibility =
     snapshot.visibility || snapshot.customConfig?.roomVisibility || 'open';
+  const activeMap = MAPS_DATA[snapshot.mapId] || MAPS_DATA.ascent;
 
   const customCfg: CustomMatchConfig = useMemo(
     () =>
@@ -425,7 +426,7 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
               )}
             </div>
             <p className="mt-1 text-xs text-[#9fb2c5]">
-              MAP: {MAPS_DATA.ascent.codename} ({MAPS_DATA.ascent.nameJa} // ランダム選出固定) ·{' '}
+              MAP: {activeMap.codename} ({activeMap.nameJa} // ランダム選出) ·{' '}
               {activePreset === 'standard'
                 ? 'スタンダード (13勝先取)'
                 : activePreset === 'deathmatch'
@@ -529,28 +530,28 @@ const LobbyOverlayInner: React.FC<LobbyOverlayProps> = ({
 
           {/* CENTER: Map, Mode, Custom Options & Chat */}
           <div className="flex flex-col gap-3 lg:col-span-4">
-            {/* Map Card (Locked to Ascent) */}
+            {/* Map Card (Randomly Selected from 11-Map 3D Pool) */}
             <div className="relative overflow-hidden border border-white/15 bg-[#0b131c] p-3.5">
               <img
-                src={MAPS_DATA.ascent.splashUrl}
-                alt={MAPS_DATA.ascent.codename}
+                src={activeMap.splashUrl}
+                alt={activeMap.codename}
                 referrerPolicy="no-referrer"
                 className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-22"
               />
               <div className="relative z-10">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[10px] font-bold tracking-widest text-[#65e8cb]">
-                    MAP · {MAPS_DATA.ascent.coordinates}
+                    MAP · {activeMap.coordinates}
                   </span>
                   <span className="text-[10px] font-bold text-[#65e8cb]">
-                    ランダム選出 (アセント固定)
+                    ランダム選出 (全11マップ)
                   </span>
                 </div>
                 <div className="mt-0.5 font-valorant text-2xl font-bold leading-none text-white">
-                  {MAPS_DATA.ascent.codename} ({MAPS_DATA.ascent.nameJa})
+                  {activeMap.codename} ({activeMap.nameJa})
                 </div>
                 <div className="mt-2.5 w-full border border-[#65e8cb]/40 bg-[#0d1824]/95 px-2.5 py-1.5 text-xs font-bold text-white">
-                  {MAPS_DATA.ascent.codename} ({MAPS_DATA.ascent.nameJa}) — マップ選択不可
+                  {activeMap.codename} ({activeMap.nameJa}) — マップ選択不可
                 </div>
               </div>
             </div>

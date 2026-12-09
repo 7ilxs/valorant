@@ -106,45 +106,23 @@ export const AIMPRO_MAPS: readonly AimProMapEntry[] = [
     hasFallChasms: true,
     siteCount: 2,
   },
-  {
-    mapId: 'corrode',
-    aimProCode: 'rook',
-    displayName: 'CORRODE',
-    nameJa: 'コロウド',
-    accentHex: '#ff9466',
-    rampStrength: 0.72,
-    exposure: 1.06,
-    siteCount: 2,
-  },
-  {
-    mapId: 'summit',
-    aimProCode: 'plummet',
-    displayName: 'SUMMIT',
-    nameJa: 'サミット',
-    accentHex: '#57d8c4',
-    rampStrength: 0.72,
-    exposure: 1.06,
-    siteCount: 2,
-  },
 ] as const;
 
 export const AIMPRO_MAP_ID_SET: ReadonlySet<MapId> = new Set(AIMPRO_MAPS.map((m) => m.mapId));
 
-/** All maps supported by the full-3D .glb Drive compiler (all 9 AimPro maps + 4 classic maps) */
+/** All 11 tactical full-3D .glb maps bundled under public/models/maps/ */
 export const PLAYABLE_3D_GLB_MAP_IDS: ReadonlySet<string> = new Set([
   'ascent',
   'bind',
-  'split',
   'haven',
-  'lotus',
-  'sunset',
-  'abyss',
-  'corrode',
-  'summit',
+  'split',
   'icebox',
   'breeze',
   'fracture',
   'pearl',
+  'lotus',
+  'sunset',
+  'abyss',
 ]);
 
 const CODENAME_TO_MAP_ID: Record<string, MapId> = {
@@ -161,10 +139,6 @@ const CODENAME_TO_MAP_ID: Record<string, MapId> = {
   sunset: 'sunset',
   infinity: 'abyss',
   abyss: 'abyss',
-  rook: 'corrode',
-  corrode: 'corrode',
-  plummet: 'summit',
-  summit: 'summit',
   port: 'icebox',
   icebox: 'icebox',
   foxtrot: 'breeze',

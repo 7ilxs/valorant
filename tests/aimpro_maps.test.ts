@@ -42,6 +42,7 @@ import {
   SPRINT_FOOTSTEP_SPEED_THRESHOLD,
 } from '../src/game/audio.ts';
 import { MAP_IDS, pickRandomMapId } from '../src/game/mapsData.ts';
+import { DRIVE_GLB_MAP_IDS } from '../src/game/driveMapArena.ts';
 import { SupabaseMatchmaker } from '../src/game/supabaseOnline.ts';
 import {
   CROUCH_TRANSITION_SEC,
@@ -95,8 +96,8 @@ import {
 } from '../src/game/weaponSkinsData.ts';
 
 describe('AimPro Maps Catalog & Gameplay Parity Constants', () => {
-  it('registers all 9 AimPro maps and maps every AimPro internal codename cleanly', () => {
-    assert.equal(AIMPRO_MAPS.length, 9);
+  it('registers all 7 AimPro 3D maps and maps every AimPro internal codename cleanly', () => {
+    assert.equal(AIMPRO_MAPS.length, 7);
 
     const expectedCodenamePairs: Array<[string, string]> = [
       ['ascent', 'ascent'],
@@ -106,8 +107,6 @@ describe('AimPro Maps Catalog & Gameplay Parity Constants', () => {
       ['jam', 'lotus'],
       ['juliett', 'sunset'],
       ['infinity', 'abyss'],
-      ['rook', 'corrode'],
-      ['plummet', 'summit'],
     ];
 
     for (const [codename, expectedMapId] of expectedCodenamePairs) {
@@ -125,10 +124,15 @@ describe('AimPro Maps Catalog & Gameplay Parity Constants', () => {
     }
   });
 
-  it('includes all 13 tactical 3D maps in PLAYABLE_3D_GLB_MAP_IDS', () => {
-    assert.equal(PLAYABLE_3D_GLB_MAP_IDS.size, 13);
-    for (const id of ['icebox', 'breeze', 'fracture', 'pearl']) {
+  it('includes all 11 bundled full-3D maps in MAP_IDS, DRIVE_GLB_MAP_IDS, and PLAYABLE_3D_GLB_MAP_IDS without simplified maps', () => {
+    assert.equal(MAP_IDS.length, 11);
+    assert.equal(PLAYABLE_3D_GLB_MAP_IDS.size, 11);
+    assert.equal(DRIVE_GLB_MAP_IDS.size, 11);
+    assert.equal(MAP_IDS.includes('corrode' as any), false);
+    assert.equal(MAP_IDS.includes('summit' as any), false);
+    for (const id of MAP_IDS) {
       assert.ok(PLAYABLE_3D_GLB_MAP_IDS.has(id), `${id} missing from PLAYABLE_3D_GLB_MAP_IDS`);
+      assert.ok(DRIVE_GLB_MAP_IDS.has(id), `${id} missing from DRIVE_GLB_MAP_IDS`);
     }
   });
 
@@ -2272,14 +2276,43 @@ describe('3D Selected Character Arm-Only Extraction & First-Person Mounting', ()
   });
 });
 
-describe('Matchmaking & Map Pool Lock: Ascent Only, Random Sides, PvP First with Bot Backfill', () => {
-  it('always resolves pickRandomMapId() to ascent', () => {
-    for (let i = 0; i < 20; i++) {
-      assert.equal(pickRandomMapId(), 'ascent');
+describe('Matchmaking & 11-Map 3D Pool: Random Map Selection, Random Sides, PvP First with Bot Backfill', () => {
+  it('picks random maps across all 11 bundled full-3D maps in MAP_IDS', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 120; i++) {
+      const picked = pickRandomMapId();
+      assert.ok(MAP_IDS.includes(picked), `Unexpected map id ${picked}`);
+      assert.ok(DRIVE_GLB_MAP_IDS.has(picked), `${picked} must be in DRIVE_GLB_MAP_IDS`);
+      seen.add(picked);
+    }
+    assert.ok(seen.size >= 5, `Expected pickRandomMapId() to cover multiple maps, got ${seen.size}`);
+  });
+
+  it('ships valid GLB 2.0 + metadata under Cloudflare 25 MiB cap for all 11 maps (including 3-site Haven & Lotus)', () => {
+    for (const mapId of MAP_IDS) {
+      const glbPath = path.resolve(process.cwd(), `public/models/maps/drive_${mapId}.glb`);
+      const metaPath = path.resolve(process.cwd(), `public/models/maps/drive_${mapId}.meta.json`);
+      assert.ok(fs.existsSync(glbPath), `Missing ${glbPath}`);
+      assert.ok(fs.existsSync(metaPath), `Missing ${metaPath}`);
+      const stat = fs.statSync(glbPath);
+      assert.ok(stat.size > 500_000, `${mapId} GLB unexpectedly tiny (${stat.size})`);
+      assert.ok(stat.size < 25 * 1024 * 1024, `${mapId} GLB exceeds Cloudflare 25 MiB cap (${stat.size})`);
+      const fd = fs.openSync(glbPath, 'r');
+      const hdr = Buffer.alloc(4);
+      fs.readSync(fd, hdr, 0, 4, 0);
+      fs.closeSync(fd);
+      assert.equal(hdr.toString('ascii'), 'glTF', `${mapId} must have valid glTF binary magic`);
+
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      const expectedSites = mapId === 'haven' || mapId === 'lotus' ? 3 : 2;
+      assert.equal(meta.sites?.length, expectedSites, `${mapId} should have ${expectedSites} sites`);
+      assert.ok(meta.attackerSpawns?.length >= 3, `${mapId} missing attacker spawns`);
+      assert.ok(meta.defenderSpawns?.length >= 3, `${mapId} missing defender spawns`);
+      assert.ok(meta.waypoints?.length >= 10, `${mapId} missing waypoints`);
     }
   });
 
-  it('locks SupabaseMatchmaker map to ascent and supports immediate bot backfill when requested', async () => {
+  it('uses random 11-map pool in SupabaseMatchmaker and supports immediate bot backfill when requested', async () => {
     const mm = new SupabaseMatchmaker();
     let latestStatus: any = null;
     let matchedResult: any = null;
@@ -2302,12 +2335,12 @@ describe('Matchmaking & Map Pool Lock: Ascent Only, Random Sides, PvP First with
     });
 
     assert.ok(latestStatus, 'Should emit initial matchmaking queue status');
-    assert.equal(latestStatus.mapPref, 'ascent');
+    assert.equal(latestStatus.mapPref, 'random');
     assert.equal(latestStatus.botBackfillInSec, 12);
 
     mm.forceStartWithBots();
     assert.ok(matchedResult, 'forceStartWithBots should complete match');
-    assert.equal(matchedResult.mapId, 'ascent');
+    assert.ok(MAP_IDS.includes(matchedResult.mapId), `Matched mapId ${matchedResult.mapId} must be in 11-map pool`);
     assert.equal(matchedResult.fillBots, true);
     mm.cancel();
   });

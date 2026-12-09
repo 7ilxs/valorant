@@ -1,5 +1,5 @@
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
-import { MAP_IDS, MAPS_DATA } from './mapsData';
+import { MAP_IDS, MAPS_DATA, pickRandomMapId } from './mapsData';
 import type {
   FriendRequest,
   MatchmakingStatus,
@@ -141,8 +141,11 @@ function isDbSchemaOrPermissionError(err: { code?: string; message?: string } | 
   );
 }
 
-function pickRandomMap(_pref: MapPreference): MapId {
-  return 'ascent';
+function pickRandomMap(pref: MapPreference): MapId {
+  if (pref && pref !== 'random' && MAP_IDS.includes(pref)) {
+    return pref;
+  }
+  return pickRandomMapId();
 }
 
 export function generateRoomCode(prefix = 'VAL'): string {
@@ -2027,7 +2030,7 @@ export class SupabaseMatchmaker {
         mode: params.mode,
         queueType: resolvedQueueType,
         isCompetitive: isComp,
-        mapPref: 'ascent',
+        mapPref: 'random',
         elapsedSec,
         botBackfillInSec: getRemainingBackfillSec(),
         foundPlayers,
@@ -2112,11 +2115,15 @@ export class SupabaseMatchmaker {
           const targets = Array.isArray(payload.matchedUserIds) ? payload.matchedUserIds : [];
           if (!targets.includes(params.userId)) return;
           const matchedQueue = (payload.queueType as MatchQueueType) || resolvedQueueType;
+          const matchedMapId: MapId =
+            typeof payload.mapId === 'string' && MAP_IDS.includes(payload.mapId as MapId)
+              ? (payload.mapId as MapId)
+              : pickRandomMap('random');
           this.completeMatch({
             roomCode: String(payload.roomCode),
             hostPeerId: String(payload.hostPeerId),
             isHost: payload.hostUserId === params.userId,
-            mapId: 'ascent',
+            mapId: matchedMapId,
             mode: params.mode,
             queueType: matchedQueue,
             isCompetitive: Boolean(payload.isCompetitive ?? matchedQueue === 'competitive'),
@@ -2134,7 +2141,7 @@ export class SupabaseMatchmaker {
               partyId: params.partyId,
               mode: params.mode,
               queueType: resolvedQueueType,
-              mapPref: 'ascent',
+              mapPref: 'random',
               joinedAt,
             });
             void mmCh.send({
@@ -2164,7 +2171,7 @@ export class SupabaseMatchmaker {
               display_tag: params.displayTag,
               peer_id: params.peerId,
               mode: params.mode,
-              map_pref: 'ascent',
+              map_pref: 'random',
               party_id: params.partyId || null,
               status: 'waiting',
             })
@@ -2182,11 +2189,16 @@ export class SupabaseMatchmaker {
                 .maybeSingle();
 
               if (myRow && myRow.status === 'matched' && myRow.room_code && myRow.host_peer_id) {
+                  const rowMapId: MapId =
+                    typeof myRow.matched_map_id === 'string' &&
+                    MAP_IDS.includes(myRow.matched_map_id as MapId)
+                      ? (myRow.matched_map_id as MapId)
+                      : pickRandomMap('random');
                   this.completeMatch({
                     roomCode: String(myRow.room_code),
                     hostPeerId: String(myRow.host_peer_id),
                     isHost: false,
-                    mapId: 'ascent',
+                    mapId: rowMapId,
                     mode: params.mode,
                     queueType: resolvedQueueType,
                     isCompetitive: isComp,

@@ -1970,8 +1970,8 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
     "role": "Sentinel",
     "roleJa": "センチネル",
     "accentHex": "#22d3ee",
-    "iconUrl": "/images/agents/oishi_icon.png?v=4",
-    "portraitUrl": "/images/agents/oishi_portrait.png?v=4",
+    "iconUrl": "/images/agents/oishi_icon.png?v=5",
+    "portraitUrl": "/images/agents/oishi_portrait.png?v=5",
     "tagline": "元SEの堅牢なシステム防衛とサポートを担うセンチネル「ユリ」。バグトラップとファイアウォールで侵攻を封じ、味方を支える。",
     "abilities": [
       {
@@ -2028,8 +2028,8 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
     "role": "Controller",
     "roleJa": "コントローラー",
     "accentHex": "#6366f1",
-    "iconUrl": "/images/agents/ube_icon.png?v=4",
-    "portraitUrl": "/images/agents/ube_portrait.png?v=4",
+    "iconUrl": "/images/agents/ube_icon.png?v=5",
+    "portraitUrl": "/images/agents/ube_portrait.png?v=5",
     "tagline": "両手を真横に広げたTポーズによる圧倒的な空間制圧と視線遮断を操るコントローラー「ウベ」。戦場の射線を一挙に封鎖する。",
     "abilities": [
       {
@@ -2086,8 +2086,8 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
     "role": "Initiator",
     "roleJa": "イニシエーター",
     "accentHex": "#38bdf8",
-    "iconUrl": "/images/agents/ito_icon.png?v=4",
-    "portraitUrl": "/images/agents/ito_portrait.png?v=4",
+    "iconUrl": "/images/agents/ito_icon.png?v=5",
+    "portraitUrl": "/images/agents/ito_portrait.png?v=5",
     "tagline": "元アナウンサーの「声（索敵・音波）」と「風（エントリー加速）」で戦況を動かすイニシエーター「シンペイ」。",
     "abilities": [
       {

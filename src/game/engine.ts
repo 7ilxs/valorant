@@ -2435,8 +2435,11 @@ export class TacticalGameEngine {
     this.myRole = 'player';
     this.running = true;
     this.lastTime = performance.now();
-    this.selectedMapPref = 'ascent';
-    const chosenMap: MapId = 'ascent';
+    this.selectedMapPref = mapPref;
+    const chosenMap: MapId =
+      mapPref && mapPref !== 'random' && DRIVE_GLB_MAP_IDS.has(mapPref)
+        ? mapPref
+        : pickRandomMapId();
     if (mode === 'practice') {
       this.startPracticeRange(undefined, chosenMap, agent);
       return;
@@ -2462,12 +2465,21 @@ export class TacticalGameEngine {
     this.isMultiplayer = false;
     this.practiceController.stop();
     this.queueType = 'custom';
-    this.customMatchConfig = { ...config, mapPref: 'ascent', queueType: 'custom', isCompetitive: false };
+    const resolvedCustomPref: MapPreference = config.mapPref || 'random';
+    this.customMatchConfig = {
+      ...config,
+      mapPref: resolvedCustomPref,
+      queueType: 'custom',
+      isCompetitive: false,
+    };
     this.myRole = 'player';
     this.running = true;
     this.lastTime = performance.now();
-    this.selectedMapPref = 'ascent';
-    const chosenMap: MapId = 'ascent';
+    this.selectedMapPref = resolvedCustomPref;
+    const chosenMap: MapId =
+      resolvedCustomPref !== 'random' && DRIVE_GLB_MAP_IDS.has(resolvedCustomPref)
+        ? resolvedCustomPref
+        : pickRandomMapId();
     if (chosenMap !== this.currentMapId || !this.driveArena) {
       this.switchMap(chosenMap);
     }
@@ -2481,10 +2493,10 @@ export class TacticalGameEngine {
   // --- Practice Range Launcher & Controls ---
   public startPracticeRange(
     config?: Partial<PracticeConfig>,
-    _mapId: MapId = 'ascent',
+    mapId: MapId = 'ascent',
     agentId: AgentId = this.playerAgent
   ) {
-    const resolvedMapId: MapId = 'ascent';
+    const resolvedMapId: MapId = DRIVE_GLB_MAP_IDS.has(mapId) ? mapId : 'ascent';
     this.disconnectMultiplayer();
     this.isMultiplayer = false;
     this.customMatchConfig = null;

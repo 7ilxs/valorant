@@ -11,7 +11,7 @@ import {
 } from './mapsData';
 import { ProceduralTextureSet } from './textures';
 import { MapId } from './types';
-import { loadStlGeometry, loadWeaponVmesh } from './vmeshLoader';
+import { loadWeaponVmesh } from './vmeshLoader';
 import { AssetPriority } from './assetManager';
 import { disposeObject3D } from './webglUtils';
 import {
@@ -943,43 +943,6 @@ function addMapSpecificLandmarks(
     const archTop = new THREE.Mesh(new THREE.BoxGeometry(9.8, 1.2, 1.1), trimMat);
     archTop.position.set(0, 5.4, -12.0);
     group.add(archLeft, archRight, archTop);
-
-    // Load Printables 807912 Ascent 3D STL terrain relief + 343529 3D architectural perimeter mesh
-    if (typeof window !== 'undefined') {
-      loadStlGeometry('/models/maps/ascent_printables_807912.stl').then((stlGeo) => {
-        if (!stlGeo || group.userData.disposed) return;
-        const reliefMat = new THREE.MeshStandardMaterial({
-          color: def.theme.elevatedHex,
-          roughness: 0.78,
-          metalness: 0.12,
-        });
-        const stlMesh = new THREE.Mesh(stlGeo, reliefMat);
-        stlMesh.rotation.x = -Math.PI / 2;
-        stlMesh.scale.set(0.42, 0.42, 0.65);
-        stlMesh.position.set(0, -0.02, 0);
-        stlMesh.receiveShadow = true;
-        stlMesh.matrixAutoUpdate = false;
-        stlMesh.updateMatrix();
-        group.add(stlMesh);
-      });
-
-      loadStlGeometry('/models/maps/ascent_3d_architecture.stl').then((archGeo) => {
-        if (!archGeo || group.userData.disposed) return;
-        const archMat = new THREE.MeshStandardMaterial({
-          color: def.theme.wallHex,
-          roughness: 0.74,
-          metalness: 0.14,
-        });
-        const citadelMesh = new THREE.Mesh(archGeo, archMat);
-        citadelMesh.rotation.x = -Math.PI / 2;
-        citadelMesh.scale.set(0.56, 0.56, 0.34);
-        citadelMesh.position.set(0, -0.35, 0);
-        citadelMesh.receiveShadow = true;
-        citadelMesh.matrixAutoUpdate = false;
-        citadelMesh.updateMatrix();
-        group.add(citadelMesh);
-      });
-    }
   } else if (def.id === 'bind') {
     // Moroccan Brass Spire above Mid Market + Overhead Cloth Canopies
     const awningA = new THREE.Mesh(new THREE.PlaneGeometry(10, 4), new THREE.MeshStandardMaterial({

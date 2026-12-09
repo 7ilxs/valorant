@@ -261,7 +261,7 @@ function makeClientId(): string {
 }
 
 function pickMap(pref?: MapPreference): MapId {
-  if (pref && pref !== 'random' && MAPS_DATA[pref]) return pref;
+  if (pref && pref !== 'random' && MAP_IDS.includes(pref)) return pref;
   return MAP_IDS[Math.floor(Math.random() * MAP_IDS.length)] || 'ascent';
 }
 
@@ -1077,7 +1077,7 @@ export class PeerMatchTransport {
     this.hostPeerId = hostClientId;
     this.lastWindowResetMs = nowMs();
 
-    const mapPref: MapPreference = opts.mapPref || 'ascent';
+    const mapPref: MapPreference = opts.mapPref || 'random';
     const mapId = pickMap(mapPref);
     const visibility: CustomRoomVisibility =
       opts.visibility || opts.customConfig?.roomVisibility || 'open';

@@ -29,7 +29,7 @@ interface CustomMatchViewProps {
 }
 
 const DEFAULT_CUSTOM_CONFIG: CustomMatchConfig = {
-  mapPref: 'ascent',
+  mapPref: 'random',
   mode: 'tactical',
   modePreset: 'standard',
   maxRoundsToWin: 13,
@@ -369,10 +369,10 @@ export const CustomMatchView: React.FC<CustomMatchViewProps> = ({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
             <div className="sm:col-span-6">
               <div className="mb-1.5 block text-[11px] font-bold tracking-[0.2em] text-[#65e8cb]">
-                MAP · マップ（ランダム選出 // アセント固定）
+                MAP · マップ（全11マップ ランダム選出）
               </div>
               <div className="w-full border border-[#65e8cb]/45 bg-[#08101a] px-3 py-2 text-sm font-bold text-white">
-                {MAPS_DATA.ascent.codename} — {MAPS_DATA.ascent.nameJa}（攻守ランダム・選択不可）
+                ランダム選出 — 全11マップ 3Dプール（攻守ランダム・選択不可）
               </div>
 
               <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">

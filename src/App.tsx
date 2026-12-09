@@ -70,7 +70,7 @@ import {
   mouseButtonToCode,
   normalizeKeybinds,
 } from './game/keybinds';
-import { MAPS_DATA } from './game/mapsData';
+import { MAP_IDS, MAPS_DATA, pickRandomMapId } from './game/mapsData';
 import { preloadValorantApiAssets } from './game/valorantApi';
 import type {
   ChatMessage,
@@ -209,7 +209,7 @@ export default function App() {
 
   const [selectedMode, setSelectedMode] = useState<GameMode>('tactical');
   const [selectedTeam, setSelectedTeam] = useState<TeamPreference>('random');
-  const [selectedMap, setSelectedMap] = useState<MapPreference>('ascent');
+  const [selectedMap, setSelectedMap] = useState<MapPreference>('random');
   const [practiceDrawerOpen, setPracticeDrawerOpen] = useState(false);
   const [tacticalMapOpen, setTacticalMapOpen] = useState(false);
   const [pingWheelOpen, setPingWheelOpen] = useState(false);
@@ -1063,7 +1063,7 @@ export default function App() {
               : tacticalQueueType);
       const resolvedIsCompetitive =
         params.isCompetitive ?? resolvedQueueType === 'competitive';
-      const resolvedMapPref: MapPreference = 'ascent';
+      const resolvedMapPref: MapPreference = params.mapId ?? params.mapPref ?? 'random';
       const resolvedFillBots = params.fillBots ?? fillBots;
 
       setRoomConnectionError(null);
@@ -1109,7 +1109,7 @@ export default function App() {
           mapPref: resolvedMapPref,
           visibility: params.visibility ?? params.customConfig?.roomVisibility,
           customConfig: params.customConfig
-            ? { ...params.customConfig, mapPref: 'ascent' }
+            ? { ...params.customConfig, mapPref: params.customConfig.mapPref ?? 'random' }
             : undefined,
           transport: 'peerjs',
           hostPeerId: params.hostPeerId,
@@ -1294,8 +1294,8 @@ export default function App() {
     const cleanRoom = targetRoomId.trim().toUpperCase() || generateRoomCode('VAL');
     const visibility: CustomRoomVisibility =
       visibilityOverride ?? config.roomVisibility ?? 'open';
-    const resolvedMapId: MapId = 'ascent';
-    setSelectedMap('ascent');
+    const resolvedMapId: MapId = pickRandomMapId();
+    setSelectedMap('random');
     setSelectedTeam('random');
     setSelectedMode(config.mode);
     setFillBots(bots);
@@ -1307,7 +1307,7 @@ export default function App() {
       hostDisplayTag: socialState?.me?.displayTag || `${playerName}#${playerTag}`,
       mode: config.mode,
       modePreset: config.modePreset,
-      mapPref: 'ascent',
+      mapPref: 'random',
       mapId: resolvedMapId,
       fillBots: bots,
       visibility,
@@ -1338,20 +1338,21 @@ export default function App() {
     launchPeerMultiplayer({
       roomCode: cleanRoom,
       hostPeerId: registered.hostPeerId,
-      mapPref: 'ascent',
+      mapId: resolvedMapId,
+      mapPref: 'random',
       mode: config.mode,
       fillBots: bots,
       visibility,
       preferHost: true,
       autoStartAgentSelect: false,
-      customConfig: { ...config, mapPref: 'ascent', roomVisibility: visibility, autoBalance: bots },
+      customConfig: { ...config, mapPref: 'random', roomVisibility: visibility, autoBalance: bots },
     });
   };
 
   const handleStartCustomMatch = (config: CustomMatchConfig) => {
     void handleCreateOnlineCustomRoom(
       roomId || generateRoomCode('VAL'),
-      { ...config, mapPref: 'ascent' },
+      { ...config, mapPref: 'random' },
       Boolean(config.autoBalance),
       config.roomVisibility
     );
@@ -1395,7 +1396,8 @@ export default function App() {
     launchPeerMultiplayer({
       roomCode: cleanRoom,
       hostPeerId: existing.hostPeerId,
-      mapPref: 'ascent',
+      mapId: existing.mapId,
+      mapPref: existing.mapPref ?? overrides?.mapPref ?? 'random',
       mode: resolvedMode,
       fillBots: resolvedFillBots,
       visibility: existing.visibility,
@@ -1403,7 +1405,7 @@ export default function App() {
       preferHost: false,
       autoStartAgentSelect: false,
       customConfig: overrides?.customConfig
-        ? { ...overrides.customConfig, mapPref: 'ascent' }
+        ? { ...overrides.customConfig, mapPref: overrides.customConfig.mapPref ?? 'random' }
         : undefined,
     });
   };
@@ -1415,7 +1417,7 @@ export default function App() {
     }
     const mm = matchmakerRef.current;
     if (!mm) return;
-    setSelectedMap('ascent');
+    setSelectedMap('random');
     setSelectedTeam('random');
     const displayTag = socialState?.me?.displayTag || `${playerName}#${playerTag}`;
     const peerId = socialClientRef.current?.getPeerId() || `valp-${identityRef.current.userId.slice(-8)}`;
@@ -1433,18 +1435,19 @@ export default function App() {
       mode: selectedMode,
       queueType: resolvedQueueType,
       isCompetitive: resolvedIsCompetitive,
-      mapPref: 'ascent',
+      mapPref: 'random',
       botBackfillTimeoutSec: 14,
       onStatus: (st) => setMatchmakingStatus(st),
       onMatched: (res) => {
         const finalQueueType: MatchQueueType = res.queueType ?? resolvedQueueType;
         const finalIsCompetitive = res.isCompetitive ?? finalQueueType === 'competitive';
         const isLongMatch = finalQueueType === 'competitive' || finalQueueType === 'unrated';
+        const rolledMapId: MapId = MAP_IDS.includes(res.mapId) ? res.mapId : pickRandomMapId();
         if (res.isHost && hasPartyMates) {
           socialClientRef.current?.broadcastPartyLaunch({
             roomCode: res.roomCode,
             hostPeerId: res.hostPeerId,
-            mapId: 'ascent',
+            mapId: rolledMapId,
             mode: res.mode,
             autoStartAgentSelect: res.autoStartAgentSelect,
           });
@@ -1467,7 +1470,7 @@ export default function App() {
                 res.mode,
                 'jett',
                 'random',
-                'ascent',
+                rolledMapId,
                 {
                   queueType: finalQueueType,
                   maxRoundsToWin: res.mode === 'deathmatch' ? 1 : isLongMatch ? 13 : 5,
@@ -1483,7 +1486,7 @@ export default function App() {
           launchPeerMultiplayer({
             roomCode: res.roomCode,
             hostPeerId: res.hostPeerId,
-            mapId: 'ascent',
+            mapId: rolledMapId,
             mode: res.mode,
             queueType: finalQueueType,
             isCompetitive: finalIsCompetitive,
@@ -1506,7 +1509,7 @@ export default function App() {
   ]);
 
   const handleLaunchSolo = (_overrideMap?: MapPreference) => {
-    setSelectedMap('ascent');
+    setSelectedMap('random');
     setSelectedTeam('random');
     if (selectedMode === 'practice') {
       handleStartPracticeRange(undefined, 'ascent');
@@ -1530,7 +1533,7 @@ export default function App() {
 
   const handleInviteFriendToParty = useCallback(
     (targetUserId: string) => {
-      socialClientRef.current?.inviteFriendToParty(targetUserId, selectedMode, 'ascent');
+      socialClientRef.current?.inviteFriendToParty(targetUserId, selectedMode, pickRandomMapId());
     },
     [selectedMode]
   );
@@ -1538,7 +1541,10 @@ export default function App() {
   const handleInviteFriend = async (targetUserId: string) => {
     let targetRoomId = roomSnapshot?.roomId || null;
     const targetMode = roomSnapshot?.mode || selectedMode;
-    const targetMapId: MapId = 'ascent';
+    const targetMapId: MapId =
+      roomSnapshot?.mapId && MAP_IDS.includes(roomSnapshot.mapId)
+        ? roomSnapshot.mapId
+        : pickRandomMapId();
 
     if (!targetRoomId) {
       targetRoomId = generateRoomCode('VAL');
@@ -1547,7 +1553,7 @@ export default function App() {
         hostUserId: identityRef.current.userId,
         hostDisplayTag: socialState?.me?.displayTag || `${playerName}#${playerTag}`,
         mode: targetMode,
-        mapPref: 'ascent',
+        mapPref: 'random',
         mapId: targetMapId,
         fillBots,
       });
@@ -1836,8 +1842,8 @@ export default function App() {
               engineRef.current?.updateRoomConfig(
                 mode,
                 bots,
-                'ascent',
-                customConfig ? { ...customConfig, mapPref: 'ascent' } : undefined,
+                'random',
+                customConfig ? { ...customConfig, mapPref: 'random' } : undefined,
                 visibility
               )
             }
@@ -2528,7 +2534,7 @@ export default function App() {
           tacticalRoundsToWin={tacticalRoundsToWin}
           tacticalQueueType={tacticalQueueType}
           selectedTeam="random"
-          selectedMap="ascent"
+          selectedMap="random"
           settings={settings}
           hud={hud}
           onSelectPlayCategory={setPlayCategory}
@@ -2542,7 +2548,7 @@ export default function App() {
           }}
           onSelectTacticalRoundsToWin={(r) => setTacticalQueueType(r === 13 ? 'unrated' : 'swiftplay')}
           onSelectTeam={() => setSelectedTeam('random')}
-          onSelectMap={() => setSelectedMap('ascent')}
+          onSelectMap={() => setSelectedMap('random')}
           onUpdateSettings={handleUpdateSettings}
           onLaunchSolo={handleLaunchSolo}
           onStartPracticeRange={handleStartPracticeRange}
@@ -2668,7 +2674,7 @@ export default function App() {
           }
           mapLabel={
             selectedMap === 'random'
-              ? 'RANDOM MAP'
+              ? `RANDOM MAP (全${MAP_IDS.length}マップ)`
               : `${(MAPS_DATA[selectedMap] || MAPS_DATA.ascent).codename} (${(MAPS_DATA[selectedMap] || MAPS_DATA.ascent).nameJa})`
           }
           onComplete={handleMatchFoundComplete}

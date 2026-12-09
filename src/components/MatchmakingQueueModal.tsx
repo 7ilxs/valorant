@@ -48,7 +48,7 @@ export const MatchmakingQueueModal: React.FC<MatchmakingQueueModalProps> = ({
                 ·
               </span>
               <span className="text-xs font-medium text-[#cbd5e1]">
-                マップ: ASCENT (アセント) · 攻守ランダム
+                マップ: {mapLabel} · 攻守ランダム
               </span>
             </div>
 

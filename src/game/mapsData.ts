@@ -152,8 +152,6 @@ export const MAP_IDS: MapId[] = [
   'lotus',
   'sunset',
   'abyss',
-  'corrode',
-  'summit',
 ];
 
 const STD_ATT_SPAWNS = [
@@ -2015,6 +2013,6 @@ export const MAPS_DATA: Record<MapId, MapDefinition> = {
 };
 
 export function pickRandomMapId(): MapId {
-  return 'ascent';
+  return MAP_IDS[Math.floor(Math.random() * MAP_IDS.length)] || 'ascent';
 }
 

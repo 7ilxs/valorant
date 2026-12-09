@@ -769,7 +769,7 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
             jobs.append((idx, png_bytes, 256, 76))
 
     jpeg_by_img_ptr = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
         for idx, jpg in ex.map(convert_png_to_jpeg, jobs):
             if jpg:
                 jpeg_by_img_ptr[top_imgs[idx]] = jpg
@@ -1120,9 +1120,9 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
             'radius': 6.0,
         })
 
-    # 7b. Cloudflare Pages 25 MiB Size Guard (target <= 22.8 MiB)
+    # 7b. Cloudflare Pages & Fast-Load Size Guard (target <= 12.8 MiB, hard cap < 25 MiB)
     # Preserves ALL structural floors, walls, ramps, stairs, cover crates, and doors while trimming tiny ultra-high-poly clutter if needed.
-    MAX_TARGET_BYTES = int(22.6 * 1024 * 1024)
+    MAX_TARGET_BYTES = int(12.8 * 1024 * 1024)
     STRUCTURAL_KEEP_RE = re.compile(
         r'(floor|wall|ground|ramp|stair|step|crate|box|radianite|pillar|column|door|gate|arch|bridge|platform|deck|roof|ceil|site|terrain|curb|ledge|walkway|tunnel|hall|mid|spawn|tower|heaven|hell|main|hookah|shower|elbow|kitchen|boiler|tube|nest|dish|arcade|tree|rubble|mound|zip|tp|teleporter)',
         re.IGNORECASE,
@@ -1137,9 +1137,9 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
     tex_bytes = sum(len(v) for v in jpeg_by_img_ptr.values())
     json_est_bytes = len(final_objs) * 190 + len(used_final_mesh_ptrs) * 420 + 180_000
 
-    # If textures + geometry exceed budget, first compress textures slightly (192px q70, top 140)
+    # If textures + geometry exceed budget, first compress textures slightly (192px q68, top 120)
     if mesh_bytes + tex_bytes + json_est_bytes > MAX_TARGET_BYTES and len(top_imgs) > 0:
-        slim_imgs = top_imgs[:140]
+        slim_imgs = top_imgs[:120]
         slim_jobs = []
         for idx, iptr in enumerate(slim_imgs):
             _, _, _, _, ids, _ = blocks[iptr]
@@ -1149,9 +1149,9 @@ def compile_blend_to_glb(blend_path: str, out_glb: str, out_meta: str, map_id: s
             pd_ptr = struct.unpack_from('<Q', data, pds + pf_data_off)[0]
             if pd_ptr in blocks and psz > 32:
                 _, _, _, _, dds, dde = blocks[pd_ptr]
-                slim_jobs.append((idx, data[dds : min(dde, dds + psz)], 192, 68))
+                slim_jobs.append((idx, data[dds : min(dde, dds + psz)], 192, 66))
         new_jpegs = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
             for idx, jpg in ex.map(convert_png_to_jpeg, slim_jobs):
                 if jpg:
                     new_jpegs[slim_imgs[idx]] = jpg
