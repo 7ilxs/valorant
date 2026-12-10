@@ -199,6 +199,13 @@ import {
   getInitiatorControlConfig,
   isInitiatorAgent,
 } from './initiatorAbilities';
+import {
+  CONTROLLER_CONSTANTS,
+  getControllerControlConfig,
+  isControllerAgent,
+  stepSmokePlacementDistance,
+  stepViperFuel,
+} from './controllerAbilities';
 
 interface ActiveTracer {
   mesh: THREE.Mesh;
@@ -305,6 +312,18 @@ interface ActiveProjectile {
   dizzyFired?: boolean;
   isTejoDelivery?: boolean;
   stickyInitiator?: boolean;
+  // Controller-specific projectile behaviors
+  isBrimstoneMolly?: boolean;
+  isOmenParanoia?: boolean;
+  isViperSnakeBite?: boolean;
+  isViperOrbEmitter?: boolean;
+  isHarborStormSurge?: boolean;
+  isHighTideWallBuilder?: boolean;
+  highTideSegmentsLeft?: number;
+  highTideSegAccum?: number;
+  isCloveMeddle?: boolean;
+  isMiksPulseProj?: boolean;
+  miksPulseMode?: 'stun' | 'heal';
   abilityId?: string;
   ownerIsLocal?: boolean;
   sourceAbilityKey?: AbilityKey;
@@ -1211,6 +1230,115 @@ export class TacticalGameEngine {
     width?: number;
     mesh: THREE.Object3D;
     casterAgentId?: AgentId;
+  }> = [];
+
+  // --- Patch 13.11 Controller State Fields ---
+  private mouseDownRight = false;
+  private controllerIntelAlert: { textJa: string; timer: number } | null = null;
+  private brimstoneStimTimer = 0;
+  private omenShroudCastTimer = 0;
+  private omenShroudTargetPos: THREE.Vector3 | null = null;
+  private omenShadowState: {
+    timer: number;
+    targetPos: THREE.Vector3;
+    returnPos: THREE.Vector3;
+    depId: string;
+    mesh: THREE.Group;
+  } | null = null;
+  private smoke3dPlacementState: {
+    agent: 'omen' | 'harbor';
+    key: AbilityKey;
+    distance: number;
+    minDistance: number;
+    maxDistance: number;
+    phasedView: boolean;
+    markerMesh: THREE.Mesh;
+  } | null = null;
+  private controllerMarkerMesh: THREE.Mesh | null = null;
+  private viperOrbState: {
+    pos: THREE.Vector3;
+    active: boolean;
+    smokeId: string | null;
+    mesh: THREE.Mesh;
+  } | null = null;
+  private viperWallState: {
+    origin: THREE.Vector3;
+    yaw: number;
+    active: boolean;
+    wallMeshes: THREE.Mesh[];
+    emitterMesh: THREE.Group;
+  } | null = null;
+  private viperPitState: {
+    center: THREE.Vector3;
+    outTimer: number;
+    smokeIds: string[];
+    ringMesh: THREE.Mesh;
+  } | null = null;
+  private astraAstralForm = false;
+  private astraCamPos = new THREE.Vector3();
+  private astraDivideMode = false;
+  private astraDivideStart: { x: number; z: number } | null = null;
+  private astraStarsRemaining = 1;
+  private astraPlacedStars: Array<{
+    id: string;
+    pos: THREE.Vector3;
+    armTimer: number;
+    mesh: THREE.Mesh;
+  }> = [];
+  private clovePickMeUpWindowTimer = 0;
+  private cloveOverhealTimer = 0;
+  private cloveDeadUltGraceTimer = 0;
+  private cloveGhostTimer = 0;
+  private cloveDeadSmokeUsed = false;
+  private cloveDeathPos = new THREE.Vector3();
+  private miksPulseMode: 'stun' | 'heal' = 'stun';
+  private miksHarmonizeSharedAllyId: string | null = null;
+  private miksHarmonizeSharedAllyName: string | null = null;
+  private playerBassQuakeSlowTimer = 0;
+  private controllerMapState: {
+    mode: 'brimstone_smoke' | 'brimstone_orbital' | 'omen_ult' | 'clove_smoke' | 'miks_smoke';
+    titleJa: string;
+    hintJa: string;
+    key: AbilityKey;
+    rangeMeters: number;
+    fullMap: boolean;
+    cursorX: number;
+    cursorZ: number;
+    targets: Array<{ x: number; z: number }>;
+    maxTargets: number;
+  } | null = null;
+  private controllerBeacons: Array<{
+    id: string;
+    kind:
+      | 'brimstone_stim'
+      | 'brimstone_smoke_drop'
+      | 'brimstone_orbital'
+      | 'astra_gravity'
+      | 'astra_nova'
+      | 'astra_divide'
+      | 'harbor_storm'
+      | 'harbor_reckoning'
+      | 'miks_pulse'
+      | 'miks_bassquake';
+    pos: THREE.Vector3;
+    dir?: THREE.Vector3;
+    endPos?: THREE.Vector3;
+    ownerTeam: Team;
+    ownerName: string;
+    ownerIsLocal: boolean;
+    warmupTimer: number;
+    pulseTimer: number;
+    pulsesLeft: number;
+    activeTimer: number;
+    radius: number;
+    damage: number;
+    hp?: number;
+    maxHp?: number;
+    depId?: string;
+    stopped?: boolean;
+    pulseMode?: 'stun' | 'heal';
+    hitActorIds?: Set<string>;
+    mesh: THREE.Object3D;
   }> = [];
 
   private customModsCache = {
@@ -5205,6 +5333,58 @@ export class TacticalGameEngine {
     this.initiatorBeacons.forEach((b) => this.disposeObj(b.mesh));
     this.initiatorBeacons = [];
 
+    // Reset Controller dynamic states
+    this.mouseDownRight = false;
+    this.controllerIntelAlert = null;
+    this.brimstoneStimTimer = 0;
+    this.omenShroudCastTimer = 0;
+    this.omenShroudTargetPos = null;
+    if (this.omenShadowState) {
+      this.disposeObj(this.omenShadowState.mesh);
+      this.omenShadowState = null;
+    }
+    if (this.smoke3dPlacementState) {
+      this.disposeObj(this.smoke3dPlacementState.markerMesh);
+      this.smoke3dPlacementState = null;
+    }
+    if (this.controllerMarkerMesh) {
+      this.disposeObj(this.controllerMarkerMesh);
+      this.controllerMarkerMesh = null;
+    }
+    if (this.viperOrbState) {
+      this.disposeObj(this.viperOrbState.mesh);
+      this.viperOrbState = null;
+    }
+    if (this.viperWallState) {
+      this.viperWallState.wallMeshes.forEach((wm) => this.disposeObj(wm));
+      this.disposeObj(this.viperWallState.emitterMesh);
+      this.viperWallState = null;
+    }
+    if (this.viperPitState) {
+      this.disposeObj(this.viperPitState.ringMesh);
+      this.viperPitState = null;
+    }
+    this.astraAstralForm = false;
+    this.astraDivideMode = false;
+    this.astraDivideStart = null;
+    this.astraPlacedStars.forEach((st) => this.disposeObj(st.mesh));
+    this.astraPlacedStars = [];
+    if (this.playerAgent === 'astra') {
+      const eSt = this.abilities.find((a) => a.key === 'E');
+      this.astraStarsRemaining = Math.max(1, eSt?.charges ?? 1);
+    }
+    this.clovePickMeUpWindowTimer = 0;
+    this.cloveOverhealTimer = 0;
+    this.cloveDeadUltGraceTimer = 0;
+    this.cloveGhostTimer = 0;
+    this.cloveDeadSmokeUsed = false;
+    this.miksHarmonizeSharedAllyId = null;
+    this.miksHarmonizeSharedAllyName = null;
+    this.playerBassQuakeSlowTimer = 0;
+    this.controllerMapState = null;
+    this.controllerBeacons.forEach((cb) => this.disposeObj(cb.mesh));
+    this.controllerBeacons = [];
+
     if (this.reconWaveMesh) {
       this.disposeObj(this.reconWaveMesh);
       this.reconWaveMesh = null;
@@ -5654,6 +5834,18 @@ export class TacticalGameEngine {
     this.initiatorChargeState = null;
     this.skyeRegrowthActive = false;
     this.tejoMapState = null;
+    this.controllerMapState = null;
+    this.astraAstralForm = false;
+    this.astraDivideMode = false;
+    this.astraDivideStart = null;
+    if (this.smoke3dPlacementState) {
+      this.disposeObj(this.smoke3dPlacementState.markerMesh);
+      this.smoke3dPlacementState = null;
+    }
+    if (this.controllerMarkerMesh) {
+      this.disposeObj(this.controllerMarkerMesh);
+      this.controllerMarkerMesh = null;
+    }
     if (this.controlledDrone) {
       this.exitControlledDrone(false);
     }
@@ -5679,6 +5871,8 @@ export class TacticalGameEngine {
         ? DUELIST_CONSTANTS.reyna.empressHandlingMult
         : this.kayoCommandTimer > 0
         ? INITIATOR_CONSTANTS.kayo.nullCmdHandlingMult
+        : this.brimstoneStimTimer > 0
+        ? CONTROLLER_CONSTANTS.brimstone.stimHandlingMult
         : 1.0;
     this.equipTimer = WEAPONS[wId].equipTime * empressEquipMult;
     if (this.mode === 'practice') {
@@ -5935,7 +6129,8 @@ export class TacticalGameEngine {
   private triggerPrimaryFirePress() {
     this.mouseDownLeft = true;
     this.inspectTimer = 0;
-    if (!this.playerAlive || this.kayoDownedTimer > 0) return;
+    // Allow dead Clove to click inside Ruse tactical map
+    if ((!this.playerAlive && !this.controllerMapState) || this.kayoDownedTimer > 0) return;
 
     // 0. Controlled Initiator Drone / Creature POV -> LMB triggers drone action (dart / lunge / pulse)
     if (this.controlledDrone) {
@@ -5949,9 +6144,26 @@ export class TacticalGameEngine {
       return;
     }
 
-    // 0c. Sova X Hunter's Fury active window -> LMB fires wall-piercing laser (up to 3 shots)
+    // 0c. Controller Tactical Map Overlay (Brimstone E/X, Omen X, Clove E, Miks E)
+    if (this.controllerMapState) {
+      this.handleControllerMapClick('primary');
+      return;
+    }
+
+    // 0d. Astra Astral Form -> LMB places Star on ground OR sets Cosmic Divide wall points
+    if (this.astraAstralForm) {
+      this.handleAstraAstralClick('primary');
+      return;
+    }
+
+    // 0e. Sova X Hunter's Fury active window -> LMB fires wall-piercing laser (up to 3 shots)
     if (this.sovaFuryTimer > 0 && this.sovaFuryShotsLeft > 0) {
       this.fireSovaHuntersFury();
+      return;
+    }
+
+    // 0f. Omen E / Harbor E 3D smoke placement -> holding LMB pushes smoke marker farther (handled in updateControllerStates)
+    if (this.smoke3dPlacementState) {
       return;
     }
 
@@ -5964,10 +6176,12 @@ export class TacticalGameEngine {
       }
     }
 
-    // 2. Armed ability -> LMB executes primary cast (Duelist or Initiator)
+    // 2. Armed ability -> LMB executes primary cast (Duelist, Initiator, or Controller)
     if (this.armedAbility) {
       if (isInitiatorAgent(this.playerAgent)) {
         this.handleArmedInitiatorFire('primary');
+      } else if (isControllerAgent(this.playerAgent)) {
+        this.handleArmedControllerFire('primary');
       } else {
         this.handleArmedAbilityFire('primary');
       }
@@ -5988,12 +6202,14 @@ export class TacticalGameEngine {
       return;
     }
 
-    // 4. Cannot fire normal weapons during Reyna Dismiss, Yoru Dimensional Drift, Neon High Gear, or Levitation
+    // 4. Cannot fire normal weapons during Reyna Dismiss, Yoru Dimensional Drift, Neon High Gear, Levitation, Omen Shadow, or Clove Ghost
     if (
       this.reynaDismissTimer > 0 ||
       this.yoruDriftTimer > 0 ||
       this.neonHighGearActive ||
-      this.playerLevitateTimer > 0
+      this.playerLevitateTimer > 0 ||
+      this.omenShadowState !== null ||
+      this.cloveGhostTimer > 0
     ) {
       return;
     }
@@ -6005,8 +6221,9 @@ export class TacticalGameEngine {
   }
 
   private triggerAdsOrAltFirePress() {
+    this.mouseDownRight = true;
     this.inspectTimer = 0;
-    if (!this.playerAlive || this.kayoDownedTimer > 0) return;
+    if ((!this.playerAlive && !this.controllerMapState) || this.kayoDownedTimer > 0) return;
 
     // 0. Controlled Initiator Drone POV -> ignore ADS
     if (this.controlledDrone) return;
@@ -6017,10 +6234,40 @@ export class TacticalGameEngine {
       return;
     }
 
-    // 1. Armed ability -> RMB executes alt cast (underhand, right curve, bounce toggle, wingman plant/defuse, etc.)
+    // 0c. Controller Tactical Map Overlay -> RMB deploys pinned smokes
+    if (this.controllerMapState) {
+      this.handleControllerMapClick('secondary');
+      return;
+    }
+
+    // 0d. Astra Astral Form -> RMB toggles Cosmic Divide ULT wall mode
+    if (this.astraAstralForm) {
+      this.handleAstraAstralClick('secondary');
+      return;
+    }
+
+    // 0e. Harbor Q High Tide water wall builder in flight -> RMB stops the wall early!
+    if (this.playerAgent === 'harbor') {
+      const builder = this.projectiles.find((p) => p.isHighTideWallBuilder && p.ownerIsLocal);
+      if (builder) {
+        builder.highTideSegmentsLeft = 0;
+        builder.life = 0;
+        audioEngine.playUiClick(true);
+        return;
+      }
+    }
+
+    // 0f. Omen E / Harbor E 3D smoke placement -> holding RMB pulls smoke marker closer (handled in updateControllerStates)
+    if (this.smoke3dPlacementState) {
+      return;
+    }
+
+    // 1. Armed ability -> RMB executes alt cast (underhand, right curve, bounce toggle, wingman plant/defuse, Miks C mode toggle, etc.)
     if (this.armedAbility) {
       if (isInitiatorAgent(this.playerAgent)) {
         this.handleArmedInitiatorFire('secondary');
+      } else if (isControllerAgent(this.playerAgent)) {
+        this.handleArmedControllerFire('secondary');
       } else {
         this.handleArmedAbilityFire('secondary');
       }
@@ -6190,10 +6437,29 @@ export class TacticalGameEngine {
       this.activeViewModel?.playGlbClip?.('inspect', 2.6);
       audioEngine.playUiClick(true);
     }
+    // Omen E / Harbor E 3D smoke placement: R key toggles Normal vs Phased wall-through view; Space confirms placement
+    if (this.smoke3dPlacementState && this.playerAlive) {
+      if (e.code === 'KeyR') {
+        this.smoke3dPlacementState.phasedView = !this.smoke3dPlacementState.phasedView;
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return;
+      }
+      if (e.code === 'Space') {
+        this.confirm3dSmokePlacement();
+        return;
+      }
+    }
     if (e.code === 'KeyF') {
       // Yoru C (dormant Fakeout orb) & Yoru E (Gatecrash fake warp) F-key interactions
       if (this.playerAlive && this.playerAgent === 'yoru') {
         if (this.tryYoruInteractF()) {
+          return;
+        }
+      }
+      // Viper Q (Poison Cloud orb pickup) & Astra (Star recall with 2s fake smoke) F-key interactions
+      if (this.playerAlive && (this.playerAgent === 'viper' || this.playerAgent === 'astra')) {
+        if (this.tryControllerInteractF()) {
           return;
         }
       }
@@ -6336,7 +6602,7 @@ export class TacticalGameEngine {
       }
       return;
     }
-    if (!this.playerAlive) return;
+    if (!this.playerAlive && !this.controllerMapState) return;
 
     // Tejo AR Target / Tactical Map cursor movement while pointer-locked
     if (this.tejoMapState) {
@@ -6356,6 +6622,34 @@ export class TacticalGameEngine {
       if (dist > m.rangeMeters) {
         m.cursorX = this.playerPos.x + (relX / dist) * m.rangeMeters;
         m.cursorZ = this.playerPos.z + (relZ / dist) * m.rangeMeters;
+      }
+      m.cursorX = THREE.MathUtils.clamp(m.cursorX, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
+      m.cursorZ = THREE.MathUtils.clamp(m.cursorZ, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
+      return;
+    }
+
+    // Controller Tactical Map cursor movement (works both alive and dead for Clove E Ruse!)
+    if (this.controllerMapState) {
+      const m = this.controllerMapState;
+      const moveScale = m.fullMap ? 0.12 : 0.088;
+      const fwdX = -Math.sin(this.playerYaw);
+      const fwdZ = -Math.cos(this.playerYaw);
+      const rightX = Math.cos(this.playerYaw);
+      const rightZ = -Math.sin(this.playerYaw);
+      const dxScreen = e.movementX * moveScale;
+      const dyScreen = -e.movementY * moveScale;
+      m.cursorX += rightX * dxScreen + fwdX * dyScreen;
+      m.cursorZ += rightZ * dxScreen + fwdZ * dyScreen;
+      if (!m.fullMap) {
+        const originX = this.playerAlive ? this.playerPos.x : this.cloveDeathPos.x;
+        const originZ = this.playerAlive ? this.playerPos.z : this.cloveDeathPos.z;
+        const relX = m.cursorX - originX;
+        const relZ = m.cursorZ - originZ;
+        const dist = Math.hypot(relX, relZ);
+        if (dist > m.rangeMeters) {
+          m.cursorX = originX + (relX / dist) * m.rangeMeters;
+          m.cursorZ = originZ + (relZ / dist) * m.rangeMeters;
+        }
       }
       m.cursorX = THREE.MathUtils.clamp(m.cursorX, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
       m.cursorZ = THREE.MathUtils.clamp(m.cursorZ, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
@@ -6463,6 +6757,9 @@ export class TacticalGameEngine {
       this.mouseDownLeft = false;
       releasedFire = true;
     }
+    if (e.button === 2 || (mouseCode && this.matchesAction(mouseCode, 'ads'))) {
+      this.mouseDownRight = false;
+    }
     if (releasedFire) {
       if (this.initiatorChargeState) {
         this.releaseChargedInitiatorAbility();
@@ -6487,6 +6784,10 @@ export class TacticalGameEngine {
         ? cfg.reloadTime * DUELIST_CONSTANTS.reyna.empressHandlingMult
         : this.kayoCommandTimer > 0
         ? cfg.reloadTime * INITIATOR_CONSTANTS.kayo.nullCmdHandlingMult
+        : this.miksHarmonizeTimer > 0
+        ? cfg.reloadTime * CONTROLLER_CONSTANTS.miks.harmonizeReloadMult
+        : this.brimstoneStimTimer > 0
+        ? cfg.reloadTime * CONTROLLER_CONSTANTS.brimstone.stimHandlingMult
         : this.overclockTimer > 0
         ? cfg.reloadTime * 0.68
         : cfg.reloadTime;
@@ -6517,15 +6818,6 @@ export class TacticalGameEngine {
     const def = agentCfg.abilities.find((a) => a.key === key);
     if (!def) return;
 
-    // Viper Passive (Fuel Gauge): Q Poison Cloud and E Toxic Screen consume shared toxin fuel
-    if (this.playerAgent === 'viper' && (key === 'Q' || key === 'E')) {
-      if (this.viperFuel < 15) {
-        audioEngine.playUiClick(false);
-        return;
-      }
-      this.viperFuel = Math.max(0, this.viperFuel - 20);
-    }
-
     // Clove E (Ruse) and X (Not Dead Yet) can be used even after death
     if (!this.playerAlive && !def.usableWhenDead) return;
 
@@ -6536,13 +6828,17 @@ export class TacticalGameEngine {
         : Boolean(this.customMatchConfig?.infiniteAbilities);
     if (!state) return;
 
-    // Exact Patch 13.11 Duelist & Initiator activation, equip/arm, charge, drone & map controls
+    // Exact Patch 13.11 Duelist, Initiator & Controller activation, equip/arm, charge, drone & map controls
     if (isDuelistAgent(this.playerAgent)) {
       this.triggerDuelistAbility(key, def, state, infiniteAbil);
       return;
     }
     if (isInitiatorAgent(this.playerAgent)) {
       this.triggerInitiatorAbility(key, def, state, infiniteAbil);
+      return;
+    }
+    if (isControllerAgent(this.playerAgent)) {
+      this.triggerControllerAbility(key, def, state, infiniteAbil);
       return;
     }
 
@@ -7822,6 +8118,1475 @@ export class TacticalGameEngine {
       hp: DUELIST_CONSTANTS.reyna.leerHp,
       ownerTeam,
       mesh: eyeMesh,
+    });
+  }
+
+  // ============================================================================
+  // Patch 13.11 Controller Activation Controls, Tactical Maps, 3D Smokes & Effects
+  // ============================================================================
+
+  private triggerControllerAbility(
+    key: AbilityKey,
+    def: (typeof AGENTS)[AgentId]['abilities'][number],
+    state: AbilityChargeState,
+    infiniteAbil: boolean
+  ) {
+    const cfg = getControllerControlConfig(def.id);
+    if (!cfg) return;
+
+    // 1. Omen X From the Shadows active channel -> pressing X again cancels the teleport and returns Omen safely!
+    if (def.id === 'omen_x' && this.omenShadowState) {
+      this.cancelOmenShadowTeleport(false);
+      return;
+    }
+
+    // 2. Omen E / Harbor E 3D smoke placement active -> pressing E confirms and launches the smoke!
+    if ((def.id === 'omen_e' || def.id === 'harbor_e') && this.smoke3dPlacementState) {
+      this.confirm3dSmokePlacement();
+      return;
+    }
+
+    // 3. Harbor E (Cove) active smoke on map -> pressing E again hardens it into a destructible 500HP bulletproof shield!
+    if (
+      def.id === 'harbor_e' &&
+      this.playerAlive &&
+      this.harborCoveSmokeId &&
+      !this.harborCoveShieldActive
+    ) {
+      const coveSmoke = this.smokes.find((s) => s.id === this.harborCoveSmokeId && s.life > 0);
+      if (coveSmoke) {
+        this.harborCoveShieldActive = true;
+        const shieldMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(coveSmoke.baseRadius * 1.03, 24, 18),
+          new THREE.MeshStandardMaterial({
+            color: 0x5eead4,
+            emissive: 0x0d9488,
+            emissiveIntensity: 0.55,
+            wireframe: true,
+            transparent: true,
+            opacity: 0.72,
+          })
+        );
+        shieldMesh.position.copy(coveSmoke.pos);
+        const depId = `dep_harbor_cove_shield_${Date.now()}`;
+        shieldMesh.userData.deployableId = depId;
+        this.scene.add(shieldMesh);
+        this.deployables.push({
+          id: depId,
+          abilityId: 'harbor_e',
+          ownerTeam: this.playerTeam,
+          ownerName: 'YOU',
+          pos: coveSmoke.pos.clone(),
+          hp: CONTROLLER_CONSTANTS.harbor.coveShieldHp,
+          maxHp: CONTROLLER_CONSTANTS.harbor.coveShieldHp,
+          life: coveSmoke.life,
+          mesh: shieldMesh,
+        });
+        this.harborCoveSmokeId = null;
+        audioEngine.playAbility('wall');
+        this.controllerIntelAlert = {
+          textJa: 'コーヴ: 表面を硬質化し防弾シールド(500HP)を展開！',
+          timer: 2.6,
+        };
+        this.emitHud();
+        return;
+      }
+    }
+
+    // 4. Harbor X (Reckoning) wave advancing -> pressing X again stops the wave in place!
+    if (def.id === 'harbor_x' && this.playerAlive) {
+      const wave = this.controllerBeacons.find(
+        (cb) => cb.kind === 'harbor_reckoning' && cb.ownerIsLocal && !cb.stopped
+      );
+      if (wave) {
+        wave.stopped = true;
+        audioEngine.playUiClick(true);
+        this.controllerIntelAlert = {
+          textJa: 'レコニング: 水の奔流を現在地に停止',
+          timer: 2.2,
+        };
+        this.emitHud();
+        return;
+      }
+    }
+
+    // 5. Viper Q (Poison Cloud) & E (Toxic Screen): once emitter is deployed, pressing Q/E toggles gas ON/OFF!
+    if (def.id === 'viper_q' && this.viperOrbState) {
+      const orb = this.viperOrbState;
+      if (!orb.active && this.viperFuel < 5) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      orb.active = !orb.active;
+      if (orb.active) {
+        const sid = this.spawnSmokeSphere(
+          orb.pos,
+          CONTROLLER_CONSTANTS.viper.orbRadius,
+          15.0,
+          0x22c55e,
+          0x14532d
+        );
+        orb.smokeId = sid;
+        audioEngine.playAbility('smoke');
+      } else if (orb.smokeId) {
+        const sm = this.smokes.find((s) => s.id === orb.smokeId);
+        if (sm) sm.life = Math.min(sm.life, 0.35);
+        orb.smokeId = null;
+        audioEngine.playUiClick(true);
+      }
+      this.emitHud();
+      return;
+    }
+    if (def.id === 'viper_e' && this.viperWallState) {
+      if (!this.viperWallState.active && this.viperFuel < 5) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      this.viperWallState.active = !this.viperWallState.active;
+      this.setViperWallActiveMeshes(this.viperWallState.active);
+      audioEngine.playAbility(this.viperWallState.active ? 'wall' : 'smoke');
+      this.emitHud();
+      return;
+    }
+
+    // 6. Astra X (Astral Form): toggles top-down free-flight Astral Form at any time!
+    if (def.id === 'astra_x') {
+      if (!this.playerAlive) return;
+      this.astraAstralForm = !this.astraAstralForm;
+      this.astraDivideMode = false;
+      this.astraDivideStart = null;
+      this.armedAbility = null;
+      if (this.astraAstralForm) {
+        this.astraCamPos.set(this.playerPos.x, 19.5, this.playerPos.z);
+        const eSt = this.abilities.find((a) => a.key === 'E');
+        this.astraStarsRemaining = Math.max(this.astraStarsRemaining, eSt?.charges ?? 0);
+      }
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+
+    // 7. Astra C (Gravity Well), Q (Nova Pulse), E (Nebula): remote activation on targeted placed Star!
+    if (cfg.mode === 'star_remote') {
+      if (!this.playerAlive) return;
+      const starIdx = this.findTargetedAstraStar();
+      if (starIdx < 0) {
+        this.controllerIntelAlert = {
+          textJa: 'アストラ: 配置済みの「星」にクロスヘアを合わせて発動してください（[X]で星を配置）',
+          timer: 2.5,
+        };
+        audioEngine.playUiClick(false);
+        this.emitHud();
+        return;
+      }
+      const star = this.astraPlacedStars[starIdx];
+      if (star.armTimer > 0) {
+        this.controllerIntelAlert = {
+          textJa: `アストラ: 星の起動準備中 (${star.armTimer.toFixed(1)}s)`,
+          timer: 1.5,
+        };
+        audioEngine.playUiClick(false);
+        this.emitHud();
+        return;
+      }
+      if (!infiniteAbil && (state.charges <= 0 || state.cooldownRemaining > 0)) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      const starPos = star.pos.clone();
+      this.disposeObj(star.mesh);
+      this.astraPlacedStars.splice(starIdx, 1);
+      if (!infiniteAbil) {
+        state.charges = Math.max(0, state.charges - 1);
+        if (def.cooldown && state.charges === 0) state.cooldownRemaining = def.cooldown;
+      }
+      this.matchAbilityUsage[key] = (this.matchAbilityUsage[key] ?? 0) + 1;
+
+      if (def.id === 'astra_c') {
+        // Gravity Well: 2.75s inward pull -> bursts applying 5s Vulnerable (2x)
+        this.spawnControllerBeacon({
+          kind: 'astra_gravity',
+          pos: starPos,
+          ownerTeam: this.playerTeam,
+          ownerName: 'YOU',
+          ownerIsLocal: true,
+          warmupTimer: 0,
+          pulseTimer: 0,
+          pulsesLeft: 1,
+          activeTimer: CONTROLLER_CONSTANTS.astra.gravityPullSec,
+          radius: CONTROLLER_CONSTANTS.astra.gravityRadius,
+          damage: 0,
+          color: 0xa855f7,
+        });
+        audioEngine.playAbility('recon');
+      } else if (def.id === 'astra_q') {
+        // Nova Pulse: 1.25s charge -> 2.5s stun
+        this.spawnControllerBeacon({
+          kind: 'astra_nova',
+          pos: starPos,
+          ownerTeam: this.playerTeam,
+          ownerName: 'YOU',
+          ownerIsLocal: true,
+          warmupTimer: CONTROLLER_CONSTANTS.astra.novaChargeSec,
+          pulseTimer: 0,
+          pulsesLeft: 1,
+          activeTimer: 0.5,
+          radius: CONTROLLER_CONSTANTS.astra.novaRadius,
+          damage: 0,
+          color: 0xc084fc,
+        });
+        audioEngine.playAbility('shock');
+      } else if (def.id === 'astra_e') {
+        // Nebula: 14.25s purple hollow smoke
+        this.spawnSmokeSphere(
+          starPos,
+          CONTROLLER_CONSTANTS.astra.nebulaRadius,
+          CONTROLLER_CONSTANTS.astra.nebulaDurationSec,
+          0x9333ea,
+          0x3b0764
+        );
+        audioEngine.playAbility('smoke');
+      }
+      this.emitHud();
+      return;
+    }
+
+    // 8. Clove C (Pick-Me-Up): instant cast ONLY after scoring a kill or damage assist!
+    if (cfg.mode === 'instant_kill_window') {
+      if (!this.playerAlive) return;
+      if (this.clovePickMeUpWindowTimer <= 0 && !infiniteAbil) {
+        this.controllerIntelAlert = {
+          textJa: 'ピック・ミー・アップ: キルまたはダメージアシスト獲得後に発動可能',
+          timer: 2.4,
+        };
+        audioEngine.playUiClick(false);
+        this.emitHud();
+        return;
+      }
+      if (!infiniteAbil && state.charges <= 0) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      if (!infiniteAbil) state.charges = Math.max(0, state.charges - 1);
+      this.clovePickMeUpWindowTimer = 0;
+      this.cloveOverhealTimer = CONTROLLER_CONSTANTS.clove.pickMeUpDurationSec;
+      this.hp = Math.min(100 + CONTROLLER_CONSTANTS.clove.pickMeUpOverheal, this.hp + CONTROLLER_CONSTANTS.clove.pickMeUpOverheal);
+      this.healFlash = 0.85;
+      this.matchAbilityUsage[key] = (this.matchAbilityUsage[key] ?? 0) + 1;
+      audioEngine.playAbility('heal');
+      this.emitHud();
+      return;
+    }
+
+    // 9. Clove X (Not Dead Yet): instant cast ONLY while dead during the post-death grace window!
+    if (cfg.mode === 'dead_instant') {
+      if (this.playerAlive || this.cloveDeadUltGraceTimer <= 0) {
+        this.controllerIntelAlert = {
+          textJa: 'ノット・デッド・イェット: デス直後の猶予時間内に[X]で自己蘇生',
+          timer: 2.4,
+        };
+        audioEngine.playUiClick(false);
+        this.emitHud();
+        return;
+      }
+      if (!infiniteAbil && (state.charges <= 0 || this.ultPoints < this.ultMaxPoints)) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      if (!infiniteAbil) {
+        state.charges = 0;
+        this.ultPoints = 0;
+      }
+      this.cloveDeadUltGraceTimer = 0;
+      this.playerAlive = true;
+      this.hp = 100;
+      this.shield = Math.max(this.shield, 50);
+      this.maxShield = Math.max(this.maxShield, 50);
+      this.cloveGhostTimer = CONTROLLER_CONSTANTS.clove.notDeadYetGhostSec;
+      this.playerInvulnTimer = CONTROLLER_CONSTANTS.clove.notDeadYetGhostSec;
+      this.cloveReviveTimer =
+        CONTROLLER_CONSTANTS.clove.notDeadYetGhostSec + CONTROLLER_CONSTANTS.clove.notDeadYetTimerSec;
+      this.controllerMapState = null;
+      this.healFlash = 1.0;
+      this.spawnImpact(this.playerPos.clone().setY(1.2), 0xf472b6);
+      this.matchAbilityUsage[key] = (this.matchAbilityUsage[key] ?? 0) + 1;
+      audioEngine.playAbility('heal');
+      this.emitHud();
+      return;
+    }
+
+    // 10. Tactical Map Overlay mode (Brimstone E/X, Omen X, Clove E alive or dead, Miks E)
+    if (cfg.mode === 'equip_map') {
+      if (this.controllerMapState && this.controllerMapState.key === key) {
+        this.controllerMapState = null;
+        audioEngine.playUiClick(false);
+        this.emitHud();
+        return;
+      }
+      if (!this.playerAlive) {
+        // Clove E (Ruse) while dead: allowed 1 time within 50m of death position!
+        if (def.id !== 'clove_e' || this.cloveDeadSmokeUsed) {
+          audioEngine.playUiClick(false);
+          return;
+        }
+      } else {
+        if (!infiniteAbil) {
+          if (key === 'X' && this.ultPoints < this.ultMaxPoints && state.charges <= 0) {
+            audioEngine.playUiClick(false);
+            return;
+          }
+          if (state.charges <= 0 || state.cooldownRemaining > 0) {
+            audioEngine.playUiClick(false);
+            return;
+          }
+        }
+      }
+      this.openControllerMap(key, def, state, infiniteAbil);
+      return;
+    }
+
+    // 11. 3D Smoke Placement mode (Omen E Dark Cover & Harbor E Cove)
+    if (cfg.mode === 'equip_3d_smoke') {
+      if (!this.playerAlive) return;
+      if (!infiniteAbil && (state.charges <= 0 || state.cooldownRemaining > 0)) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      this.enter3dSmokePlacement(key, def.id === 'omen_e' ? 'omen' : 'harbor');
+      return;
+    }
+
+    // 12. Standard Equip / Marker mode (Brimstone C/Q, Omen C/Q, Viper C/Q/E/X, Harbor C/Q/X, Clove Q, Miks C/Q/X)
+    if (!this.playerAlive) return;
+    if (this.armedAbility && this.armedAbility.key === key) {
+      this.armedAbility = null;
+      if (this.controllerMarkerMesh) {
+        this.disposeObj(this.controllerMarkerMesh);
+        this.controllerMarkerMesh = null;
+      }
+      audioEngine.playUiClick(false);
+      this.emitHud();
+      return;
+    }
+    if (!infiniteAbil) {
+      if (key === 'X' && this.ultPoints < this.ultMaxPoints && state.charges <= 0) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      if (state.charges <= 0 || state.cooldownRemaining > 0) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+    }
+    this.armedAbility = {
+      key,
+      abilityId: def.id,
+      nameJa: def.nameJa,
+      hintJa: cfg.hintJa,
+      expireTimer: 15.0,
+    };
+    this.isScoped = false;
+    this.isAds = false;
+    this.scopeZoomLevel = 1;
+    this.updateCameraFov();
+    audioEngine.playUiClick(true);
+    this.emitHud();
+  }
+
+  private openControllerMap(
+    key: AbilityKey,
+    def: (typeof AGENTS)[AgentId]['abilities'][number],
+    state: AbilityChargeState,
+    infiniteAbil: boolean
+  ) {
+    this.armedAbility = null;
+    const origin = this.playerAlive ? this.playerPos : this.cloveDeathPos;
+    const fwdX = -Math.sin(this.playerYaw);
+    const fwdZ = -Math.cos(this.playerYaw);
+    if (def.id === 'brimstone_e') {
+      const maxT = infiniteAbil
+        ? CONTROLLER_CONSTANTS.brimstone.skySmokeMaxTargets
+        : Math.min(CONTROLLER_CONSTANTS.brimstone.skySmokeMaxTargets, Math.max(1, state.charges));
+      this.controllerMapState = {
+        mode: 'brimstone_smoke',
+        titleJa: 'スカイスモーク — タクティカルマップ',
+        hintJa: '[左クリック] スモーク地点を指定(最大3箇所) · [右クリック] 一斉投下 · [E] キャンセル',
+        key,
+        rangeMeters: CONTROLLER_CONSTANTS.brimstone.skySmokeMapRange,
+        fullMap: false,
+        cursorX: origin.x + fwdX * 10,
+        cursorZ: origin.z + fwdZ * 10,
+        targets: [],
+        maxTargets: maxT,
+      };
+    } else if (def.id === 'brimstone_x') {
+      this.controllerMapState = {
+        mode: 'brimstone_orbital',
+        titleJa: 'オービタルストライク — 目標照射システム',
+        hintJa: '[左クリック] レーザー照射地点を決定（2秒警告後に3.5秒照射） · [X] キャンセル',
+        key,
+        rangeMeters: CONTROLLER_CONSTANTS.brimstone.orbitalMapRange,
+        fullMap: false,
+        cursorX: origin.x + fwdX * 12,
+        cursorZ: origin.z + fwdZ * 12,
+        targets: [],
+        maxTargets: 1,
+      };
+    } else if (def.id === 'omen_x') {
+      this.controllerMapState = {
+        mode: 'omen_ult',
+        titleJa: 'フロム・ザ・シャドウズ — 全域マップ',
+        hintJa: '[左クリック] マップ上の任意地点へ影テレポート開始（4秒間・[X]でキャンセル可）',
+        key,
+        rangeMeters: CONTROLLER_CONSTANTS.omen.shadowMapRange,
+        fullMap: true,
+        cursorX: origin.x + fwdX * 14,
+        cursorZ: origin.z + fwdZ * 14,
+        targets: [],
+        maxTargets: 1,
+      };
+    } else if (def.id === 'clove_e') {
+      const maxT = !this.playerAlive
+        ? 1
+        : infiniteAbil
+        ? 2
+        : Math.min(2, Math.max(1, state.charges));
+      this.controllerMapState = {
+        mode: 'clove_smoke',
+        titleJa: this.playerAlive ? 'ルース — スモーク展開マップ (13.5秒)' : 'ルース (デス後展開) — 周囲50mマップ (6.0秒・1回のみ)',
+        hintJa: '[左クリック] 地点指定 · [右クリック] スモーク展開 · [E] キャンセル',
+        key,
+        rangeMeters: CONTROLLER_CONSTANTS.clove.ruseMapRange,
+        fullMap: false,
+        cursorX: origin.x + fwdX * 10,
+        cursorZ: origin.z + fwdZ * 10,
+        targets: [],
+        maxTargets: maxT,
+      };
+    } else if (def.id === 'miks_e') {
+      const maxT = infiniteAbil ? 2 : Math.min(2, Math.max(1, state.charges));
+      this.controllerMapState = {
+        mode: 'miks_smoke',
+        titleJa: 'ウェーブフォーム — 音響スモークマップ (15秒)',
+        hintJa: '[左クリック] 地点指定 · [右クリック] ウェーブフォーム展開 · [E] キャンセル',
+        key,
+        rangeMeters: CONTROLLER_CONSTANTS.miks.waveformMapRange,
+        fullMap: false,
+        cursorX: origin.x + fwdX * 10,
+        cursorZ: origin.z + fwdZ * 10,
+        targets: [],
+        maxTargets: maxT,
+      };
+    }
+    audioEngine.playUiClick(true);
+    this.emitHud();
+  }
+
+  private handleControllerMapClick(button: 'primary' | 'secondary') {
+    const m = this.controllerMapState;
+    if (!m) return;
+    const state = this.abilities.find((a) => a.key === m.key);
+    const agentCfg = AGENTS[this.playerAgent];
+    const def = agentCfg.abilities.find((a) => a.key === m.key);
+    const infiniteAbil =
+      this.mode === 'practice'
+        ? this.practiceController.getConfig().infiniteAbilities !== false
+        : Boolean(this.customMatchConfig?.infiniteAbilities);
+
+    if (m.mode === 'brimstone_orbital') {
+      if (button !== 'primary') {
+        this.controllerMapState = null;
+        audioEngine.playUiClick(false);
+        this.emitHud();
+        return;
+      }
+      if (!infiniteAbil && state) {
+        state.charges = 0;
+        this.ultPoints = 0;
+      }
+      const gy = this.getSupportHeight(m.cursorX, m.cursorZ, this.playerPos.y + 4.0, 0.3);
+      const strikePos = new THREE.Vector3(m.cursorX, Math.max(0, gy) + 0.1, m.cursorZ);
+      this.spawnControllerBeacon({
+        kind: 'brimstone_orbital',
+        pos: strikePos,
+        ownerTeam: this.playerTeam,
+        ownerName: 'YOU',
+        ownerIsLocal: true,
+        warmupTimer: CONTROLLER_CONSTANTS.brimstone.orbitalWarnSec,
+        pulseTimer: 0,
+        pulsesLeft: 1,
+        activeTimer: CONTROLLER_CONSTANTS.brimstone.orbitalDurationSec,
+        radius: CONTROLLER_CONSTANTS.brimstone.orbitalRadius,
+        damage: CONTROLLER_CONSTANTS.brimstone.orbitalDps,
+        color: 0xf97316,
+      });
+      this.controllerMapState = null;
+      this.matchAbilityUsage.X = (this.matchAbilityUsage.X ?? 0) + 1;
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+
+    if (m.mode === 'omen_ult') {
+      if (button !== 'primary') {
+        this.controllerMapState = null;
+        audioEngine.playUiClick(false);
+        this.emitHud();
+        return;
+      }
+      if (!infiniteAbil && state) {
+        state.charges = 0;
+        this.ultPoints = 0;
+      }
+      const gy = this.getSupportHeight(m.cursorX, m.cursorZ, this.playerPos.y + 4.0, 0.35);
+      const targetPos = new THREE.Vector3(m.cursorX, Math.max(0, gy), m.cursorZ);
+      const returnPos = this.playerPos.clone();
+      const shadeGroup = new THREE.Group();
+      const bodyMesh = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.36, 1.05, 8, 12),
+        new THREE.MeshStandardMaterial({
+          color: 0x312e81,
+          emissive: 0x6366f1,
+          emissiveIntensity: 0.85,
+          transparent: true,
+          opacity: 0.86,
+        })
+      );
+      bodyMesh.position.y = 0.9;
+      const depId = `dep_omen_shade_${Date.now()}`;
+      bodyMesh.userData.deployableId = depId;
+      shadeGroup.add(bodyMesh);
+      shadeGroup.position.copy(targetPos);
+      this.scene.add(shadeGroup);
+      this.deployables.push({
+        id: depId,
+        abilityId: 'omen_x',
+        ownerTeam: this.playerTeam,
+        ownerName: 'YOU',
+        pos: targetPos.clone(),
+        hp: CONTROLLER_CONSTANTS.omen.shadowHp,
+        maxHp: CONTROLLER_CONSTANTS.omen.shadowHp,
+        life: CONTROLLER_CONSTANTS.omen.shadowChannelSec + 0.5,
+        mesh: shadeGroup,
+      });
+      this.omenShadowState = {
+        timer: CONTROLLER_CONSTANTS.omen.shadowChannelSec,
+        targetPos,
+        returnPos,
+        depId,
+        mesh: shadeGroup,
+      };
+      this.playerPos.copy(targetPos);
+      this.playerVel.set(0, 0, 0);
+      this.controllerMapState = null;
+      this.matchAbilityUsage.X = (this.matchAbilityUsage.X ?? 0) + 1;
+      audioEngine.playAbility('dash');
+      this.emitHud();
+      return;
+    }
+
+    // Smoke map modes: Brimstone E, Clove E, Miks E -> LMB pins target(s), RMB deploys!
+    if (button === 'primary') {
+      if (m.targets.length < m.maxTargets) {
+        m.targets.push({ x: m.cursorX, z: m.cursorZ });
+        audioEngine.playUiClick(true);
+        this.emitHud();
+      } else {
+        // Replace last pin if already at maxTargets
+        m.targets[m.targets.length - 1] = { x: m.cursorX, z: m.cursorZ };
+        audioEngine.playUiClick(true);
+        this.emitHud();
+      }
+      return;
+    }
+
+    // RMB: deploy pinned targets (if none pinned yet, deploy at current cursor position!)
+    const toDeploy = m.targets.length > 0 ? [...m.targets] : [{ x: m.cursorX, z: m.cursorZ }];
+    const count = toDeploy.length;
+    if (!this.playerAlive && m.mode === 'clove_smoke') {
+      this.cloveDeadSmokeUsed = true;
+    } else if (!infiniteAbil && state) {
+      state.charges = Math.max(0, state.charges - count);
+      if (def?.cooldown && state.charges < (def.maxCharges ?? 2) && state.cooldownRemaining <= 0) {
+        state.cooldownRemaining = def.cooldown;
+      }
+    }
+
+    for (const pt of toDeploy) {
+      const refY = this.playerAlive ? this.playerPos.y : this.cloveDeathPos.y;
+      const gy = this.getSupportHeight(pt.x, pt.z, refY + 4.0, 0.3);
+      const smokePos = new THREE.Vector3(pt.x, Math.max(0, gy) + 1.5, pt.z);
+      if (m.mode === 'brimstone_smoke') {
+        // 1.0s sky drop delay -> 19.25s dense dark-gray smoke
+        this.spawnControllerBeacon({
+          kind: 'brimstone_smoke_drop',
+          pos: new THREE.Vector3(pt.x, Math.max(0, gy) + 0.1, pt.z),
+          ownerTeam: this.playerTeam,
+          ownerName: 'YOU',
+          ownerIsLocal: true,
+          warmupTimer: CONTROLLER_CONSTANTS.brimstone.skySmokeDeployDelaySec,
+          pulseTimer: 0,
+          pulsesLeft: 1,
+          activeTimer: 0.2,
+          radius: CONTROLLER_CONSTANTS.brimstone.skySmokeRadius,
+          damage: 0,
+          color: 0x475569,
+        });
+      } else if (m.mode === 'clove_smoke') {
+        const dur = this.playerAlive
+          ? CONTROLLER_CONSTANTS.clove.ruseAliveDurationSec
+          : CONTROLLER_CONSTANTS.clove.ruseDeadDurationSec;
+        this.spawnSmokeSphere(
+          smokePos,
+          CONTROLLER_CONSTANTS.clove.ruseRadius,
+          dur,
+          0xf472b6,
+          0x831843
+        );
+      } else if (m.mode === 'miks_smoke') {
+        // Purple exterior + bright green interior hollow smoke for 15.0s
+        this.spawnSmokeSphere(
+          smokePos,
+          CONTROLLER_CONSTANTS.miks.waveformRadius,
+          CONTROLLER_CONSTANTS.miks.waveformDurationSec,
+          0xa855f7,
+          0x4ade80
+        );
+      }
+    }
+    this.controllerMapState = null;
+    this.matchAbilityUsage.E = (this.matchAbilityUsage.E ?? 0) + 1;
+    audioEngine.playAbility('smoke');
+    this.emitHud();
+  }
+
+  private enter3dSmokePlacement(key: AbilityKey, agent: 'omen' | 'harbor') {
+    this.armedAbility = null;
+    if (this.smoke3dPlacementState) {
+      this.disposeObj(this.smoke3dPlacementState.markerMesh);
+      this.smoke3dPlacementState = null;
+    }
+    const radius =
+      agent === 'omen'
+        ? CONTROLLER_CONSTANTS.omen.darkCoverRadius
+        : CONTROLLER_CONSTANTS.harbor.coveRadius;
+    const markerMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(radius, 22, 16),
+      new THREE.MeshBasicMaterial({
+        color: agent === 'omen' ? 0x818cf8 : 0x2dd4bf,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.65,
+      })
+    );
+    this.scene.add(markerMesh);
+    this.smoke3dPlacementState = {
+      agent,
+      key,
+      distance:
+        agent === 'omen'
+          ? CONTROLLER_CONSTANTS.omen.darkCoverStartRange
+          : CONTROLLER_CONSTANTS.harbor.coveStartRange,
+      minDistance:
+        agent === 'omen'
+          ? CONTROLLER_CONSTANTS.omen.darkCoverMinRange
+          : CONTROLLER_CONSTANTS.harbor.coveMinRange,
+      maxDistance:
+        agent === 'omen'
+          ? CONTROLLER_CONSTANTS.omen.darkCoverMaxRange
+          : CONTROLLER_CONSTANTS.harbor.coveMaxRange,
+      phasedView: false,
+      markerMesh,
+    };
+    this.update3dSmokeMarkerPosition();
+    audioEngine.playUiClick(true);
+    this.emitHud();
+  }
+
+  private update3dSmokeMarkerPosition() {
+    const st = this.smoke3dPlacementState;
+    if (!st) return;
+    const look = this.getPlayerLookDir();
+    const eye = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+    const rawTarget = eye.clone().addScaledVector(look, st.distance);
+    const tx = THREE.MathUtils.clamp(rawTarget.x, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
+    const tz = THREE.MathUtils.clamp(rawTarget.z, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
+    // Omen E & Harbor E settle onto walkable floor/terrain below the target marker
+    const gy = this.getSupportHeight(tx, tz, Math.max(this.playerPos.y + 3.5, rawTarget.y + 2.0), 0.35);
+    st.markerMesh.position.set(tx, Math.max(0, gy) + 1.5, tz);
+  }
+
+  private confirm3dSmokePlacement() {
+    const st = this.smoke3dPlacementState;
+    if (!st) return;
+    this.update3dSmokeMarkerPosition();
+    const deployPos = st.markerMesh.position.clone();
+    const agent = st.agent;
+    const key = st.key;
+    this.disposeObj(st.markerMesh);
+    this.smoke3dPlacementState = null;
+
+    const state = this.abilities.find((a) => a.key === key);
+    const def = AGENTS[this.playerAgent].abilities.find((a) => a.key === key);
+    const infiniteAbil =
+      this.mode === 'practice'
+        ? this.practiceController.getConfig().infiniteAbilities !== false
+        : Boolean(this.customMatchConfig?.infiniteAbilities);
+    if (!infiniteAbil && state) {
+      state.charges = Math.max(0, state.charges - 1);
+      if (def?.cooldown && state.cooldownRemaining <= 0) state.cooldownRemaining = def.cooldown;
+    }
+
+    if (agent === 'omen') {
+      this.spawnSmokeSphere(
+        deployPos,
+        CONTROLLER_CONSTANTS.omen.darkCoverRadius,
+        CONTROLLER_CONSTANTS.omen.darkCoverDurationSec,
+        0x6366f1,
+        0x1e1b4b
+      );
+    } else {
+      const sid = this.spawnSmokeSphere(
+        deployPos,
+        CONTROLLER_CONSTANTS.harbor.coveRadius,
+        CONTROLLER_CONSTANTS.harbor.coveDurationSec,
+        0x14b8a6,
+        0x042f2e
+      );
+      this.harborCoveSmokeId = sid;
+      this.harborCoveShieldActive = false;
+    }
+    this.matchAbilityUsage[key] = (this.matchAbilityUsage[key] ?? 0) + 1;
+    audioEngine.playAbility('smoke');
+    this.emitHud();
+  }
+
+  private handleAstraAstralClick(button: 'primary' | 'secondary') {
+    if (!this.astraAstralForm) return;
+    const infiniteAbil =
+      this.mode === 'practice'
+        ? this.practiceController.getConfig().infiniteAbilities !== false
+        : Boolean(this.customMatchConfig?.infiniteAbilities);
+    const xState = this.abilities.find((a) => a.key === 'X');
+
+    if (button === 'secondary') {
+      // RMB toggles Cosmic Divide ULT wall mode (requires X ult ready or infiniteAbilities)
+      if (!this.astraDivideMode && !infiniteAbil && (!xState || xState.charges <= 0) && this.ultPoints < this.ultMaxPoints) {
+        this.controllerIntelAlert = {
+          textJa: 'コズミックディバイド: ULTポイントが不足しています',
+          timer: 2.0,
+        };
+        audioEngine.playUiClick(false);
+        this.emitHud();
+        return;
+      }
+      this.astraDivideMode = !this.astraDivideMode;
+      this.astraDivideStart = null;
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+
+    // LMB inside Astral Form:
+    const targetX = THREE.MathUtils.clamp(this.astraCamPos.x, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
+    const targetZ = THREE.MathUtils.clamp(this.astraCamPos.z, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
+    const gy = this.getSupportHeight(targetX, targetZ, this.playerPos.y + 4.0, 0.35);
+    const groundPos = new THREE.Vector3(targetX, Math.max(0, gy) + 0.18, targetZ);
+
+    if (this.astraDivideMode) {
+      if (!this.astraDivideStart) {
+        this.astraDivideStart = { x: targetX, z: targetZ };
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return;
+      }
+      // 2nd click -> connect Point A and Point B across the entire map!
+      const dx = targetX - this.astraDivideStart.x;
+      const dz = targetZ - this.astraDivideStart.z;
+      const wallYaw = Math.hypot(dx, dz) > 0.2 ? Math.atan2(dx, dz) : this.playerYaw;
+      const midX = (this.astraDivideStart.x + targetX) * 0.5;
+      const midZ = (this.astraDivideStart.z + targetZ) * 0.5;
+      const midPos = new THREE.Vector3(midX, Math.max(0, gy), midZ);
+      if (!infiniteAbil && xState) {
+        xState.charges = 0;
+        this.ultPoints = 0;
+      }
+      this.spawnControllerBeacon({
+        kind: 'astra_divide',
+        pos: midPos,
+        dir: new THREE.Vector3(Math.sin(wallYaw), 0, Math.cos(wallYaw)),
+        ownerTeam: this.playerTeam,
+        ownerName: 'YOU',
+        ownerIsLocal: true,
+        warmupTimer: CONTROLLER_CONSTANTS.astra.divideWarmupSec,
+        pulseTimer: 0,
+        pulsesLeft: 1,
+        activeTimer: CONTROLLER_CONSTANTS.astra.divideDurationSec,
+        radius: CONTROLLER_CONSTANTS.astra.divideLength * 0.5,
+        damage: 0,
+        color: 0xa855f7,
+      });
+      this.astraDivideMode = false;
+      this.astraDivideStart = null;
+      this.astraAstralForm = false;
+      this.matchAbilityUsage.X = (this.matchAbilityUsage.X ?? 0) + 1;
+      audioEngine.playAbility('wall');
+      this.emitHud();
+      return;
+    }
+
+    // Place an Astra Star at groundPos (max 4 placed stars)
+    if (this.astraPlacedStars.length >= CONTROLLER_CONSTANTS.astra.maxStars) {
+      this.controllerIntelAlert = {
+        textJa: 'アストラ: 配置できる星は最大4個までです',
+        timer: 2.0,
+      };
+      audioEngine.playUiClick(false);
+      this.emitHud();
+      return;
+    }
+    if (!infiniteAbil && this.astraStarsRemaining <= 0) {
+      this.controllerIntelAlert = {
+        textJa: 'アストラ: 所持している星がありません',
+        timer: 2.0,
+      };
+      audioEngine.playUiClick(false);
+      this.emitHud();
+      return;
+    }
+    if (!infiniteAbil) {
+      this.astraStarsRemaining = Math.max(0, this.astraStarsRemaining - 1);
+    }
+    const starMesh = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.45, 1),
+      new THREE.MeshStandardMaterial({
+        color: 0xe879f9,
+        emissive: 0xa855f7,
+        emissiveIntensity: 0.9,
+      })
+    );
+    starMesh.position.copy(groundPos);
+    this.scene.add(starMesh);
+    this.astraPlacedStars.push({
+      id: `astra_star_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+      pos: groundPos,
+      armTimer: CONTROLLER_CONSTANTS.astra.starArmSec,
+      mesh: starMesh,
+    });
+    audioEngine.playUiClick(true);
+    this.emitHud();
+  }
+
+  private findTargetedAstraStar(): number {
+    if (this.astraPlacedStars.length === 0) return -1;
+    if (this.astraAstralForm) {
+      let bestIdx = -1;
+      let bestDist = 4.5;
+      for (let i = 0; i < this.astraPlacedStars.length; i++) {
+        const d = Math.hypot(
+          this.astraPlacedStars[i].pos.x - this.astraCamPos.x,
+          this.astraPlacedStars[i].pos.z - this.astraCamPos.z
+        );
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      return bestIdx;
+    }
+    // Normal view: works through walls based on crosshair alignment!
+    const eye = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+    const look = this.getPlayerLookDir();
+    let bestIdx = -1;
+    let bestDot = 0.91;
+    for (let i = 0; i < this.astraPlacedStars.length; i++) {
+      const toStar = this.astraPlacedStars[i].pos.clone().sub(eye).normalize();
+      const dot = toStar.dot(look);
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  private tryControllerInteractF(): boolean {
+    // 1. Viper Q Poison Cloud emitter pickup within 3.6m
+    if (this.playerAgent === 'viper' && this.viperOrbState) {
+      const orb = this.viperOrbState;
+      const d = Math.hypot(
+        this.playerPos.x - orb.pos.x,
+        this.playerPos.z - orb.pos.z
+      );
+      if (d <= CONTROLLER_CONSTANTS.viper.orbPickupRadius) {
+        if (orb.smokeId) {
+          const sm = this.smokes.find((s) => s.id === orb.smokeId);
+          if (sm) sm.life = Math.min(sm.life, 0.25);
+        }
+        this.disposeObj(orb.mesh);
+        this.viperOrbState = null;
+        const qSt = this.abilities.find((a) => a.key === 'Q');
+        if (qSt) qSt.charges = Math.max(1, qSt.charges);
+        audioEngine.playWeaponPickup();
+        this.controllerIntelAlert = {
+          textJa: 'ポイズンクラウド発生器を回収しました',
+          timer: 2.0,
+        };
+        this.emitHud();
+        return true;
+      }
+    }
+
+    // 2. Astra F-key Star recall (Dissipate: spawns 2.0s fake smoke and refunds star!)
+    if (this.playerAgent === 'astra' && this.astraPlacedStars.length > 0) {
+      const idx = this.findTargetedAstraStar();
+      if (idx >= 0) {
+        const star = this.astraPlacedStars[idx];
+        const starPos = star.pos.clone();
+        this.disposeObj(star.mesh);
+        this.astraPlacedStars.splice(idx, 1);
+        this.spawnSmokeSphere(
+          starPos,
+          CONTROLLER_CONSTANTS.astra.nebulaRadius,
+          CONTROLLER_CONSTANTS.astra.starFakeSmokeSec,
+          0xa855f7,
+          0x581c87
+        );
+        this.astraStarsRemaining = Math.min(
+          CONTROLLER_CONSTANTS.astra.maxStars,
+          this.astraStarsRemaining + 1
+        );
+        audioEngine.playAbility('smoke');
+        this.controllerIntelAlert = {
+          textJa: 'ディシペイト: 星を回収し2秒間のフェイクスモークを展開',
+          timer: 2.2,
+        };
+        this.emitHud();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private handleArmedControllerFire(mode: 'primary' | 'secondary') {
+    const armed = this.armedAbility;
+    if (!armed || !this.playerAlive) return;
+    const { key, abilityId } = armed;
+    const state = this.abilities.find((a) => a.key === key);
+    const def = AGENTS[this.playerAgent].abilities.find((a) => a.key === key);
+    const infiniteAbil =
+      this.mode === 'practice'
+        ? this.practiceController.getConfig().infiniteAbilities !== false
+        : Boolean(this.customMatchConfig?.infiniteAbilities);
+    if (!state || !def) return;
+
+    // Miks C (M-Pulse): RMB switches between Orange (Stun) and Green (Heal) without firing!
+    if (abilityId === 'miks_c' && mode === 'secondary') {
+      this.miksPulseMode = this.miksPulseMode === 'stun' ? 'heal' : 'stun';
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+
+    // Consume charge & clear armed state
+    this.armedAbility = null;
+    if (this.controllerMarkerMesh) {
+      this.disposeObj(this.controllerMarkerMesh);
+      this.controllerMarkerMesh = null;
+    }
+    if (!infiniteAbil) {
+      if (key === 'X') {
+        state.charges = 0;
+        this.ultPoints = 0;
+      } else {
+        state.charges = Math.max(0, state.charges - 1);
+        if (def.cooldown && state.cooldownRemaining <= 0) state.cooldownRemaining = def.cooldown;
+      }
+    }
+    this.matchAbilityUsage[key] = (this.matchAbilityUsage[key] ?? 0) + 1;
+    const dir = this.getPlayerLookDir();
+    const spec = getAbilitySpec(abilityId, def.effect);
+
+    if (abilityId === 'brimstone_c') {
+      // Throw Stim Beacon onto floor in front (12s duration, 5m radius)
+      const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+      const bx = THREE.MathUtils.clamp(this.playerPos.x + fwd.x * 3.2, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
+      const bz = THREE.MathUtils.clamp(this.playerPos.z + fwd.z * 3.2, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
+      const gy = this.getSupportHeight(bx, bz, this.playerPos.y + 2.0, 0.3);
+      this.spawnControllerBeacon({
+        kind: 'brimstone_stim',
+        pos: new THREE.Vector3(bx, Math.max(0, gy) + 0.08, bz),
+        ownerTeam: this.playerTeam,
+        ownerName: 'YOU',
+        ownerIsLocal: true,
+        warmupTimer: 0,
+        pulseTimer: 0,
+        pulsesLeft: 1,
+        activeTimer: CONTROLLER_CONSTANTS.brimstone.stimDurationSec,
+        radius: CONTROLLER_CONSTANTS.brimstone.stimRadius,
+        damage: 0,
+        color: 0xf59e0b,
+      });
+      audioEngine.playAbility('heal');
+    } else if (abilityId === 'brimstone_q') {
+      // Incendiary: bounces off walls, bursts on floor into 8s 60 DPS fire zone
+      this.spawnProjectile('molotov', this.playerPos, dir, 22.0, this.playerTeam, 'YOU', spec, 10.5, true, 'Q', 'brimstone');
+      const pr = this.projectiles[this.projectiles.length - 1];
+      if (pr) {
+        pr.isBrimstoneMolly = true;
+        pr.bouncesLeft = 2;
+      }
+      audioEngine.playAbility('shock');
+    } else if (abilityId === 'omen_c') {
+      // Shroud Step: 1.0s cast -> teleport to marker up to 15m
+      const targetPos = this.computeControllerGroundMarkerPos(CONTROLLER_CONSTANTS.omen.shroudRange);
+      this.omenShroudCastTimer = CONTROLLER_CONSTANTS.omen.shroudCastSec;
+      this.omenShroudTargetPos = targetPos;
+      this.spawnImpact(targetPos.clone().setY(targetPos.y + 0.5), 0x6366f1);
+      audioEngine.playAbility('dash');
+    } else if (abilityId === 'omen_q') {
+      // Paranoia: wall- and floor-piercing shadow projectile (25m range, 2s nearsight 7m & deafen to all touched)
+      this.spawnProjectile(
+        'wave_blind',
+        this.playerPos,
+        dir,
+        CONTROLLER_CONSTANTS.omen.paranoiaSpeed,
+        this.playerTeam,
+        'YOU',
+        spec,
+        0,
+        true,
+        'Q',
+        'omen'
+      );
+      const pr = this.projectiles[this.projectiles.length - 1];
+      if (pr) {
+        pr.isOmenParanoia = true;
+        pr.piercesWalls = true;
+        pr.maxRange = CONTROLLER_CONSTANTS.omen.paranoiaRange;
+        pr.life = CONTROLLER_CONSTANTS.omen.paranoiaRange / CONTROLLER_CONSTANTS.omen.paranoiaSpeed;
+      }
+      audioEngine.playAbility('flash');
+    } else if (abilityId === 'viper_c') {
+      // Snake Bite: 6.5s acid pool (25 DPS + 2x Vulnerable)
+      this.spawnProjectile('molotov', this.playerPos, dir, 23.0, this.playerTeam, 'YOU', spec, 10.5, true, 'C', 'viper');
+      const pr = this.projectiles[this.projectiles.length - 1];
+      if (pr) {
+        pr.isViperSnakeBite = true;
+        pr.bouncesLeft = 1;
+      }
+      audioEngine.playAbility('shock');
+    } else if (abilityId === 'viper_q') {
+      // Poison Cloud emitter throw: LMB overhand (18.5), RMB underhand (9.5)
+      const throwSpeed = mode === 'secondary' ? 9.5 : 18.5;
+      this.spawnProjectile('smoke', this.playerPos, dir, throwSpeed, this.playerTeam, 'YOU', spec, 11.5, true, 'Q', 'viper');
+      const pr = this.projectiles[this.projectiles.length - 1];
+      if (pr) {
+        pr.isViperOrbEmitter = true;
+        pr.bouncesLeft = 1;
+      }
+      audioEngine.playAbility('smoke');
+    } else if (abilityId === 'viper_e') {
+      // Toxic Screen: deploy wall-piercing line of gas emitters
+      this.deployViperWallEmitterLine();
+      audioEngine.playAbility('wall');
+    } else if (abilityId === 'viper_x') {
+      // Viper's Pit: deploy massive toxic cloud at marker (infinite while Viper remains inside, 15s grace outside)
+      const pitCenter = this.computeControllerGroundMarkerPos(9.0);
+      this.deployViperPit(pitCenter);
+      audioEngine.playAbility('smoke');
+    } else if (abilityId === 'harbor_c') {
+      // Storm Surge: 0.6s after landing -> whirlpool burst (no LoS needed, nearsight + 2s slow)
+      this.spawnProjectile('slow_orb', this.playerPos, dir, 20.0, this.playerTeam, 'YOU', spec, 11.0, true, 'C', 'harbor');
+      const pr = this.projectiles[this.projectiles.length - 1];
+      if (pr) {
+        pr.isHarborStormSurge = true;
+      }
+      audioEngine.playAbility('smoke');
+    } else if (abilityId === 'harbor_q') {
+      // High Tide: wall-piercing steerable water wall (hold LMB to curve, RMB early stop)
+      const horizDir = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+      this.spawnProjectile('smoke', this.playerPos, horizDir, 19.0, this.playerTeam, 'YOU', spec, 0, true, 'Q', 'harbor');
+      const pr = this.projectiles[this.projectiles.length - 1];
+      if (pr) {
+        pr.isHighTideWallBuilder = true;
+        pr.piercesWalls = true;
+        pr.holdKeyToGuide = 'fire';
+        pr.highTideSegmentsLeft = 22;
+        pr.highTideSegAccum = 0;
+        pr.life = 2.6;
+      }
+      audioEngine.playAbility('wall');
+    } else if (abilityId === 'harbor_x') {
+      // Reckoning: ground-hugging torrential water wave moving forward (recast X to stop in place)
+      const horizDir = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+      const startPos = this.playerPos.clone().addScaledVector(horizDir, 1.8);
+      const gy = this.getSupportHeight(startPos.x, startPos.z, this.playerPos.y + 1.5, 0.3);
+      startPos.y = Math.max(0, gy) + 0.2;
+      this.spawnControllerBeacon({
+        kind: 'harbor_reckoning',
+        pos: startPos,
+        dir: horizDir,
+        ownerTeam: this.playerTeam,
+        ownerName: 'YOU',
+        ownerIsLocal: true,
+        warmupTimer: 0,
+        pulseTimer: 0,
+        pulsesLeft: 1,
+        activeTimer: CONTROLLER_CONSTANTS.harbor.reckoningDurationSec,
+        radius: CONTROLLER_CONSTANTS.harbor.reckoningRadius,
+        damage: 0,
+        color: 0x06b6d4,
+      });
+      audioEngine.playAbility('wall');
+    } else if (abilityId === 'clove_q') {
+      // Meddle: fragment bounces off walls and air-bursts after 0.75s, applying 90 Decay for 5s in 4m radius
+      this.spawnProjectile('slow_orb', this.playerPos, dir, 19.5, this.playerTeam, 'YOU', spec, 6.5, true, 'Q', 'clove');
+      const pr = this.projectiles[this.projectiles.length - 1];
+      if (pr) {
+        pr.isCloveMeddle = true;
+        pr.bouncesLeft = 1;
+        pr.life = CONTROLLER_CONSTANTS.clove.meddleAirFuseSec;
+      }
+      audioEngine.playAbility('recon');
+    } else if (abilityId === 'miks_c') {
+      // M-Pulse: LMB throws floor-fixing 3-pulse device in selected mode (Orange Stun / Green Heal)
+      this.spawnProjectile('slow_orb', this.playerPos, dir, 19.0, this.playerTeam, 'YOU', spec, 11.0, true, 'C', 'miks');
+      const pr = this.projectiles[this.projectiles.length - 1];
+      if (pr) {
+        pr.isMiksPulseProj = true;
+        pr.miksPulseMode = this.miksPulseMode;
+      }
+      audioEngine.playAbility('recon');
+    } else if (abilityId === 'miks_q') {
+      // Harmonize: LMB shares 8s battle stim with targeted ally + self (kill by either resets timer!); RMB self-only
+      let targetAlly: ActorEntity | null = null;
+      if (mode === 'primary') {
+        const eye = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+        let bestDot = 0.88;
+        this.actors.forEach((a) => {
+          if (
+            a.alive &&
+            a.team === this.playerTeam &&
+            a.pos.distanceTo(this.playerPos) <= CONTROLLER_CONSTANTS.miks.harmonizeRange
+          ) {
+            const toA = a.pos.clone().setY(a.pos.y + 1.2).sub(eye).normalize();
+            const dot = toA.dot(dir);
+            if (dot > bestDot) {
+              bestDot = dot;
+              targetAlly = a;
+            }
+          }
+        });
+      }
+      this.miksHarmonizeTimer = CONTROLLER_CONSTANTS.miks.harmonizeDurationSec;
+      this.overclockTimer = Math.max(this.overclockTimer, CONTROLLER_CONSTANTS.miks.harmonizeDurationSec);
+      if (targetAlly) {
+        this.miksHarmonizeSharedAllyId = (targetAlly as ActorEntity).id;
+        this.miksHarmonizeSharedAllyName = (targetAlly as ActorEntity).name;
+        this.spawnTracer(
+          this.playerPos.clone().setY(this.playerPos.y + 1.25),
+          (targetAlly as ActorEntity).pos.clone().setY((targetAlly as ActorEntity).pos.y + 1.25),
+          0x4ade80,
+          { isAbilityBeam: true }
+        );
+      } else {
+        this.miksHarmonizeSharedAllyId = null;
+        this.miksHarmonizeSharedAllyName = null;
+      }
+      this.healFlash = 0.6;
+      audioEngine.playAbility('heal');
+    } else if (abilityId === 'miks_x') {
+      // Bass Quake: 0.55s charge -> wall-piercing fan acoustic blast (knockback + deafen + slow, NO accuracy/vision penalty!)
+      const horizDir = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+      this.spawnControllerBeacon({
+        kind: 'miks_bassquake',
+        pos: this.playerPos.clone().setY(this.playerPos.y + 0.2),
+        dir: horizDir,
+        ownerTeam: this.playerTeam,
+        ownerName: 'YOU',
+        ownerIsLocal: true,
+        warmupTimer: CONTROLLER_CONSTANTS.miks.bassQuakeChargeSec,
+        pulseTimer: 0,
+        pulsesLeft: 1,
+        activeTimer: 0.4,
+        radius: CONTROLLER_CONSTANTS.miks.bassQuakeRange,
+        damage: 0,
+        color: 0xa855f7,
+      });
+      audioEngine.playAbility('shock');
+    }
+
+    this.equipTimer = Math.max(this.equipTimer, 0.28);
+    this.emitHud();
+  }
+
+  private computeControllerGroundMarkerPos(maxRange: number): THREE.Vector3 {
+    const eye = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+    const look = this.getPlayerLookDir();
+    let dist = maxRange;
+    if (this.driveArena) {
+      const hit = this.driveArena.physics.raycast(eye, look, maxRange);
+      if (hit) dist = Math.max(1.2, hit.dist - 0.35);
+    } else {
+      _raycaster.set(eye, look);
+      _raycaster.far = maxRange;
+      const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+      if (hits.length > 0) dist = Math.max(1.2, hits[0].distance - 0.35);
+    }
+    const raw = eye.clone().addScaledVector(look, dist);
+    const tx = THREE.MathUtils.clamp(raw.x, MAP_BOUNDS.minX + 1.2, MAP_BOUNDS.maxX - 1.2);
+    const tz = THREE.MathUtils.clamp(raw.z, MAP_BOUNDS.minZ + 1.2, MAP_BOUNDS.maxZ - 1.2);
+    const gy = this.getSupportHeight(tx, tz, Math.max(this.playerPos.y + 3.0, raw.y + 1.5), 0.35);
+    return new THREE.Vector3(tx, Math.max(0, gy), tz);
+  }
+
+  private deployViperWallEmitterLine() {
+    if (this.viperWallState) {
+      this.viperWallState.wallMeshes.forEach((wm) => this.disposeObj(wm));
+      this.disposeObj(this.viperWallState.emitterMesh);
+    }
+    const emitterGroup = new THREE.Group();
+    const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+    const len = CONTROLLER_CONSTANTS.viper.screenLength;
+    for (let d = 2; d <= len; d += 4) {
+      const ex = this.playerPos.x + fwd.x * d;
+      const ez = this.playerPos.z + fwd.z * d;
+      if (ex < MAP_BOUNDS.minX + 0.8 || ex > MAP_BOUNDS.maxX - 0.8 || ez < MAP_BOUNDS.minZ + 0.8 || ez > MAP_BOUNDS.maxZ - 0.8) {
+        break;
+      }
+      const gy = this.getSupportHeight(ex, ez, this.playerPos.y + 3.0, 0.25);
+      const node = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.14, 0.18, 0.16, 10),
+        new THREE.MeshStandardMaterial({ color: 0x16a34a, emissive: 0x22c55e, emissiveIntensity: 0.7 })
+      );
+      node.position.set(ex, Math.max(0, gy) + 0.08, ez);
+      emitterGroup.add(node);
+    }
+    this.scene.add(emitterGroup);
+    this.viperWallState = {
+      origin: this.playerPos.clone(),
+      yaw: this.playerYaw,
+      active: false,
+      wallMeshes: [],
+      emitterMesh: emitterGroup,
+    };
+  }
+
+  private setViperWallActiveMeshes(active: boolean) {
+    if (!this.viperWallState) return;
+    this.viperWallState.wallMeshes.forEach((wm) => this.disposeObj(wm));
+    this.viperWallState.wallMeshes = [];
+    if (!active) return;
+
+    const fwd = new THREE.Vector3(-Math.sin(this.viperWallState.yaw), 0, -Math.cos(this.viperWallState.yaw));
+    const len = CONTROLLER_CONSTANTS.viper.screenLength;
+    const h = CONTROLLER_CONSTANTS.viper.screenHeight;
+    const center = this.viperWallState.origin.clone().addScaledVector(fwd, len * 0.5);
+    const wallMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(len, h, 0.38),
+      new THREE.MeshStandardMaterial({
+        color: 0x16a34a,
+        emissive: 0x15803d,
+        emissiveIntensity: 0.65,
+        transparent: true,
+        opacity: 0.94,
+      })
+    );
+    wallMesh.position.set(center.x, this.viperWallState.origin.y + h * 0.5, center.z);
+    wallMesh.rotation.y = this.viperWallState.yaw + Math.PI / 2;
+    this.scene.add(wallMesh);
+    this.viperWallState.wallMeshes.push(wallMesh);
+  }
+
+  private deployViperPit(center: THREE.Vector3) {
+    if (this.viperPitState) {
+      this.disposeObj(this.viperPitState.ringMesh);
+    }
+    const r = CONTROLLER_CONSTANTS.viper.pitRadius;
+    const ringMesh = new THREE.Mesh(
+      new THREE.RingGeometry(r * 0.94, r, 48),
+      new THREE.MeshBasicMaterial({
+        color: 0x22c55e,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    ringMesh.rotation.x = -Math.PI / 2;
+    ringMesh.position.set(center.x, center.y + 0.12, center.z);
+    this.scene.add(ringMesh);
+
+    const smokeIds: string[] = [];
+    const offsets = [
+      [0, 0],
+      [5.8, 0],
+      [-5.8, 0],
+      [0, 5.8],
+      [0, -5.8],
+      [4.2, 4.2],
+      [-4.2, 4.2],
+      [4.2, -4.2],
+      [-4.2, -4.2],
+    ];
+    for (const [ox, oz] of offsets) {
+      const sp = new THREE.Vector3(center.x + ox, center.y + 1.8, center.z + oz);
+      smokeIds.push(this.spawnSmokeSphere(sp, 5.2, 120.0, 0x15803d, 0x052e16));
+    }
+    this.viperPitState = {
+      center: center.clone(),
+      outTimer: CONTROLLER_CONSTANTS.viper.pitOutGraceSec,
+      smokeIds,
+      ringMesh,
+    };
+  }
+
+  private cancelOmenShadowTeleport(destroyedByEnemy: boolean) {
+    if (!this.omenShadowState) return;
+    const st = this.omenShadowState;
+    this.omenShadowState = null;
+    this.disposeObj(st.mesh);
+    const depIdx = this.deployables.findIndex((d) => d.id === st.depId);
+    if (depIdx >= 0) this.deployables.splice(depIdx, 1);
+    if (this.playerAlive) {
+      this.playerPos.copy(st.returnPos);
+      this.playerVel.set(0, 0, 0);
+      this.spawnImpact(this.playerPos.clone().setY(1.1), 0x6366f1);
+    }
+    audioEngine.playAbility('dash');
+    this.controllerIntelAlert = {
+      textJa: destroyedByEnemy
+        ? 'フロム・ザ・シャドウズ: 影が破壊され元の位置へ帰還'
+        : 'フロム・ザ・シャドウズ: テレポートをキャンセルし帰還',
+      timer: 2.8,
+    };
+    this.emitHud();
+  }
+
+  private spawnControllerBeacon(opts: {
+    kind:
+      | 'brimstone_stim'
+      | 'brimstone_smoke_drop'
+      | 'brimstone_orbital'
+      | 'astra_gravity'
+      | 'astra_nova'
+      | 'astra_divide'
+      | 'harbor_storm'
+      | 'harbor_reckoning'
+      | 'miks_pulse'
+      | 'miks_bassquake';
+    pos: THREE.Vector3;
+    dir?: THREE.Vector3;
+    endPos?: THREE.Vector3;
+    ownerTeam: Team;
+    ownerName: string;
+    ownerIsLocal: boolean;
+    warmupTimer: number;
+    pulseTimer: number;
+    pulsesLeft: number;
+    activeTimer: number;
+    radius: number;
+    damage: number;
+    hp?: number;
+    maxHp?: number;
+    pulseMode?: 'stun' | 'heal';
+    color: number;
+  }) {
+    const group = new THREE.Group();
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(Math.max(0.3, opts.radius * 0.86), opts.radius, 32),
+      new THREE.MeshBasicMaterial({
+        color: opts.color,
+        transparent: true,
+        opacity: 0.65,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.08;
+    group.add(ring);
+
+    let depId: string | undefined;
+    if (opts.hp && opts.hp > 0) {
+      depId = `dep_ctrl_${opts.kind}_${Date.now()}_${Math.floor(Math.random() * 999)}`;
+      const core = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.34, 0.42, 12),
+        new THREE.MeshStandardMaterial({
+          color: opts.color,
+          emissive: opts.color,
+          emissiveIntensity: 0.75,
+        })
+      );
+      core.position.y = 0.22;
+      core.userData.deployableId = depId;
+      group.add(core);
+    }
+
+    group.position.copy(opts.pos);
+    this.scene.add(group);
+    this.controllerBeacons.push({
+      id: `cb_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+      kind: opts.kind,
+      pos: opts.pos.clone(),
+      dir: opts.dir?.clone(),
+      endPos: opts.endPos?.clone(),
+      ownerTeam: opts.ownerTeam,
+      ownerName: opts.ownerName,
+      ownerIsLocal: opts.ownerIsLocal,
+      warmupTimer: opts.warmupTimer,
+      pulseTimer: opts.pulseTimer,
+      pulsesLeft: opts.pulsesLeft,
+      activeTimer: opts.activeTimer,
+      radius: opts.radius,
+      damage: opts.damage,
+      hp: opts.hp,
+      maxHp: opts.maxHp,
+      depId,
+      pulseMode: opts.pulseMode,
+      hitActorIds: new Set<string>(),
+      mesh: group,
+    });
+  }
+
+  private spawnHighTideWallSegment(
+    segPos: THREE.Vector3,
+    segYaw: number,
+    ownerTeam: Team,
+    ownerName: string,
+    ownerIsLocal: boolean
+  ) {
+    const h = 3.5;
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(2.3, h, 0.44),
+      new THREE.MeshStandardMaterial({
+        color: 0x06b6d4,
+        emissive: 0x0e7490,
+        emissiveIntensity: 0.65,
+        transparent: true,
+        opacity: 0.92,
+      })
+    );
+    const groundY = this.getSupportHeight(segPos.x, segPos.z, segPos.y + 1.5, 0.25);
+    mesh.position.set(segPos.x, Math.max(0, groundY) + h * 0.5, segPos.z);
+    mesh.rotation.y = segYaw + Math.PI / 2;
+    this.scene.add(mesh);
+    this.curtainWalls.push({
+      mesh,
+      pos: mesh.position.clone(),
+      normalX: Math.cos(segYaw),
+      normalZ: -Math.sin(segYaw),
+      halfLen: 1.15,
+      life: CONTROLLER_CONSTANTS.harbor.highTideDurationSec,
+      dps: 0,
+      ownerTeam,
+      ownerName,
+      velX: 0,
+      velZ: 0,
+      tickAccum: 0,
+      slowFactor: 0.45,
+      ownerIsLocal,
     });
   }
 
@@ -9565,6 +11330,11 @@ export class TacticalGameEngine {
       this.yoruDriftTimer > 0 ||
       this.controlledDrone ||
       this.tejoMapState ||
+      this.controllerMapState ||
+      this.smoke3dPlacementState ||
+      this.astraAstralForm ||
+      this.omenShadowState !== null ||
+      this.cloveGhostTimer > 0 ||
       this.sovaFuryTimer > 0 ||
       this.kayoDownedTimer > 0
     ) {
@@ -9587,6 +11357,10 @@ export class TacticalGameEngine {
         ? 1 / DUELIST_CONSTANTS.reyna.empressFireRateBonus
         : this.kayoCommandTimer > 0
         ? 1 / INITIATOR_CONSTANTS.kayo.nullCmdFireRateBonus
+        : this.miksHarmonizeTimer > 0
+        ? 1 / CONTROLLER_CONSTANTS.miks.harmonizeFireRateBonus
+        : this.brimstoneStimTimer > 0
+        ? 1 / CONTROLLER_CONSTANTS.brimstone.stimFireRateBonus
         : this.overclockTimer > 0
         ? 0.72
         : 1.0;
@@ -10873,15 +12647,22 @@ export class TacticalGameEngine {
             this.startReynaDevour(bot.pos.clone().setY(bot.pos.y + 1.45));
           }
         }
-        // Clove Not Dead Yet: kill confirms permanent survival
+        // Clove Pick-Me-Up (C) & Not Dead Yet (X): kill opens 4.5s C activation window & confirms X survival
+        if (this.playerAgent === 'clove') {
+          this.clovePickMeUpWindowTimer = CONTROLLER_CONSTANTS.clove.pickMeUpKillWindowSec;
+        }
         if (this.cloveReviveTimer > 0) {
           this.cloveReviveTimer = 0;
           this.healFlash = 0.85;
+          this.controllerIntelAlert = {
+            textJa: 'ノット・デッド・イェット: キル獲得により生存確定！',
+            timer: 3.0,
+          };
         }
         // Miks Harmonize: kill refreshes 8s combat stim
         if (this.miksHarmonizeTimer > 0) {
-          this.miksHarmonizeTimer = 8.0;
-          this.overclockTimer = Math.max(this.overclockTimer, 8.0);
+          this.miksHarmonizeTimer = CONTROLLER_CONSTANTS.miks.harmonizeDurationSec;
+          this.overclockTimer = Math.max(this.overclockTimer, CONTROLLER_CONSTANTS.miks.harmonizeDurationSec);
         }
         // Jett Blade Storm: killing an enemy refills knives to 5!
         if (this.playerAgent === 'jett' && (this.jettKnivesEquipped || weaponId === 'ability')) {
@@ -11001,12 +12782,37 @@ export class TacticalGameEngine {
               }
             } else if (this.playerAgent === 'iso' && this.isoFlowTimer > 0) {
               this.spawnIsoEnergyOrb(bot.pos);
+            } else if (this.playerAgent === 'clove') {
+              // Clove Pick-Me-Up (C) & Not Dead Yet (X) also trigger on damage assists!
+              this.clovePickMeUpWindowTimer = CONTROLLER_CONSTANTS.clove.pickMeUpKillWindowSec;
+              if (this.cloveReviveTimer > 0) {
+                this.cloveReviveTimer = 0;
+                this.healFlash = 0.85;
+                this.controllerIntelAlert = {
+                  textJa: 'ノット・デッド・イェット: アシスト獲得により生存確定！',
+                  timer: 3.0,
+                };
+              }
             }
           }
         } else {
           const assisterActor = this.actors.find((a) => a.id === c.attackerId);
           if (assisterActor) assisterActor.assists += 1;
         }
+      }
+      // Miks Q Harmonize shared ally kill also resets remaining duration to 8.0s!
+      if (
+        this.playerAgent === 'miks' &&
+        this.miksHarmonizeTimer > 0 &&
+        this.miksHarmonizeSharedAllyId &&
+        attackerId === this.miksHarmonizeSharedAllyId
+      ) {
+        this.miksHarmonizeTimer = CONTROLLER_CONSTANTS.miks.harmonizeDurationSec;
+        this.overclockTimer = Math.max(this.overclockTimer, CONTROLLER_CONSTANTS.miks.harmonizeDurationSec);
+        this.controllerIntelAlert = {
+          textJa: `ハーモナイズ: ${this.miksHarmonizeSharedAllyName ?? '味方'} のキルで持続時間リセット！`,
+          timer: 2.5,
+        };
       }
       this.recentDamageByVictim.delete(bot.id);
 
@@ -11234,21 +13040,17 @@ export class TacticalGameEngine {
     this.combatReport.set(attackerName, existing);
 
     if (this.hp <= 0) {
-      // Clove Not Dead Yet: if ultimate X is ready, automatically self-revive in place!
+      // Clove death: record death position for post-death E (Ruse) and start 3.8s grace window for X (Not Dead Yet)
       if (this.playerAgent === 'clove') {
+        this.cloveDeathPos.copy(this.playerPos);
+        this.cloveDeadSmokeUsed = false;
         const xSt = this.abilities.find((a) => a.key === 'X');
-        if (xSt && xSt.charges > 0) {
-          xSt.charges = 0;
-          this.ultPoints = 0;
-          this.hp = 100;
-          this.shield = Math.max(this.shield, 25);
-          this.maxShield = Math.max(this.maxShield, this.shield);
-          this.playerInvulnTimer = 1.2;
-          this.cloveReviveTimer = 12.0;
-          this.healFlash = 1.0;
-          this.spawnImpact(this.playerPos.clone().setY(1.2), 0xf472b6);
-          audioEngine.playAbility('heal');
-          return;
+        const infAbil =
+          this.mode === 'practice'
+            ? this.practiceController.getConfig().infiniteAbilities !== false
+            : Boolean(this.customMatchConfig?.infiniteAbilities);
+        if ((xSt && xSt.charges > 0) || infAbil) {
+          this.cloveDeadUltGraceTimer = CONTROLLER_CONSTANTS.clove.notDeadYetGraceSec;
         }
       }
       this.playerAlive = false;
@@ -11839,6 +13641,31 @@ export class TacticalGameEngine {
       return;
     }
 
+    // Destructible Omen X Shade Form (100HP: if destroyed during 4s channel, cancels teleport & returns Omen to origin!)
+    if (this.omenShadowState && this.omenShadowState.depId === deployableId) {
+      const idxDep = this.deployables.findIndex((d) => d.id === deployableId);
+      const curHp = (idxDep >= 0 ? this.deployables[idxDep].hp : CONTROLLER_CONSTANTS.omen.shadowHp) - damage;
+      this.spawnImpact(this.omenShadowState.targetPos.clone().setY(1.2), 0x818cf8);
+      if (idxDep >= 0) this.deployables[idxDep].hp = curHp;
+      if (curHp <= 0) {
+        this.cancelOmenShadowTeleport(true);
+      }
+      return;
+    }
+
+    // Destructible Controller Beacons (Miks C M-Pulse 60HP)
+    const cbIdx = this.controllerBeacons.findIndex((cb) => cb.depId === deployableId);
+    if (cbIdx >= 0) {
+      const cb = this.controllerBeacons[cbIdx];
+      cb.hp = (cb.hp ?? 60) - damage;
+      this.spawnImpact(cb.pos.clone(), 0xf59e0b);
+      if (cb.hp <= 0) {
+        this.disposeObj(cb.mesh);
+        this.controllerBeacons.splice(cbIdx, 1);
+      }
+      return;
+    }
+
     const idx = this.deployables.findIndex((d) => d.id === deployableId);
     if (idx < 0) return;
     const dep = this.deployables[idx];
@@ -12232,23 +14059,10 @@ export class TacticalGameEngine {
       this.playerDecayAmount = Math.max(0, this.playerDecayAmount - rec);
       this.hp = Math.min(this.maxHp, this.hp + rec);
     }
-    if (this.playerAgent === 'viper') {
-      this.viperFuel = Math.min(100, this.viperFuel + 10 * dt);
-    }
-    if (this.isoDuelTimer > 0) {
-      this.isoDuelTimer = Math.max(0, this.isoDuelTimer - dt);
-      const duelBot = this.isoDuelTargetBotId
-        ? this.actors.find((b) => b.id === this.isoDuelTargetBotId)
-        : null;
-      const timedOut = this.isoDuelTimer <= 0;
-      if (timedOut || !this.playerAlive || !duelBot || !duelBot.alive) {
-        this.endIsoKillContractDuel(timedOut);
-      }
-    }
-
-    // --- Patch 13.11 Duelist & Initiator Per-Frame State & Timers ---
+    // --- Patch 13.11 Duelist, Initiator & Controller Per-Frame State & Timers ---
     this.updateDuelistStates(dt);
     this.updateInitiatorStates(dt);
+    this.updateControllerStates(dt);
     for (let dIdx = this.deployables.length - 1; dIdx >= 0; dIdx--) {
       const dep = this.deployables[dIdx];
       dep.life -= dt;
@@ -14830,7 +16644,541 @@ export class TacticalGameEngine {
     }
   }
 
+  private updateControllerStates(dt: number) {
+    if (this.isoDuelTimer > 0) {
+      this.isoDuelTimer = Math.max(0, this.isoDuelTimer - dt);
+      const duelBot = this.isoDuelTargetBotId
+        ? this.actors.find((b) => b.id === this.isoDuelTargetBotId)
+        : null;
+      const timedOut = this.isoDuelTimer <= 0;
+      if (timedOut || !this.playerAlive || !duelBot || !duelBot.alive) {
+        this.endIsoKillContractDuel(timedOut);
+      }
+    }
+
+    if (this.controllerIntelAlert) {
+      this.controllerIntelAlert.timer -= dt;
+      if (this.controllerIntelAlert.timer <= 0) {
+        this.controllerIntelAlert = null;
+      }
+    }
+
+    if (this.brimstoneStimTimer > 0) {
+      this.brimstoneStimTimer = Math.max(0, this.brimstoneStimTimer - dt);
+    }
+    if (this.clovePickMeUpWindowTimer > 0) {
+      this.clovePickMeUpWindowTimer = Math.max(0, this.clovePickMeUpWindowTimer - dt);
+    }
+    if (this.cloveOverhealTimer > 0) {
+      this.cloveOverhealTimer = Math.max(0, this.cloveOverhealTimer - dt);
+      if (this.cloveOverhealTimer <= 0 && this.hp > 100) {
+        this.hp = 100;
+      }
+    }
+    if (this.cloveDeadUltGraceTimer > 0 && !this.playerAlive) {
+      this.cloveDeadUltGraceTimer = Math.max(0, this.cloveDeadUltGraceTimer - dt);
+    }
+    if (this.cloveGhostTimer > 0) {
+      this.cloveGhostTimer = Math.max(0, this.cloveGhostTimer - dt);
+    }
+    if (this.playerBassQuakeSlowTimer > 0) {
+      this.playerBassQuakeSlowTimer = Math.max(0, this.playerBassQuakeSlowTimer - dt);
+    }
+
+    // 1. Omen C Shroud Step 1.0s teleport cast
+    if (this.omenShroudCastTimer > 0 && this.omenShroudTargetPos) {
+      this.omenShroudCastTimer -= dt;
+      if (this.omenShroudCastTimer <= 0) {
+        this.omenShroudCastTimer = 0;
+        if (this.playerAlive) {
+          this.playerPos.copy(this.omenShroudTargetPos);
+          this.playerVel.set(0, 0, 0);
+          this.spawnImpact(this.playerPos.clone().setY(this.playerPos.y + 1.0), 0x818cf8);
+          audioEngine.playAbility('dash');
+        }
+        this.omenShroudTargetPos = null;
+      }
+    }
+
+    // 2. Omen X From the Shadows 4.0s Shade Form channel
+    if (this.omenShadowState) {
+      this.omenShadowState.timer -= dt;
+      this.omenShadowState.mesh.rotation.y += dt * 2.2;
+      if (!this.playerAlive) {
+        this.cancelOmenShadowTeleport(true);
+      } else if (this.omenShadowState.timer <= 0) {
+        const st = this.omenShadowState;
+        this.omenShadowState = null;
+        this.disposeObj(st.mesh);
+        const depIdx = this.deployables.findIndex((d) => d.id === st.depId);
+        if (depIdx >= 0) this.deployables.splice(depIdx, 1);
+        this.playerPos.copy(st.targetPos);
+        this.spawnImpact(this.playerPos.clone().setY(this.playerPos.y + 1.1), 0x6366f1);
+        audioEngine.playAbility('dash');
+      }
+    }
+
+    // 3. Omen E / Harbor E 3D smoke placement distance stepping (hold LMB for far, hold RMB for near)
+    if (this.smoke3dPlacementState && this.playerAlive) {
+      const st = this.smoke3dPlacementState;
+      st.distance = stepSmokePlacementDistance(
+        st.distance,
+        this.mouseDownLeft,
+        this.mouseDownRight,
+        st.minDistance,
+        st.maxDistance,
+        dt
+      );
+      this.update3dSmokeMarkerPosition();
+    }
+
+    // 4. Ground marker preview for Omen C (Shroud Step) and Viper X (Viper's Pit)
+    const wantsGroundMarker =
+      this.playerAlive &&
+      (this.armedAbility?.abilityId === 'omen_c' || this.armedAbility?.abilityId === 'viper_x');
+    if (wantsGroundMarker) {
+      const range =
+        this.armedAbility?.abilityId === 'omen_c' ? CONTROLLER_CONSTANTS.omen.shroudRange : 9.0;
+      const mPos = this.computeControllerGroundMarkerPos(range);
+      if (!this.controllerMarkerMesh) {
+        this.controllerMarkerMesh = new THREE.Mesh(
+          new THREE.RingGeometry(0.45, 0.72, 24),
+          new THREE.MeshBasicMaterial({
+            color: this.armedAbility?.abilityId === 'omen_c' ? 0x818cf8 : 0x22c55e,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.85,
+          })
+        );
+        this.controllerMarkerMesh.rotation.x = -Math.PI / 2;
+        this.scene.add(this.controllerMarkerMesh);
+      }
+      this.controllerMarkerMesh.position.set(mPos.x, mPos.y + 0.09, mPos.z);
+    } else if (this.controllerMarkerMesh) {
+      this.disposeObj(this.controllerMarkerMesh);
+      this.controllerMarkerMesh = null;
+    }
+
+    // 5. Viper shared toxin fuel (15s solo drain, 10s dual drain, 5/s regen when both off) & Decay application
+    if (this.playerAgent === 'viper') {
+      const orbActive = Boolean(this.viperOrbState?.active);
+      const wallActive = Boolean(this.viperWallState?.active);
+      this.viperFuel = stepViperFuel(this.viperFuel, orbActive, wallActive, dt);
+
+      if (this.viperFuel <= 0) {
+        if (this.viperOrbState?.active) {
+          this.viperOrbState.active = false;
+          if (this.viperOrbState.smokeId) {
+            const sm = this.smokes.find((s) => s.id === this.viperOrbState?.smokeId);
+            if (sm) sm.life = Math.min(sm.life, 0.25);
+            this.viperOrbState.smokeId = null;
+          }
+        }
+        if (this.viperWallState?.active) {
+          this.viperWallState.active = false;
+          this.setViperWallActiveMeshes(false);
+        }
+      }
+
+      // Keep Poison Cloud smoke alive while orbActive & apply Decay to enemies inside
+      if (this.viperOrbState?.active) {
+        const sm = this.viperOrbState.smokeId
+          ? this.smokes.find((s) => s.id === this.viperOrbState?.smokeId)
+          : null;
+        if (sm) {
+          sm.life = Math.max(sm.life, 1.5);
+        }
+        this.actors.forEach((a) => {
+          if (
+            a.alive &&
+            a.team !== this.playerTeam &&
+            a.pos.distanceTo(this.viperOrbState!.pos) <= CONTROLLER_CONSTANTS.viper.orbRadius
+          ) {
+            if (a.hp > 1) a.hp = Math.max(1, a.hp - CONTROLLER_CONSTANTS.viper.decayPerSec * dt);
+          }
+        });
+      }
+
+      // Apply Decay to enemies touching active Toxic Screen wall
+      if (this.viperWallState?.active) {
+        const fwd = new THREE.Vector3(-Math.sin(this.viperWallState.yaw), 0, -Math.cos(this.viperWallState.yaw));
+        const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+        this.actors.forEach((a) => {
+          if (!a.alive || a.team === this.playerTeam) return;
+          const rel = a.pos.clone().sub(this.viperWallState!.origin);
+          const along = rel.x * fwd.x + rel.z * fwd.z;
+          const lat = Math.abs(rel.x * right.x + rel.z * right.z);
+          if (along >= 0 && along <= CONTROLLER_CONSTANTS.viper.screenLength && lat <= 1.2) {
+            if (a.hp > 1) a.hp = Math.max(1, a.hp - CONTROLLER_CONSTANTS.viper.decayPerSec * dt);
+          }
+        });
+      }
+
+      // Viper's Pit (X): infinite duration while Viper stays inside; 15s grace timer outside
+      if (this.viperPitState) {
+        const pit = this.viperPitState;
+        const distToPit = Math.hypot(this.playerPos.x - pit.center.x, this.playerPos.z - pit.center.z);
+        if (this.playerAlive && distToPit <= CONTROLLER_CONSTANTS.viper.pitRadius) {
+          pit.outTimer = CONTROLLER_CONSTANTS.viper.pitOutGraceSec;
+        } else {
+          pit.outTimer -= dt;
+        }
+        for (const sid of pit.smokeIds) {
+          const sm = this.smokes.find((s) => s.id === sid);
+          if (sm) sm.life = Math.max(sm.life, 2.0);
+        }
+        this.actors.forEach((a) => {
+          if (
+            a.alive &&
+            a.team !== this.playerTeam &&
+            Math.hypot(a.pos.x - pit.center.x, a.pos.z - pit.center.z) <= CONTROLLER_CONSTANTS.viper.pitRadius
+          ) {
+            a.nearsightTimer = Math.max(a.nearsightTimer ?? 0, 1.0);
+            if (a.hp > 1) a.hp = Math.max(1, a.hp - CONTROLLER_CONSTANTS.viper.decayPerSec * dt);
+          }
+        });
+        if (pit.outTimer <= 0) {
+          for (const sid of pit.smokeIds) {
+            const sm = this.smokes.find((s) => s.id === sid);
+            if (sm) sm.life = Math.min(sm.life, 0.35);
+          }
+          this.disposeObj(pit.ringMesh);
+          this.viperPitState = null;
+        }
+      }
+    }
+
+    // 6. Astra placed Stars arming countdown (1.4s after placement)
+    for (const star of this.astraPlacedStars) {
+      star.mesh.rotation.y += dt * 2.4;
+      if (star.armTimer > 0) {
+        star.armTimer = Math.max(0, star.armTimer - dt);
+      }
+    }
+
+    // 7. Update Controller Beacons (Brimstone Stim/Smoke/Orbital, Astra Gravity/Nova/Divide, Harbor Storm/Reckoning, Miks Pulse/BassQuake)
+    for (let i = this.controllerBeacons.length - 1; i >= 0; i--) {
+      const cb = this.controllerBeacons[i];
+      cb.mesh.rotation.y += dt * 1.4;
+      if (cb.warmupTimer > 0) {
+        cb.warmupTimer -= dt;
+        continue;
+      }
+
+      if (cb.kind === 'brimstone_stim') {
+        cb.activeTimer -= dt;
+        if (
+          this.playerAlive &&
+          this.playerTeam === cb.ownerTeam &&
+          Math.hypot(this.playerPos.x - cb.pos.x, this.playerPos.z - cb.pos.z) <= cb.radius
+        ) {
+          this.brimstoneStimTimer = Math.max(this.brimstoneStimTimer, 0.5);
+        }
+        if (cb.activeTimer <= 0) {
+          this.disposeObj(cb.mesh);
+          this.controllerBeacons.splice(i, 1);
+        }
+      } else if (cb.kind === 'brimstone_smoke_drop') {
+        // 1.0s delay completed -> deploy 19.25s dense dark-gray opaque smoke
+        this.spawnSmokeSphere(
+          cb.pos.clone().setY(cb.pos.y + 1.4),
+          cb.radius,
+          CONTROLLER_CONSTANTS.brimstone.skySmokeDurationSec,
+          0x475569,
+          0x1e293b
+        );
+        audioEngine.playAbility('smoke');
+        this.disposeObj(cb.mesh);
+        this.controllerBeacons.splice(i, 1);
+      } else if (cb.kind === 'brimstone_orbital') {
+        // 2.0s warning completed -> spawn giant sky laser & 3.5s 120 DPS orbital pool
+        this.spawnDotPool(
+          cb.pos,
+          cb.radius,
+          cb.activeTimer,
+          cb.damage,
+          cb.ownerTeam,
+          cb.ownerName,
+          0xf97316,
+          true,
+          undefined,
+          cb.ownerIsLocal
+        );
+        audioEngine.playAbility('shock');
+        this.disposeObj(cb.mesh);
+        this.controllerBeacons.splice(i, 1);
+      } else if (cb.kind === 'astra_gravity') {
+        // Pull all players inward for 2.75s, then burst applying 5s Vulnerable (2x)
+        cb.activeTimer -= dt;
+        this.actors.forEach((a) => {
+          if (!a.alive) return;
+          const d = Math.hypot(a.pos.x - cb.pos.x, a.pos.z - cb.pos.z);
+          if (d <= cb.radius && d > 0.35) {
+            const pull = cb.pos.clone().sub(a.pos).setY(0).normalize();
+            this.moveAndSlide(a.pos, pull.x * 4.2 * dt, pull.z * 4.2 * dt, PLAYER_RADIUS);
+          }
+        });
+        if (cb.activeTimer <= 0) {
+          this.spawnImpact(cb.pos.clone().setY(cb.pos.y + 0.5), 0xa855f7, 1.5);
+          this.actors.forEach((a) => {
+            if (a.alive && Math.hypot(a.pos.x - cb.pos.x, a.pos.z - cb.pos.z) <= cb.radius) {
+              a.vulnerableTimer = Math.max(a.vulnerableTimer ?? 0, CONTROLLER_CONSTANTS.astra.gravityVulnerableSec);
+            }
+          });
+          if (
+            this.playerAlive &&
+            this.playerAbilityImmuneTimer <= 0 &&
+            Math.hypot(this.playerPos.x - cb.pos.x, this.playerPos.z - cb.pos.z) <= cb.radius
+          ) {
+            this.playerVulnerableTimer = Math.max(
+              this.playerVulnerableTimer,
+              CONTROLLER_CONSTANTS.astra.gravityVulnerableSec
+            );
+          }
+          audioEngine.playAbility('shock');
+          this.disposeObj(cb.mesh);
+          this.controllerBeacons.splice(i, 1);
+        }
+      } else if (cb.kind === 'astra_nova') {
+        // 1.25s charge completed -> 2.5s stun in 5.0m radius
+        this.spawnImpact(cb.pos.clone().setY(cb.pos.y + 0.5), 0xc084fc, 1.5);
+        this.actors.forEach((a) => {
+          if (a.alive && Math.hypot(a.pos.x - cb.pos.x, a.pos.z - cb.pos.z) <= cb.radius) {
+            a.stunTimer = Math.max(a.stunTimer ?? 0, CONTROLLER_CONSTANTS.astra.novaStunSec);
+          }
+        });
+        if (
+          this.playerAlive &&
+          this.playerAbilityImmuneTimer <= 0 &&
+          Math.hypot(this.playerPos.x - cb.pos.x, this.playerPos.z - cb.pos.z) <= cb.radius
+        ) {
+          this.playerStunTimer = Math.max(this.playerStunTimer, CONTROLLER_CONSTANTS.astra.novaStunSec);
+        }
+        audioEngine.playAbility('shock');
+        this.disposeObj(cb.mesh);
+        this.controllerBeacons.splice(i, 1);
+      } else if (cb.kind === 'astra_divide') {
+        // 1.5s warmup completed -> spawn map-wide 21s purple bulletproof & sound-muffling Cosmic Divide wall
+        const dir = cb.dir ?? new THREE.Vector3(0, 0, -1);
+        const wallYaw = Math.atan2(-dir.x, -dir.z);
+        const len = CONTROLLER_CONSTANTS.astra.divideLength;
+        const h = CONTROLLER_CONSTANTS.astra.divideHeight;
+        const mesh = new THREE.Mesh(
+          new THREE.BoxGeometry(len, h, 0.45),
+          new THREE.MeshStandardMaterial({
+            color: 0x7e22ce,
+            emissive: 0xa855f7,
+            emissiveIntensity: 0.78,
+            transparent: true,
+            opacity: 0.94,
+          })
+        );
+        mesh.position.set(cb.pos.x, cb.pos.y + h * 0.5, cb.pos.z);
+        mesh.rotation.y = wallYaw + Math.PI / 2;
+        this.scene.add(mesh);
+        this.curtainWalls.push({
+          mesh,
+          pos: mesh.position.clone(),
+          normalX: Math.cos(wallYaw),
+          normalZ: -Math.sin(wallYaw),
+          halfLen: len * 0.5,
+          life: CONTROLLER_CONSTANTS.astra.divideDurationSec,
+          dps: 0,
+          ownerTeam: cb.ownerTeam,
+          ownerName: cb.ownerName,
+          velX: 0,
+          velZ: 0,
+          tickAccum: 0,
+          blocksBullets: true,
+          ownerIsLocal: cb.ownerIsLocal,
+        });
+        audioEngine.playAbility('wall');
+        this.disposeObj(cb.mesh);
+        this.controllerBeacons.splice(i, 1);
+      } else if (cb.kind === 'harbor_storm') {
+        // 0.6s whirlpool burst (no LoS needed) -> nearsight + 2.0s slow
+        this.spawnImpact(cb.pos.clone().setY(cb.pos.y + 0.5), 0x06b6d4, 1.45);
+        this.spawnSlowField(
+          cb.pos,
+          cb.radius,
+          CONTROLLER_CONSTANTS.harbor.stormSurgeSlowSec,
+          0.45,
+          0x06b6d4,
+          cb.ownerTeam
+        );
+        this.actors.forEach((a) => {
+          if (a.alive && a.team !== cb.ownerTeam && Math.hypot(a.pos.x - cb.pos.x, a.pos.z - cb.pos.z) <= cb.radius) {
+            a.nearsightTimer = Math.max(
+              a.nearsightTimer ?? 0,
+              CONTROLLER_CONSTANTS.harbor.stormSurgeNearsightSec
+            );
+          }
+        });
+        audioEngine.playAbility('shock');
+        this.disposeObj(cb.mesh);
+        this.controllerBeacons.splice(i, 1);
+      } else if (cb.kind === 'harbor_reckoning') {
+        // Advancing torrential water wave (stops when X is pressed again!)
+        cb.activeTimer -= dt;
+        if (!cb.stopped && cb.dir) {
+          cb.pos.addScaledVector(cb.dir, CONTROLLER_CONSTANTS.harbor.reckoningSpeed * dt);
+          const gy = this.getSupportHeight(cb.pos.x, cb.pos.z, cb.pos.y + 2.0, 0.3);
+          cb.pos.y = Math.max(0, gy) + 0.15;
+          cb.mesh.position.copy(cb.pos);
+        }
+        this.actors.forEach((a) => {
+          if (
+            a.alive &&
+            a.team !== cb.ownerTeam &&
+            Math.hypot(a.pos.x - cb.pos.x, a.pos.z - cb.pos.z) <= cb.radius
+          ) {
+            a.nearsightTimer = Math.max(
+              a.nearsightTimer ?? 0,
+              CONTROLLER_CONSTANTS.harbor.reckoningNearsightSec
+            );
+            if (!cb.hitActorIds?.has(a.id)) {
+              cb.hitActorIds?.add(a.id);
+              this.spawnSlowField(
+                a.pos.clone(),
+                3.2,
+                CONTROLLER_CONSTANTS.harbor.reckoningSlowSec,
+                0.45,
+                0x06b6d4,
+                cb.ownerTeam
+              );
+            }
+          }
+        });
+        if (cb.activeTimer <= 0) {
+          this.disposeObj(cb.mesh);
+          this.controllerBeacons.splice(i, 1);
+        }
+      } else if (cb.kind === 'miks_pulse') {
+        // 3 pulses (Orange Stun vs Green Heal: 20HP instant on pulse 1 + 12HP tick on pulses 2-3)
+        cb.pulseTimer -= dt;
+        if (cb.pulseTimer <= 0 && cb.pulsesLeft > 0) {
+          const isFirstPulse = cb.pulsesLeft === CONTROLLER_CONSTANTS.miks.pulseMaxPulses;
+          cb.pulsesLeft -= 1;
+          cb.pulseTimer = CONTROLLER_CONSTANTS.miks.pulseIntervalSec;
+          const isHeal = cb.pulseMode === 'heal';
+          this.spawnImpact(cb.pos.clone().setY(cb.pos.y + 0.5), isHeal ? 0x22c55e : 0xf97316, 1.35);
+          if (isHeal) {
+            const healAmt = isFirstPulse
+              ? CONTROLLER_CONSTANTS.miks.pulseHealInstant
+              : CONTROLLER_CONSTANTS.miks.pulseHealTick;
+            if (
+              this.playerAlive &&
+              this.playerTeam === cb.ownerTeam &&
+              Math.hypot(this.playerPos.x - cb.pos.x, this.playerPos.z - cb.pos.z) <= cb.radius
+            ) {
+              this.hp = Math.min(100, this.hp + healAmt);
+              this.healFlash = 0.45;
+            }
+            this.actors.forEach((a) => {
+              if (
+                a.alive &&
+                a.team === cb.ownerTeam &&
+                Math.hypot(a.pos.x - cb.pos.x, a.pos.z - cb.pos.z) <= cb.radius
+              ) {
+                a.hp = Math.min(a.maxHp, a.hp + healAmt);
+              }
+            });
+            audioEngine.playAbility('heal');
+          } else {
+            // Orange Stun mode: stuns all players inside radius
+            this.actors.forEach((a) => {
+              if (a.alive && Math.hypot(a.pos.x - cb.pos.x, a.pos.z - cb.pos.z) <= cb.radius) {
+                a.stunTimer = Math.max(a.stunTimer ?? 0, CONTROLLER_CONSTANTS.miks.pulseStunSec);
+              }
+            });
+            if (
+              this.playerAlive &&
+              this.playerAbilityImmuneTimer <= 0 &&
+              Math.hypot(this.playerPos.x - cb.pos.x, this.playerPos.z - cb.pos.z) <= cb.radius
+            ) {
+              this.playerStunTimer = Math.max(this.playerStunTimer, CONTROLLER_CONSTANTS.miks.pulseStunSec);
+            }
+            audioEngine.playAbility('shock');
+          }
+        }
+        if (cb.pulsesLeft <= 0) {
+          this.disposeObj(cb.mesh);
+          this.controllerBeacons.splice(i, 1);
+        }
+      } else if (cb.kind === 'miks_bassquake') {
+        // Wall-piercing 90° fan acoustic shockwave: knockback + deafen + slow (NO firing accuracy or vision penalty!)
+        const dir = cb.dir ?? new THREE.Vector3(0, 0, -1);
+        const cosHalf = Math.cos(CONTROLLER_CONSTANTS.miks.bassQuakeConeHalfAngleRad);
+        this.spawnImpact(cb.pos.clone().addScaledVector(dir, 6.0).setY(cb.pos.y + 0.9), 0xa855f7, 1.85);
+        this.actors.forEach((a) => {
+          if (!a.alive || a.team === cb.ownerTeam) return;
+          const toA = a.pos.clone().sub(cb.pos).setY(0);
+          const dist = toA.length();
+          if (dist > 0.2 && dist <= cb.radius) {
+            const norm = toA.clone().divideScalar(dist);
+            if (norm.dot(dir) >= cosHalf) {
+              this.moveAndSlide(
+                a.pos,
+                norm.x * CONTROLLER_CONSTANTS.miks.bassQuakeKnockback * 0.45,
+                norm.z * CONTROLLER_CONSTANTS.miks.bassQuakeKnockback * 0.45,
+                PLAYER_RADIUS
+              );
+              a.deafenTimer = Math.max(a.deafenTimer ?? 0, CONTROLLER_CONSTANTS.miks.bassQuakeDeafenSec);
+              this.spawnSlowField(
+                a.pos.clone(),
+                3.0,
+                CONTROLLER_CONSTANTS.miks.bassQuakeSlowSec,
+                0.5,
+                0xa855f7,
+                cb.ownerTeam
+              );
+            }
+          }
+        });
+        audioEngine.playAbility('shock');
+        this.disposeObj(cb.mesh);
+        this.controllerBeacons.splice(i, 1);
+      }
+    }
+  }
+
   private updatePlayerMovement(dt: number) {
+    // Astra Astral Form top-down free-flight camera (WASD moves overhead camera across the map)
+    if (this.astraAstralForm && this.playerAlive) {
+      this.playerVel.set(0, 0, 0);
+      const moveX = (this.isActionHeld('moveRight') ? 1 : 0) - (this.isActionHeld('moveLeft') ? 1 : 0);
+      const moveZ = (this.isActionHeld('moveBackward') ? 1 : 0) - (this.isActionHeld('moveForward') ? 1 : 0);
+      _forward.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+      _right.set(Math.cos(this.playerYaw), 0, -Math.sin(this.playerYaw));
+      _vecA.set(0, 0, 0).addScaledVector(_forward, -moveZ).addScaledVector(_right, moveX);
+      if (_vecA.lengthSq() > 0.001) {
+        _vecA.normalize();
+        this.astraCamPos.x = THREE.MathUtils.clamp(
+          this.astraCamPos.x + _vecA.x * 24.0 * dt,
+          MAP_BOUNDS.minX + 1.5,
+          MAP_BOUNDS.maxX - 1.5
+        );
+        this.astraCamPos.z = THREE.MathUtils.clamp(
+          this.astraCamPos.z + _vecA.z * 24.0 * dt,
+          MAP_BOUNDS.minZ + 1.5,
+          MAP_BOUNDS.maxZ - 1.5
+        );
+      }
+      this.camera.position.set(this.astraCamPos.x, 19.5, this.astraCamPos.z);
+      _euler.set(-Math.PI * 0.44, this.playerYaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_euler);
+      return;
+    }
+
+    // Omen X From the Shadows 4s Shade Form channel freezes Omen at destination while looking around
+    if (this.omenShadowState && this.playerAlive) {
+      this.playerVel.set(0, 0, 0);
+      this.camera.position.set(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+      _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_euler);
+      return;
+    }
+
     // Controlled Initiator Drone / Creature POV movement (freezes player body & moves drone)
     if (this.controlledDrone && this.playerAlive) {
       const dr = this.controlledDrone;
@@ -14967,8 +17315,12 @@ export class TacticalGameEngine {
         (this.reynaDismissTimer > 0 ? DUELIST_CONSTANTS.reyna.dismissSpeedMult : 1.0) *
         (this.yoruDriftTimer > 0 ? DUELIST_CONSTANTS.yoru.driftSpeedMult : 1.0) *
         (this.waylaySpeedBoostTimer > 0 ? DUELIST_CONSTANTS.waylay.convergentSelfSpeedMult : 1.0);
+      const controllerSpeedMult =
+        (this.brimstoneStimTimer > 0 ? CONTROLLER_CONSTANTS.brimstone.stimMoveSpeedBonus : 1.0) *
+        (this.cloveOverhealTimer > 0 ? CONTROLLER_CONSTANTS.clove.pickMeUpSpeedBonus : 1.0) *
+        (this.cloveGhostTimer > 0 ? 1.25 : 1.0);
       const stimMult = Math.max(
-        duelistSpeedMult,
+        duelistSpeedMult * controllerSpeedMult,
         this.sprintTimer > 0 ? 1.48 : this.overclockTimer > 0 ? 1.2 : 1.0
       );
       const statusSlow =
@@ -18568,6 +20920,37 @@ export class TacticalGameEngine {
         continue;
       }
 
+      // Harbor Q High Tide: wall-piercing steerable water wall builder (hold LMB to curve, RMB early stop)
+      if (p.isHighTideWallBuilder) {
+        p.highTideSegAccum = (p.highTideSegAccum ?? 0) + dt;
+        if (p.highTideSegAccum >= 0.09) {
+          p.highTideSegAccum = 0;
+          const segYaw = Math.atan2(-p.vel.x, -p.vel.z);
+          this.spawnHighTideWallSegment(p.pos, segYaw, p.ownerTeam, p.ownerName, Boolean(p.ownerIsLocal));
+          p.highTideSegmentsLeft = (p.highTideSegmentsLeft ?? 1) - 1;
+        }
+        if ((p.highTideSegmentsLeft ?? 0) <= 0 || p.life <= 0) {
+          this.disposeObj(p.mesh);
+          this.projectiles.splice(i, 1);
+        }
+        continue;
+      }
+
+      // Omen Q Paranoia: wall- and floor-piercing shadow orb (25m range, applies 2.0s nearsight 7m & deafen to ALL touched players!)
+      if (p.isOmenParanoia) {
+        this.actors.forEach((b) => {
+          if (b.alive && b.pos.distanceTo(p.pos) <= CONTROLLER_CONSTANTS.omen.paranoiaRadius) {
+            b.nearsightTimer = Math.max(b.nearsightTimer ?? 0, CONTROLLER_CONSTANTS.omen.paranoiaNearsightSec);
+            b.deafenTimer = Math.max(b.deafenTimer ?? 0, CONTROLLER_CONSTANTS.omen.paranoiaDeafenSec);
+          }
+        });
+        if ((p.traveledDist ?? 0) >= (p.maxRange ?? CONTROLLER_CONSTANTS.omen.paranoiaRange) || p.life <= 0) {
+          this.disposeObj(p.mesh);
+          this.projectiles.splice(i, 1);
+        }
+        continue;
+      }
+
       const groundY = this.getSupportHeight(p.pos.x, p.pos.z, p.pos.y + 0.6, 0.12);
       const hitFloor = !p.piercesWalls && p.pos.y <= groundY + 0.14;
       const hitWallX = p.pos.x <= MAP_BOUNDS.minX + 0.5 || p.pos.x >= MAP_BOUNDS.maxX - 0.5;
@@ -18585,8 +20968,10 @@ export class TacticalGameEngine {
         continue;
       }
 
-      // Bouncing projectiles (Phoenix Q, Raze E, Yoru Q, Neon Q, Hush Q/E, Sova, KAY/O, Brimstone)
-      if ((hitFloor || hitWall) && (p.bouncesLeft ?? 0) > 0 && p.life > 0.08) {
+      // Bouncing projectiles (Phoenix Q, Raze E, Yoru Q, Neon Q, Hush Q/E, Sova, KAY/O, Brimstone Q/Viper C bounce on walls only!)
+      const allowBounce =
+        (p.isBrimstoneMolly || p.isViperSnakeBite || p.isViperOrbEmitter) ? hitWall && !hitFloor : hitFloor || hitWall;
+      if (allowBounce && (p.bouncesLeft ?? 0) > 0 && p.life > 0.08) {
         p.bouncesLeft = (p.bouncesLeft ?? 1) - 1;
         p.bouncedCount = (p.bouncedCount ?? 0) + 1;
         if (hitFloor) {
@@ -18872,6 +21257,113 @@ export class TacticalGameEngine {
             damage: INITIATOR_CONSTANTS.tejo.deliveryMaxDmg,
             color: 0xf59e0b,
             casterAgentId: 'tejo',
+          });
+        } else if (p.isBrimstoneMolly) {
+          // Brimstone Q Incendiary: 8s high-damage fire pool (60 DPS)
+          this.spawnDotPool(
+            land,
+            CONTROLLER_CONSTANTS.brimstone.mollyRadius,
+            CONTROLLER_CONSTANTS.brimstone.mollyDurationSec,
+            CONTROLLER_CONSTANTS.brimstone.mollyDps,
+            p.ownerTeam,
+            p.ownerName,
+            0xf97316,
+            false,
+            p.spec,
+            p.ownerIsLocal
+          );
+          audioEngine.playAbility('shock');
+        } else if (p.isViperSnakeBite) {
+          // Viper C Snake Bite: 6.5s acid pool (25 DPS + 2x Vulnerable)
+          this.spawnDotPool(
+            land,
+            CONTROLLER_CONSTANTS.viper.snakeBiteRadius,
+            CONTROLLER_CONSTANTS.viper.snakeBiteDurationSec,
+            CONTROLLER_CONSTANTS.viper.snakeBiteDps,
+            p.ownerTeam,
+            p.ownerName,
+            0x22c55e,
+            false,
+            { ...p.spec, applyVulnerable: CONTROLLER_CONSTANTS.viper.snakeBiteVulnerableSec },
+            p.ownerIsLocal
+          );
+          audioEngine.playAbility('shock');
+        } else if (p.isViperOrbEmitter) {
+          // Viper Q Poison Cloud emitter lands on floor: press Q to toggle ON/OFF, press F nearby to pick up!
+          if (this.viperOrbState) {
+            this.disposeObj(this.viperOrbState.mesh);
+          }
+          const emitterMesh = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.24, 0.28, 0.18, 14),
+            new THREE.MeshStandardMaterial({ color: 0x16a34a, emissive: 0x22c55e, emissiveIntensity: 0.85 })
+          );
+          emitterMesh.position.copy(land);
+          this.scene.add(emitterMesh);
+          this.viperOrbState = {
+            pos: land.clone(),
+            active: false,
+            smokeId: null,
+            mesh: emitterMesh,
+          };
+          audioEngine.playUiClick(true);
+        } else if (p.isHarborStormSurge) {
+          // Harbor C Storm Surge: 0.6s after landing -> whirlpool burst (no LoS needed, nearsight + 2s slow)
+          this.spawnControllerBeacon({
+            kind: 'harbor_storm',
+            pos: land,
+            ownerTeam: p.ownerTeam,
+            ownerName: p.ownerName,
+            ownerIsLocal: Boolean(p.ownerIsLocal),
+            warmupTimer: CONTROLLER_CONSTANTS.harbor.stormSurgeDelaySec,
+            pulseTimer: 0,
+            pulsesLeft: 1,
+            activeTimer: 0.5,
+            radius: CONTROLLER_CONSTANTS.harbor.stormSurgeRadius,
+            damage: 0,
+            color: 0x06b6d4,
+          });
+        } else if (p.isCloveMeddle) {
+          // Clove Q Meddle: air-burst applies 90 Decay for 5.0s to all players within 4.0m
+          this.spawnImpact(p.pos.clone(), 0xe879f9, 1.45);
+          this.actors.forEach((a) => {
+            if (a.alive && a.pos.distanceTo(p.pos) <= CONTROLLER_CONSTANTS.clove.meddleRadius) {
+              if (a.hp > 10) {
+                a.hp = Math.max(10, a.hp - CONTROLLER_CONSTANTS.clove.meddleDecayAmount);
+              }
+            }
+          });
+          if (
+            this.playerAlive &&
+            this.playerAbilityImmuneTimer <= 0 &&
+            this.playerPos.distanceTo(p.pos) <= CONTROLLER_CONSTANTS.clove.meddleRadius
+          ) {
+            const dec = Math.min(this.hp - 1, CONTROLLER_CONSTANTS.clove.meddleDecayAmount);
+            if (dec > 0) {
+              this.hp -= dec;
+              this.playerDecayAmount += dec;
+              this.playerDecayTimer = CONTROLLER_CONSTANTS.clove.meddleDecaySec;
+            }
+          }
+          audioEngine.playAbility('shock');
+        } else if (p.isMiksPulseProj) {
+          // Miks C M-Pulse: floor-fixed destructible 60HP device emits up to 3 Stun (orange) or Heal (green) pulses
+          const isHeal = p.miksPulseMode === 'heal';
+          this.spawnControllerBeacon({
+            kind: 'miks_pulse',
+            pos: land,
+            ownerTeam: p.ownerTeam,
+            ownerName: p.ownerName,
+            ownerIsLocal: Boolean(p.ownerIsLocal),
+            warmupTimer: 0.15,
+            pulseTimer: 0,
+            pulsesLeft: CONTROLLER_CONSTANTS.miks.pulseMaxPulses,
+            activeTimer: 6.0,
+            radius: CONTROLLER_CONSTANTS.miks.pulseRadius,
+            damage: 0,
+            hp: CONTROLLER_CONSTANTS.miks.pulseHp,
+            maxHp: CONTROLLER_CONSTANTS.miks.pulseHp,
+            pulseMode: p.miksPulseMode ?? 'stun',
+            color: isHeal ? 0x22c55e : 0xf97316,
           });
         } else if (p.kind === 'smoke') {
           const spawnedId = this.spawnSmokeSphere(
@@ -20275,6 +22767,124 @@ export class TacticalGameEngine {
                   targets: this.tejoMapState.targets.map((t) => ({ ...t })),
                   maxTargets: this.tejoMapState.maxTargets,
                   startPoint: this.tejoMapState.startPoint ? { ...this.tejoMapState.startPoint } : null,
+                }
+              : null,
+          }
+        : null,
+      controllerHudState: isControllerAgent(this.playerAgent)
+        ? {
+            statusHintJa: (() => {
+              if (this.astraAstralForm) return getControllerControlConfig('astra_x')?.activeHintJa ?? null;
+              if (this.omenShadowState) return getControllerControlConfig('omen_x')?.activeHintJa ?? null;
+              if (this.smoke3dPlacementState) {
+                return getControllerControlConfig(
+                  this.smoke3dPlacementState.agent === 'omen' ? 'omen_e' : 'harbor_e'
+                )?.hintJa ?? null;
+              }
+              if (this.projectiles.some((pr) => pr.isHighTideWallBuilder && pr.ownerIsLocal)) {
+                return getControllerControlConfig('harbor_q')?.activeHintJa ?? null;
+              }
+              if (
+                this.controllerBeacons.some(
+                  (cb) => cb.kind === 'harbor_reckoning' && cb.ownerIsLocal && !cb.stopped
+                )
+              ) {
+                return getControllerControlConfig('harbor_x')?.activeHintJa ?? null;
+              }
+              if (this.playerAgent === 'harbor' && this.harborCoveSmokeId && !this.harborCoveShieldActive) {
+                return getControllerControlConfig('harbor_e')?.activeHintJa ?? null;
+              }
+              if (!this.playerAlive && this.cloveDeadUltGraceTimer > 0) {
+                return getControllerControlConfig('clove_x')?.hintJa ?? null;
+              }
+              if (this.cloveReviveTimer > 0) {
+                return getControllerControlConfig('clove_x')?.activeHintJa ?? null;
+              }
+              if (this.clovePickMeUpWindowTimer > 0) {
+                return getControllerControlConfig('clove_c')?.hintJa ?? null;
+              }
+              if (this.viperPitState) {
+                return getControllerControlConfig('viper_x')?.activeHintJa ?? null;
+              }
+              return null;
+            })(),
+            intelAlertJa: this.controllerIntelAlert?.textJa ?? null,
+            stimRemainingSec:
+              this.brimstoneStimTimer > 0
+                ? Number(this.brimstoneStimTimer.toFixed(1))
+                : this.miksHarmonizeTimer > 0
+                ? Number(this.miksHarmonizeTimer.toFixed(1))
+                : undefined,
+            harmonizeSharedAllyName:
+              this.miksHarmonizeTimer > 0 ? this.miksHarmonizeSharedAllyName : null,
+            smoke3dPlacement: this.smoke3dPlacementState
+              ? {
+                  agent: this.smoke3dPlacementState.agent,
+                  distanceMeters: Number(this.smoke3dPlacementState.distance.toFixed(1)),
+                  minDistance: this.smoke3dPlacementState.minDistance,
+                  maxDistance: this.smoke3dPlacementState.maxDistance,
+                  phasedView: this.smoke3dPlacementState.phasedView,
+                }
+              : null,
+            omenShadowRemainingSec: this.omenShadowState
+              ? Number(this.omenShadowState.timer.toFixed(1))
+              : undefined,
+            viperOrbDeployed: this.playerAgent === 'viper' ? Boolean(this.viperOrbState) : undefined,
+            viperOrbActive: this.playerAgent === 'viper' ? Boolean(this.viperOrbState?.active) : undefined,
+            viperOrbPickupPromptJa:
+              this.playerAgent === 'viper' &&
+              this.playerAlive &&
+              this.viperOrbState &&
+              Math.hypot(
+                this.playerPos.x - this.viperOrbState.pos.x,
+                this.playerPos.z - this.viperOrbState.pos.z
+              ) <= CONTROLLER_CONSTANTS.viper.orbPickupRadius
+                ? '[F] ポイズンクラウド発生器を回収'
+                : null,
+            viperWallDeployed: this.playerAgent === 'viper' ? Boolean(this.viperWallState) : undefined,
+            viperWallActive: this.playerAgent === 'viper' ? Boolean(this.viperWallState?.active) : undefined,
+            viperPitActive: this.playerAgent === 'viper' ? Boolean(this.viperPitState) : undefined,
+            viperPitOutTimer:
+              this.viperPitState && this.viperPitState.outTimer < CONTROLLER_CONSTANTS.viper.pitOutGraceSec
+                ? Number(this.viperPitState.outTimer.toFixed(1))
+                : undefined,
+            astraAstralForm: this.playerAgent === 'astra' ? this.astraAstralForm : undefined,
+            astraDivideMode: this.playerAgent === 'astra' ? this.astraDivideMode : undefined,
+            astraStarsRemaining: this.playerAgent === 'astra' ? this.astraStarsRemaining : undefined,
+            astraPlacedStars:
+              this.playerAgent === 'astra' ? this.astraPlacedStars.length : undefined,
+            astraTargetedStarPromptJa:
+              this.playerAgent === 'astra' && this.findTargetedAstraStar() >= 0
+                ? '[C] グラビティウェル · [Q] ノヴァパルス · [E] ネビュラ · [F] 回収(フェイクスモーク)'
+                : null,
+            clovePickMeUpReadySec:
+              this.clovePickMeUpWindowTimer > 0
+                ? Number(this.clovePickMeUpWindowTimer.toFixed(1))
+                : undefined,
+            cloveOverhealRemainingSec:
+              this.cloveOverhealTimer > 0 ? Number(this.cloveOverhealTimer.toFixed(1)) : undefined,
+            cloveDeadUltGraceSec:
+              !this.playerAlive && this.cloveDeadUltGraceTimer > 0
+                ? Number(this.cloveDeadUltGraceTimer.toFixed(1))
+                : undefined,
+            cloveReviveRemainingSec:
+              this.cloveReviveTimer > 0 ? Number(this.cloveReviveTimer.toFixed(1)) : undefined,
+            cloveDeadSmokeAvailable:
+              this.playerAgent === 'clove' && !this.playerAlive && !this.cloveDeadSmokeUsed
+                ? true
+                : undefined,
+            miksPulseMode: this.playerAgent === 'miks' ? this.miksPulseMode : undefined,
+            controllerMapOverlay: this.controllerMapState
+              ? {
+                  mode: this.controllerMapState.mode,
+                  titleJa: this.controllerMapState.titleJa,
+                  hintJa: this.controllerMapState.hintJa,
+                  rangeMeters: this.controllerMapState.rangeMeters,
+                  fullMap: this.controllerMapState.fullMap,
+                  cursorX: this.controllerMapState.cursorX,
+                  cursorZ: this.controllerMapState.cursorZ,
+                  targets: this.controllerMapState.targets.map((t) => ({ ...t })),
+                  maxTargets: this.controllerMapState.maxTargets,
                 }
               : null,
           }

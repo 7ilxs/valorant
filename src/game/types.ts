@@ -917,6 +917,57 @@ export interface HudSnapshot {
       startPoint: { x: number; z: number } | null;
     } | null;
   } | null;
+  controllerHudState?: {
+    statusHintJa?: string | null;
+    intelAlertJa?: string | null;
+    /** Brimstone C Stim / Miks Q Harmonize active timer */
+    stimRemainingSec?: number;
+    harmonizeSharedAllyName?: string | null;
+    /** Omen E / Harbor E 3D smoke placement HUD */
+    smoke3dPlacement?: {
+      agent: 'omen' | 'harbor';
+      distanceMeters: number;
+      minDistance: number;
+      maxDistance: number;
+      phasedView: boolean;
+    } | null;
+    /** Omen X From the Shadows channeling timer */
+    omenShadowRemainingSec?: number;
+    /** Viper Q orb / E wall deployed & active state + Pit timer */
+    viperOrbDeployed?: boolean;
+    viperOrbActive?: boolean;
+    viperOrbPickupPromptJa?: string | null;
+    viperWallDeployed?: boolean;
+    viperWallActive?: boolean;
+    viperPitActive?: boolean;
+    viperPitOutTimer?: number;
+    /** Astra Astral Form & Star state */
+    astraAstralForm?: boolean;
+    astraDivideMode?: boolean;
+    astraStarsRemaining?: number;
+    astraPlacedStars?: number;
+    astraTargetedStarPromptJa?: string | null;
+    /** Clove C Kill/Assist window + Overheal timer + X Not Dead Yet grace/revive timer */
+    clovePickMeUpReadySec?: number;
+    cloveOverhealRemainingSec?: number;
+    cloveDeadUltGraceSec?: number;
+    cloveReviveRemainingSec?: number;
+    cloveDeadSmokeAvailable?: boolean;
+    /** Miks C mode toggle */
+    miksPulseMode?: 'stun' | 'heal';
+    /** Shared Controller Tactical Map Overlay (Brimstone E/X, Omen X, Clove E, Miks E) */
+    controllerMapOverlay?: {
+      mode: 'brimstone_smoke' | 'brimstone_orbital' | 'omen_ult' | 'clove_smoke' | 'miks_smoke';
+      titleJa: string;
+      hintJa: string;
+      rangeMeters: number;
+      fullMap: boolean;
+      cursorX: number;
+      cursorZ: number;
+      targets: Array<{ x: number; z: number }>;
+      maxTargets: number;
+    } | null;
+  } | null;
   ultPoints?: number;
   ultMaxPoints?: number;
   fps?: number;

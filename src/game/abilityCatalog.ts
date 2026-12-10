@@ -221,7 +221,7 @@ export const ABILITY_SPECS: Record<string, AbilitySpec> = {
   // 17. BRIMSTONE (Q=8s, E=19.25s)
   brimstone_c: { mechanic: 'stim_beacon', color: 0xf97316, radius: 5.0, duration: 12.0, stimAllies: true },
   brimstone_q: { mechanic: 'molotov', color: 0xea580c, radius: 4.5, duration: 8.0, damage: 60, bounces: 1 },
-  brimstone_e: { mechanic: 'smoke', color: 0xfb923c, secondaryColor: 0x7c2d12, radius: 4.0, duration: 19.25 },
+  brimstone_e: { mechanic: 'smoke', color: 0x475569, secondaryColor: 0x1e293b, radius: 4.0, duration: 19.25 },
   brimstone_x: { mechanic: 'orbital_beam', color: 0xf97316, radius: 6.0, duration: 3.5, damage: 120 },
 
   // 18. OMEN (E=40s CD)

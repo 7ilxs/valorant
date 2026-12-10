@@ -1299,6 +1299,139 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             </div>
           )}
 
+          {!hud.armedAbility && hud.controllerHudState?.statusHintJa && (
+            <div className="border border-fuchsia-300/80 bg-[#1a0b26]/92 px-3.5 py-1 text-xs font-semibold text-fuchsia-100 shadow-md">
+              {hud.controllerHudState.statusHintJa}
+            </div>
+          )}
+
+          {hud.controllerHudState?.intelAlertJa && (
+            <div className="border border-emerald-400/90 bg-[#07211a]/95 px-3.5 py-1 text-xs font-bold text-emerald-200 shadow-lg">
+              {hud.controllerHudState.intelAlertJa}
+            </div>
+          )}
+
+          {hud.controllerHudState && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {hud.controllerHudState.stimRemainingSec !== undefined && (
+                <div className="border border-amber-400 bg-[#221506]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-amber-200 tabular-nums">
+                  {hud.playerAgent === 'miks'
+                    ? `HARMONIZE ${hud.controllerHudState.stimRemainingSec.toFixed(1)}s${
+                        hud.controllerHudState.harmonizeSharedAllyName
+                          ? ` (共有: ${hud.controllerHudState.harmonizeSharedAllyName})`
+                          : ' (自分のみ)'
+                      }`
+                    : `STIM BEACON ${hud.controllerHudState.stimRemainingSec.toFixed(1)}s`}
+                </div>
+              )}
+              {hud.controllerHudState.smoke3dPlacement && (
+                <div className="w-60 border border-indigo-400/85 bg-[#0f1329]/95 px-3 py-1 text-center">
+                  <div className="flex items-center justify-between font-mono text-[10px] font-bold text-indigo-200 tabular-nums">
+                    <span>
+                      {hud.controllerHudState.smoke3dPlacement.phasedView ? '壁透過視点 [R]' : '通常視点 [R]'}
+                    </span>
+                    <span>
+                      距離 {hud.controllerHudState.smoke3dPlacement.distanceMeters.toFixed(1)}m /{' '}
+                      {hud.controllerHudState.smoke3dPlacement.maxDistance}m
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full bg-black/60">
+                    <div
+                      className="h-full bg-indigo-400 transition-all"
+                      style={{
+                        width: `${Math.round(
+                          ((hud.controllerHudState.smoke3dPlacement.distanceMeters -
+                            hud.controllerHudState.smoke3dPlacement.minDistance) /
+                            Math.max(
+                              1,
+                              hud.controllerHudState.smoke3dPlacement.maxDistance -
+                                hud.controllerHudState.smoke3dPlacement.minDistance
+                            )) *
+                            100
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+              {hud.controllerHudState.omenShadowRemainingSec !== undefined && (
+                <div className="border border-indigo-400 bg-[#13112c]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-indigo-200 tabular-nums">
+                  影の姿 {hud.controllerHudState.omenShadowRemainingSec.toFixed(1)}s — [X] 再押しで帰還
+                </div>
+              )}
+              {hud.controllerHudState.viperOrbDeployed && (
+                <div
+                  className={`border px-2.5 py-1 font-mono text-[11px] font-bold ${
+                    hud.controllerHudState.viperOrbActive
+                      ? 'border-emerald-400 bg-[#082416]/95 text-emerald-200'
+                      : 'border-slate-500 bg-[#0f1722]/90 text-slate-300'
+                  }`}
+                >
+                  ポイズンクラウド: {hud.controllerHudState.viperOrbActive ? 'ON [Q]' : 'OFF [Q]'}
+                </div>
+              )}
+              {hud.controllerHudState.viperWallDeployed && (
+                <div
+                  className={`border px-2.5 py-1 font-mono text-[11px] font-bold ${
+                    hud.controllerHudState.viperWallActive
+                      ? 'border-emerald-400 bg-[#082416]/95 text-emerald-200'
+                      : 'border-slate-500 bg-[#0f1722]/90 text-slate-300'
+                  }`}
+                >
+                  トキシックスクリーン: {hud.controllerHudState.viperWallActive ? 'ON [E]' : 'OFF [E]'}
+                </div>
+              )}
+              {hud.controllerHudState.viperOrbPickupPromptJa && (
+                <div className="border border-lime-400 bg-[#14260a]/95 px-2.5 py-1 text-[11px] font-bold text-lime-200">
+                  {hud.controllerHudState.viperOrbPickupPromptJa}
+                </div>
+              )}
+              {hud.controllerHudState.viperPitActive && (
+                <div className="border border-emerald-400 bg-[#072214]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-emerald-200 tabular-nums">
+                  {hud.controllerHudState.viperPitOutTimer !== undefined
+                    ? `ヴァイパーズピット雲外猶予: ${hud.controllerHudState.viperPitOutTimer.toFixed(1)}s`
+                    : 'ヴァイパーズピット展開中 (雲内無制限)'}
+                </div>
+              )}
+              {hud.controllerHudState.astraStarsRemaining !== undefined && (
+                <div className="border border-purple-400 bg-[#1f0d33]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-purple-200 tabular-nums">
+                  所持スター: {hud.controllerHudState.astraStarsRemaining} · 配置済: {hud.controllerHudState.astraPlacedStars ?? 0}/4
+                </div>
+              )}
+              {hud.controllerHudState.astraTargetedStarPromptJa && (
+                <div className="border border-fuchsia-400 bg-[#270e3b]/95 px-3 py-1 text-[11px] font-bold text-fuchsia-200">
+                  {hud.controllerHudState.astraTargetedStarPromptJa}
+                </div>
+              )}
+              {hud.controllerHudState.clovePickMeUpReadySec !== undefined && (
+                <div className="border border-pink-400 bg-[#2b0c20]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-pink-200 tabular-nums">
+                  [C] ピック・ミー・アップ発動可 ({hud.controllerHudState.clovePickMeUpReadySec.toFixed(1)}s)
+                </div>
+              )}
+              {hud.controllerHudState.cloveOverhealRemainingSec !== undefined && (
+                <div className="border border-fuchsia-400 bg-[#290d28]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-fuchsia-200 tabular-nums">
+                  PICK-ME-UP +50HP &amp; 加速 {hud.controllerHudState.cloveOverhealRemainingSec.toFixed(1)}s
+                </div>
+              )}
+              {hud.controllerHudState.cloveReviveRemainingSec !== undefined && (
+                <div className="border border-rose-400 bg-[#2f0a18]/95 px-3 py-1 font-mono text-xs font-bold text-rose-200 tabular-nums">
+                  ノット・デッド・イェット 残り {hud.controllerHudState.cloveReviveRemainingSec.toFixed(1)}s — キル/アシストで生存確定！
+                </div>
+              )}
+              {hud.controllerHudState.miksPulseMode && (
+                <div
+                  className={`border px-2.5 py-1 font-mono text-[11px] font-bold ${
+                    hud.controllerHudState.miksPulseMode === 'heal'
+                      ? 'border-emerald-400 bg-[#072617]/95 text-emerald-200'
+                      : 'border-orange-400 bg-[#291306]/95 text-orange-200'
+                  }`}
+                >
+                  M-パルス[C]: {hud.controllerHudState.miksPulseMode === 'heal' ? '回復モード (緑)' : 'スタンモード (オレンジ)'} [右クリック切替]
+                </div>
+              )}
+            </div>
+          )}
+
           {hud.spreadDebuffActive && !hud.concussActive && (
             <div
               className="border border-purple-400 px-3 py-1 text-xs font-bold text-purple-200"
@@ -1307,6 +1440,49 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               威圧スマイル — 射撃精度低下中
             </div>
           )}
+        </div>
+      )}
+
+      {/* Clove Post-Death Abilities Prompt (E: Ruse post-death smoke / X: Not Dead Yet self-revive grace window) */}
+      {!hud.playerAlive &&
+        (hud.controllerHudState?.cloveDeadUltGraceSec !== undefined ||
+          hud.controllerHudState?.cloveDeadSmokeAvailable) && (
+          <div className="pointer-events-none fixed bottom-28 left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5">
+            {hud.controllerHudState?.cloveDeadUltGraceSec !== undefined && (
+              <div className="border-2 border-pink-400 bg-[#2b0b22]/96 px-5 py-2 text-center shadow-2xl">
+                <div className="font-mono text-xs font-black tracking-wider text-pink-200 tabular-nums">
+                  [X] ノット・デッド・イェット発動猶予: {hud.controllerHudState.cloveDeadUltGraceSec.toFixed(1)}s
+                </div>
+                <div className="text-[11px] text-pink-100">
+                  今すぐ [X] キーで2秒間の無敵霊体状態に入り自己蘇生！
+                </div>
+              </div>
+            )}
+            {hud.controllerHudState?.cloveDeadSmokeAvailable && (
+              <div className="border border-fuchsia-400/85 bg-[#1e0b28]/94 px-4 py-1 text-xs font-bold text-fuchsia-200 shadow-lg">
+                [E] ルース: デス後も周囲50m以内にスモークを展開可能（6秒間・1回のみ）
+              </div>
+            )}
+          </div>
+        )}
+
+      {/* Astra Astral Form Top-Down Free-Flight HUD Frame */}
+      {hud.controllerHudState?.astraAstralForm && (
+        <div className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-between border-4 border-purple-400/50 py-14">
+          <div className="flex items-center gap-4 border border-purple-400/85 bg-[#19092b]/94 px-5 py-1.5 font-mono text-xs font-bold text-purple-200 shadow-xl tabular-nums">
+            <span className="text-fuchsia-300">ASTRAL FORM (幽体離脱視点)</span>
+            <span>所持スター: {hud.controllerHudState.astraStarsRemaining ?? 0}</span>
+            <span>配置済: {hud.controllerHudState.astraPlacedStars ?? 0}/4</span>
+            <span className={hud.controllerHudState.astraDivideMode ? 'text-amber-300' : 'text-purple-200'}>
+              {hud.controllerHudState.astraDivideMode
+                ? 'ULT: コズミックディバイド2点指定モード'
+                : '通常: スター配置モード'}
+            </span>
+          </div>
+          <div className="h-7 w-7 rounded-full border-2 border-fuchsia-300/90 shadow-[0_0_12px_rgba(232,121,249,0.8)]" />
+          <div className="border border-purple-400/75 bg-[#19092b]/92 px-4 py-1 text-xs font-semibold text-purple-100">
+            WASD: 視点移動 · [左クリック] {hud.controllerHudState.astraDivideMode ? '壁の起点/終点を指定' : '星を配置'} · [右クリック] コズミックディバイド切替 · [X] 通常視点へ戻る
+          </div>
         </div>
       )}
 
@@ -1460,6 +1636,118 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   ? '[左クリック] 終点決定＆発射 · [右クリック] 起点キャンセル'
                   : '[左クリック] 起点指定 · [1-3] キャンセル'}
               </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Controller Tactical Map Overlay (Brimstone E/X, Omen X, Clove E alive/dead, Miks E) */}
+      {hud.controllerHudState?.controllerMapOverlay && (() => {
+        const cm = hud.controllerHudState.controllerMapOverlay;
+        const size = 310;
+        const half = size / 2;
+        const scale = (half - 18) / Math.max(1, cm.rangeMeters);
+        const yaw = hud.playerPos.yaw;
+        const fwdX = -Math.sin(yaw);
+        const fwdZ = -Math.cos(yaw);
+        const rightX = Math.cos(yaw);
+        const rightZ = -Math.sin(yaw);
+        const toMap = (wx: number, wz: number) => {
+          const dx = wx - hud.playerPos.x;
+          const dz = wz - hud.playerPos.z;
+          const rx = dx * rightX + dz * rightZ;
+          const fy = dx * fwdX + dz * fwdZ;
+          return {
+            x: half + rx * scale,
+            y: half - fy * scale,
+          };
+        };
+        const curPt = toMap(cm.cursorX, cm.cursorZ);
+        const accentHex =
+          cm.mode === 'brimstone_orbital' || cm.mode === 'brimstone_smoke'
+            ? '#f97316'
+            : cm.mode === 'omen_ult'
+            ? '#818cf8'
+            : cm.mode === 'clove_smoke'
+            ? '#f472b6'
+            : '#a855f7';
+        return (
+          <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center">
+            <div className="flex flex-col items-center gap-2 border-2 border-white/35 bg-[#09121e]/95 p-3.5 shadow-2xl">
+              <div className="flex w-full items-center justify-between font-mono text-xs font-bold text-white">
+                <span style={{ color: accentHex }}>
+                  {cm.titleJa}
+                  {cm.maxTargets > 1 ? ` (${cm.targets.length}/${cm.maxTargets})` : ''}
+                </span>
+                <span className="text-[10px] text-slate-300">
+                  {cm.fullMap ? '全域マップ' : `範囲 ${cm.rangeMeters}m`}
+                </span>
+              </div>
+              <svg width={size} height={size} className="border border-white/25 bg-[#050b14]">
+                <circle
+                  cx={half}
+                  cy={half}
+                  r={half - 18}
+                  fill="rgba(255,255,255,0.03)"
+                  stroke={accentHex}
+                  strokeWidth="1.5"
+                  strokeDasharray={cm.fullMap ? undefined : '5 4'}
+                />
+                <line x1={half} y1={12} x2={half} y2={size - 12} stroke="rgba(148,163,184,0.18)" strokeWidth="1" />
+                <line x1={12} y1={half} x2={size - 12} y2={half} stroke="rgba(148,163,184,0.18)" strokeWidth="1" />
+
+                {/* Map Sites */}
+                {hud.realMinimap?.sites?.map((s) => {
+                  const p = toMap(s.x, s.z);
+                  if (p.x < 8 || p.x > size - 8 || p.y < 8 || p.y > size - 8) return null;
+                  return (
+                    <g key={s.id}>
+                      <circle cx={p.x} cy={p.y} r={Math.max(8, s.radius * scale)} fill="rgba(250,204,21,0.10)" stroke="rgba(250,204,21,0.5)" strokeWidth="1" />
+                      <text x={p.x} y={p.y + 4} textAnchor="middle" fill="#fde047" fontSize="11" fontWeight="bold">
+                        {s.id}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {/* Pinned Smoke Targets */}
+                {cm.targets.map((tg, idx) => {
+                  const p = toMap(tg.x, tg.z);
+                  return (
+                    <g key={idx}>
+                      <circle
+                        cx={p.x}
+                        cy={p.y}
+                        r={Math.max(10, 4.0 * scale)}
+                        fill="rgba(255,255,255,0.18)"
+                        stroke={accentHex}
+                        strokeWidth="2"
+                      />
+                      <text x={p.x} y={p.y + 4} textAnchor="middle" fill="#ffffff" fontSize="11" fontWeight="bold">
+                        {idx + 1}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {/* Player Center Marker */}
+                <polygon points={`${half},${half - 6} ${half - 5},${half + 5} ${half + 5},${half + 5}`} fill="#38bdf8" />
+
+                {/* Live Reticle Cursor */}
+                <g transform={`translate(${curPt.x}, ${curPt.y})`}>
+                  <circle
+                    cx="0"
+                    cy="0"
+                    r={Math.max(10, (cm.mode === 'brimstone_orbital' ? 6.0 : 4.0) * scale)}
+                    fill="rgba(255,255,255,0.12)"
+                    stroke={accentHex}
+                    strokeWidth="1.75"
+                  />
+                  <line x1="-8" y1="0" x2="8" y2="0" stroke="#ffffff" strokeWidth="1.5" />
+                  <line x1="0" y1="-8" x2="0" y2="8" stroke="#ffffff" strokeWidth="1.5" />
+                </g>
+              </svg>
+              <div className="font-mono text-[11px] text-slate-100">{cm.hintJa}</div>
             </div>
           </div>
         );
@@ -1902,11 +2190,10 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           <div className="fixed bottom-3 left-1/2 flex -translate-x-1/2 flex-col items-center val-text-shadow">
             {/* Sleek Horizontal Agent Fuel / Resource Bar (e.g. Viper Toxin / Neon Sprint — matches screenshot's emerald 100 bar) */}
             {(hud.playerAgent === 'viper' || hud.playerAgent === 'neon') && (() => {
-              const sigState = hud.abilities.find((s) => s.key === 'E');
               const fuelPct =
-                sigState && sigState.cooldownRemaining > 0
-                  ? Math.max(0, Math.min(100, Math.round((1 - sigState.cooldownRemaining / 12) * 100)))
-                  : 100;
+                hud.playerAgent === 'viper'
+                  ? Math.max(0, Math.min(100, Math.round(hud.viperFuel ?? 100)))
+                  : Math.max(0, Math.min(100, Math.round(hud.duelistHudState?.neonBatteryPct ?? 100)));
               return (
                 <div className="mb-1 flex flex-col items-center">
                   <div className="flex items-center gap-1">
