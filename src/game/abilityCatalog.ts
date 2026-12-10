@@ -209,11 +209,11 @@ export const ABILITY_SPECS: Record<string, AbilitySpec> = {
   gekko_e: { mechanic: 'flash', color: 0xbef264, radius: 28, duration: 2.0, speed: 24, applyBlind: 2.0, recoverableOrb: true, destructibleHp: 40 },
   gekko_x: { mechanic: 'seeker', color: 0x65a30d, radius: 5.0, duration: 6.0, damage: 0, applyDetain: 6.0, applyStun: 6.0, applyRecon: 4.0, recoverableOrb: true, destructibleHp: 180 },
 
-  // 16. TEJO (C=6s drone 16m 8s suppress, Q=20-35dmg 2.5s stun, E=3x65dmg, X=wave 60dmg)
-  tejo_c: { mechanic: 'seeker', color: 0xf59e0b, radius: 8.0, duration: 6.0, damage: 0, applyRecon: 5.0, applySuppress: 8.0, destructibleHp: 80 },
-  tejo_q: { mechanic: 'shock_bolt', color: 0xfbbf24, damage: 30, radius: 4.0, duration: 1.0, speed: 28, bounces: 1, applyStun: 2.5 },
-  tejo_e: { mechanic: 'barrage', color: 0xf97316, damage: 65, radius: 4.8, range: 35, duration: 2.0, multiShots: 3 },
-  tejo_x: { mechanic: 'barrage', color: 0xea580c, damage: 60, radius: 6.2, range: 36, duration: 4.0, multiShots: 5 },
+  // 16. TEJO (C=6s drone 16m 8s suppress, Q=20-35dmg 2.5s stun, E=45m AR map 3x65dmg, X=wave 60dmg)
+  tejo_c: { mechanic: 'seeker', color: 0xf59e0b, radius: 16.0, duration: 6.0, damage: 0, applyRecon: 6.0, applySuppress: 8.0, destructibleHp: 80 },
+  tejo_q: { mechanic: 'shock_bolt', color: 0xfbbf24, damage: 35, radius: 4.4, duration: 0.8, speed: 28, bounces: 1, applyStun: 2.5 },
+  tejo_e: { mechanic: 'barrage', color: 0xf97316, damage: 65, radius: 4.5, range: 45, duration: 2.0, multiShots: 3 },
+  tejo_x: { mechanic: 'barrage', color: 0xea580c, damage: 60, radius: 5.8, range: 48, duration: 4.0, multiShots: 6 },
 
   // =========================================================================
   // 3. CONTROLLERS (7) — Patch 13.11

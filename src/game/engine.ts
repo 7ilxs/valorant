@@ -191,6 +191,14 @@ import {
   isDuelistAgent,
   stepNeonBattery,
 } from './duelistAbilities';
+import {
+  INITIATOR_CONSTANTS,
+  computeBreachFaultLineRange,
+  computeSovaBoltSpeed,
+  computeTejoDeliveryDamage,
+  getInitiatorControlConfig,
+  isInitiatorAgent,
+} from './initiatorAbilities';
 
 interface ActiveTracer {
   mesh: THREE.Mesh;
@@ -281,6 +289,22 @@ interface ActiveProjectile {
   isHushDisplacement?: boolean;
   isWaylaySaturate?: boolean;
   isReynaLeer?: boolean;
+  // Initiator-specific projectile behaviors
+  isSkyeHawk?: boolean;
+  skyeHawkStopped?: boolean;
+  isSovaRecon?: boolean;
+  isKayoFrag?: boolean;
+  isKayoFlash?: boolean;
+  isKayoKnife?: boolean;
+  isFadeSeize?: boolean;
+  isFadeHaunt?: boolean;
+  isFadeNightfall?: boolean;
+  isGekkoMosh?: boolean;
+  isGekkoDizzy?: boolean;
+  dizzyChargeTimer?: number;
+  dizzyFired?: boolean;
+  isTejoDelivery?: boolean;
+  stickyInitiator?: boolean;
   abilityId?: string;
   ownerIsLocal?: boolean;
   sourceAbilityKey?: AbilityKey;
@@ -357,6 +381,15 @@ interface ActiveSeeker {
   hp?: number;
   maxHp?: number;
   deployableId?: string;
+  // Initiator-specific seeker behaviors
+  isSkyeSeeker?: boolean;
+  assignedTargetId?: string | null;
+  isFadeProwler?: boolean;
+  holdFireToSteer?: boolean;
+  isGekkoWingman?: boolean;
+  wingmanTask?: 'seek' | 'plant' | 'defuse';
+  wingmanTaskPos?: THREE.Vector3;
+  wingmanTaskTimer?: number;
 }
 
 interface ActiveCurtainWall {
@@ -1097,6 +1130,87 @@ export class TacticalGameEngine {
     spec: AbilitySpec;
     casterAgentId?: AgentId;
     ringMesh?: THREE.Mesh;
+  }> = [];
+
+  // --- Patch 13.11 Initiator Gameplay State ---
+  private initiatorChargeState: {
+    abilityId: 'sova_q' | 'sova_e' | 'breach_e';
+    key: AbilityKey;
+    ratio: number;
+    maxChargeSec: number;
+    labelJa: string;
+  } | null = null;
+  private sovaBoltBounces: 0 | 1 | 2 = 0;
+  private sovaFuryTimer = 0;
+  private sovaFuryShotsLeft = 0;
+  private sovaFuryShotCd = 0;
+  private skyeRegrowthPool = 100;
+  private skyeRegrowthActive = false;
+  private initiatorIntelAlert: { textJa: string; timer: number } | null = null;
+  private kayoDownedTimer = 0;
+  private kayoReviveProgress = 0;
+  private gekkoOrbPickupProgress = 0;
+  private gekkoThrashRecoveredThisRound = false;
+  private fadeTrailTimers: Map<string, number> = new Map();
+  private controlledDrone: {
+    kind: 'sova_c' | 'skye_q' | 'gekko_x' | 'tejo_c';
+    nameJa: string;
+    hintJa: string;
+    pos: THREE.Vector3;
+    yaw: number;
+    pitch: number;
+    timer: number;
+    hp: number;
+    maxHp: number;
+    actionCd: number;
+    depId: string;
+    mesh: THREE.Group;
+  } | null = null;
+  private tejoMapState: {
+    mode: 'salvo' | 'armageddon';
+    key: AbilityKey;
+    rangeMeters: number;
+    cursorX: number;
+    cursorZ: number;
+    targets: Array<{ x: number; z: number }>;
+    maxTargets: number;
+    startPoint: { x: number; z: number } | null;
+  } | null = null;
+  private initiatorBeacons: Array<{
+    id: string;
+    kind:
+      | 'sova_recon'
+      | 'breach_aftershock'
+      | 'breach_flashpoint'
+      | 'breach_faultline'
+      | 'breach_rolling'
+      | 'kayo_frag'
+      | 'kayo_knife'
+      | 'fade_seize'
+      | 'fade_haunt'
+      | 'gekko_mosh'
+      | 'tejo_delivery'
+      | 'tejo_salvo'
+      | 'tejo_armageddon';
+    pos: THREE.Vector3;
+    dir?: THREE.Vector3;
+    endPos?: THREE.Vector3;
+    ownerTeam: Team;
+    ownerName: string;
+    ownerIsLocal: boolean;
+    warmupTimer: number;
+    pulseTimer: number;
+    pulsesLeft: number;
+    activeTimer: number;
+    radius: number;
+    damage: number;
+    hp?: number;
+    maxHp?: number;
+    depId?: string;
+    range?: number;
+    width?: number;
+    mesh: THREE.Object3D;
+    casterAgentId?: AgentId;
   }> = [];
 
   private customModsCache = {
@@ -5070,6 +5184,26 @@ export class TacticalGameEngine {
     });
     this.delayedExplosions = [];
     this.hushTelekinesisTargetLabel = null;
+    this.initiatorChargeState = null;
+    this.sovaBoltBounces = 0;
+    this.sovaFuryTimer = 0;
+    this.sovaFuryShotsLeft = 0;
+    this.sovaFuryShotCd = 0;
+    this.skyeRegrowthPool = INITIATOR_CONSTANTS.skye.regrowthMaxPool;
+    this.skyeRegrowthActive = false;
+    this.initiatorIntelAlert = null;
+    this.kayoDownedTimer = 0;
+    this.kayoReviveProgress = 0;
+    this.gekkoOrbPickupProgress = 0;
+    this.gekkoThrashRecoveredThisRound = false;
+    this.fadeTrailTimers.clear();
+    if (this.controlledDrone) {
+      this.disposeObj(this.controlledDrone.mesh);
+      this.controlledDrone = null;
+    }
+    this.tejoMapState = null;
+    this.initiatorBeacons.forEach((b) => this.disposeObj(b.mesh));
+    this.initiatorBeacons = [];
 
     if (this.reconWaveMesh) {
       this.disposeObj(this.reconWaveMesh);
@@ -5512,11 +5646,17 @@ export class TacticalGameEngine {
     if (this.isReloading) {
       this.resetViewModelReloadPose(this.activeViewModel);
     }
-    // Equipping a weapon cancels armed abilities, stows Jett X knives / Raze X rocket, and exits Neon High Gear
+    // Equipping a weapon cancels armed abilities, stows Jett X knives / Raze X rocket, exits Neon High Gear / Initiator modes
     this.armedAbility = null;
     this.jettKnivesEquipped = false;
     this.razeRocketEquipped = false;
     this.neonHighGearActive = false;
+    this.initiatorChargeState = null;
+    this.skyeRegrowthActive = false;
+    this.tejoMapState = null;
+    if (this.controlledDrone) {
+      this.exitControlledDrone(false);
+    }
     this.activeSlot = slot;
     this.isReloading = false;
     this.prevReloading = false;
@@ -5535,7 +5675,11 @@ export class TacticalGameEngine {
 
     const wId = this.getCurrentWeaponId();
     const empressEquipMult =
-      this.reynaEmpressTimer > 0 ? DUELIST_CONSTANTS.reyna.empressHandlingMult : 1.0;
+      this.reynaEmpressTimer > 0
+        ? DUELIST_CONSTANTS.reyna.empressHandlingMult
+        : this.kayoCommandTimer > 0
+        ? INITIATOR_CONSTANTS.kayo.nullCmdHandlingMult
+        : 1.0;
     this.equipTimer = WEAPONS[wId].equipTime * empressEquipMult;
     if (this.mode === 'practice') {
       this.practiceController.setWeaponUsed(wId);
@@ -5791,7 +5935,25 @@ export class TacticalGameEngine {
   private triggerPrimaryFirePress() {
     this.mouseDownLeft = true;
     this.inspectTimer = 0;
-    if (!this.playerAlive) return;
+    if (!this.playerAlive || this.kayoDownedTimer > 0) return;
+
+    // 0. Controlled Initiator Drone / Creature POV -> LMB triggers drone action (dart / lunge / pulse)
+    if (this.controlledDrone) {
+      this.triggerControlledDroneAction();
+      return;
+    }
+
+    // 0b. Tejo AR Target / Tactical Map Overlay -> LMB pins target or sets Start/End point
+    if (this.tejoMapState) {
+      this.handleTejoMapClick('primary');
+      return;
+    }
+
+    // 0c. Sova X Hunter's Fury active window -> LMB fires wall-piercing laser (up to 3 shots)
+    if (this.sovaFuryTimer > 0 && this.sovaFuryShotsLeft > 0) {
+      this.fireSovaHuntersFury();
+      return;
+    }
 
     // 1. Hush X (Suspension) orb in flight -> LMB detonates immediately
     if (this.playerAgent === 'hush') {
@@ -5802,9 +5964,13 @@ export class TacticalGameEngine {
       }
     }
 
-    // 2. Armed Duelist ability -> LMB executes primary cast
+    // 2. Armed ability -> LMB executes primary cast (Duelist or Initiator)
     if (this.armedAbility) {
-      this.handleArmedAbilityFire('primary');
+      if (isInitiatorAgent(this.playerAgent)) {
+        this.handleArmedInitiatorFire('primary');
+      } else {
+        this.handleArmedAbilityFire('primary');
+      }
       return;
     }
 
@@ -5840,11 +6006,24 @@ export class TacticalGameEngine {
 
   private triggerAdsOrAltFirePress() {
     this.inspectTimer = 0;
-    if (!this.playerAlive) return;
+    if (!this.playerAlive || this.kayoDownedTimer > 0) return;
 
-    // 1. Armed Duelist ability -> RMB executes alt cast (underhand, right curve, stationary, standby, single dash, etc.)
+    // 0. Controlled Initiator Drone POV -> ignore ADS
+    if (this.controlledDrone) return;
+
+    // 0b. Tejo Map Overlay -> RMB launches Salvo or cancels Armageddon start point
+    if (this.tejoMapState) {
+      this.handleTejoMapClick('secondary');
+      return;
+    }
+
+    // 1. Armed ability -> RMB executes alt cast (underhand, right curve, bounce toggle, wingman plant/defuse, etc.)
     if (this.armedAbility) {
-      this.handleArmedAbilityFire('secondary');
+      if (isInitiatorAgent(this.playerAgent)) {
+        this.handleArmedInitiatorFire('secondary');
+      } else {
+        this.handleArmedAbilityFire('secondary');
+      }
       return;
     }
 
@@ -5864,6 +6043,7 @@ export class TacticalGameEngine {
       this.reynaDismissTimer > 0 ||
       this.yoruDriftTimer > 0 ||
       this.razeRocketEquipped ||
+      this.sovaFuryTimer > 0 ||
       this.playerLevitateTimer > 0
     ) {
       return;
@@ -6158,6 +6338,43 @@ export class TacticalGameEngine {
     }
     if (!this.playerAlive) return;
 
+    // Tejo AR Target / Tactical Map cursor movement while pointer-locked
+    if (this.tejoMapState) {
+      const m = this.tejoMapState;
+      const moveScale = 0.085;
+      const fwdX = -Math.sin(this.playerYaw);
+      const fwdZ = -Math.cos(this.playerYaw);
+      const rightX = Math.cos(this.playerYaw);
+      const rightZ = -Math.sin(this.playerYaw);
+      const dxScreen = e.movementX * moveScale;
+      const dyScreen = -e.movementY * moveScale;
+      m.cursorX += rightX * dxScreen + fwdX * dyScreen;
+      m.cursorZ += rightZ * dxScreen + fwdZ * dyScreen;
+      const relX = m.cursorX - this.playerPos.x;
+      const relZ = m.cursorZ - this.playerPos.z;
+      const dist = Math.hypot(relX, relZ);
+      if (dist > m.rangeMeters) {
+        m.cursorX = this.playerPos.x + (relX / dist) * m.rangeMeters;
+        m.cursorZ = this.playerPos.z + (relZ / dist) * m.rangeMeters;
+      }
+      m.cursorX = THREE.MathUtils.clamp(m.cursorX, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
+      m.cursorZ = THREE.MathUtils.clamp(m.cursorZ, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
+      return;
+    }
+
+    // Controlled Initiator Drone / Creature mouse steering
+    if (this.controlledDrone) {
+      const drRadPerPx = valSens * 0.07 * degToRad;
+      const ySignDr = this.settings.invertY ? -1 : 1;
+      this.controlledDrone.yaw -= e.movementX * drRadPerPx;
+      this.controlledDrone.pitch = THREE.MathUtils.clamp(
+        this.controlledDrone.pitch - e.movementY * drRadPerPx * ySignDr,
+        -Math.PI * 0.36,
+        Math.PI * 0.36
+      );
+      return;
+    }
+
     const adsMult = THREE.MathUtils.clamp(this.settings.adsSensitivityMultiplier ?? 1.0, 0.1, 3.0);
     const scopeMult = THREE.MathUtils.clamp(
       this.settings.scopeSensitivityMultiplier ?? 1.0,
@@ -6234,19 +6451,31 @@ export class TacticalGameEngine {
 
   private onMouseUp = (e: MouseEvent) => {
     const mouseCode = mouseButtonToCode(e.button);
+    let releasedFire = false;
     if (mouseCode) {
       this.keys[mouseCode] = false;
       if (this.matchesAction(mouseCode, 'fire')) {
         this.mouseDownLeft = false;
+        releasedFire = true;
       }
     }
     if (e.button === 0 && !this.isActionHeld('fire')) {
       this.mouseDownLeft = false;
+      releasedFire = true;
+    }
+    if (releasedFire) {
+      if (this.initiatorChargeState) {
+        this.releaseChargedInitiatorAbility();
+      }
+      if (this.skyeRegrowthActive) {
+        this.skyeRegrowthActive = false;
+        this.emitHud();
+      }
     }
   };
 
   private startReload() {
-    if (!this.playerAlive || this.isReloading) return;
+    if (!this.playerAlive || this.isReloading || this.controlledDrone || this.kayoDownedTimer > 0) return;
     const wId = this.getCurrentWeaponId();
     const cfg = WEAPONS[wId];
     if (cfg.magSize === 0) return;
@@ -6256,6 +6485,8 @@ export class TacticalGameEngine {
     const baseReload =
       this.reynaEmpressTimer > 0
         ? cfg.reloadTime * DUELIST_CONSTANTS.reyna.empressHandlingMult
+        : this.kayoCommandTimer > 0
+        ? cfg.reloadTime * INITIATOR_CONSTANTS.kayo.nullCmdHandlingMult
         : this.overclockTimer > 0
         ? cfg.reloadTime * 0.68
         : cfg.reloadTime;
@@ -6305,9 +6536,13 @@ export class TacticalGameEngine {
         : Boolean(this.customMatchConfig?.infiniteAbilities);
     if (!state) return;
 
-    // Exact Patch 13.11 Duelist activation, equip/arm, 2-stage, standby & recast controls
+    // Exact Patch 13.11 Duelist & Initiator activation, equip/arm, charge, drone & map controls
     if (isDuelistAgent(this.playerAgent)) {
       this.triggerDuelistAbility(key, def, state, infiniteAbil);
+      return;
+    }
+    if (isInitiatorAgent(this.playerAgent)) {
+      this.triggerInitiatorAbility(key, def, state, infiniteAbil);
       return;
     }
 
@@ -9213,7 +9448,7 @@ export class TacticalGameEngine {
       abilityKey,
       pos: orbMesh.position.clone(),
       mesh: orbMesh,
-      life: 20.0,
+      life: INITIATOR_CONSTANTS.gekko.orbLifetimeSec,
     });
   }
 
@@ -9327,7 +9562,11 @@ export class TacticalGameEngine {
       this.neonHighGearActive ||
       this.neonOverdriveTimer > 0 ||
       this.reynaDismissTimer > 0 ||
-      this.yoruDriftTimer > 0
+      this.yoruDriftTimer > 0 ||
+      this.controlledDrone ||
+      this.tejoMapState ||
+      this.sovaFuryTimer > 0 ||
+      this.kayoDownedTimer > 0
     ) {
       return;
     }
@@ -9346,6 +9585,8 @@ export class TacticalGameEngine {
     const baseRateMult =
       this.reynaEmpressTimer > 0
         ? 1 / DUELIST_CONSTANTS.reyna.empressFireRateBonus
+        : this.kayoCommandTimer > 0
+        ? 1 / INITIATOR_CONSTANTS.kayo.nullCmdFireRateBonus
         : this.overclockTimer > 0
         ? 0.72
         : 1.0;
@@ -10953,6 +11194,25 @@ export class TacticalGameEngine {
       return;
     }
 
+    // KAY/O NULL/cmd (X): lethal damage enters 15s Downed state (850HP pool; allies can revive with F hold 3s)
+    if (this.hp <= 0 && this.playerAgent === 'kayo' && this.kayoCommandTimer > 0 && this.kayoDownedTimer <= 0) {
+      this.kayoCommandTimer = 0;
+      this.kayoDownedTimer = INITIATOR_CONSTANTS.kayo.nullCmdDownedSec;
+      this.kayoReviveProgress = 0;
+      this.hp = 150;
+      this.shield = 0;
+      this.armedAbility = null;
+      this.mouseDownLeft = false;
+      this.spawnImpact(this.playerPos.clone().setY(1.0), 0x38bdf8);
+      audioEngine.playAbility('recon');
+      this.initiatorIntelAlert = {
+        textJa: 'ダウン状態 — 味方の蘇生(F長押し)待機中',
+        timer: 3.5,
+      };
+      this.emitHud();
+      return;
+    }
+
     const existing = this.combatReport.get(attackerName) || {
       opponentName: attackerName,
       opponentAgent: attackerActor?.agentId || 'jett',
@@ -11556,6 +11816,29 @@ export class TacticalGameEngine {
       return;
     }
 
+    // Controlled Initiator Drone / Creature damage (Sova C 100HP, Skye Q 100HP, Gekko X 180HP, Tejo C 80HP)
+    if (this.controlledDrone && this.controlledDrone.depId === deployableId) {
+      this.controlledDrone.hp -= damage;
+      this.spawnImpact(this.controlledDrone.pos.clone(), 0x38bdf8);
+      if (this.controlledDrone.hp <= 0) {
+        this.exitControlledDrone(true);
+      }
+      return;
+    }
+
+    // Destructible Initiator Beacons (Sova Recon 20HP, KAY/O Knife 20HP, Fade Haunt 20HP)
+    const bIdx = this.initiatorBeacons.findIndex((b) => b.depId === deployableId);
+    if (bIdx >= 0) {
+      const b = this.initiatorBeacons[bIdx];
+      b.hp = (b.hp ?? 20) - damage;
+      this.spawnImpact(b.pos.clone(), 0x38bdf8);
+      if (b.hp <= 0) {
+        this.disposeObj(b.mesh);
+        this.initiatorBeacons.splice(bIdx, 1);
+      }
+      return;
+    }
+
     const idx = this.deployables.findIndex((d) => d.id === deployableId);
     if (idx < 0) return;
     const dep = this.deployables[idx];
@@ -11963,8 +12246,9 @@ export class TacticalGameEngine {
       }
     }
 
-    // --- Patch 13.11 Duelist Per-Frame State & Timers ---
+    // --- Patch 13.11 Duelist & Initiator Per-Frame State & Timers ---
     this.updateDuelistStates(dt);
+    this.updateInitiatorStates(dt);
     for (let dIdx = this.deployables.length - 1; dIdx >= 0; dIdx--) {
       const dep = this.deployables[dIdx];
       dep.life -= dt;
@@ -12032,28 +12316,54 @@ export class TacticalGameEngine {
       }
     }
 
-    // Gekko Globule Recovery passive: walk near dropped orb to recover charge (10s CD)
+    // Gekko Globule Recovery passive: hold F (interact) for 1.5s near dropped orb (15s lifetime, 10s recharge CD)
+    const holdingInteract = Boolean(this.keys['KeyF']) || this.isActionHeld('interact');
+    let recoveringOrbIdx = -1;
     for (let i = this.gekkoOrbs.length - 1; i >= 0; i--) {
       const orb = this.gekkoOrbs[i];
       orb.life -= dt;
       orb.mesh.rotation.y += dt * 3.0;
-      const picked =
+      if (orb.life <= 0) {
+        this.disposeObj(orb.mesh);
+        this.gekkoOrbs.splice(i, 1);
+        continue;
+      }
+      if (
+        recoveringOrbIdx < 0 &&
         this.playerAlive &&
         this.playerAgent === 'gekko' &&
-        Math.hypot(this.playerPos.x - orb.pos.x, this.playerPos.z - orb.pos.z) <= 2.4;
-      if (picked) {
-        const abState = this.abilities.find((a) => a.key === orb.abilityKey);
-        if (abState && abState.charges < abState.maxCharges) {
-          abState.charges = Math.min(abState.maxCharges, abState.charges + 1);
-          abState.cooldownRemaining = 10.0;
-        }
-        audioEngine.playAbility('heal');
-        this.disposeObj(orb.mesh);
-        this.gekkoOrbs.splice(i, 1);
-      } else if (orb.life <= 0) {
-        this.disposeObj(orb.mesh);
-        this.gekkoOrbs.splice(i, 1);
+        Math.hypot(this.playerPos.x - orb.pos.x, this.playerPos.z - orb.pos.z) <=
+          INITIATOR_CONSTANTS.gekko.orbPickupRadius
+      ) {
+        recoveringOrbIdx = i;
       }
+    }
+    if (recoveringOrbIdx >= 0 && holdingInteract) {
+      this.gekkoOrbPickupProgress = Math.min(
+        1,
+        this.gekkoOrbPickupProgress + dt / INITIATOR_CONSTANTS.gekko.orbPickupHoldSec
+      );
+      if (this.gekkoOrbPickupProgress >= 1) {
+        const orb = this.gekkoOrbs[recoveringOrbIdx];
+        const abState = this.abilities.find((a) => a.key === orb.abilityKey);
+        if (abState) {
+          abState.charges = Math.min(Math.max(1, abState.maxCharges), abState.charges + 1);
+          abState.cooldownRemaining = INITIATOR_CONSTANTS.gekko.orbRechargeCooldownSec;
+        }
+        if (orb.abilityKey === 'X') {
+          this.gekkoThrashRecoveredThisRound = true;
+        }
+        this.gekkoOrbPickupProgress = 0;
+        audioEngine.playAbility('heal');
+        this.initiatorIntelAlert = {
+          textJa: `${orb.abilityKey} 球体を回収 — 10秒後に再使用可能`,
+          timer: 2.2,
+        };
+        this.disposeObj(orb.mesh);
+        this.gekkoOrbs.splice(recoveringOrbIdx, 1);
+      }
+    } else {
+      this.gekkoOrbPickupProgress = 0;
     }
 
     if (this.healRemaining > 0 && this.playerAlive) {
@@ -12898,7 +13208,1696 @@ export class TacticalGameEngine {
     }
   }
 
+  // =========================================================================
+  // Patch 13.11 Initiator Controls, Drones, Beacons & Tactical Maps
+  // =========================================================================
+
+  private triggerInitiatorAbility(
+    key: AbilityKey,
+    def: (typeof AGENTS)[AgentId]['abilities'][number],
+    state: AbilityChargeState,
+    infiniteAbil: boolean
+  ) {
+    // 1. Toggle / exit active Controlled Drone POV by re-pressing its ability key
+    if (this.controlledDrone && this.controlledDrone.kind === def.id) {
+      this.exitControlledDrone(false);
+      this.emitHud();
+      return;
+    }
+    if (this.controlledDrone) {
+      audioEngine.playUiClick(false);
+      return;
+    }
+
+    // 2. Skye E (Guiding Light): re-pressing E while hawk is in flight detonates green flash immediately!
+    if (def.id === 'skye_e') {
+      const activeHawkIdx = this.projectiles.findIndex((p) => p.isSkyeHawk && p.ownerIsLocal);
+      if (activeHawkIdx >= 0) {
+        this.detonateSkyeHawk(activeHawkIdx);
+        this.emitHud();
+        return;
+      }
+    }
+
+    // 3. Fade Q (Seize) & E (Haunt): re-pressing Q/E while orb is in flight drops it straight down!
+    if (def.id === 'fade_q') {
+      const seizeOrb = this.projectiles.find((p) => p.isFadeSeize && p.ownerIsLocal && !p.droppedStraight);
+      if (seizeOrb) {
+        seizeOrb.droppedStraight = true;
+        seizeOrb.vel.set(0, -28.0, 0);
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return;
+      }
+    }
+    if (def.id === 'fade_e') {
+      const hauntOrb = this.projectiles.find((p) => p.isFadeHaunt && p.ownerIsLocal && !p.droppedStraight);
+      if (hauntOrb) {
+        hauntOrb.droppedStraight = true;
+        hauntOrb.vel.set(0, -28.0, 0);
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return;
+      }
+    }
+
+    // 4. Toggle off currently armed ability or Tejo map if pressing the same key again
+    if (this.armedAbility && this.armedAbility.key === key) {
+      this.armedAbility = null;
+      this.initiatorChargeState = null;
+      this.skyeRegrowthActive = false;
+      this.tejoMapState = null;
+      this.emitHud();
+      return;
+    }
+
+    // 5. Skye C (Regrowth) allows re-equipping as long as pool > 0 even after initial charge was spent
+    const skyeCanResumeHeal =
+      def.id === 'skye_c' && this.skyeRegrowthPool > 0 && (state.charges > 0 || this.skyeRegrowthPool < INITIATOR_CONSTANTS.skye.regrowthMaxPool);
+
+    if (!skyeCanResumeHeal && !infiniteAbil) {
+      if (state.cooldownRemaining > 0) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      if (key === 'X') {
+        if (state.charges <= 0 && this.ultPoints < this.ultMaxPoints) {
+          audioEngine.playUiClick(false);
+          return;
+        }
+      } else if (state.charges <= 0) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+    }
+
+    const ctrl = getInitiatorControlConfig(def.id);
+    this.isScoped = false;
+    this.isAds = false;
+    this.scopeZoomLevel = 1;
+    this.updateCameraFov();
+    this.initiatorChargeState = null;
+    this.skyeRegrowthActive = false;
+    this.tejoMapState = null;
+
+    // 6. KAY/O X (NULL/cmd): Instant activation!
+    if (def.id === 'kayo_x') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.armedAbility = null;
+      this.kayoCommandTimer = INITIATOR_CONSTANTS.kayo.nullCmdDurationSec;
+      this.kayoPulseAccum = 0.05; // immediate first pulse
+      this.healFlash = 0.5;
+      this.spawnImpact(this.playerPos.clone().setY(1.2), 0x38bdf8);
+      audioEngine.playAbility('recon');
+      this.emitHud();
+      return;
+    }
+
+    // 7. Sova X (Hunter's Fury): Equip 6s window with 3 wall-piercing shots
+    if (def.id === 'sova_x') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.armedAbility = null;
+      this.sovaFuryTimer = INITIATOR_CONSTANTS.sova.furyWindowSec;
+      this.sovaFuryShotsLeft = INITIATOR_CONSTANTS.sova.furyMaxShots;
+      this.sovaFuryShotCd = 0;
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+
+    // 8. Tejo E (Guided Salvo) & Tejo X (Armageddon): Open AR Target / Tactical Map Overlay
+    if (def.id === 'tejo_e' || def.id === 'tejo_x') {
+      const isSalvo = def.id === 'tejo_e';
+      const rangeM = isSalvo
+        ? INITIATOR_CONSTANTS.tejo.salvoMapRange
+        : INITIATOR_CONSTANTS.tejo.armageddonMapRange;
+      const fwdX = -Math.sin(this.playerYaw);
+      const fwdZ = -Math.cos(this.playerYaw);
+      this.armedAbility = {
+        key,
+        abilityId: def.id,
+        nameJa: def.nameJa,
+        hintJa: ctrl?.hintJa ?? '',
+      };
+      this.tejoMapState = {
+        mode: isSalvo ? 'salvo' : 'armageddon',
+        key,
+        rangeMeters: rangeM,
+        cursorX: THREE.MathUtils.clamp(this.playerPos.x + fwdX * 14, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5),
+        cursorZ: THREE.MathUtils.clamp(this.playerPos.z + fwdZ * 14, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5),
+        targets: [],
+        maxTargets: isSalvo
+          ? Math.min(INITIATOR_CONSTANTS.tejo.salvoMaxTargets, infiniteAbil ? 2 : Math.max(1, state.charges))
+          : 2,
+        startPoint: null,
+      };
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+
+    // 9. All other Initiator abilities arm cleanly (equip -> LMB/RMB)
+    if (def.id === 'sova_q' || def.id === 'sova_e') {
+      this.sovaBoltBounces = 0;
+    }
+    this.armedAbility = {
+      key,
+      abilityId: def.id,
+      nameJa: def.nameJa,
+      hintJa: ctrl?.hintJa ?? '左クリックで発動',
+    };
+    audioEngine.playUiClick(true);
+    this.emitHud();
+  }
+
+  private handleArmedInitiatorFire(button: 'primary' | 'secondary') {
+    if (!this.armedAbility || !this.playerAlive) return;
+    const { key, abilityId } = this.armedAbility;
+    const def = AGENTS[this.playerAgent].abilities.find((a) => a.key === key);
+    const state = this.abilities.find((a) => a.key === key);
+    if (!def || !state) {
+      this.armedAbility = null;
+      return;
+    }
+    const infiniteAbil =
+      this.mode === 'practice'
+        ? this.practiceController.getConfig().infiniteAbilities !== false
+        : Boolean(this.customMatchConfig?.infiniteAbilities);
+
+    // Sova Q / E: RMB cycles bounce count (0 -> 1 -> 2 -> 0); LMB starts hold-to-charge
+    if (abilityId === 'sova_q' || abilityId === 'sova_e') {
+      if (button === 'secondary') {
+        this.sovaBoltBounces = ((this.sovaBoltBounces + 1) % 3) as 0 | 1 | 2;
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return;
+      }
+      this.initiatorChargeState = {
+        abilityId,
+        key,
+        ratio: 0,
+        maxChargeSec: INITIATOR_CONSTANTS.sova.boltChargeSec,
+        labelJa: abilityId === 'sova_q' ? 'ショックボルト飛距離' : 'リコンボルト飛距離',
+      };
+      this.emitHud();
+      return;
+    }
+
+    // Breach E (Fault Line): LMB starts hold-to-charge straight distance
+    if (abilityId === 'breach_e') {
+      if (button === 'secondary') return;
+      this.initiatorChargeState = {
+        abilityId: 'breach_e',
+        key,
+        ratio: 0,
+        maxChargeSec: INITIATOR_CONSTANTS.breach.faultLineChargeSec,
+        labelJa: 'フォールトライン飛距離',
+      };
+      this.emitHud();
+      return;
+    }
+
+    // Skye C (Regrowth): LMB hold channels heal to visible allies (up to 100 HP pool)
+    if (abilityId === 'skye_c') {
+      if (button === 'secondary') return;
+      if (this.skyeRegrowthPool <= 0) {
+        this.armedAbility = null;
+        audioEngine.playUiClick(false);
+        this.emitHud();
+        return;
+      }
+      if (state.charges > 0 && this.skyeRegrowthPool >= INITIATOR_CONSTANTS.skye.regrowthMaxPool) {
+        if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) {
+          this.armedAbility = null;
+          this.emitHud();
+          return;
+        }
+      }
+      this.skyeRegrowthActive = true;
+      audioEngine.playAbility('heal');
+      this.emitHud();
+      return;
+    }
+
+    // Primary-only Initiator abilities ignore RMB
+    const primaryOnly = new Set([
+      'sova_c',
+      'breach_c',
+      'breach_q',
+      'breach_x',
+      'skye_q',
+      'skye_e',
+      'skye_x',
+      'kayo_e',
+      'fade_c',
+      'fade_q',
+      'fade_e',
+      'fade_x',
+      'gekko_e',
+      'gekko_x',
+      'tejo_c',
+    ]);
+    if (button === 'secondary' && primaryOnly.has(abilityId)) return;
+
+    // Wall-target validation for Breach C (Aftershock) & Breach Q (Flashpoint) BEFORE consuming charge
+    const lookDir = this.getPlayerLookDir();
+    const eyeOrigin = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+
+    let breachExitPoint: THREE.Vector3 | null = null;
+    if (abilityId === 'breach_c' || abilityId === 'breach_q') {
+      const maxRange =
+        abilityId === 'breach_c'
+          ? INITIATOR_CONSTANTS.breach.aftershockMaxWallRange
+          : INITIATOR_CONSTANTS.breach.flashpointMaxWallRange;
+      let hitPt: THREE.Vector3 | null = null;
+      if (this.driveArena) {
+        const hit = this.driveArena.physics.raycast(eyeOrigin, lookDir, maxRange);
+        if (hit) hitPt = hit.point.clone();
+      } else {
+        _raycaster.set(eyeOrigin, lookDir);
+        _raycaster.far = maxRange;
+        const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+        if (hits.length > 0) hitPt = hits[0].point.clone();
+      }
+      if (!hitPt) {
+        // Fallback: allow aiming close to wall/floor surface
+        audioEngine.playUiClick(false);
+        this.initiatorIntelAlert = { textJa: '壁や床に照準を合わせてください', timer: 1.5 };
+        this.emitHud();
+        return;
+      }
+      // Project through the wall to emerge cleanly on the opposite side (step along lookDir up to 6m)
+      breachExitPoint = hitPt.clone().addScaledVector(lookDir, 1.8);
+      for (let step = 0.8; step <= 6.5; step += 0.45) {
+        const probe = hitPt.clone().addScaledVector(lookDir, step);
+        if (!this.isPointInsideWall(probe)) {
+          breachExitPoint = probe;
+          break;
+        }
+      }
+    }
+
+    // Consume charge now
+    if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) {
+      this.armedAbility = null;
+      this.emitHud();
+      return;
+    }
+
+    const spec = getAbilitySpec(def.id, def.effect);
+    this.armedAbility = null;
+    this.matchAbilityUsage[key] = (this.matchAbilityUsage[key] || 0) + 1;
+
+    // --- Controlled Drone / Creature POV launches ---
+    if (abilityId === 'sova_c' || abilityId === 'skye_q' || abilityId === 'gekko_x' || abilityId === 'tejo_c') {
+      this.spawnControlledDrone(abilityId);
+      this.emitHud();
+      return;
+    }
+
+    // --- Breach C: Aftershock (wall-piercing 2.2s charge -> 3 sequential blasts, 60 dmg each to EVERYONE) ---
+    if (abilityId === 'breach_c' && breachExitPoint) {
+      this.spawnInitiatorBeacon({
+        kind: 'breach_aftershock',
+        pos: breachExitPoint,
+        dir: lookDir.clone(),
+        ownerTeam: this.playerTeam,
+        ownerName: 'YOU',
+        ownerIsLocal: true,
+        warmupTimer: INITIATOR_CONSTANTS.breach.aftershockChargeSec,
+        pulseTimer: 0,
+        pulsesLeft: INITIATOR_CONSTANTS.breach.aftershockBursts,
+        activeTimer: 4.5,
+        radius: INITIATOR_CONSTANTS.breach.aftershockRadius,
+        damage: INITIATOR_CONSTANTS.breach.aftershockDamage,
+        color: 0xf97316,
+        casterAgentId: 'breach',
+      });
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+
+    // --- Breach Q: Flashpoint (wall-piercing 0.5s fuse -> 2.25s ORANGE flash to EVERYONE) ---
+    if (abilityId === 'breach_q' && breachExitPoint) {
+      this.spawnInitiatorBeacon({
+        kind: 'breach_flashpoint',
+        pos: breachExitPoint,
+        ownerTeam: this.playerTeam,
+        ownerName: 'YOU',
+        ownerIsLocal: true,
+        warmupTimer: INITIATOR_CONSTANTS.breach.flashpointFuseSec,
+        pulseTimer: 0,
+        pulsesLeft: 1,
+        activeTimer: 1.0,
+        radius: 2.0,
+        damage: 0,
+        color: 0xf97316,
+        casterAgentId: 'breach',
+      });
+      audioEngine.playAbility('flash');
+      this.emitHud();
+      return;
+    }
+
+    // --- Breach X: Rolling Thunder (18m wide wall-piercing cascading seismic waves -> 4s stun + knockup) ---
+    if (abilityId === 'breach_x') {
+      const horizDir = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+      this.spawnInitiatorBeacon({
+        kind: 'breach_rolling',
+        pos: this.playerPos.clone(),
+        dir: horizDir,
+        ownerTeam: this.playerTeam,
+        ownerName: 'YOU',
+        ownerIsLocal: true,
+        warmupTimer: 0.25,
+        pulseTimer: 0,
+        pulsesLeft: INITIATOR_CONSTANTS.breach.rollingThunderWaves,
+        activeTimer: 3.0,
+        radius: INITIATOR_CONSTANTS.breach.rollingThunderWidth * 0.5,
+        damage: 0,
+        range: INITIATOR_CONSTANTS.breach.rollingThunderLength,
+        width: INITIATOR_CONSTANTS.breach.rollingThunderWidth,
+        color: 0xea580c,
+        casterAgentId: 'breach',
+      });
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+
+    // --- Skye E: Guiding Light (steerable green hawk while LMB held; stops on wall; E recast flashes!) ---
+    if (abilityId === 'skye_e') {
+      this.spawnProjectile(
+        'flash',
+        this.playerPos,
+        lookDir,
+        INITIATOR_CONSTANTS.skye.guidingLightSpeed,
+        this.playerTeam,
+        'YOU',
+        spec,
+        0,
+        true,
+        'E',
+        'skye'
+      );
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'skye_e';
+        proj.isSkyeHawk = true;
+        proj.holdKeyToGuide = 'fire';
+        proj.gravity = 0;
+        proj.life = INITIATOR_CONSTANTS.skye.guidingLightFlightSec;
+        proj.vel.copy(lookDir).multiplyScalar(INITIATOR_CONSTANTS.skye.guidingLightSpeed);
+      }
+      audioEngine.playAbility('flash');
+      this.emitHud();
+      return;
+    }
+
+    // --- Skye X: Seekers (3 autonomous homing seekers tracking 3 distinct closest enemies, 150HP, 7m nearsight) ---
+    if (abilityId === 'skye_x') {
+      const enemies = this.actors
+        .filter((a) => a.alive && a.team !== this.playerTeam)
+        .sort((a, b) => a.pos.distanceTo(this.playerPos) - b.pos.distanceTo(this.playerPos));
+      for (let idx = 0; idx < INITIATOR_CONSTANTS.skye.seekersCount; idx++) {
+        const angOffset = (idx - 1) * 0.28;
+        const d = lookDir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), angOffset);
+        this.spawnSeeker(this.playerPos, d, this.playerTeam, 'YOU', spec, true);
+        const sk = this.seekers[this.seekers.length - 1];
+        if (sk) {
+          sk.isSkyeSeeker = true;
+          sk.abilityId = 'skye_x';
+          sk.life = INITIATOR_CONSTANTS.skye.seekersDurationSec;
+          sk.hp = INITIATOR_CONSTANTS.skye.seekersHp;
+          sk.maxHp = INITIATOR_CONSTANTS.skye.seekersHp;
+          sk.assignedTargetId = enemies[idx % Math.max(1, enemies.length)]?.id ?? null;
+          const depId = `dep_skye_seeker_${Date.now()}_${idx}`;
+          sk.deployableId = depId;
+          sk.mesh.traverse((o) => {
+            o.userData.deployableId = depId;
+          });
+        }
+      }
+      audioEngine.playAbility('recon');
+      this.emitHud();
+      return;
+    }
+
+    // --- KAY/O C: FRAG/ment (LMB overhand / RMB underhand, bounces off walls, 4 bursts over 4s, center 60dmg) ---
+    if (abilityId === 'kayo_c') {
+      const underhand = button === 'secondary';
+      const spd = underhand ? 12.5 : 23.0;
+      const throwDir = lookDir.clone();
+      throwDir.y = underhand ? Math.max(0.06, throwDir.y * 0.5 + 0.08) : throwDir.y + 0.14;
+      throwDir.normalize();
+      this.spawnProjectile('molotov', this.playerPos, throwDir, spd, this.playerTeam, 'YOU', spec, 16, true, 'C', 'kayo');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'kayo_c';
+        proj.isKayoFrag = true;
+        proj.bouncesLeft = 2;
+        proj.life = 4.0;
+      }
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+
+    // --- KAY/O Q: FLASH/drive (LMB overhand 1.6s/2.25s blind; RMB underhand 1.0s/1.5s blind; bounce clamps to 0.8s) ---
+    if (abilityId === 'kayo_q') {
+      const underhand = button === 'secondary';
+      const spd = underhand ? 13.5 : 25.0;
+      const throwDir = lookDir.clone();
+      throwDir.y = underhand ? Math.max(0.08, throwDir.y * 0.55 + 0.1) : throwDir.y + 0.12;
+      throwDir.normalize();
+      const flashSpec: AbilitySpec = {
+        ...spec,
+        applyBlind: underhand
+          ? INITIATOR_CONSTANTS.kayo.flashSecondaryBlindSec
+          : INITIATOR_CONSTANTS.kayo.flashPrimaryBlindSec,
+      };
+      this.spawnProjectile('flash', this.playerPos, throwDir, spd, this.playerTeam, 'YOU', flashSpec, 14, true, 'Q', 'kayo');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'kayo_q';
+        proj.isKayoFlash = true;
+        proj.bouncesLeft = 2;
+        proj.postBounceFuseSec = INITIATOR_CONSTANTS.kayo.flashBounceFuseSec;
+        proj.life = underhand
+          ? INITIATOR_CONSTANTS.kayo.flashSecondaryFuseSec
+          : INITIATOR_CONSTANTS.kayo.flashPrimaryFuseSec;
+      }
+      audioEngine.playAbility('flash');
+      this.emitHud();
+      return;
+    }
+
+    // --- KAY/O E: ZERO/point (knife sticks to wall/floor/ceiling -> 1s warmup -> 15m wall-piercing 8s suppress + count) ---
+    if (abilityId === 'kayo_e') {
+      this.spawnProjectile('suppress', this.playerPos, lookDir, 32.0, this.playerTeam, 'YOU', spec, 10.5, true, 'E', 'kayo');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'kayo_e';
+        proj.isKayoKnife = true;
+        proj.bouncesLeft = 0;
+        proj.life = 4.0;
+      }
+      audioEngine.playAbility('recon');
+      this.emitHud();
+      return;
+    }
+
+    // --- Fade C: Prowler (LMB tap straight / LMB hold mouse steer; locks onto enemies or 12s Fade trails -> 2.75s nearsight) ---
+    if (abilityId === 'fade_c') {
+      this.spawnSeeker(this.playerPos, lookDir, this.playerTeam, 'YOU', spec, true);
+      const sk = this.seekers[this.seekers.length - 1];
+      if (sk) {
+        sk.isFadeProwler = true;
+        sk.holdFireToSteer = true;
+        sk.abilityId = 'fade_c';
+        sk.life = INITIATOR_CONSTANTS.fade.prowlerDurationSec;
+        sk.hp = INITIATOR_CONSTANTS.fade.prowlerHp;
+        sk.maxHp = INITIATOR_CONSTANTS.fade.prowlerHp;
+        const horiz = new THREE.Vector3(lookDir.x, 0, lookDir.z).normalize();
+        sk.vel.copy(horiz).multiplyScalar(INITIATOR_CONSTANTS.fade.prowlerSpeed);
+        const depId = `dep_fade_prowler_${Date.now()}`;
+        sk.deployableId = depId;
+        sk.mesh.traverse((o) => {
+          o.userData.deployableId = depId;
+        });
+      }
+      audioEngine.playAbility('recon');
+      this.emitHud();
+      return;
+    }
+
+    // --- Fade Q (Seize) & Fade E (Haunt): arc throw, re-press Q/E mid-air to drop straight down! ---
+    if (abilityId === 'fade_q' || abilityId === 'fade_e') {
+      const isSeize = abilityId === 'fade_q';
+      const throwDir = lookDir.clone();
+      throwDir.y += 0.14;
+      throwDir.normalize();
+      this.spawnProjectile(
+        isSeize ? 'vortex_pull' : 'recon_dart',
+        this.playerPos,
+        throwDir,
+        24.0,
+        this.playerTeam,
+        'YOU',
+        spec,
+        15.0,
+        true,
+        key,
+        'fade'
+      );
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = abilityId;
+        if (isSeize) proj.isFadeSeize = true;
+        else proj.isFadeHaunt = true;
+        proj.bouncesLeft = 1; // bounces off vertical walls, lands on horizontal floors
+        proj.life = 4.0;
+      }
+      audioEngine.playAbility('recon');
+      this.emitHud();
+      return;
+    }
+
+    // --- Fade X: Nightfall (giant 16m wide wall/floor piercing nightmare wave: 12s decay 75 + deafen + trail/recon) ---
+    if (abilityId === 'fade_x') {
+      const horizDir = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+      this.spawnProjectile('wave_blind', this.playerPos, horizDir, 22.0, this.playerTeam, 'YOU', spec, 0, true, 'X', 'fade');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'fade_x';
+        proj.isFadeNightfall = true;
+        proj.piercesWalls = true;
+        proj.gravity = 0;
+        proj.vel.copy(horizDir).multiplyScalar(22.0);
+        proj.life = INITIATOR_CONSTANTS.fade.nightfallLength / 22.0;
+        proj.mesh.scale.set(16, 4.5, 2.5);
+      }
+      audioEngine.playAbility('recon');
+      this.emitHud();
+      return;
+    }
+
+    // --- Gekko C: Mosh Pit (LMB overhand / RMB underhand -> 3s ring -> 150dmg lethal blast) ---
+    if (abilityId === 'gekko_c') {
+      const underhand = button === 'secondary';
+      const spd = underhand ? 12.5 : 22.0;
+      const throwDir = lookDir.clone();
+      throwDir.y = underhand ? Math.max(0.06, throwDir.y * 0.5 + 0.08) : throwDir.y + 0.14;
+      throwDir.normalize();
+      this.spawnProjectile('molotov', this.playerPos, throwDir, spd, this.playerTeam, 'YOU', spec, 16.0, true, 'C', 'gekko');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'gekko_c';
+        proj.isGekkoMosh = true;
+        proj.bouncesLeft = 1;
+        proj.life = 4.0;
+      }
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+
+    // --- Gekko Q: Wingman (LMB forward bounce+stun; RMB plant/defuse spike!) ---
+    if (abilityId === 'gekko_q') {
+      this.spawnSeeker(this.playerPos, lookDir, this.playerTeam, 'YOU', spec, true, 'Q');
+      const sk = this.seekers[this.seekers.length - 1];
+      if (sk) {
+        sk.isGekkoWingman = true;
+        sk.abilityId = 'gekko_q';
+        sk.life = INITIATOR_CONSTANTS.gekko.wingmanDurationSec;
+        sk.hp = INITIATOR_CONSTANTS.gekko.wingmanHp;
+        sk.maxHp = INITIATOR_CONSTANTS.gekko.wingmanHp;
+        sk.stun = INITIATOR_CONSTANTS.gekko.wingmanStunSec;
+        sk.radius = INITIATOR_CONSTANTS.gekko.wingmanStunRadius;
+        const depId = `dep_gekko_wingman_${Date.now()}`;
+        sk.deployableId = depId;
+        sk.mesh.traverse((o) => {
+          o.userData.deployableId = depId;
+        });
+
+        if (button === 'secondary') {
+          // RMB: Check if Defender aiming at planted spike (defuse) or Attacker aiming at a site while carrying spike (plant)
+          if (
+            this.playerTeam === 'defenders' &&
+            this.spikeState === 'planted' &&
+            this.playerPos.distanceTo(this.spikePos) <= 22.0
+          ) {
+            sk.wingmanTask = 'defuse';
+            sk.wingmanTaskPos = this.spikePos.clone();
+            sk.wingmanTaskTimer = 3.5;
+            sk.life = 9.0;
+            this.initiatorIntelAlert = { textJa: 'ウィングマンがスパイク解除に向かっています', timer: 2.5 };
+          } else if (
+            this.playerTeam === 'attackers' &&
+            this.spikeState === 'carried' &&
+            this.spikeCarrierId === 'player'
+          ) {
+            const targetSite = this.map.sites
+              .slice()
+              .sort(
+                (a, b) =>
+                  Math.hypot(a.x - this.playerPos.x, a.z - this.playerPos.z) -
+                  Math.hypot(b.x - this.playerPos.x, b.z - this.playerPos.z)
+              )[0];
+            if (targetSite && Math.hypot(targetSite.x - this.playerPos.x, targetSite.z - this.playerPos.z) <= 26.0) {
+              sk.wingmanTask = 'plant';
+              sk.wingmanTaskPos = new THREE.Vector3(targetSite.x, this.playerPos.y, targetSite.z);
+              sk.wingmanTaskTimer = 3.5;
+              sk.life = 9.0;
+              this.initiatorIntelAlert = { textJa: `ウィングマンが${targetSite.id}サイトへスパイク設置に向かっています`, timer: 2.5 };
+            } else {
+              sk.wingmanTask = 'seek';
+            }
+          } else {
+            sk.wingmanTask = 'seek';
+          }
+        } else {
+          sk.wingmanTask = 'seek';
+        }
+      }
+      audioEngine.playAbility('recon');
+      this.emitHud();
+      return;
+    }
+
+    // --- Gekko E: Dizzy (throws diagonally upward -> 0.5s charge -> plasma blind 2s at LoS enemies -> drops 15s orb) ---
+    if (abilityId === 'gekko_e') {
+      const upDir = lookDir.clone();
+      upDir.y = Math.max(0.32, upDir.y + 0.36);
+      upDir.normalize();
+      this.spawnProjectile('flash', this.playerPos, upDir, 15.5, this.playerTeam, 'YOU', spec, 6.2, true, 'E', 'gekko');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'gekko_e';
+        proj.isGekkoDizzy = true;
+        proj.dizzyChargeTimer = INITIATOR_CONSTANTS.gekko.dizzyChargeSec;
+        proj.dizzyFired = false;
+        proj.life = INITIATOR_CONSTANTS.gekko.dizzyFlightSec;
+      }
+      audioEngine.playAbility('flash');
+      this.emitHud();
+      return;
+    }
+
+    // --- Tejo Q: Special Delivery (LMB sticks immediately; RMB bounces once then sticks -> 0.8s fuse -> 20-35dmg + 2.5s stun) ---
+    if (abilityId === 'tejo_q') {
+      const bounceOnce = button === 'secondary';
+      this.spawnProjectile('shock', this.playerPos, lookDir, 26.0, this.playerTeam, 'YOU', spec, 14.0, true, 'Q', 'tejo');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'tejo_q';
+        proj.isTejoDelivery = true;
+        proj.stickyInitiator = true;
+        proj.bouncesLeft = bounceOnce ? 1 : 0;
+        proj.life = 4.5;
+      }
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+  }
+
+  private releaseChargedInitiatorAbility() {
+    if (!this.initiatorChargeState || !this.playerAlive) return;
+    const ch = this.initiatorChargeState;
+    this.initiatorChargeState = null;
+
+    const def = AGENTS[this.playerAgent].abilities.find((a) => a.key === ch.key);
+    const state = this.abilities.find((a) => a.key === ch.key);
+    if (!def || !state) {
+      this.armedAbility = null;
+      this.emitHud();
+      return;
+    }
+    const infiniteAbil =
+      this.mode === 'practice'
+        ? this.practiceController.getConfig().infiniteAbilities !== false
+        : Boolean(this.customMatchConfig?.infiniteAbilities);
+    if (!this.consumeAbilityCharge(ch.key, def, state, infiniteAbil)) {
+      this.armedAbility = null;
+      this.emitHud();
+      return;
+    }
+
+    this.armedAbility = null;
+    this.matchAbilityUsage[ch.key] = (this.matchAbilityUsage[ch.key] || 0) + 1;
+    const spec = getAbilitySpec(def.id, def.effect);
+    const lookDir = this.getPlayerLookDir();
+
+    if (ch.abilityId === 'sova_q' || ch.abilityId === 'sova_e') {
+      const spd = computeSovaBoltSpeed(ch.ratio);
+      const isRecon = ch.abilityId === 'sova_e';
+      this.spawnProjectile(
+        isRecon ? 'recon_dart' : 'shock',
+        this.playerPos,
+        lookDir,
+        spd,
+        this.playerTeam,
+        'YOU',
+        spec,
+        11.0,
+        true,
+        ch.key,
+        'sova'
+      );
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = ch.abilityId;
+        proj.bouncesLeft = this.sovaBoltBounces;
+        proj.life = 5.0;
+        if (isRecon) proj.isSovaRecon = true;
+      }
+      audioEngine.playAbility(isRecon ? 'recon' : 'shock');
+    } else if (ch.abilityId === 'breach_e') {
+      const range = computeBreachFaultLineRange(ch.ratio);
+      const horizDir = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+      this.spawnInitiatorBeacon({
+        kind: 'breach_faultline',
+        pos: this.playerPos.clone(),
+        dir: horizDir,
+        ownerTeam: this.playerTeam,
+        ownerName: 'YOU',
+        ownerIsLocal: true,
+        warmupTimer: INITIATOR_CONSTANTS.breach.faultLineDelaySec,
+        pulseTimer: 0,
+        pulsesLeft: 1,
+        activeTimer: 1.5,
+        radius: INITIATOR_CONSTANTS.breach.faultLineWidth * 0.5,
+        damage: 0,
+        range,
+        width: INITIATOR_CONSTANTS.breach.faultLineWidth,
+        color: 0xf97316,
+        casterAgentId: 'breach',
+      });
+      audioEngine.playAbility('shock');
+    }
+    this.emitHud();
+  }
+
+  private fireSovaHuntersFury() {
+    if (this.sovaFuryTimer <= 0 || this.sovaFuryShotsLeft <= 0 || this.sovaFuryShotCd > 0) return;
+    this.sovaFuryShotsLeft -= 1;
+    this.sovaFuryShotCd = INITIATOR_CONSTANTS.sova.furyShotCooldownSec;
+    const lookDir = this.getPlayerLookDir();
+    const start = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+    const range = INITIATOR_CONSTANTS.sova.furyRange;
+    const end = start.clone().addScaledVector(lookDir, range);
+
+    // Wide glowing blue wall-piercing energy beam visual
+    this.spawnTracer(start, end, 0x38bdf8, { isAbilityBeam: true });
+    this.spawnImpact(end, 0x38bdf8);
+
+    // Infinite wall/floor piercing hit check along ray cylinder (radius 1.85m) -> 80 dmg + 4.5s recon
+    const beamRad = INITIATOR_CONSTANTS.sova.furyBeamRadius;
+    this.actors.forEach((b) => {
+      if (!b.alive || b.team === this.playerTeam) return;
+      const targetCenter = new THREE.Vector3(b.pos.x, b.pos.y + 1.0, b.pos.z);
+      const toT = targetCenter.clone().sub(start);
+      const projLen = toT.dot(lookDir);
+      if (projLen >= 0 && projLen <= range) {
+        const closest = start.clone().addScaledVector(lookDir, projLen);
+        if (closest.distanceTo(targetCenter) <= beamRad) {
+          this.applyDamageToActor(b, INITIATOR_CONSTANTS.sova.furyDamage, false, 'YOU', this.playerTeam, 'ability');
+          b.reconTimer = Math.max(b.reconTimer, INITIATOR_CONSTANTS.sova.furyReconSec);
+        }
+      }
+    });
+
+    // Slight recoil kick
+    this.recoilPitchKick = Math.min(0.18, this.recoilPitchKick + 0.065);
+    audioEngine.playAbility('shock');
+    if (this.sovaFuryShotsLeft <= 0) {
+      this.sovaFuryTimer = 0;
+    }
+    this.emitHud();
+  }
+
+  private spawnControlledDrone(kind: 'sova_c' | 'skye_q' | 'gekko_x' | 'tejo_c') {
+    if (this.controlledDrone) this.exitControlledDrone(false);
+    const ctrl = getInitiatorControlConfig(kind);
+    const cfgMap = {
+      sova_c: {
+        nameJa: 'オウルドローン',
+        dur: INITIATOR_CONSTANTS.sova.droneDurationSec,
+        hp: INITIATOR_CONSTANTS.sova.droneHp,
+        color: 0x38bdf8,
+        yOff: 1.5,
+      },
+      skye_q: {
+        nameJa: 'トレイルブレイザー',
+        dur: INITIATOR_CONSTANTS.skye.trailblazerDurationSec,
+        hp: INITIATOR_CONSTANTS.skye.trailblazerHp,
+        color: 0x22c55e,
+        yOff: 0.65,
+      },
+      gekko_x: {
+        nameJa: 'スラッシュ',
+        dur: INITIATOR_CONSTANTS.gekko.thrashDurationSec,
+        hp: INITIATOR_CONSTANTS.gekko.thrashHp,
+        color: 0xa3e635,
+        yOff: 0.75,
+      },
+      tejo_c: {
+        nameJa: 'ステルスドローン',
+        dur: INITIATOR_CONSTANTS.tejo.droneDurationSec,
+        hp: INITIATOR_CONSTANTS.tejo.droneHp,
+        color: 0xf59e0b,
+        yOff: 0.9,
+      },
+    }[kind];
+
+    const mesh = new THREE.Group();
+    const body = new THREE.Mesh(
+      new THREE.SphereGeometry(0.36, 14, 12),
+      new THREE.MeshStandardMaterial({
+        color: cfgMap.color,
+        emissive: cfgMap.color,
+        emissiveIntensity: 0.65,
+      })
+    );
+    mesh.add(body);
+    const depId = `dep_drone_${kind}_${Date.now()}`;
+    body.userData.deployableId = depId;
+
+    const fwdX = -Math.sin(this.playerYaw);
+    const fwdZ = -Math.cos(this.playerYaw);
+    const startPos = new THREE.Vector3(
+      this.playerPos.x + fwdX * 1.4,
+      this.playerPos.y + cfgMap.yOff,
+      this.playerPos.z + fwdZ * 1.4
+    );
+    mesh.position.copy(startPos);
+    this.scene.add(mesh);
+
+    this.controlledDrone = {
+      kind,
+      nameJa: cfgMap.nameJa,
+      hintJa: ctrl?.activeHintJa ?? '',
+      pos: startPos,
+      yaw: this.playerYaw,
+      pitch: 0,
+      timer: cfgMap.dur,
+      hp: cfgMap.hp,
+      maxHp: cfgMap.hp,
+      actionCd: 0,
+      depId,
+      mesh,
+    };
+
+    // Hide 1P weapon viewmodel while piloting drone POV
+    if (this.activeViewModel) {
+      this.activeViewModel.group.visible = false;
+    }
+    audioEngine.playAbility('recon');
+  }
+
+  private triggerControlledDroneAction() {
+    const dr = this.controlledDrone;
+    if (!dr || dr.actionCd > 0) return;
+    _euler.set(dr.pitch, dr.yaw, 0, 'YXZ');
+    const lookDir = new THREE.Vector3(0, 0, -1).applyEuler(_euler).normalize();
+
+    if (dr.kind === 'sova_c') {
+      // Sova C Owl Drone: LMB fires tracking dart (marks hit enemy through walls for 5s)
+      dr.actionCd = INITIATOR_CONSTANTS.sova.droneDartCooldownSec;
+      const end = dr.pos.clone().addScaledVector(lookDir, 36.0);
+      let hitBot: ActorEntity | null = null;
+      let bestDist = 36.0;
+      for (const b of this.actors) {
+        if (!b.alive || b.team === this.playerTeam) continue;
+        const center = new THREE.Vector3(b.pos.x, b.pos.y + 1.0, b.pos.z);
+        const toB = center.clone().sub(dr.pos);
+        const proj = toB.dot(lookDir);
+        if (proj > 0 && proj < bestDist) {
+          const perp = dr.pos.clone().addScaledVector(lookDir, proj).distanceTo(center);
+          if (perp < 0.85 && this.hasLineOfSight(dr.pos, center)) {
+            bestDist = proj;
+            hitBot = b;
+          }
+        }
+      }
+      this.spawnTracer(dr.pos.clone(), hitBot ? hitBot.pos.clone().setY(hitBot.pos.y + 1.0) : end, 0x38bdf8, { isAbilityBeam: true });
+      if (hitBot) {
+        hitBot.reconTimer = Math.max(hitBot.reconTimer, INITIATOR_CONSTANTS.sova.droneDartReconSec);
+        this.initiatorIntelAlert = { textJa: `ダーツ命中: ${hitBot.name} をマーキング`, timer: 2.5 };
+        audioEngine.playUiClick(true);
+      } else {
+        audioEngine.playAbility('recon');
+      }
+      this.emitHud();
+      return;
+    }
+
+    if (dr.kind === 'skye_q') {
+      // Skye Q Trailblazer: LMB lunges forward -> 30 direct dmg + 4s area stun!
+      const lungeTarget = dr.pos.clone().addScaledVector(new THREE.Vector3(lookDir.x, 0, lookDir.z).normalize(), 4.2);
+      this.spawnImpact(lungeTarget, 0x22c55e);
+      let directDone = false;
+      this.actors.forEach((b) => {
+        if (!b.alive || b.team === this.playerTeam) return;
+        const d = Math.hypot(b.pos.x - lungeTarget.x, b.pos.z - lungeTarget.z);
+        if (d <= INITIATOR_CONSTANTS.skye.trailblazerStunRadius) {
+          b.stunTimer = Math.max(b.stunTimer ?? 0, INITIATOR_CONSTANTS.skye.trailblazerStunSec);
+          if (!directDone && d <= 2.4) {
+            directDone = true;
+            this.applyDamageToActor(b, INITIATOR_CONSTANTS.skye.trailblazerDirectDmg, false, 'YOU', this.playerTeam, 'ability');
+          }
+        }
+      });
+      audioEngine.playAbility('shock');
+      this.exitControlledDrone(false);
+      this.emitHud();
+      return;
+    }
+
+    if (dr.kind === 'gekko_x') {
+      // Gekko X Thrash: LMB lunges & explodes -> 6s Detain in 5m radius, drops 15s orb (once per round)
+      const lungeTarget = dr.pos.clone().addScaledVector(new THREE.Vector3(lookDir.x, 0, lookDir.z).normalize(), 4.5);
+      this.spawnImpact(lungeTarget, 0xa3e635);
+      let detainedCount = 0;
+      this.actors.forEach((b) => {
+        if (!b.alive) return;
+        const d = Math.hypot(b.pos.x - lungeTarget.x, b.pos.z - lungeTarget.z);
+        if (d <= INITIATOR_CONSTANTS.gekko.thrashRadius) {
+          b.detainTimer = Math.max(b.detainTimer ?? 0, INITIATOR_CONSTANTS.gekko.thrashDetainSec);
+          b.stunTimer = Math.max(b.stunTimer ?? 0, INITIATOR_CONSTANTS.gekko.thrashDetainSec);
+          if (b.team !== this.playerTeam) detainedCount += 1;
+        }
+      });
+      if (detainedCount > 0) {
+        this.initiatorIntelAlert = { textJa: `スラッシュ命中: ${detainedCount}名を6秒拘束`, timer: 2.8 };
+      }
+      audioEngine.playAbility('shock');
+      this.exitControlledDrone(false);
+      this.emitHud();
+      return;
+    }
+
+    if (dr.kind === 'tejo_c') {
+      // Tejo C Stealth Drone: LMB emits 16m suppress (8s) + full reveal (6s) pulse!
+      this.spawnReconWave(dr.pos.clone(), this.playerTeam, 0xf59e0b, INITIATOR_CONSTANTS.tejo.droneReconSec);
+      let hitCount = 0;
+      this.actors.forEach((b) => {
+        if (!b.alive || b.team === this.playerTeam) return;
+        if (b.pos.distanceTo(dr.pos) <= INITIATOR_CONSTANTS.tejo.dronePulseRadius) {
+          b.suppressTimer = Math.max(b.suppressTimer ?? 0, INITIATOR_CONSTANTS.tejo.droneSuppressSec);
+          b.reconTimer = Math.max(b.reconTimer, INITIATOR_CONSTANTS.tejo.droneReconSec);
+          hitCount += 1;
+        }
+      });
+      this.initiatorIntelAlert = {
+        textJa: hitCount > 0 ? `ステルスドローン: ${hitCount}名を抑制・位置特定` : 'ステルスドローン: 範囲内に敵なし',
+        timer: 3.0,
+      };
+      audioEngine.playAbility('recon');
+      this.exitControlledDrone(false);
+      this.emitHud();
+    }
+  }
+
+  private exitControlledDrone(wasDestroyed: boolean) {
+    const dr = this.controlledDrone;
+    if (!dr) return;
+    // Gekko X Thrash drops 15s recoverable orb once per round on completion (even if expired)
+    if (dr.kind === 'gekko_x' && !this.gekkoThrashRecoveredThisRound) {
+      this.spawnGekkoRecoveryOrb(dr.pos.clone(), 'X');
+    }
+    this.disposeObj(dr.mesh);
+    this.controlledDrone = null;
+    if (wasDestroyed) {
+      this.initiatorIntelAlert = { textJa: `${dr.nameJa}が破壊されました`, timer: 2.0 };
+    }
+    // Restore 1P weapon viewmodel visibility
+    if (this.activeViewModel) {
+      this.activeViewModel.group.visible = !this.isScoped && this.isViewModelEnabled();
+    }
+  }
+
+  private handleTejoMapClick(button: 'primary' | 'secondary') {
+    const m = this.tejoMapState;
+    if (!m) return;
+    const def = AGENTS[this.playerAgent].abilities.find((a) => a.key === m.key);
+    const state = this.abilities.find((a) => a.key === m.key);
+    if (!def || !state) {
+      this.tejoMapState = null;
+      this.armedAbility = null;
+      return;
+    }
+    const infiniteAbil =
+      this.mode === 'practice'
+        ? this.practiceController.getConfig().infiniteAbilities !== false
+        : Boolean(this.customMatchConfig?.infiniteAbilities);
+
+    if (m.mode === 'salvo') {
+      if (button === 'primary') {
+        if (m.targets.length < m.maxTargets) {
+          m.targets.push({ x: m.cursorX, z: m.cursorZ });
+          audioEngine.playUiClick(true);
+        }
+        this.emitHud();
+        return;
+      }
+      // RMB: Launch Guided Salvo at pinned locations (or current cursor if 0 pinned)
+      const chosen = m.targets.length > 0 ? m.targets : [{ x: m.cursorX, z: m.cursorZ }];
+      const neededCharges = Math.min(chosen.length, m.maxTargets);
+      if (!infiniteAbil) {
+        if (state.charges < neededCharges) {
+          audioEngine.playUiClick(false);
+          return;
+        }
+        state.charges = Math.max(0, state.charges - neededCharges);
+        if (state.charges === 0 && def.cooldown) {
+          state.cooldownRemaining = def.cooldown;
+        }
+      }
+      this.matchAbilityUsage[m.key] = (this.matchAbilityUsage[m.key] || 0) + 1;
+      for (const pt of chosen.slice(0, neededCharges)) {
+        const gy = this.getSupportHeight(pt.x, pt.z, this.playerPos.y + 4, 0.25);
+        this.spawnInitiatorBeacon({
+          kind: 'tejo_salvo',
+          pos: new THREE.Vector3(pt.x, gy + 0.12, pt.z),
+          ownerTeam: this.playerTeam,
+          ownerName: 'YOU',
+          ownerIsLocal: true,
+          warmupTimer: INITIATOR_CONSTANTS.tejo.salvoArrivalSec,
+          pulseTimer: 0,
+          pulsesLeft: INITIATOR_CONSTANTS.tejo.salvoBurstsPerTarget,
+          activeTimer: 4.5,
+          radius: INITIATOR_CONSTANTS.tejo.salvoRadius,
+          damage: INITIATOR_CONSTANTS.tejo.salvoBurstDamage,
+          color: 0xf59e0b,
+          casterAgentId: 'tejo',
+        });
+      }
+      this.tejoMapState = null;
+      this.armedAbility = null;
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+
+    // Mode === 'armageddon' (Tejo X): LMB sets start -> LMB sets end -> fires cascading explosions; RMB cancels start point
+    if (button === 'secondary') {
+      if (m.startPoint) {
+        m.startPoint = null;
+        audioEngine.playUiClick(false);
+        this.emitHud();
+      }
+      return;
+    }
+    if (!m.startPoint) {
+      m.startPoint = { x: m.cursorX, z: m.cursorZ };
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+    // Second LMB confirms end point and fires Armageddon!
+    if (!this.consumeAbilityCharge(m.key, def, state, infiniteAbil)) {
+      this.tejoMapState = null;
+      this.armedAbility = null;
+      this.emitHud();
+      return;
+    }
+    this.matchAbilityUsage[m.key] = (this.matchAbilityUsage[m.key] || 0) + 1;
+    const startY = this.getSupportHeight(m.startPoint.x, m.startPoint.z, this.playerPos.y + 4, 0.25);
+    const endY = this.getSupportHeight(m.cursorX, m.cursorZ, this.playerPos.y + 4, 0.25);
+    const startVec = new THREE.Vector3(m.startPoint.x, startY + 0.12, m.startPoint.z);
+    const endVec = new THREE.Vector3(m.cursorX, endY + 0.12, m.cursorZ);
+    if (startVec.distanceTo(endVec) < 4.0) {
+      const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+      endVec.copy(startVec).addScaledVector(fwd, 20.0);
+    }
+    this.spawnInitiatorBeacon({
+      kind: 'tejo_armageddon',
+      pos: startVec,
+      endPos: endVec,
+      ownerTeam: this.playerTeam,
+      ownerName: 'YOU',
+      ownerIsLocal: true,
+      warmupTimer: INITIATOR_CONSTANTS.tejo.armageddonWarnSec,
+      pulseTimer: 0,
+      pulsesLeft: INITIATOR_CONSTANTS.tejo.armageddonWaves,
+      activeTimer: 5.0,
+      radius: INITIATOR_CONSTANTS.tejo.armageddonRadius,
+      damage: INITIATOR_CONSTANTS.tejo.armageddonDamage,
+      color: 0xea580c,
+      casterAgentId: 'tejo',
+    });
+    this.tejoMapState = null;
+    this.armedAbility = null;
+    audioEngine.playAbility('shock');
+    this.emitHud();
+  }
+
+  private detonateSkyeHawk(projIdx: number) {
+    const p = this.projectiles[projIdx];
+    if (!p) return;
+    // Count blinded enemies before/after flash to play Skye's signature confirmation audio & HUD banner!
+    let hitEnemies = 0;
+    this.actors.forEach((b) => {
+      if (b.alive && b.team !== p.ownerTeam && b.pos.distanceTo(p.pos) < 26 && this.hasLineOfSight(b.pos, p.pos)) {
+        hitEnemies += 1;
+      }
+    });
+    this.detonateFlash(p.pos, 0x22c55e, INITIATOR_CONSTANTS.skye.guidingLightBlindSec, undefined, 'skye');
+    if (hitEnemies > 0 && p.ownerIsLocal) {
+      this.initiatorIntelAlert = { textJa: `フラッシュ命中！(敵 ${hitEnemies}名 視界奪取)`, timer: 2.6 };
+      audioEngine.playPingSound(true);
+    }
+    this.disposeObj(p.mesh);
+    this.projectiles.splice(projIdx, 1);
+  }
+
+  private spawnInitiatorBeacon(opts: {
+    kind:
+      | 'sova_recon'
+      | 'breach_aftershock'
+      | 'breach_flashpoint'
+      | 'breach_faultline'
+      | 'breach_rolling'
+      | 'kayo_frag'
+      | 'kayo_knife'
+      | 'fade_seize'
+      | 'fade_haunt'
+      | 'gekko_mosh'
+      | 'tejo_delivery'
+      | 'tejo_salvo'
+      | 'tejo_armageddon';
+    pos: THREE.Vector3;
+    dir?: THREE.Vector3;
+    endPos?: THREE.Vector3;
+    ownerTeam: Team;
+    ownerName: string;
+    ownerIsLocal: boolean;
+    warmupTimer: number;
+    pulseTimer: number;
+    pulsesLeft: number;
+    activeTimer: number;
+    radius: number;
+    damage: number;
+    hp?: number;
+    maxHp?: number;
+    range?: number;
+    width?: number;
+    color: number;
+    casterAgentId?: AgentId;
+  }) {
+    const isRing =
+      opts.kind === 'gekko_mosh' ||
+      opts.kind === 'fade_seize' ||
+      opts.kind === 'kayo_frag' ||
+      opts.kind === 'tejo_salvo' ||
+      opts.kind === 'tejo_armageddon' ||
+      opts.kind === 'breach_aftershock';
+    const mesh = isRing
+      ? new THREE.Mesh(
+          new THREE.RingGeometry(Math.max(0.4, opts.radius * 0.72), opts.radius, 28),
+          new THREE.MeshBasicMaterial({
+            color: opts.color,
+            transparent: true,
+            opacity: 0.55,
+            side: THREE.DoubleSide,
+          })
+        )
+      : new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.28, 0),
+          new THREE.MeshStandardMaterial({
+            color: opts.color,
+            emissive: opts.color,
+            emissiveIntensity: 0.7,
+          })
+        );
+    if (isRing) {
+      mesh.rotation.x = -Math.PI / 2;
+    }
+    mesh.position.copy(opts.pos);
+    const id = `init_bcn_${opts.kind}_${Date.now()}_${Math.floor(Math.random() * 999)}`;
+    let depId: string | undefined;
+    if (opts.hp && opts.hp > 0) {
+      depId = `dep_${id}`;
+      mesh.userData.deployableId = depId;
+    }
+    this.scene.add(mesh);
+    this.initiatorBeacons.push({
+      id,
+      kind: opts.kind,
+      pos: opts.pos.clone(),
+      dir: opts.dir?.clone(),
+      endPos: opts.endPos?.clone(),
+      ownerTeam: opts.ownerTeam,
+      ownerName: opts.ownerName,
+      ownerIsLocal: opts.ownerIsLocal,
+      warmupTimer: opts.warmupTimer,
+      pulseTimer: opts.pulseTimer,
+      pulsesLeft: opts.pulsesLeft,
+      activeTimer: opts.activeTimer,
+      radius: opts.radius,
+      damage: opts.damage,
+      hp: opts.hp,
+      maxHp: opts.maxHp,
+      depId,
+      range: opts.range,
+      width: opts.width,
+      mesh,
+      casterAgentId: opts.casterAgentId,
+    });
+  }
+
+  private isPointInsideWall(p: THREE.Vector3): boolean {
+    if (this.driveArena) {
+      const hit = this.driveArena.physics.raycast(p, new THREE.Vector3(0, 1, 0), 0.2);
+      return Boolean(hit);
+    }
+    if (!this.map) return false;
+    for (const col of this.map.staticColliders) {
+      if (
+        p.x >= col.minX &&
+        p.x <= col.maxX &&
+        p.y >= col.minY &&
+        p.y <= col.maxY &&
+        p.z >= col.minZ &&
+        p.z <= col.maxZ
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private updateInitiatorStates(dt: number) {
+    // 1. Intel Alert timer
+    if (this.initiatorIntelAlert) {
+      this.initiatorIntelAlert.timer -= dt;
+      if (this.initiatorIntelAlert.timer <= 0) this.initiatorIntelAlert = null;
+    }
+
+    // 2. Fade 12s movement trails decay
+    this.fadeTrailTimers.forEach((rem, id) => {
+      const next = rem - dt;
+      if (next <= 0) this.fadeTrailTimers.delete(id);
+      else this.fadeTrailTimers.set(id, next);
+    });
+
+    // 3. Initiator charge bar progression (Sova Q/E & Breach E)
+    if (this.initiatorChargeState) {
+      if (!this.mouseDownLeft || !this.playerAlive) {
+        this.releaseChargedInitiatorAbility();
+      } else {
+        this.initiatorChargeState.ratio = Math.min(
+          1,
+          this.initiatorChargeState.ratio + dt / this.initiatorChargeState.maxChargeSec
+        );
+      }
+    }
+
+    // 4. Sova X Hunter's Fury timer & shot cooldown
+    if (this.sovaFuryTimer > 0) {
+      this.sovaFuryTimer = Math.max(0, this.sovaFuryTimer - dt);
+      if (this.sovaFuryTimer <= 0) {
+        this.sovaFuryShotsLeft = 0;
+      }
+    }
+    if (this.sovaFuryShotCd > 0) {
+      this.sovaFuryShotCd = Math.max(0, this.sovaFuryShotCd - dt);
+    }
+
+    // 5. Skye C Regrowth channeling (heals visible allies within 16m, NEVER self, up to 100 HP pool)
+    if (this.skyeRegrowthActive && this.playerAlive) {
+      if (!this.mouseDownLeft || this.skyeRegrowthPool <= 0) {
+        this.skyeRegrowthActive = false;
+        if (this.skyeRegrowthPool <= 0 && this.armedAbility?.abilityId === 'skye_c') {
+          this.armedAbility = null;
+        }
+      } else {
+        const healStep = Math.min(this.skyeRegrowthPool, INITIATOR_CONSTANTS.skye.regrowthHealPerSec * dt);
+        let healedAny = false;
+        this.actors.forEach((a) => {
+          if (
+            a.alive &&
+            a.team === this.playerTeam &&
+            a.hp < a.maxHp &&
+            a.pos.distanceTo(this.playerPos) <= INITIATOR_CONSTANTS.skye.regrowthRadius &&
+            this.hasLineOfSight(this.playerPos, a.pos)
+          ) {
+            a.hp = Math.min(a.maxHp, a.hp + healStep);
+            healedAny = true;
+          }
+        });
+        if (healedAny) {
+          this.skyeRegrowthPool = Math.max(0, this.skyeRegrowthPool - healStep);
+        }
+        if (this.skyeRegrowthPool <= 0) {
+          this.skyeRegrowthActive = false;
+          if (this.armedAbility?.abilityId === 'skye_c') this.armedAbility = null;
+        }
+      }
+    }
+
+    // 6. KAY/O X Downed State countdown & ally revive (ally nearby revives in 3s; expires -> die)
+    if (this.kayoDownedTimer > 0 && this.playerAlive) {
+      this.kayoDownedTimer -= dt;
+      const nearbyAlly = this.actors.find(
+        (a) => a.alive && a.team === this.playerTeam && a.pos.distanceTo(this.playerPos) <= 3.2
+      );
+      if (nearbyAlly) {
+        this.kayoReviveProgress += dt / INITIATOR_CONSTANTS.kayo.nullCmdReviveHoldSec;
+        if (this.kayoReviveProgress >= 1) {
+          this.kayoDownedTimer = 0;
+          this.kayoReviveProgress = 0;
+          this.hp = 100;
+          this.healFlash = 1.0;
+          this.initiatorIntelAlert = { textJa: `${nearbyAlly.name} がKAY/Oを蘇生！`, timer: 2.5 };
+          audioEngine.playAbility('heal');
+        }
+      } else {
+        this.kayoReviveProgress = Math.max(0, this.kayoReviveProgress - dt * 0.5);
+      }
+      if (this.kayoDownedTimer <= 0 && this.hp > 0) {
+        this.kayoDownedTimer = 0;
+        const enemyTeam: Team = this.playerTeam === 'attackers' ? 'defenders' : 'attackers';
+        this.applyDamageToPlayer(999, false, 'NULL/CMD BLEEDOUT', enemyTeam, 'ability');
+      }
+    }
+
+    // 7. Controlled Drone / Creature timer & action cooldown
+    if (this.controlledDrone) {
+      const dr = this.controlledDrone;
+      dr.timer -= dt;
+      if (dr.actionCd > 0) dr.actionCd = Math.max(0, dr.actionCd - dt);
+      if (!this.playerAlive || dr.timer <= 0 || dr.hp <= 0) {
+        this.exitControlledDrone(dr.hp <= 0);
+      }
+    }
+
+    // 8. Update Initiator Beacons (Sova Recon, Breach Aftershock/Flash/Fault/Rolling, KAY/O Frag/Knife, Fade Seize/Haunt, Gekko Mosh, Tejo Delivery/Salvo/Armageddon)
+    for (let i = this.initiatorBeacons.length - 1; i >= 0; i--) {
+      const b = this.initiatorBeacons[i];
+      b.mesh.rotation.z += dt * 1.6;
+      if (b.warmupTimer > 0) {
+        b.warmupTimer -= dt;
+        continue;
+      }
+
+      if (b.kind === 'sova_recon') {
+        b.pulseTimer -= dt;
+        if (b.pulseTimer <= 0 && b.pulsesLeft > 0) {
+          b.pulsesLeft -= 1;
+          b.pulseTimer = INITIATOR_CONSTANTS.sova.reconPulseIntervalSec;
+          this.spawnReconWave(b.pos, b.ownerTeam, 0x38bdf8, 1.5);
+          this.actors.forEach((a) => {
+            if (
+              a.alive &&
+              a.team !== b.ownerTeam &&
+              a.pos.distanceTo(b.pos) <= b.radius &&
+              this.hasLineOfSight(b.pos, a.pos)
+            ) {
+              a.reconTimer = Math.max(a.reconTimer, 1.8);
+            }
+          });
+          audioEngine.playAbility('recon');
+        }
+        if (b.pulsesLeft <= 0 && b.pulseTimer <= 0.2) {
+          this.disposeObj(b.mesh);
+          this.initiatorBeacons.splice(i, 1);
+        }
+      } else if (b.kind === 'breach_aftershock') {
+        b.pulseTimer -= dt;
+        if (b.pulseTimer <= 0 && b.pulsesLeft > 0) {
+          b.pulsesLeft -= 1;
+          b.pulseTimer = INITIATOR_CONSTANTS.breach.aftershockBurstIntervalSec;
+          this.spawnImpact(b.pos.clone(), 0xf97316);
+          audioEngine.playAbility('shock');
+          // Damages EVERYONE (allies, enemies, self) inside radius!
+          this.actors.forEach((a) => {
+            if (a.alive && a.pos.distanceTo(b.pos) <= b.radius) {
+              this.applyDamageToActor(a, b.damage, false, b.ownerName, b.ownerTeam, 'ability');
+            }
+          });
+          if (this.playerAlive && this.playerPos.distanceTo(b.pos) <= b.radius) {
+            this.applyDamageToPlayer(b.damage, false, b.ownerName, b.ownerTeam, 'ability');
+          }
+        }
+        if (b.pulsesLeft <= 0) {
+          this.disposeObj(b.mesh);
+          this.initiatorBeacons.splice(i, 1);
+        }
+      } else if (b.kind === 'breach_flashpoint') {
+        this.detonateFlash(b.pos, 0xf97316, INITIATOR_CONSTANTS.breach.flashpointBlindSec, undefined, 'breach');
+        this.disposeObj(b.mesh);
+        this.initiatorBeacons.splice(i, 1);
+      } else if (b.kind === 'breach_faultline') {
+        const dir = b.dir ?? new THREE.Vector3(0, 0, -1);
+        const right = new THREE.Vector3(-dir.z, 0, dir.x);
+        const len = b.range ?? 24.0;
+        const halfW = (b.width ?? 6.0) * 0.5;
+        this.spawnImpact(b.pos.clone().addScaledVector(dir, len * 0.5).setY(0.4), 0xf97316);
+        audioEngine.playAbility('shock');
+        // Wall-piercing linear seismic stun affects EVERYONE inside corridor
+        this.actors.forEach((a) => {
+          if (!a.alive) return;
+          const rel = a.pos.clone().sub(b.pos);
+          const along = rel.x * dir.x + rel.z * dir.z;
+          const lat = Math.abs(rel.x * right.x + rel.z * right.z);
+          if (along >= 1.2 && along <= len && lat <= halfW) {
+            a.stunTimer = Math.max(a.stunTimer ?? 0, INITIATOR_CONSTANTS.breach.faultLineStunSec);
+          }
+        });
+        if (this.playerAlive && this.playerAbilityImmuneTimer <= 0) {
+          const rel = this.playerPos.clone().sub(b.pos);
+          const along = rel.x * dir.x + rel.z * dir.z;
+          const lat = Math.abs(rel.x * right.x + rel.z * right.z);
+          if (along >= 1.2 && along <= len && lat <= halfW) {
+            this.playerStunTimer = Math.max(this.playerStunTimer, INITIATOR_CONSTANTS.breach.faultLineStunSec);
+          }
+        }
+        this.disposeObj(b.mesh);
+        this.initiatorBeacons.splice(i, 1);
+      } else if (b.kind === 'breach_rolling') {
+        b.pulseTimer -= dt;
+        if (b.pulseTimer <= 0 && b.pulsesLeft > 0) {
+          const total = INITIATOR_CONSTANTS.breach.rollingThunderWaves;
+          const waveIdx = total - b.pulsesLeft;
+          b.pulsesLeft -= 1;
+          b.pulseTimer = INITIATOR_CONSTANTS.breach.rollingThunderWaveIntervalSec;
+          const dir = b.dir ?? new THREE.Vector3(0, 0, -1);
+          const right = new THREE.Vector3(-dir.z, 0, dir.x);
+          const segLen = (b.range ?? 36.0) / total;
+          const segStart = waveIdx * segLen;
+          const segEnd = segStart + segLen + 1.5;
+          const halfW = (b.width ?? 18.0) * 0.5;
+          const waveCenter = b.pos.clone().addScaledVector(dir, segStart + segLen * 0.5);
+          this.spawnImpact(waveCenter.setY(0.5), 0xea580c);
+          audioEngine.playAbility('shock');
+          this.actors.forEach((a) => {
+            if (!a.alive) return;
+            const rel = a.pos.clone().sub(b.pos);
+            const along = rel.x * dir.x + rel.z * dir.z;
+            const lat = Math.abs(rel.x * right.x + rel.z * right.z);
+            if (along >= segStart && along <= segEnd && lat <= halfW) {
+              a.stunTimer = Math.max(a.stunTimer ?? 0, INITIATOR_CONSTANTS.breach.rollingThunderStunSec);
+              a.pos.y = Math.max(a.pos.y, 1.4);
+            }
+          });
+          if (this.playerAlive && !b.ownerIsLocal && this.playerAbilityImmuneTimer <= 0) {
+            const rel = this.playerPos.clone().sub(b.pos);
+            const along = rel.x * dir.x + rel.z * dir.z;
+            const lat = Math.abs(rel.x * right.x + rel.z * right.z);
+            if (along >= segStart && along <= segEnd && lat <= halfW) {
+              this.playerStunTimer = Math.max(this.playerStunTimer, INITIATOR_CONSTANTS.breach.rollingThunderStunSec);
+              this.playerVel.y = Math.max(this.playerVel.y, INITIATOR_CONSTANTS.breach.rollingThunderKnockupVelY);
+              this.playerGrounded = false;
+            }
+          }
+        }
+        if (b.pulsesLeft <= 0) {
+          this.disposeObj(b.mesh);
+          this.initiatorBeacons.splice(i, 1);
+        }
+      } else if (b.kind === 'kayo_frag') {
+        b.pulseTimer -= dt;
+        if (b.pulseTimer <= 0 && b.pulsesLeft > 0) {
+          b.pulsesLeft -= 1;
+          b.pulseTimer = INITIATOR_CONSTANTS.kayo.fragmentBurstIntervalSec;
+          this.detonateShock(b.pos, b.ownerTeam, b.ownerName, b.damage, b.radius, 0x38bdf8);
+          audioEngine.playAbility('shock');
+        }
+        if (b.pulsesLeft <= 0) {
+          this.disposeObj(b.mesh);
+          this.initiatorBeacons.splice(i, 1);
+        }
+      } else if (b.kind === 'kayo_knife') {
+        // Wall-piercing 15m sphere -> 8s suppress + HUD count alert!
+        this.spawnReconWave(b.pos, b.ownerTeam, 0x0ea5e9, 2.5);
+        let supCount = 0;
+        this.actors.forEach((a) => {
+          if (a.alive && a.team !== b.ownerTeam && a.pos.distanceTo(b.pos) <= b.radius) {
+            a.suppressTimer = Math.max(a.suppressTimer ?? 0, INITIATOR_CONSTANTS.kayo.zeroPointSuppressSec);
+            supCount += 1;
+          }
+        });
+        if (b.ownerIsLocal) {
+          this.initiatorIntelAlert = {
+            textJa: supCount > 0 ? `ゼロ/ポイント: 敵 ${supCount}名を8秒抑制` : 'ゼロ/ポイント: 範囲内に敵なし',
+            timer: 3.2,
+          };
+        }
+        audioEngine.playAbility('recon');
+        this.disposeObj(b.mesh);
+        this.initiatorBeacons.splice(i, 1);
+      } else if (b.kind === 'fade_seize') {
+        // 4.5s dark tether zone: tether + decay 75 + deafen
+        b.activeTimer -= dt;
+        this.actors.forEach((a) => {
+          if (!a.alive || a.team === b.ownerTeam) return;
+          const d = Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z);
+          if (d <= b.radius) {
+            a.deafenTimer = Math.max(a.deafenTimer ?? 0, 1.0);
+            if (a.hp > 25) a.hp = Math.max(25, a.hp - Math.round(INITIATOR_CONSTANTS.fade.seizeDecayAmount * dt * 0.6));
+            if (d > b.radius * 0.72) {
+              const pull = b.pos.clone().sub(a.pos).setY(0).normalize();
+              a.pos.addScaledVector(pull, 6.0 * dt);
+            }
+          }
+        });
+        if (b.activeTimer <= 0) {
+          this.disposeObj(b.mesh);
+          this.initiatorBeacons.splice(i, 1);
+        }
+      } else if (b.kind === 'fade_haunt') {
+        b.pulseTimer -= dt;
+        if (b.pulseTimer <= 0 && b.pulsesLeft > 0) {
+          b.pulsesLeft -= 1;
+          b.pulseTimer = 1.0;
+          this.spawnReconWave(b.pos, b.ownerTeam, 0x6366f1, 2.2);
+          this.actors.forEach((a) => {
+            if (
+              a.alive &&
+              a.team !== b.ownerTeam &&
+              a.pos.distanceTo(b.pos) <= b.radius &&
+              this.hasLineOfSight(b.pos, a.pos)
+            ) {
+              a.reconTimer = Math.max(a.reconTimer, 2.5);
+              this.fadeTrailTimers.set(a.id, INITIATOR_CONSTANTS.fade.hauntTrailSec);
+            }
+          });
+          audioEngine.playAbility('recon');
+        }
+        if (b.pulsesLeft <= 0 && b.pulseTimer <= 0.1) {
+          this.disposeObj(b.mesh);
+          this.initiatorBeacons.splice(i, 1);
+        }
+      } else if (b.kind === 'gekko_mosh') {
+        // Lethal 150dmg blast after 3s warning ring
+        this.detonateShock(b.pos, b.ownerTeam, b.ownerName, b.damage, b.radius, 0xa3e635);
+        audioEngine.playAbility('shock');
+        this.disposeObj(b.mesh);
+        this.initiatorBeacons.splice(i, 1);
+      } else if (b.kind === 'tejo_delivery') {
+        // 20-35 dmg + 2.5s stun
+        this.spawnImpact(b.pos.clone(), 0xf59e0b);
+        audioEngine.playAbility('shock');
+        this.actors.forEach((a) => {
+          if (!a.alive) return;
+          const d = a.pos.distanceTo(b.pos);
+          const dmg = computeTejoDeliveryDamage(d);
+          if (dmg > 0) {
+            if (a.team !== b.ownerTeam) {
+              this.applyDamageToActor(a, dmg, false, b.ownerName, b.ownerTeam, 'ability');
+            }
+            a.stunTimer = Math.max(a.stunTimer ?? 0, INITIATOR_CONSTANTS.tejo.deliveryStunSec);
+          }
+        });
+        this.disposeObj(b.mesh);
+        this.initiatorBeacons.splice(i, 1);
+      } else if (b.kind === 'tejo_salvo') {
+        b.pulseTimer -= dt;
+        if (b.pulseTimer <= 0 && b.pulsesLeft > 0) {
+          b.pulsesLeft -= 1;
+          b.pulseTimer = INITIATOR_CONSTANTS.tejo.salvoBurstIntervalSec;
+          // Drop missile tracer from sky
+          this.spawnTracer(b.pos.clone().add(new THREE.Vector3(0, 26, 0)), b.pos.clone(), 0xf59e0b, { isAbilityBeam: true });
+          this.detonateShock(b.pos, b.ownerTeam, b.ownerName, b.damage, b.radius, 0xf59e0b);
+          audioEngine.playAbility('shock');
+        }
+        if (b.pulsesLeft <= 0) {
+          this.disposeObj(b.mesh);
+          this.initiatorBeacons.splice(i, 1);
+        }
+      } else if (b.kind === 'tejo_armageddon') {
+        b.pulseTimer -= dt;
+        if (b.pulseTimer <= 0 && b.pulsesLeft > 0) {
+          const total = INITIATOR_CONSTANTS.tejo.armageddonWaves;
+          const idx = total - b.pulsesLeft;
+          b.pulsesLeft -= 1;
+          b.pulseTimer = INITIATOR_CONSTANTS.tejo.armageddonWaveIntervalSec;
+          const t = total > 1 ? idx / (total - 1) : 0;
+          const blastPos = b.pos.clone().lerp(b.endPos ?? b.pos, t);
+          this.spawnTracer(blastPos.clone().add(new THREE.Vector3(0, 28, 0)), blastPos.clone(), 0xea580c, { isAbilityBeam: true });
+          this.detonateShock(blastPos, b.ownerTeam, b.ownerName, b.damage, b.radius, 0xea580c);
+          audioEngine.playAbility('shock');
+        }
+        if (b.pulsesLeft <= 0) {
+          this.disposeObj(b.mesh);
+          this.initiatorBeacons.splice(i, 1);
+        }
+      }
+    }
+  }
+
   private updatePlayerMovement(dt: number) {
+    // Controlled Initiator Drone / Creature POV movement (freezes player body & moves drone)
+    if (this.controlledDrone && this.playerAlive) {
+      const dr = this.controlledDrone;
+      const moveX = (this.isActionHeld('moveRight') ? 1 : 0) - (this.isActionHeld('moveLeft') ? 1 : 0);
+      const moveZ = (this.isActionHeld('moveBackward') ? 1 : 0) - (this.isActionHeld('moveForward') ? 1 : 0);
+      _forward.set(-Math.sin(dr.yaw), 0, -Math.cos(dr.yaw));
+      _right.set(Math.cos(dr.yaw), 0, -Math.sin(dr.yaw));
+
+      const spd =
+        dr.kind === 'sova_c'
+          ? INITIATOR_CONSTANTS.sova.droneSpeed
+          : dr.kind === 'skye_q'
+          ? INITIATOR_CONSTANTS.skye.trailblazerSpeed
+          : dr.kind === 'gekko_x'
+          ? INITIATOR_CONSTANTS.gekko.thrashSpeed
+          : INITIATOR_CONSTANTS.tejo.droneSpeed;
+
+      _vecA.set(0, 0, 0);
+      if (dr.kind === 'skye_q') {
+        // Skye Q Trailblazer moves forward primarily on W (or WASD) and steers with mouse
+        if (moveZ < 0) _vecA.addScaledVector(_forward, 1);
+        else if (moveZ > 0) _vecA.addScaledVector(_forward, -0.45);
+        if (moveX !== 0) _vecA.addScaledVector(_right, moveX * 0.55);
+      } else {
+        _vecA.addScaledVector(_forward, -moveZ).addScaledVector(_right, moveX);
+      }
+      if (_vecA.lengthSq() > 0.001) {
+        _vecA.normalize();
+        this.moveAndSlide(dr.pos, _vecA.x * spd * dt, _vecA.z * spd * dt, 0.42);
+      }
+
+      const groundY = this.getSupportHeight(dr.pos.x, dr.pos.z, dr.pos.y + 1.0, 0.35);
+      if (dr.kind === 'sova_c') {
+        // Sova Owl Drone: Space ascends, Ctrl descends (true 3D flight!)
+        const climb = (this.isActionHeld('jump') ? 1 : 0) - (this.isActionHeld('crouch') ? 1 : 0);
+        dr.pos.y = THREE.MathUtils.clamp(dr.pos.y + climb * 6.5 * dt, groundY + 0.65, groundY + 7.5);
+      } else if (dr.kind === 'tejo_c') {
+        dr.pos.y = groundY + 0.85;
+      } else {
+        dr.pos.y = groundY + 0.68;
+      }
+      dr.pos.x = THREE.MathUtils.clamp(dr.pos.x, MAP_BOUNDS.minX + 1.0, MAP_BOUNDS.maxX - 1.0);
+      dr.pos.z = THREE.MathUtils.clamp(dr.pos.z, MAP_BOUNDS.minZ + 1.0, MAP_BOUNDS.maxZ - 1.0);
+      dr.mesh.position.copy(dr.pos);
+      dr.mesh.rotation.y = dr.yaw;
+
+      // Override camera to drone POV
+      this.camera.position.copy(dr.pos);
+      _euler.set(dr.pitch, dr.yaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_euler);
+      if (this.viewModelCamera) {
+        this.viewModelCamera.position.copy(this.camera.position);
+        this.viewModelCamera.quaternion.copy(this.camera.quaternion);
+        this.viewModelCamera.updateMatrixWorld();
+      }
+      return;
+    }
+
+    // KAY/O Downed state freezes player movement cleanly
+    if (this.kayoDownedTimer > 0 && this.playerAlive) {
+      this.playerVel.set(0, 0, 0);
+      this.camera.position.set(this.playerPos.x, this.playerPos.y + 0.65, this.playerPos.z);
+      _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_euler);
+      return;
+    }
+
     const wId = this.getCurrentWeaponId();
     const weaponCfg = WEAPONS[wId];
     const isWalking = this.isActionHeld('walk');
@@ -16617,8 +18616,55 @@ export class TacticalGameEngine {
         if (p.requireBounceToFlash) {
           // Yoru Blindside (Q): activates 0.6s after bouncing
           p.life = Math.min(p.life, p.postBounceFuseSec ?? DUELIST_CONSTANTS.yoru.blindsidePostBounceFuseSec);
+        } else if (p.isKayoFlash) {
+          // KAY/O FLASH/drive (Q): clamps remaining fuse to 0.8s after bounce
+          p.life = Math.min(p.life, p.postBounceFuseSec ?? INITIATOR_CONSTANTS.kayo.flashBounceFuseSec);
         } else if (p.kind === 'flash' && p.abilityId !== 'hush_q') {
           p.life = Math.min(p.life, 0.35);
+        }
+        continue;
+      }
+
+      // Skye E Guiding Light Hawk: stops on wall/floor and waits for E recast (or expires)
+      if (p.isSkyeHawk) {
+        if (hitWall || hitFloor) {
+          p.skyeHawkStopped = true;
+          p.vel.set(0, 0, 0);
+        }
+        if (p.life <= 0) {
+          this.detonateSkyeHawk(i);
+        }
+        continue;
+      }
+
+      // Gekko E Dizzy: charges for 0.5s mid-air, fires plasma blind at LoS enemies (2s), drops 15s orb on landing/expiry
+      if (p.isGekkoDizzy) {
+        if (!p.dizzyFired) {
+          p.dizzyChargeTimer = (p.dizzyChargeTimer ?? 0.5) - dt;
+          if (p.dizzyChargeTimer <= 0) {
+            p.dizzyFired = true;
+            let hitAny = false;
+            this.actors.forEach((b) => {
+              if (
+                b.alive &&
+                b.team !== p.ownerTeam &&
+                b.pos.distanceTo(p.pos) <= INITIATOR_CONSTANTS.gekko.dizzySightRange &&
+                this.hasLineOfSight(p.pos, b.pos)
+              ) {
+                b.blindTimer = Math.max(b.blindTimer, INITIATOR_CONSTANTS.gekko.dizzyBlindSec);
+                this.spawnTracer(p.pos.clone(), b.pos.clone().setY(b.pos.y + 1.4), 0x38bdf8, { isAbilityBeam: true });
+                hitAny = true;
+              }
+            });
+            if (hitAny) audioEngine.playAbility('flash');
+          }
+        }
+        if (hitFloor || hitWall || p.life <= 0) {
+          if (p.ownerIsLocal) {
+            this.spawnGekkoRecoveryOrb(p.pos.clone(), 'E');
+          }
+          this.disposeObj(p.mesh);
+          this.projectiles.splice(i, 1);
         }
         continue;
       }
@@ -16653,6 +18699,25 @@ export class TacticalGameEngine {
         this.disposeObj(p.mesh);
         this.projectiles.splice(i, 1);
       } else if (p.kind === 'wave_blind') {
+        if (p.isFadeNightfall) {
+          // Fade X Nightfall: giant 16m wide wall/floor piercing nightmare wave (12s decay 75, deafen, recon + trail)
+          const halfW = INITIATOR_CONSTANTS.fade.nightfallWidth * 0.5;
+          this.actors.forEach((b) => {
+            if (b.alive && b.team !== p.ownerTeam && Math.hypot(b.pos.x - p.pos.x, b.pos.z - p.pos.z) <= halfW) {
+              b.deafenTimer = Math.max(b.deafenTimer ?? 0, INITIATOR_CONSTANTS.fade.nightfallDurationSec);
+              b.reconTimer = Math.max(b.reconTimer, INITIATOR_CONSTANTS.fade.nightfallDurationSec);
+              this.fadeTrailTimers.set(b.id, INITIATOR_CONSTANTS.fade.nightfallDurationSec);
+              if (b.hp > 25) {
+                b.hp = Math.max(25, b.hp - Math.round(INITIATOR_CONSTANTS.fade.nightfallDecayAmount * dt * 2.5));
+              }
+            }
+          });
+          if (p.life <= 0) {
+            this.disposeObj(p.mesh);
+            this.projectiles.splice(i, 1);
+          }
+          continue;
+        }
         this.actors.forEach((b) => {
           if (b.alive && b.team !== p.ownerTeam && b.pos.distanceTo(p.pos) < (p.spec.radius || 4.5)) {
             if (p.spec.applyBlind) b.blindTimer = Math.max(b.blindTimer, p.spec.applyBlind);
@@ -16690,7 +18755,125 @@ export class TacticalGameEngine {
       } else if (hitFloor || hitWall || p.life <= 0 || hushUltDirectHit) {
         const land = p.pos.clone();
         land.y = Math.max(groundY + 0.1, land.y);
-        if (p.kind === 'smoke') {
+        if (p.isSovaRecon) {
+          this.spawnInitiatorBeacon({
+            kind: 'sova_recon',
+            pos: land,
+            ownerTeam: p.ownerTeam,
+            ownerName: p.ownerName,
+            ownerIsLocal: Boolean(p.ownerIsLocal),
+            warmupTimer: INITIATOR_CONSTANTS.sova.reconWarmupSec,
+            pulseTimer: 0,
+            pulsesLeft: INITIATOR_CONSTANTS.sova.reconPulseCount,
+            activeTimer: 5.5,
+            radius: INITIATOR_CONSTANTS.sova.reconRadius,
+            damage: 0,
+            hp: INITIATOR_CONSTANTS.sova.reconHp,
+            maxHp: INITIATOR_CONSTANTS.sova.reconHp,
+            color: 0x38bdf8,
+            casterAgentId: 'sova',
+          });
+        } else if (p.isKayoFrag) {
+          this.spawnInitiatorBeacon({
+            kind: 'kayo_frag',
+            pos: land,
+            ownerTeam: p.ownerTeam,
+            ownerName: p.ownerName,
+            ownerIsLocal: Boolean(p.ownerIsLocal),
+            warmupTimer: 0.1,
+            pulseTimer: 0,
+            pulsesLeft: INITIATOR_CONSTANTS.kayo.fragmentBursts,
+            activeTimer: INITIATOR_CONSTANTS.kayo.fragmentDurationSec,
+            radius: INITIATOR_CONSTANTS.kayo.fragmentRadius,
+            damage: INITIATOR_CONSTANTS.kayo.fragmentMaxDamage,
+            color: 0x38bdf8,
+            casterAgentId: 'kayo',
+          });
+        } else if (p.isKayoKnife) {
+          this.spawnInitiatorBeacon({
+            kind: 'kayo_knife',
+            pos: land,
+            ownerTeam: p.ownerTeam,
+            ownerName: p.ownerName,
+            ownerIsLocal: Boolean(p.ownerIsLocal),
+            warmupTimer: INITIATOR_CONSTANTS.kayo.zeroPointWarmupSec,
+            pulseTimer: 0,
+            pulsesLeft: 1,
+            activeTimer: 2.0,
+            radius: INITIATOR_CONSTANTS.kayo.zeroPointRadius,
+            damage: 0,
+            hp: INITIATOR_CONSTANTS.kayo.zeroPointHp,
+            maxHp: INITIATOR_CONSTANTS.kayo.zeroPointHp,
+            color: 0x0ea5e9,
+            casterAgentId: 'kayo',
+          });
+        } else if (p.isFadeSeize) {
+          this.spawnInitiatorBeacon({
+            kind: 'fade_seize',
+            pos: land,
+            ownerTeam: p.ownerTeam,
+            ownerName: p.ownerName,
+            ownerIsLocal: Boolean(p.ownerIsLocal),
+            warmupTimer: INITIATOR_CONSTANTS.fade.seizeLandWarmupSec,
+            pulseTimer: 0,
+            pulsesLeft: 1,
+            activeTimer: INITIATOR_CONSTANTS.fade.seizeDurationSec,
+            radius: INITIATOR_CONSTANTS.fade.seizeRadius,
+            damage: 0,
+            color: 0x4f46e5,
+            casterAgentId: 'fade',
+          });
+        } else if (p.isFadeHaunt) {
+          this.spawnInitiatorBeacon({
+            kind: 'fade_haunt',
+            pos: land,
+            ownerTeam: p.ownerTeam,
+            ownerName: p.ownerName,
+            ownerIsLocal: Boolean(p.ownerIsLocal),
+            warmupTimer: INITIATOR_CONSTANTS.fade.hauntLandWarmupSec,
+            pulseTimer: 0,
+            pulsesLeft: INITIATOR_CONSTANTS.fade.hauntPulseCount,
+            activeTimer: INITIATOR_CONSTANTS.fade.hauntDurationSec,
+            radius: INITIATOR_CONSTANTS.fade.hauntRadius,
+            damage: 0,
+            hp: INITIATOR_CONSTANTS.fade.hauntHp,
+            maxHp: INITIATOR_CONSTANTS.fade.hauntHp,
+            color: 0x6366f1,
+            casterAgentId: 'fade',
+          });
+        } else if (p.isGekkoMosh) {
+          this.spawnInitiatorBeacon({
+            kind: 'gekko_mosh',
+            pos: land,
+            ownerTeam: p.ownerTeam,
+            ownerName: p.ownerName,
+            ownerIsLocal: Boolean(p.ownerIsLocal),
+            warmupTimer: INITIATOR_CONSTANTS.gekko.moshPitDelaySec,
+            pulseTimer: 0,
+            pulsesLeft: 1,
+            activeTimer: 3.5,
+            radius: INITIATOR_CONSTANTS.gekko.moshPitRadius,
+            damage: INITIATOR_CONSTANTS.gekko.moshPitMaxDamage,
+            color: 0xa3e635,
+            casterAgentId: 'gekko',
+          });
+        } else if (p.isTejoDelivery) {
+          this.spawnInitiatorBeacon({
+            kind: 'tejo_delivery',
+            pos: land,
+            ownerTeam: p.ownerTeam,
+            ownerName: p.ownerName,
+            ownerIsLocal: Boolean(p.ownerIsLocal),
+            warmupTimer: INITIATOR_CONSTANTS.tejo.deliveryFuseSec,
+            pulseTimer: 0,
+            pulsesLeft: 1,
+            activeTimer: 1.5,
+            radius: INITIATOR_CONSTANTS.tejo.deliveryRadius,
+            damage: INITIATOR_CONSTANTS.tejo.deliveryMaxDmg,
+            color: 0xf59e0b,
+            casterAgentId: 'tejo',
+          });
+        } else if (p.kind === 'smoke') {
           const spawnedId = this.spawnSmokeSphere(
             land,
             p.spec.radius || 3.4,
@@ -17055,6 +19238,151 @@ export class TacticalGameEngine {
         sk.mesh.position.copy(sk.pos);
         sk.mesh.rotation.y = Math.atan2(-sk.vel.x, -sk.vel.z);
         if (sk.life <= 0) {
+          this.disposeObj(sk.mesh);
+          this.seekers.splice(i, 1);
+        }
+        continue;
+      }
+
+      // Initiator Seekers: Skye X Seekers, Fade C Prowler, Gekko Q Wingman
+      if (sk.isSkyeSeeker) {
+        const tgt =
+          (sk.assignedTargetId ? this.actors.find((a) => a.id === sk.assignedTargetId && a.alive) : null) ??
+          this.actors
+            .filter((a) => a.alive && a.team !== sk.ownerTeam)
+            .sort((a, b) => a.pos.distanceTo(sk.pos) - b.pos.distanceTo(sk.pos))[0] ??
+          null;
+        if (tgt) {
+          const chase = tgt.pos.clone().sub(sk.pos).setY(0).normalize();
+          sk.vel.copy(chase).multiplyScalar(10.8);
+          if (tgt.pos.distanceTo(sk.pos) < 2.0) {
+            tgt.nearsightTimer = Math.max(tgt.nearsightTimer ?? 0, INITIATOR_CONSTANTS.skye.seekersNearsightSec);
+            this.spawnImpact(sk.pos.clone().setY(1.0), 0x22c55e);
+            audioEngine.playAbility('flash');
+            this.disposeObj(sk.mesh);
+            this.seekers.splice(i, 1);
+            continue;
+          }
+        }
+        sk.pos.addScaledVector(sk.vel, dt);
+        sk.pos.y = this.getSupportHeight(sk.pos.x, sk.pos.z, sk.pos.y + 1.0, 0.35);
+        sk.mesh.position.copy(sk.pos);
+        if (sk.life <= 0) {
+          this.disposeObj(sk.mesh);
+          this.seekers.splice(i, 1);
+        }
+        continue;
+      }
+
+      if (sk.isFadeProwler) {
+        let locked: ActorEntity | null = sk.lockedTargetId
+          ? this.actors.find((a) => a.id === sk.lockedTargetId && a.alive) ?? null
+          : null;
+        if (!locked) {
+          for (const b of this.actors) {
+            if (!b.alive || b.team === sk.ownerTeam) continue;
+            const d = b.pos.distanceTo(sk.pos);
+            const hasTrail = (this.fadeTrailTimers.get(b.id) ?? 0) > 0;
+            if ((hasTrail && d < 28) || (d < 16 && this.hasLineOfSight(sk.pos, b.pos))) {
+              locked = b;
+              sk.lockedTargetId = b.id;
+              audioEngine.playUiClick(true);
+              break;
+            }
+          }
+        }
+        if (locked) {
+          const chase = locked.pos.clone().sub(sk.pos).setY(0).normalize();
+          sk.vel.copy(chase).multiplyScalar(INITIATOR_CONSTANTS.fade.prowlerLockSpeed);
+          if (locked.pos.distanceTo(sk.pos) < 2.0) {
+            locked.nearsightTimer = Math.max(locked.nearsightTimer ?? 0, INITIATOR_CONSTANTS.fade.prowlerNearsightSec);
+            this.spawnImpact(sk.pos.clone().setY(0.9), 0x4f46e5);
+            audioEngine.playAbility('flash');
+            this.disposeObj(sk.mesh);
+            this.seekers.splice(i, 1);
+            continue;
+          }
+        } else if (sk.holdFireToSteer && this.mouseDownLeft && sk.ownerIsLocal && this.playerAlive) {
+          const steer = this.getPlayerLookDir().setY(0).normalize();
+          sk.vel.lerp(steer.multiplyScalar(INITIATOR_CONSTANTS.fade.prowlerSpeed), Math.min(1, dt * 6.0));
+        }
+        sk.pos.addScaledVector(sk.vel, dt);
+        sk.pos.y = this.getSupportHeight(sk.pos.x, sk.pos.z, sk.pos.y + 1.0, 0.35);
+        sk.mesh.position.copy(sk.pos);
+        if (sk.life <= 0) {
+          this.disposeObj(sk.mesh);
+          this.seekers.splice(i, 1);
+        }
+        continue;
+      }
+
+      if (sk.isGekkoWingman) {
+        if ((sk.wingmanTask === 'plant' || sk.wingmanTask === 'defuse') && sk.wingmanTaskPos) {
+          const toDest = sk.wingmanTaskPos.clone().sub(sk.pos).setY(0);
+          const dist = toDest.length();
+          if (dist > 1.3) {
+            sk.vel.copy(toDest.normalize()).multiplyScalar(9.5);
+            sk.pos.addScaledVector(sk.vel, dt);
+          } else {
+            sk.wingmanTaskTimer = (sk.wingmanTaskTimer ?? 3.5) - dt;
+            if (sk.wingmanTaskTimer <= 0) {
+              if (sk.wingmanTask === 'plant' && this.spikeState === 'carried') {
+                this.completeSoloSpikePlant(sk.wingmanTaskPos.clone(), 'WINGMAN');
+              } else if (sk.wingmanTask === 'defuse' && this.spikeState === 'planted') {
+                this.spikeState = 'defused';
+                this.matchSpikeDefuses += 1;
+                this.currentRoundSpikeDefused = true;
+                this.endSoloRound('defenders', 'ウィングマンがスパイクを解除成功');
+              }
+              if (sk.ownerIsLocal) this.spawnGekkoRecoveryOrb(sk.pos.clone(), 'Q');
+              this.disposeObj(sk.mesh);
+              this.seekers.splice(i, 1);
+              continue;
+            }
+          }
+          sk.pos.y = this.getSupportHeight(sk.pos.x, sk.pos.z, sk.pos.y + 1.0, 0.35);
+          sk.mesh.position.copy(sk.pos);
+          if (sk.life <= 0) {
+            if (sk.ownerIsLocal) this.spawnGekkoRecoveryOrb(sk.pos.clone(), 'Q');
+            this.disposeObj(sk.mesh);
+            this.seekers.splice(i, 1);
+          }
+          continue;
+        }
+        // Standard LMB Wingman seek & stun
+        let target: ActorEntity | null = null;
+        let bestD = 18;
+        for (const b of this.actors) {
+          if (!b.alive || b.team === sk.ownerTeam) continue;
+          const d = b.pos.distanceTo(sk.pos);
+          if (d < bestD && this.hasLineOfSight(sk.pos, b.pos)) {
+            bestD = d;
+            target = b;
+          }
+        }
+        if (target && bestD < 3.6) {
+          this.actors.forEach((b) => {
+            if (b.alive && b.team !== sk.ownerTeam && b.pos.distanceTo(sk.pos) <= sk.radius) {
+              b.stunTimer = Math.max(b.stunTimer ?? 0, INITIATOR_CONSTANTS.gekko.wingmanStunSec);
+            }
+          });
+          this.spawnImpact(sk.pos.clone().setY(0.9), 0xa3e635);
+          audioEngine.playAbility('shock');
+          if (sk.ownerIsLocal) this.spawnGekkoRecoveryOrb(sk.pos.clone(), 'Q');
+          this.disposeObj(sk.mesh);
+          this.seekers.splice(i, 1);
+          continue;
+        }
+        if (target) {
+          sk.vel.copy(target.pos.clone().sub(sk.pos).setY(0).normalize()).multiplyScalar(11.0);
+        }
+        sk.pos.addScaledVector(sk.vel, dt);
+        if (sk.pos.x <= MAP_BOUNDS.minX + 1 || sk.pos.x >= MAP_BOUNDS.maxX - 1) sk.vel.x *= -1;
+        if (sk.pos.z <= MAP_BOUNDS.minZ + 1 || sk.pos.z >= MAP_BOUNDS.maxZ - 1) sk.vel.z *= -1;
+        sk.pos.y = this.getSupportHeight(sk.pos.x, sk.pos.z, sk.pos.y + 1.0, 0.35);
+        sk.mesh.position.copy(sk.pos);
+        if (sk.life <= 0) {
+          if (sk.ownerIsLocal) this.spawnGekkoRecoveryOrb(sk.pos.clone(), 'Q');
           this.disposeObj(sk.mesh);
           this.seekers.splice(i, 1);
         }
@@ -17882,6 +20210,73 @@ export class TacticalGameEngine {
                 : undefined,
             hushFlashStandbySec: this.hushStandbyOrbs.Q ? Number(this.hushStandbyOrbs.Q.timer.toFixed(1)) : undefined,
             hushPullStandbySec: this.hushStandbyOrbs.E ? Number(this.hushStandbyOrbs.E.timer.toFixed(1)) : undefined,
+          }
+        : null,
+      initiatorHudState: isInitiatorAgent(this.playerAgent)
+        ? {
+            statusHintJa: (() => {
+              if (this.controlledDrone) return this.controlledDrone.hintJa;
+              if (this.sovaFuryTimer > 0) return getInitiatorControlConfig('sova_x')?.activeHintJa ?? null;
+              if (this.projectiles.some((pr) => pr.isSkyeHawk && pr.ownerIsLocal)) {
+                return getInitiatorControlConfig('skye_e')?.activeHintJa ?? null;
+              }
+              if (this.projectiles.some((pr) => pr.isFadeSeize && pr.ownerIsLocal && !pr.droppedStraight)) {
+                return getInitiatorControlConfig('fade_q')?.activeHintJa ?? null;
+              }
+              if (this.projectiles.some((pr) => pr.isFadeHaunt && pr.ownerIsLocal && !pr.droppedStraight)) {
+                return getInitiatorControlConfig('fade_e')?.activeHintJa ?? null;
+              }
+              if (this.kayoCommandTimer > 0) return getInitiatorControlConfig('kayo_x')?.activeHintJa ?? null;
+              return null;
+            })(),
+            chargeRatio: this.initiatorChargeState ? Number(this.initiatorChargeState.ratio.toFixed(2)) : undefined,
+            chargeLabelJa: this.initiatorChargeState?.labelJa,
+            sovaBounces:
+              this.playerAgent === 'sova' &&
+              (this.armedAbility?.abilityId === 'sova_q' || this.armedAbility?.abilityId === 'sova_e')
+                ? this.sovaBoltBounces
+                : undefined,
+            sovaFuryRemainingSec: this.sovaFuryTimer > 0 ? Number(this.sovaFuryTimer.toFixed(1)) : undefined,
+            sovaFuryShotsLeft: this.sovaFuryTimer > 0 ? this.sovaFuryShotsLeft : undefined,
+            skyeHealPool: this.playerAgent === 'skye' ? Math.round(this.skyeRegrowthPool) : undefined,
+            skyeHealingActive: this.skyeRegrowthActive || undefined,
+            intelAlertJa: this.initiatorIntelAlert?.textJa ?? null,
+            kayoCmdRemainingSec: this.kayoCommandTimer > 0 ? Number(this.kayoCommandTimer.toFixed(1)) : undefined,
+            kayoDownedRemainingSec: this.kayoDownedTimer > 0 ? Number(this.kayoDownedTimer.toFixed(1)) : undefined,
+            gekkoOrbPromptJa:
+              this.playerAgent === 'gekko' &&
+              this.playerAlive &&
+              this.gekkoOrbs.some(
+                (o) =>
+                  Math.hypot(this.playerPos.x - o.pos.x, this.playerPos.z - o.pos.z) <=
+                  INITIATOR_CONSTANTS.gekko.orbPickupRadius
+              )
+                ? '[F] 長押し(1.5秒) で球体を回収'
+                : null,
+            gekkoOrbPickupProgress:
+              this.gekkoOrbPickupProgress > 0 ? Number(this.gekkoOrbPickupProgress.toFixed(2)) : undefined,
+            controlledDrone: this.controlledDrone
+              ? {
+                  kind: this.controlledDrone.kind,
+                  nameJa: this.controlledDrone.nameJa,
+                  remainingSec: Number(Math.max(0, this.controlledDrone.timer).toFixed(1)),
+                  hp: Math.max(0, Math.round(this.controlledDrone.hp)),
+                  maxHp: this.controlledDrone.maxHp,
+                  actionReady: this.controlledDrone.actionCd <= 0,
+                  hintJa: this.controlledDrone.hintJa,
+                }
+              : null,
+            tejoMapOverlay: this.tejoMapState
+              ? {
+                  mode: this.tejoMapState.mode,
+                  rangeMeters: this.tejoMapState.rangeMeters,
+                  cursorX: this.tejoMapState.cursorX,
+                  cursorZ: this.tejoMapState.cursorZ,
+                  targets: this.tejoMapState.targets.map((t) => ({ ...t })),
+                  maxTargets: this.tejoMapState.maxTargets,
+                  startPoint: this.tejoMapState.startPoint ? { ...this.tejoMapState.startPoint } : null,
+                }
+              : null,
           }
         : null,
       harborCoveShieldReady: Boolean(

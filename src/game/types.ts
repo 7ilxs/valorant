@@ -876,6 +876,47 @@ export interface HudSnapshot {
     hushFlashStandbySec?: number;
     hushPullStandbySec?: number;
   } | null;
+  initiatorHudState?: {
+    statusHintJa?: string | null;
+    /** Sova Q/E & Breach E charge bar [0..1] + Sova bounce count (0..2) */
+    chargeRatio?: number;
+    chargeLabelJa?: string;
+    sovaBounces?: 0 | 1 | 2;
+    /** Sova X Hunter's Fury remaining time & shots */
+    sovaFuryRemainingSec?: number;
+    sovaFuryShotsLeft?: number;
+    /** Skye C Regrowth remaining pool (0..100) + channeling state */
+    skyeHealPool?: number;
+    skyeHealingActive?: boolean;
+    /** Skye E flash hit confirmation or KAY/O E suppress count banner */
+    intelAlertJa?: string | null;
+    /** KAY/O X NULL/cmd active timer or downed timer */
+    kayoCmdRemainingSec?: number;
+    kayoDownedRemainingSec?: number;
+    /** Gekko F-hold orb pickup prompt/progress */
+    gekkoOrbPromptJa?: string | null;
+    gekkoOrbPickupProgress?: number;
+    /** Active controllable drone/creature POV (Sova C, Skye Q, Gekko X, Tejo C) */
+    controlledDrone?: {
+      kind: 'sova_c' | 'skye_q' | 'gekko_x' | 'tejo_c';
+      nameJa: string;
+      remainingSec: number;
+      hp: number;
+      maxHp: number;
+      actionReady: boolean;
+      hintJa: string;
+    } | null;
+    /** Tejo E AR Target Map / Tejo X Tactical Map targeting overlay */
+    tejoMapOverlay?: {
+      mode: 'salvo' | 'armageddon';
+      rangeMeters: number;
+      cursorX: number;
+      cursorZ: number;
+      targets: Array<{ x: number; z: number }>;
+      maxTargets: number;
+      startPoint: { x: number; z: number } | null;
+    } | null;
+  } | null;
   ultPoints?: number;
   ultMaxPoints?: number;
   fps?: number;

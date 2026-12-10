@@ -1219,6 +1219,86 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             </div>
           )}
 
+          {!hud.armedAbility && hud.initiatorHudState?.statusHintJa && (
+            <div className="border border-sky-300/75 bg-[#0a1626]/92 px-3.5 py-1 text-xs font-semibold text-sky-100 shadow-md">
+              {hud.initiatorHudState.statusHintJa}
+            </div>
+          )}
+
+          {hud.initiatorHudState?.intelAlertJa && (
+            <div className="border border-emerald-400/90 bg-[#07211a]/95 px-3.5 py-1 text-xs font-bold text-emerald-200 shadow-lg">
+              {hud.initiatorHudState.intelAlertJa}
+            </div>
+          )}
+
+          {hud.initiatorHudState && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {hud.initiatorHudState.sovaBounces !== undefined && (
+                <div className="border border-sky-400 bg-[#0b1c2e]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-200 tabular-nums">
+                  バウンド: {hud.initiatorHudState.sovaBounces}回 [右クリック切替]
+                </div>
+              )}
+              {hud.initiatorHudState.chargeRatio !== undefined && (
+                <div className="w-48 border border-amber-400/80 bg-[#1a1308]/95 px-3 py-1 text-center">
+                  <div className="flex items-center justify-between font-mono text-[10px] font-bold text-amber-200 tabular-nums">
+                    <span>{hud.initiatorHudState.chargeLabelJa ?? 'チャージ'}</span>
+                    <span>{Math.round(hud.initiatorHudState.chargeRatio * 100)}%</span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full bg-black/60">
+                    <div
+                      className="h-full bg-amber-400 transition-all"
+                      style={{ width: `${Math.round(hud.initiatorHudState.chargeRatio * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {hud.initiatorHudState.sovaFuryRemainingSec !== undefined && (
+                <div className="border border-cyan-300 bg-[#081c2e]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-cyan-200 tabular-nums">
+                  HUNTER&apos;S FURY {hud.initiatorHudState.sovaFuryRemainingSec.toFixed(1)}s · 残弾 {hud.initiatorHudState.sovaFuryShotsLeft ?? 0}/3
+                </div>
+              )}
+              {hud.initiatorHudState.skyeHealPool !== undefined && (
+                <div className="w-44 border border-emerald-400/75 bg-[#082018]/92 px-3 py-1 text-center">
+                  <div className="flex items-center justify-between font-mono text-[10px] font-bold text-emerald-200 tabular-nums">
+                    <span>{hud.initiatorHudState.skyeHealingActive ? '味方回復中' : 'リグロウス残量'}</span>
+                    <span>{hud.initiatorHudState.skyeHealPool}/100 HP</span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full bg-black/50">
+                    <div
+                      className="h-full bg-emerald-400 transition-all"
+                      style={{ width: `${hud.initiatorHudState.skyeHealPool}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {hud.initiatorHudState.kayoCmdRemainingSec !== undefined && (
+                <div className="border border-sky-400 bg-[#081b2e]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-200 tabular-nums">
+                  NULL/CMD {hud.initiatorHudState.kayoCmdRemainingSec.toFixed(1)}s
+                </div>
+              )}
+              {hud.initiatorHudState.kayoDownedRemainingSec !== undefined && (
+                <div className="border border-rose-400 bg-[#2e0b14]/95 px-3 py-1 font-mono text-xs font-bold text-rose-200 tabular-nums">
+                  ダウン状態 {hud.initiatorHudState.kayoDownedRemainingSec.toFixed(1)}s — 味方の蘇生(F長押し)待機中
+                </div>
+              )}
+              {hud.initiatorHudState.gekkoOrbPromptJa && (
+                <div className="w-52 border border-lime-400/85 bg-[#152409]/95 px-3 py-1 text-center">
+                  <div className="text-[11px] font-bold text-lime-200">
+                    {hud.initiatorHudState.gekkoOrbPromptJa}
+                  </div>
+                  {hud.initiatorHudState.gekkoOrbPickupProgress !== undefined && (
+                    <div className="mt-1 h-1.5 w-full bg-black/60">
+                      <div
+                        className="h-full bg-lime-400 transition-all"
+                        style={{ width: `${Math.round(hud.initiatorHudState.gekkoOrbPickupProgress * 100)}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {hud.spreadDebuffActive && !hud.concussActive && (
             <div
               className="border border-purple-400 px-3 py-1 text-xs font-bold text-purple-200"
@@ -1229,6 +1309,161 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           )}
         </div>
       )}
+
+      {/* Controlled Initiator Drone / Creature POV Frame (Sova C, Skye Q, Gekko X, Tejo C) */}
+      {hud.initiatorHudState?.controlledDrone && (
+        <div className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-between border-4 border-sky-400/45 py-16">
+          <div className="flex items-center gap-3 border border-sky-400/80 bg-[#081524]/92 px-4 py-1.5 font-mono text-xs font-bold text-sky-200 shadow-lg tabular-nums">
+            <span className="text-white">{hud.initiatorHudState.controlledDrone.nameJa}</span>
+            <span>残り {hud.initiatorHudState.controlledDrone.remainingSec.toFixed(1)}s</span>
+            <span>
+              HP {hud.initiatorHudState.controlledDrone.hp}/{hud.initiatorHudState.controlledDrone.maxHp}
+            </span>
+            <span className={hud.initiatorHudState.controlledDrone.actionReady ? 'text-emerald-300' : 'text-slate-400'}>
+              {hud.initiatorHudState.controlledDrone.actionReady ? 'アクション準備完了' : 'リチャージ中'}
+            </span>
+          </div>
+          <div className="h-6 w-6 rounded-full border-2 border-sky-300/80" />
+          <div className="border border-sky-400/70 bg-[#081524]/90 px-4 py-1 text-xs font-semibold text-sky-100">
+            {hud.initiatorHudState.controlledDrone.hintJa}
+          </div>
+        </div>
+      )}
+
+      {/* Tejo AR Target Map (E: Guided Salvo) / Tactical Map (X: Armageddon) Overlay */}
+      {hud.initiatorHudState?.tejoMapOverlay && (() => {
+        const tm = hud.initiatorHudState.tejoMapOverlay;
+        const size = 300;
+        const half = size / 2;
+        const scale = (half - 18) / Math.max(1, tm.rangeMeters);
+        const yaw = hud.playerPos.yaw;
+        const fwdX = -Math.sin(yaw);
+        const fwdZ = -Math.cos(yaw);
+        const rightX = Math.cos(yaw);
+        const rightZ = -Math.sin(yaw);
+        const toMap = (wx: number, wz: number) => {
+          const dx = wx - hud.playerPos.x;
+          const dz = wz - hud.playerPos.z;
+          const rx = dx * rightX + dz * rightZ;
+          const fy = dx * fwdX + dz * fwdZ;
+          return {
+            x: half + rx * scale,
+            y: half - fy * scale,
+          };
+        };
+        const curPt = toMap(tm.cursorX, tm.cursorZ);
+        const startPt = tm.startPoint ? toMap(tm.startPoint.x, tm.startPoint.z) : null;
+        return (
+          <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center">
+            <div className="flex flex-col items-center gap-2 border-2 border-amber-400/85 bg-[#0a1320]/94 p-3.5 shadow-2xl">
+              <div className="flex w-full items-center justify-between font-mono text-xs font-bold text-amber-300">
+                <span>
+                  {tm.mode === 'salvo'
+                    ? `AR ターゲットマップ — 誘導サルヴォ (${tm.targets.length}/${tm.maxTargets})`
+                    : 'タクティカルマップ — アルマゲドン'}
+                </span>
+                <span className="text-[10px] text-slate-300">射程 {tm.rangeMeters}m</span>
+              </div>
+              <svg width={size} height={size} className="border border-amber-400/40 bg-[#060d17]">
+                <circle cx={half} cy={half} r={half - 18} fill="rgba(245,158,11,0.06)" stroke="rgba(245,158,11,0.45)" strokeWidth="1.5" strokeDasharray="4 4" />
+                <circle cx={half} cy={half} r={(half - 18) * 0.5} fill="none" stroke="rgba(245,158,11,0.2)" strokeWidth="1" />
+                <line x1={half} y1={14} x2={half} y2={size - 14} stroke="rgba(148,163,184,0.18)" strokeWidth="1" />
+                <line x1={14} y1={half} x2={size - 14} y2={half} stroke="rgba(148,163,184,0.18)" strokeWidth="1" />
+
+                {/* Map Sites */}
+                {hud.realMinimap?.sites?.map((s) => {
+                  const p = toMap(s.x, s.z);
+                  if (p.x < 8 || p.x > size - 8 || p.y < 8 || p.y > size - 8) return null;
+                  return (
+                    <g key={s.id}>
+                      <circle cx={p.x} cy={p.y} r={Math.max(8, s.radius * scale)} fill="rgba(250,204,21,0.10)" stroke="rgba(250,204,21,0.5)" strokeWidth="1" />
+                      <text x={p.x} y={p.y + 4} textAnchor="middle" fill="#fde047" fontSize="11" fontWeight="bold">
+                        {s.id}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {/* Entities */}
+                {hud.minimapEntities.map((ent) => {
+                  if (!ent.visible || ent.isPlayer) return null;
+                  const p = toMap(ent.x, ent.z);
+                  if (p.x < 6 || p.x > size - 6 || p.y < 6 || p.y > size - 6) return null;
+                  const isAlly = ent.team === hud.playerTeam;
+                  return (
+                    <circle
+                      key={ent.id}
+                      cx={p.x}
+                      cy={p.y}
+                      r={4}
+                      fill={isAlly ? '#38bdf8' : '#fb7185'}
+                      stroke="#0f172a"
+                      strokeWidth="1"
+                    />
+                  );
+                })}
+
+                {/* Salvo Pinned Targets */}
+                {tm.mode === 'salvo' &&
+                  tm.targets.map((tg, idx) => {
+                    const p = toMap(tg.x, tg.z);
+                    return (
+                      <g key={idx}>
+                        <circle cx={p.x} cy={p.y} r={4.5 * scale} fill="rgba(245,158,11,0.22)" stroke="#f59e0b" strokeWidth="1.5" />
+                        <text x={p.x} y={p.y + 4} textAnchor="middle" fill="#fef3c7" fontSize="11" fontWeight="bold">
+                          {idx + 1}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                {/* Armageddon Start -> Cursor Blast Corridor */}
+                {tm.mode === 'armageddon' && startPt && (
+                  <g>
+                    <line
+                      x1={startPt.x}
+                      y1={startPt.y}
+                      x2={curPt.x}
+                      y2={curPt.y}
+                      stroke="#fb923c"
+                      strokeWidth={Math.max(10, 5.8 * scale * 1.4)}
+                      strokeOpacity="0.28"
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1={startPt.x}
+                      y1={startPt.y}
+                      x2={curPt.x}
+                      y2={curPt.y}
+                      stroke="#f97316"
+                      strokeWidth="2"
+                      strokeDasharray="5 3"
+                    />
+                    <circle cx={startPt.x} cy={startPt.y} r="5" fill="#fb923c" stroke="#fff" strokeWidth="1.5" />
+                  </g>
+                )}
+
+                {/* Player Center Marker */}
+                <polygon points={`${half},${half - 6} ${half - 5},${half + 5} ${half + 5},${half + 5}`} fill="#38bdf8" />
+
+                {/* Live Reticle Cursor */}
+                <g transform={`translate(${curPt.x}, ${curPt.y})`}>
+                  <circle cx="0" cy="0" r={tm.mode === 'salvo' ? 4.5 * scale : 5.8 * scale} fill="rgba(251,191,36,0.12)" stroke="#fbbf24" strokeWidth="1.5" />
+                  <line x1="-8" y1="0" x2="8" y2="0" stroke="#fef08a" strokeWidth="1.5" />
+                  <line x1="0" y1="-8" x2="0" y2="8" stroke="#fef08a" strokeWidth="1.5" />
+                </g>
+              </svg>
+              <div className="font-mono text-[11px] text-amber-100">
+                {tm.mode === 'salvo'
+                  ? '[左クリック] 地点指定(最大2) · [右クリック] ミサイル発射 · [1-3] キャンセル'
+                  : tm.startPoint
+                  ? '[左クリック] 終点決定＆発射 · [右クリック] 起点キャンセル'
+                  : '[左クリック] 起点指定 · [1-3] キャンセル'}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Round / Match Banner (High-Impact Tactical Presentation) */}
       {hud.roundBanner && (() => {
