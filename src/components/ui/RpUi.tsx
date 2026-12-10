@@ -811,7 +811,7 @@ export const RpCharacterCard: React.FC<RpCharacterCardProps> = ({
       audioEngine.playUiClick(true);
       onClick?.();
     }}
-    className={`group relative aspect-square overflow-hidden border transition-colors ${
+    className={`group relative block w-full overflow-hidden border p-0 transition-colors ${
       taken
         ? 'cursor-not-allowed border-white/12 bg-[#090e15]/75 opacity-38 grayscale'
         : selected
@@ -821,19 +821,20 @@ export const RpCharacterCard: React.FC<RpCharacterCardProps> = ({
         : 'cursor-pointer border-white/25 bg-[#0e1824]/80 hover:border-white hover:bg-[#192b3d]'
     }`}
   >
+    <span aria-hidden="true" className="block w-full pt-[100%]" />
     <img
       src={iconUrl}
       alt={name}
       loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
-      className="h-full w-full object-contain object-bottom transition-transform duration-150 group-hover:scale-105"
+      className="absolute inset-0 h-full w-full object-cover object-top transition-transform duration-150 group-hover:scale-105"
     />
-    <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-[#080f18]/88 px-1 py-0.5 text-center text-[9px] font-bold tracking-wide text-[#ece8e1]">
+    <span className="pointer-events-none absolute inset-x-0 bottom-0 z-10 truncate bg-[#080f18]/88 px-1 py-0.5 text-center text-[9px] font-bold tracking-wide text-[#ece8e1]">
       {taken && takenLabel ? takenLabel : name}
     </span>
     {selected && !taken && (
-      <span className="pointer-events-none absolute right-1 top-1 h-1.5 w-1.5 bg-[#18e6b8]" />
+      <span className="pointer-events-none absolute right-1 top-1 z-10 h-1.5 w-1.5 bg-[#18e6b8]" />
     )}
   </button>
 );

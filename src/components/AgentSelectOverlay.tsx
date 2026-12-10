@@ -139,21 +139,9 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
   const [stageModelError, setStageModelError] = useState<boolean>(false);
   const [stageRetryNonce, setStageRetryNonce] = useState<number>(0);
 
-  const STANDING_PORTRAIT_AGENT_IDS = useMemo(
-    () => new Set<AgentId>(['oishi', 'ube', 'ito']),
-    []
-  );
-  const [stageViewMode, setStageViewMode] = useState<'portrait' | '3d'>(
-    STANDING_PORTRAIT_AGENT_IDS.has(hud.playerAgent) ? 'portrait' : '3d'
-  );
-
   useEffect(() => {
     setPreviewAgentId(hud.playerAgent);
   }, [hud.playerAgent]);
-
-  useEffect(() => {
-    setStageViewMode(STANDING_PORTRAIT_AGENT_IDS.has(previewAgentId) ? 'portrait' : '3d');
-  }, [previewAgentId, STANDING_PORTRAIT_AGENT_IDS]);
 
   const stageMountRef = useRef<HTMLDivElement | null>(null);
   const stageAgentGroupRef = useRef<THREE.Group | null>(null);
@@ -656,64 +644,23 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
       </div>
 
       {/* =====================================================================
-          CENTER AGENT PREVIEW STAGE (Standing 2D Portrait or Interactive 3D Canvas)
+          CENTER AGENT PREVIEW STAGE (Always Interactive 3D Canvas — No 2D Portrait)
          ===================================================================== */}
       <div
         ref={stageMountRef}
         title="左右ドラッグで3Dモデルを回転"
-        className={`absolute inset-0 z-10 cursor-grab active:cursor-grabbing transition-opacity duration-200 ${
-          stageViewMode === 'portrait' ? 'pointer-events-none opacity-0' : 'opacity-100'
-        }`}
+        className="absolute inset-0 z-10 cursor-grab active:cursor-grabbing"
       />
 
-      {stageViewMode === 'portrait' && (
-        <div className="pointer-events-none absolute inset-x-0 top-6 bottom-[198px] z-10 flex items-end justify-center sm:bottom-[212px]">
-          <img
-            src={activeAgent.portraitUrl}
-            alt={activeAgent.nameJa}
-            referrerPolicy="no-referrer"
-            draggable={false}
-            className="h-full max-h-[68vh] w-auto object-contain object-bottom drop-shadow-[0_18px_36px_rgba(0,0,0,0.55)]"
-          />
-        </div>
-      )}
-
-      {STANDING_PORTRAIT_AGENT_IDS.has(previewAgentId) && (
-        <div className="pointer-events-auto absolute left-1/2 top-4 z-30 flex -translate-x-1/2 items-center gap-1 border border-white/25 bg-[#0d1926]/82 p-1 text-[11px] font-bold backdrop-blur-xs shadow-lg">
-          <button
-            type="button"
-            onClick={() => setStageViewMode('portrait')}
-            className={`cursor-pointer px-2.5 py-1 transition-colors ${
-              stageViewMode === 'portrait'
-                ? 'bg-[#18e6b8] text-[#071018]'
-                : 'text-white/80 hover:text-white'
-            }`}
-          >
-            立ち絵 (2D)
-          </button>
-          <button
-            type="button"
-            onClick={() => setStageViewMode('3d')}
-            className={`cursor-pointer px-2.5 py-1 transition-colors ${
-              stageViewMode === '3d'
-                ? 'bg-[#18e6b8] text-[#071018]'
-                : 'text-white/80 hover:text-white'
-            }`}
-          >
-            3Dモデル
-          </button>
-        </div>
-      )}
-
       {/* Clean 3D Model Loading / Error Toast */}
-      {stageViewMode === '3d' && stageModelLoading && (
+      {stageModelLoading && (
         <div className="pointer-events-none absolute left-1/2 top-14 z-30 -translate-x-1/2">
           <div className="border border-white/25 bg-[#0d1926]/82 px-4 py-1.5 backdrop-blur-sm shadow-xl">
             <RpLoadingSpinner label={`${activeAgent.nameJa} 3Dモデル読込中...`} />
           </div>
         </div>
       )}
-      {stageViewMode === '3d' && stageModelError && !stageModelLoading && (
+      {stageModelError && !stageModelLoading && (
         <div className="absolute left-1/2 top-14 z-30 -translate-x-1/2">
           <RpErrorBanner
             message={`${activeAgent.nameJa} の3Dモデル読込に失敗しました`}
@@ -794,7 +741,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
         </div>
 
         {/* 4-Column Vertical Scrollable Agent Portrait Grid with Slim White Scrollbar */}
-        <div className="mt-2.5 grid max-h-[calc(100vh-258px)] grid-cols-4 gap-1.5 overflow-y-auto pr-2 [&::-webkit-scrollbar-thumb]:bg-white/90 [&::-webkit-scrollbar-track]:bg-white/20 [&::-webkit-scrollbar]:w-1.5">
+        <div className="mt-2.5 grid max-h-[calc(100vh-258px)] grid-cols-4 content-start auto-rows-max gap-1.5 overflow-y-auto pr-2 [&::-webkit-scrollbar-thumb]:bg-white/90 [&::-webkit-scrollbar-track]:bg-white/20 [&::-webkit-scrollbar]:w-1.5">
           {filteredAgents.map((ag) => {
             const isSelected = previewAgentId === ag.id;
             const takenInfo = takenByTeammates.get(ag.id);
@@ -814,7 +761,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                   setPreviewAgentId(ag.id);
                   onSelectAgent(ag.id, false);
                 }}
-                className={`group relative aspect-square overflow-hidden transition-all ${
+                className={`group relative block w-full overflow-hidden p-0 transition-all ${
                   isSelected
                     ? 'border-2 border-[#f6e891] bg-[#2a5c80]/75 shadow-[0_0_14px_rgba(246,232,145,0.45)]'
                     : taken
@@ -822,6 +769,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                     : 'cursor-pointer border border-white/40 bg-[#1a496d]/55 hover:border-white/90 hover:bg-[#276696]/70'
                 }`}
               >
+                <span aria-hidden="true" className="block w-full pt-[100%]" />
                 {/* Selected top-left golden corner triangle like VALORANT */}
                 {isSelected && (
                   <span
@@ -833,10 +781,10 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                   agentId={ag.id}
                   variant="display"
                   alt={ag.nameJa}
-                  className="h-full w-full object-cover object-top transition-transform duration-150 group-hover:scale-105"
+                  className="absolute inset-0 h-full w-full object-cover object-top transition-transform duration-150 group-hover:scale-105"
                 />
                 {taken && (
-                  <div className="absolute inset-x-0 bottom-0 bg-black/75 py-0.5 text-center text-[9px] font-bold text-[#ff707c]">
+                  <div className="absolute inset-x-0 bottom-0 z-10 bg-black/75 py-0.5 text-center text-[9px] font-bold text-[#ff707c]">
                     {takenInfo?.locked ? '確定済' : '選択中'}
                   </div>
                 )}
@@ -1033,7 +981,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                         agentId={ag.id}
                         variant="display"
                         alt={ag.nameJa}
-                        className={`h-full w-full object-cover object-top ${
+                        className={`absolute inset-0 h-full w-full object-cover object-top ${
                           !isLocked ? 'brightness-90 saturate-75' : ''
                         }`}
                       />

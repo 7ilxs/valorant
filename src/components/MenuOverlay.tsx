@@ -1800,7 +1800,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                     </div>
 
                     {/* 4-Column Portrait Grid */}
-                    <div className="grid flex-1 grid-cols-4 gap-1.5 overflow-y-auto pr-1">
+                    <div className="grid min-h-0 flex-1 grid-cols-4 content-start auto-rows-max gap-1.5 overflow-y-auto pr-1">
                       {filteredAgents.map((ag) => {
                         const isSelected = focusedAgent.id === ag.id;
                         const isFav = progression.favoriteAgentIds?.includes(ag.id as AgentId);
@@ -1816,25 +1816,26 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                               setFocusedAgentId(ag.id);
                             }}
                             title={`${ag.nameJa} (${ag.roleJa})`}
-                            className={`relative aspect-square cursor-pointer overflow-hidden border transition-all ${
+                            className={`relative block w-full cursor-pointer overflow-hidden border p-0 transition-all ${
                               isSelected
                                 ? 'border-[#ece8e1] ring-1 ring-[#ece8e1] bg-[#1b2e46]'
                                 : 'border-white/15 bg-[#0f1a28] hover:border-white/45'
                             }`}
                           >
+                            <span aria-hidden="true" className="block w-full pt-[100%]" />
                             <OfficialAgentImg
                               agentId={ag.id}
                               variant="display"
                               alt={ag.nameJa}
-                              className="h-full w-full object-cover"
+                              className="absolute inset-0 h-full w-full object-cover object-top"
                             />
                             {isFav && (
-                              <span className="absolute left-1 top-0.5 text-[10px] text-amber-300 drop-shadow">
+                              <span className="absolute left-1 top-0.5 z-10 text-[10px] text-amber-300 drop-shadow">
                                 ★
                               </span>
                             )}
                             {has3d && (
-                              <span className="absolute right-0.5 bottom-0.5 bg-[#081018]/85 px-1 text-[8px] font-bold text-[#18e6b8]">
+                              <span className="absolute right-0.5 bottom-0.5 z-10 bg-[#081018]/85 px-1 text-[8px] font-bold text-[#18e6b8]">
                                 3D
                               </span>
                             )}
