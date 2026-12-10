@@ -968,6 +968,57 @@ export interface HudSnapshot {
       maxTargets: number;
     } | null;
   } | null;
+  sentinelHudState?: {
+    statusHintJa?: string | null;
+    intelAlertJa?: string | null;
+    /** Remote / nearby F-key prompt (Cypher Q/E/C, Killjoy C/Q/E, Chamber C/E, Deadlock C/Q, Vyse C/E, Veto C/E) */
+    fKeyPromptJa?: string | null;
+    /** Sage C Barrier Orb preview angle/orientation + active wall HP/fortify status */
+    sageWallOrientation?: 'horizontal' | 'vertical';
+    sageWallYawOffsetDeg?: number;
+    sageWallFortified?: boolean;
+    sageResurrectProgress?: number;
+    sageHealRemainingSec?: number;
+    sageResChannelSec?: number;
+    /** Cypher E Spycam remote POV active + dart cooldown */
+    cypherSpycamActive?: boolean;
+    cypherSpycamPlaced?: boolean;
+    cypherSpycamDartCooldownSec?: number;
+    cypherTaggedByDart?: boolean;
+    cypherDartRemoveProgress?: number;
+    /** Killjoy E Turret orientation preview + X Lockdown countdown */
+    killjoyTurretPlaced?: boolean;
+    killjoyTurretFlipped?: boolean;
+    killjoyAlarmbotPlaced?: boolean;
+    killjoyLockdownTimerSec?: number;
+    killjoyLockdownHp?: number;
+    killjoyLockdownCountdownSec?: number;
+    /** Chamber Q Headhunter / X Tour De Force equipped & bullets + E Rendezvous in-range indicator */
+    chamberWeaponEquipped?: 'headhunter' | 'tour_de_force' | null;
+    chamberHeadhunterBullets?: number;
+    chamberTourDeForceBullets?: number;
+    chamberBulletsLeft?: number;
+    chamberRendezvousInRange?: boolean;
+    chamberInRendezvousRange?: boolean;
+    /** Deadlock C GravNet ensnared F-hold removal progress + X Annihilation cocoon status */
+    deadlockGravNetTrapped?: boolean;
+    deadlockGravNetRemoveProgress?: number;
+    deadlockGravNetRemovePct?: number;
+    deadlockCocoonPullSec?: number;
+    /** Vyse E Arc Rose deployed + X Steel Garden countdown / primary weapon jammed status */
+    vyseArcRosePlaced?: boolean;
+    vyseArcRoseThroughWall?: boolean;
+    vyseArcRoseReady?: boolean;
+    vyseSteelGardenTimerSec?: number;
+    vyseSteelGardenCountdownSec?: number;
+    primaryWeaponJammedSec?: number;
+    /** Veto C Crosscut count + E Interceptor active timer + X Evolution active */
+    vetoCrosscutCount?: number;
+    vetoCrosscutTeleportReady?: boolean;
+    vetoInterceptorActiveSec?: number;
+    vetoInterceptorRemainingSec?: number;
+    vetoEvolutionActive?: boolean;
+  } | null;
   ultPoints?: number;
   ultMaxPoints?: number;
   fps?: number;

@@ -1432,6 +1432,108 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             </div>
           )}
 
+          {hud.sentinelHudState && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {hud.sentinelHudState.fKeyPromptJa && (
+                <div className="border border-cyan-400 bg-[#081d2c]/95 px-3 py-1 text-[11px] font-bold text-cyan-200 shadow-md">
+                  {hud.sentinelHudState.fKeyPromptJa}
+                </div>
+              )}
+              {hud.sentinelHudState.sageWallOrientation && hud.armedAbility?.key === 'C' && (
+                <div className="border border-sky-400 bg-[#081e30]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-200 tabular-nums">
+                  バリアオーブ向き: {hud.sentinelHudState.sageWallOrientation === 'horizontal' ? '横' : '縦'} [右クリック切替] · 角度補正 {hud.sentinelHudState.sageWallYawOffsetDeg ?? 0}° [C長押し+マウス]
+                </div>
+              )}
+              {hud.sentinelHudState.sageResurrectProgress !== undefined && (
+                <div className="w-48 border border-emerald-400 bg-[#062418]/95 px-3 py-1 text-center">
+                  <div className="flex items-center justify-between font-mono text-[10px] font-bold text-emerald-200 tabular-nums">
+                    <span>リザレクション処置中</span>
+                    <span>{Math.round(hud.sentinelHudState.sageResurrectProgress * 100)}%</span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full bg-black/60">
+                    <div
+                      className="h-full bg-emerald-400 transition-all"
+                      style={{ width: `${Math.round(hud.sentinelHudState.sageResurrectProgress * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {hud.sentinelHudState.cypherSpycamActive && (
+                <div className="border-2 border-cyan-400 bg-[#061826]/95 px-3.5 py-1 font-mono text-xs font-bold text-cyan-200 shadow-lg">
+                  SPYCAM 視点操作中 — [左クリック] マーキングダーツ発射 / [E] 視点終了
+                </div>
+              )}
+              {hud.sentinelHudState.cypherTaggedByDart && (
+                <div className="w-52 border border-amber-400 bg-[#261606]/95 px-3 py-1 text-center">
+                  <div className="text-[11px] font-bold text-amber-200">
+                    位置特定ダーツ被弾 — [F長押し] で引き抜く
+                  </div>
+                  <div className="mt-1 h-1.5 w-full bg-black/60">
+                    <div
+                      className="h-full bg-amber-400 transition-all"
+                      style={{ width: `${Math.round((hud.sentinelHudState.cypherDartRemoveProgress ?? 0) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {hud.sentinelHudState.killjoyLockdownTimerSec !== undefined && (
+                <div className="border border-yellow-400 bg-[#261e06]/95 px-3 py-1 font-mono text-[11px] font-bold text-yellow-200 tabular-nums">
+                  LOCKDOWN 起動まで {hud.sentinelHudState.killjoyLockdownTimerSec.toFixed(1)}s (HP {hud.sentinelHudState.killjoyLockdownHp ?? 200})
+                </div>
+              )}
+              {hud.sentinelHudState.chamberWeaponEquipped && (
+                <div className="border border-amber-400 bg-[#241806]/95 px-3 py-1 font-mono text-[11px] font-bold text-amber-200 tabular-nums">
+                  {hud.sentinelHudState.chamberWeaponEquipped === 'headhunter'
+                    ? `HEADHUNTER 装備中 — 残弾 ${hud.sentinelHudState.chamberHeadhunterBullets ?? 0}/8 [右クリック ADS]`
+                    : `TOUR DE FORCE 装備中 — 残弾 ${hud.sentinelHudState.chamberTourDeForceBullets ?? 0}/5 [右クリック 2段階スコープ]`}
+                </div>
+              )}
+              {hud.sentinelHudState.chamberRendezvousInRange && (
+                <div className="border border-yellow-300 bg-[#241a05]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-yellow-200">
+                  ランデヴー圏内 — [E] 即時テレポート可能
+                </div>
+              )}
+              {hud.sentinelHudState.deadlockGravNetTrapped && (
+                <div className="w-52 border border-cyan-400 bg-[#081d2c]/95 px-3 py-1 text-center">
+                  <div className="text-[11px] font-bold text-cyan-200">
+                    グラヴィネット拘束 (強制しゃがみ) — [F長押し] で解除
+                  </div>
+                  <div className="mt-1 h-1.5 w-full bg-black/60">
+                    <div
+                      className="h-full bg-cyan-400 transition-all"
+                      style={{ width: `${Math.round((hud.sentinelHudState.deadlockGravNetRemoveProgress ?? 0) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {hud.sentinelHudState.deadlockCocoonPullSec !== undefined && (
+                <div className="border border-sky-400 bg-[#071d30]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-200 tabular-nums">
+                  ANNIHILATION コクーン牽引中 {hud.sentinelHudState.deadlockCocoonPullSec.toFixed(1)}s
+                </div>
+              )}
+              {hud.sentinelHudState.vyseSteelGardenTimerSec !== undefined && (
+                <div className="border border-purple-400 bg-[#210b33]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-purple-200 tabular-nums">
+                  STEEL GARDEN チャージ {hud.sentinelHudState.vyseSteelGardenTimerSec.toFixed(1)}s
+                </div>
+              )}
+              {hud.sentinelHudState.primaryWeaponJammedSec !== undefined && (
+                <div className="border border-rose-500 bg-[#2d0a14]/95 px-3 py-1 font-mono text-xs font-bold text-rose-200 tabular-nums">
+                  メイン武器ジャム (STEEL GARDEN) — 残り {hud.sentinelHudState.primaryWeaponJammedSec.toFixed(1)}s
+                </div>
+              )}
+              {hud.sentinelHudState.vetoInterceptorActiveSec !== undefined && (
+                <div className="border border-cyan-300 bg-[#07202b]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-cyan-200 tabular-nums">
+                  INTERCEPTOR 迎撃稼働中 {hud.sentinelHudState.vetoInterceptorActiveSec.toFixed(1)}s
+                </div>
+              )}
+              {hud.sentinelHudState.vetoEvolutionActive && (
+                <div className="border border-violet-400 bg-[#1e0b36]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-violet-200">
+                  EVOLUTION 完全変異中 — 射速+15% / 非戦闘回復 / デバフ完全無効
+                </div>
+              )}
+            </div>
+          )}
+
           {hud.spreadDebuffActive && !hud.concussActive && (
             <div
               className="border border-purple-400 px-3 py-1 text-xs font-bold text-purple-200"

@@ -206,6 +206,13 @@ import {
   stepSmokePlacementDistance,
   stepViperFuel,
 } from './controllerAbilities';
+import {
+  SENTINEL_CONSTANTS,
+  computeChamberHeadhunterDamage,
+  computeSageBarrierMaxHp,
+  getSentinelControlConfig,
+  isSentinelAgent,
+} from './sentinelAbilities';
 
 interface ActiveTracer {
   mesh: THREE.Mesh;
@@ -1338,6 +1345,169 @@ export class TacticalGameEngine {
     stopped?: boolean;
     pulseMode?: 'stun' | 'heal';
     hitActorIds?: Set<string>;
+    mesh: THREE.Object3D;
+  }> = [];
+
+  // --- Patch 13.11 Sentinel Exact Gameplay State ---
+  private sageWallHorizontal = true; // true =橫(perpendicular to player), false = 縦(parallel)
+  private sageWallYawOffset = 0; // fine adjustment when holding C + moving mouse
+  private sageWallPreviewMesh: THREE.Mesh | null = null;
+  private sageActiveWalls: Array<{
+    pos: THREE.Vector3;
+    yaw: number;
+    age: number;
+    life: number;
+    fortified: boolean;
+    hp: number;
+    maxHp: number;
+    colliderRef?: any;
+    mesh: THREE.Mesh;
+  }> = [];
+  private sageHealOverTimeTimer = 0;
+  private sageHealOverTimeRate = 0;
+  private sageResurrectChannel: {
+    corpsePos: THREE.Vector3;
+    targetName: string;
+    timer: number;
+  } | null = null;
+
+  private cypherSpycamState: {
+    pos: THREE.Vector3;
+    normal: THREE.Vector3;
+    yaw: number;
+    pitch: number;
+    viewing: boolean;
+    dartCd: number;
+    mesh: THREE.Object3D;
+  } | null = null;
+  private cypherTaggedEnemies: Array<{
+    actorId: string;
+    pingTimer: number;
+    mesh?: THREE.Object3D;
+  }> = [];
+  private playerCypherDartTagged = false;
+  private playerCypherDartRemoveProgress = 0;
+  private cypherNeuralTheftPulseTimer = 0;
+  private cypherNeuralTheftPulsesLeft = 0;
+
+  private killjoyTurretFlip180 = false;
+  private killjoyTurretState: {
+    pos: THREE.Vector3;
+    facingYaw: number;
+    hp: number;
+    maxHp: number;
+    burstCd: number;
+    mesh: THREE.Object3D;
+  } | null = null;
+  private killjoyAlarmbotState: {
+    pos: THREE.Vector3;
+    chasingTargetPos: THREE.Vector3 | null;
+    hp: number;
+    mesh: THREE.Object3D;
+  } | null = null;
+  private killjoyLockdownState: {
+    pos: THREE.Vector3;
+    timer: number;
+    hp: number;
+    maxHp: number;
+    ownerTeam: 'attackers' | 'defenders';
+    mesh: THREE.Object3D;
+  } | null = null;
+
+  private chamberWeaponEquipped: 'headhunter' | 'tour_de_force' | null = null;
+  private chamberTourDeForceBullets = 0;
+  private chamberFireCooldown = 0;
+  private chamberTrademarkState: {
+    pos: THREE.Vector3;
+    triggeredTimer: number;
+    triggered: boolean;
+    hp: number;
+    mesh: THREE.Object3D;
+  } | null = null;
+  private chamberRendezvousAnchor: {
+    pos: THREE.Vector3;
+    hp: number;
+    mesh: THREE.Object3D;
+  } | null = null;
+
+  private deadlockGravNetTrapped = false;
+  private deadlockGravNetRemoveProgress = 0;
+  private deadlockSonicSensors: Array<{
+    pos: THREE.Vector3;
+    normal: THREE.Vector3;
+    triggeredTimer: number;
+    triggered: boolean;
+    hp: number;
+    mesh: THREE.Object3D;
+  }> = [];
+  private deadlockBarrierMeshes: Array<{
+    pos: THREE.Vector3;
+    life: number;
+    hp: number;
+    colliders: any[];
+    mesh: THREE.Object3D;
+  }> = [];
+  private deadlockCocoonState: {
+    targetActorId: string;
+    startPos: THREE.Vector3;
+    endPos: THREE.Vector3;
+    timer: number;
+    duration: number;
+    hp: number;
+    mesh: THREE.Object3D;
+  } | null = null;
+
+  private vyseArcRoseThroughWall = false;
+  private vyseArcRoseState: {
+    pos: THREE.Vector3;
+    flashingTimer: number;
+    rearmCd: number;
+    hp: number;
+    mesh: THREE.Object3D;
+  } | null = null;
+  private vyseShearTraps: Array<{
+    pos: THREE.Vector3;
+    yaw: number;
+    triggered: boolean;
+    wallTimer: number;
+    colliderRef?: any;
+    mesh: THREE.Object3D;
+  }> = [];
+  private vyseSteelGardenTimer = 0;
+  private vyseSteelGardenOrigin = new THREE.Vector3();
+
+  private vetoCrosscutVortices: Array<{
+    id: string;
+    pos: THREE.Vector3;
+    armTimer: number;
+    hp: number;
+    mesh: THREE.Object3D;
+  }> = [];
+  private vetoChokeholdTraps: Array<{
+    pos: THREE.Vector3;
+    hp: number;
+    mesh: THREE.Object3D;
+  }> = [];
+  private vetoInterceptorState: {
+    pos: THREE.Vector3;
+    active: boolean;
+    activeTimer: number;
+    hp: number;
+    mesh: THREE.Object3D;
+  } | null = null;
+  private vetoEvolutionActive = false;
+  private vetoLastCombatTimer = 0;
+
+  private sentinelRemoteDeployables: Array<{
+    id: string;
+    kind: 'cypher_tripwire' | 'cypher_cage' | 'killjoy_nanoswarm' | 'vyse_razorvine';
+    pos: THREE.Vector3;
+    posB?: THREE.Vector3;
+    active: boolean;
+    activeTimer: number;
+    tetheredActorId?: string;
+    tetherTimer?: number;
+    hp: number;
     mesh: THREE.Object3D;
   }> = [];
 
@@ -5385,6 +5555,77 @@ export class TacticalGameEngine {
     this.controllerBeacons.forEach((cb) => this.disposeObj(cb.mesh));
     this.controllerBeacons = [];
 
+    // Cleanup Sentinel round state & deployables
+    this.disposeSageWallPreview();
+    this.sageActiveWalls.forEach((w) => {
+      this.disposeObj(w.mesh);
+    });
+    this.sageActiveWalls = [];
+    this.sageHealOverTimeTimer = 0;
+    this.sageHealOverTimeRate = 0;
+    this.sageResurrectChannel = null;
+    if (this.cypherSpycamState) {
+      this.disposeObj(this.cypherSpycamState.mesh);
+      this.cypherSpycamState = null;
+    }
+    this.cypherTaggedEnemies = [];
+    this.playerCypherDartTagged = false;
+    this.playerCypherDartRemoveProgress = 0;
+    this.cypherNeuralTheftPulseTimer = 0;
+    this.cypherNeuralTheftPulsesLeft = 0;
+    if (this.killjoyTurretState) {
+      this.disposeObj(this.killjoyTurretState.mesh);
+      this.killjoyTurretState = null;
+    }
+    if (this.killjoyAlarmbotState) {
+      this.disposeObj(this.killjoyAlarmbotState.mesh);
+      this.killjoyAlarmbotState = null;
+    }
+    if (this.killjoyLockdownState) {
+      this.disposeObj(this.killjoyLockdownState.mesh);
+      this.killjoyLockdownState = null;
+    }
+    this.chamberWeaponEquipped = null;
+    this.chamberTourDeForceBullets = 0;
+    this.chamberFireCooldown = 0;
+    if (this.chamberTrademarkState) {
+      this.disposeObj(this.chamberTrademarkState.mesh);
+      this.chamberTrademarkState = null;
+    }
+    if (this.chamberRendezvousAnchor) {
+      this.disposeObj(this.chamberRendezvousAnchor.mesh);
+      this.chamberRendezvousAnchor = null;
+    }
+    this.deadlockGravNetTrapped = false;
+    this.deadlockGravNetRemoveProgress = 0;
+    this.deadlockSonicSensors.forEach((s) => this.disposeObj(s.mesh));
+    this.deadlockSonicSensors = [];
+    this.deadlockBarrierMeshes.forEach((b) => this.disposeObj(b.mesh));
+    this.deadlockBarrierMeshes = [];
+    if (this.deadlockCocoonState) {
+      this.disposeObj(this.deadlockCocoonState.mesh);
+      this.deadlockCocoonState = null;
+    }
+    if (this.vyseArcRoseState) {
+      this.disposeObj(this.vyseArcRoseState.mesh);
+      this.vyseArcRoseState = null;
+    }
+    this.vyseShearTraps.forEach((t) => this.disposeObj(t.mesh));
+    this.vyseShearTraps = [];
+    this.vyseSteelGardenTimer = 0;
+    this.vetoCrosscutVortices.forEach((v) => this.disposeObj(v.mesh));
+    this.vetoCrosscutVortices = [];
+    this.vetoChokeholdTraps.forEach((t) => this.disposeObj(t.mesh));
+    this.vetoChokeholdTraps = [];
+    if (this.vetoInterceptorState) {
+      this.disposeObj(this.vetoInterceptorState.mesh);
+      this.vetoInterceptorState = null;
+    }
+    this.vetoEvolutionActive = false;
+    this.vetoLastCombatTimer = 0;
+    this.sentinelRemoteDeployables.forEach((d) => this.disposeObj(d.mesh));
+    this.sentinelRemoteDeployables = [];
+
     if (this.reconWaveMesh) {
       this.disposeObj(this.reconWaveMesh);
       this.reconWaveMesh = null;
@@ -5849,6 +6090,11 @@ export class TacticalGameEngine {
     if (this.controlledDrone) {
       this.exitControlledDrone(false);
     }
+    if (this.cypherSpycamState?.viewing) {
+      this.exitCypherSpycam();
+    }
+    this.disposeSageWallPreview();
+    this.chamberWeaponEquipped = null;
     this.activeSlot = slot;
     this.isReloading = false;
     this.prevReloading = false;
@@ -6167,6 +6413,12 @@ export class TacticalGameEngine {
       return;
     }
 
+    // 0g. Cypher Spycam POV -> LMB fires tracking dart
+    if (this.cypherSpycamState?.viewing) {
+      this.fireCypherSpycamDart();
+      return;
+    }
+
     // 1. Hush X (Suspension) orb in flight -> LMB detonates immediately
     if (this.playerAgent === 'hush') {
       const flyingOrb = this.projectiles.find((p) => p.kind === 'levitate_orb' && p.ownerIsLocal);
@@ -6176,15 +6428,23 @@ export class TacticalGameEngine {
       }
     }
 
-    // 2. Armed ability -> LMB executes primary cast (Duelist, Initiator, or Controller)
+    // 2. Armed ability -> LMB executes primary cast (Duelist, Initiator, Controller, or Sentinel)
     if (this.armedAbility) {
       if (isInitiatorAgent(this.playerAgent)) {
         this.handleArmedInitiatorFire('primary');
       } else if (isControllerAgent(this.playerAgent)) {
         this.handleArmedControllerFire('primary');
+      } else if (isSentinelAgent(this.playerAgent)) {
+        this.handleArmedSentinelFire('primary');
       } else {
         this.handleArmedAbilityFire('primary');
       }
+      return;
+    }
+
+    // 2b. Chamber Q Headhunter / X Tour De Force custom weapon fire
+    if (this.chamberWeaponEquipped) {
+      this.fireChamberCustomWeapon();
       return;
     }
 
@@ -6262,15 +6522,37 @@ export class TacticalGameEngine {
       return;
     }
 
-    // 1. Armed ability -> RMB executes alt cast (underhand, right curve, bounce toggle, wingman plant/defuse, Miks C mode toggle, etc.)
+    // 1. Armed ability -> RMB executes alt cast (underhand, right curve, bounce toggle, wingman plant/defuse, Miks C mode toggle, Sage wall rotate, etc.)
     if (this.armedAbility) {
       if (isInitiatorAgent(this.playerAgent)) {
         this.handleArmedInitiatorFire('secondary');
       } else if (isControllerAgent(this.playerAgent)) {
         this.handleArmedControllerFire('secondary');
+      } else if (isSentinelAgent(this.playerAgent)) {
+        this.handleArmedSentinelFire('secondary');
       } else {
         this.handleArmedAbilityFire('secondary');
       }
+      return;
+    }
+
+    // 1b. Chamber Q Headhunter ADS / X Tour De Force 2-level zoom scope
+    if (this.chamberWeaponEquipped === 'headhunter') {
+      this.isAds = !this.isAds;
+      this.updateCameraFov();
+      return;
+    }
+    if (this.chamberWeaponEquipped === 'tour_de_force') {
+      if (!this.isScoped) {
+        this.isScoped = true;
+        this.scopeZoomLevel = SENTINEL_CONSTANTS.chamber.tourDeForceZoom1;
+      } else if (this.scopeZoomLevel < SENTINEL_CONSTANTS.chamber.tourDeForceZoom2) {
+        this.scopeZoomLevel = SENTINEL_CONSTANTS.chamber.tourDeForceZoom2;
+      } else {
+        this.isScoped = false;
+        this.scopeZoomLevel = 1;
+      }
+      this.updateCameraFov();
       return;
     }
 
@@ -6460,6 +6742,12 @@ export class TacticalGameEngine {
       // Viper Q (Poison Cloud orb pickup) & Astra (Star recall with 2s fake smoke) F-key interactions
       if (this.playerAlive && (this.playerAgent === 'viper' || this.playerAgent === 'astra')) {
         if (this.tryControllerInteractF()) {
+          return;
+        }
+      }
+      // Sentinel remote activation / recall / Veto Crosscut TP / gadget pickup F-key interactions
+      if (this.playerAlive && isSentinelAgent(this.playerAgent)) {
+        if (this.trySentinelInteractF()) {
           return;
         }
       }
@@ -6669,6 +6957,28 @@ export class TacticalGameEngine {
       return;
     }
 
+    // Cypher E Spycam POV mouse steering
+    if (this.cypherSpycamState?.viewing) {
+      const camRadPerPx = valSens * 0.07 * degToRad;
+      const ySignCam = this.settings.invertY ? -1 : 1;
+      this.cypherSpycamState.yaw -= e.movementX * camRadPerPx;
+      this.cypherSpycamState.pitch = THREE.MathUtils.clamp(
+        this.cypherSpycamState.pitch - e.movementY * camRadPerPx * ySignCam,
+        -Math.PI * 0.42,
+        Math.PI * 0.42
+      );
+      return;
+    }
+
+    // Sage C Barrier Orb: Holding C + moving mouse fine-adjusts wall rotation angle instead of camera yaw!
+    if (
+      this.armedAbility?.abilityId === 'sage_c' &&
+      (this.keys['KeyC'] || this.isActionHeld('ability1'))
+    ) {
+      this.sageWallYawOffset -= e.movementX * 0.0045;
+      return;
+    }
+
     const adsMult = THREE.MathUtils.clamp(this.settings.adsSensitivityMultiplier ?? 1.0, 0.1, 3.0);
     const scopeMult = THREE.MathUtils.clamp(
       this.settings.scopeSensitivityMultiplier ?? 1.0,
@@ -6788,6 +7098,8 @@ export class TacticalGameEngine {
         ? cfg.reloadTime * CONTROLLER_CONSTANTS.miks.harmonizeReloadMult
         : this.brimstoneStimTimer > 0
         ? cfg.reloadTime * CONTROLLER_CONSTANTS.brimstone.stimHandlingMult
+        : this.vetoEvolutionActive
+        ? cfg.reloadTime * SENTINEL_CONSTANTS.veto.evolutionReloadMult
         : this.overclockTimer > 0
         ? cfg.reloadTime * 0.68
         : cfg.reloadTime;
@@ -6839,6 +7151,10 @@ export class TacticalGameEngine {
     }
     if (isControllerAgent(this.playerAgent)) {
       this.triggerControllerAbility(key, def, state, infiniteAbil);
+      return;
+    }
+    if (isSentinelAgent(this.playerAgent)) {
+      this.triggerSentinelAbility(key, def, state, infiniteAbil);
       return;
     }
 
@@ -14059,10 +14375,11 @@ export class TacticalGameEngine {
       this.playerDecayAmount = Math.max(0, this.playerDecayAmount - rec);
       this.hp = Math.min(this.maxHp, this.hp + rec);
     }
-    // --- Patch 13.11 Duelist, Initiator & Controller Per-Frame State & Timers ---
+    // --- Patch 13.11 Duelist, Initiator, Controller & Sentinel Per-Frame State & Timers ---
     this.updateDuelistStates(dt);
     this.updateInitiatorStates(dt);
     this.updateControllerStates(dt);
+    this.updateSentinelStates(dt);
     for (let dIdx = this.deployables.length - 1; dIdx >= 0; dIdx--) {
       const dep = this.deployables[dIdx];
       dep.life -= dt;
@@ -17142,6 +17459,2164 @@ export class TacticalGameEngine {
     }
   }
 
+  // ============================================================================
+  // Patch 13.11 Sentinel Exact Activation, Deployables, Custom Weapons & Effects
+  // ============================================================================
+  private disposeSageWallPreview() {
+    if (this.sageWallPreviewMesh) {
+      this.disposeObj(this.sageWallPreviewMesh);
+      this.sageWallPreviewMesh = null;
+    }
+  }
+
+  private raycastWorld(
+    eye: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxRange: number
+  ): { dist: number; point: THREE.Vector3 } | null {
+    if (this.driveArena) {
+      const hit = this.driveArena.physics.raycast(eye, dir, maxRange);
+      if (hit) {
+        return { dist: hit.dist, point: eye.clone().addScaledVector(dir, hit.dist) };
+      }
+      return null;
+    }
+    _raycaster.set(eye, dir);
+    _raycaster.far = maxRange;
+    const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+    if (hits.length > 0) {
+      return { dist: hits[0].distance, point: hits[0].point.clone() };
+    }
+    return null;
+  }
+
+  private forEachEnemyActor(cb: (actorId: string, a: any) => void) {
+    for (const a of this.actors) {
+      if (a.team !== this.playerTeam) {
+        cb(a.id, a);
+      }
+    }
+  }
+
+  private revealEnemiesNear(center: THREE.Vector3, radius: number, durationSec: number) {
+    for (const a of this.actors) {
+      if (a.alive && a.team !== this.playerTeam && a.pos.distanceTo(center) <= radius) {
+        a.reconTimer = Math.max(a.reconTimer ?? 0, durationSec);
+      }
+    }
+  }
+
+  private applyAbilityDamageToEnemy(actor: any, dmg: number, isHeadshot: boolean) {
+    this.applyDamageToActor(actor, dmg, isHeadshot, 'YOU', this.playerTeam, 'ability');
+  }
+
+  private exitCypherSpycam() {
+    if (this.cypherSpycamState) {
+      this.cypherSpycamState.viewing = false;
+      this.emitHud();
+    }
+  }
+
+  private fireCypherSpycamDart() {
+    if (!this.cypherSpycamState || !this.cypherSpycamState.viewing) return;
+    if (this.cypherSpycamState.dartCd > 0) {
+      audioEngine.playUiClick(false);
+      return;
+    }
+    this.cypherSpycamState.dartCd = SENTINEL_CONSTANTS.cypher.spycamDartCooldownSec;
+    const camPos = this.cypherSpycamState.pos.clone();
+    _euler.set(this.cypherSpycamState.pitch, this.cypherSpycamState.yaw, 0, 'YXZ');
+    const dir = new THREE.Vector3(0, 0, -1).applyEuler(_euler).normalize();
+    const hitEnd = camPos.clone().addScaledVector(dir, 32);
+    this.spawnTracer(camPos, hitEnd, 0x38bdf8);
+    audioEngine.playAbility('recon');
+
+    // Check if dart hits an enemy within line of sight & narrow cone
+    let bestEnemyId: string | null = null;
+    let bestDot = 0.965;
+    this.forEachEnemyActor((actorId, a) => {
+      if (!a.alive) return;
+      const targetCenter = a.pos.clone().setY(a.pos.y + 1.0);
+      const dist = camPos.distanceTo(targetCenter);
+      if (dist > 34) return;
+      const toTarget = targetCenter.clone().sub(camPos).normalize();
+      const dot = toTarget.dot(dir);
+      if (dot > bestDot && this.hasLineOfSight(camPos, targetCenter)) {
+        bestDot = dot;
+        bestEnemyId = actorId;
+      }
+    });
+    if (bestEnemyId) {
+      const existing = this.cypherTaggedEnemies.find((t) => t.actorId === bestEnemyId);
+      if (!existing) {
+        this.cypherTaggedEnemies.push({ actorId: bestEnemyId, pingTimer: 0.1 });
+      }
+      this.revealEnemiesNear(camPos, 40, 2.2);
+    }
+    this.emitHud();
+  }
+
+  private fireChamberCustomWeapon() {
+    if (!this.chamberWeaponEquipped || !this.playerAlive || this.chamberFireCooldown > 0) return;
+
+    if (this.chamberWeaponEquipped === 'headhunter') {
+      const state = this.abilities.find((a) => a.key === 'Q');
+      const infiniteAbil =
+        this.mode === 'practice'
+          ? this.practiceController.getConfig().infiniteAbilities !== false
+          : Boolean(this.customMatchConfig?.infiniteAbilities);
+      if (!state || (state.charges <= 0 && !infiniteAbil)) {
+        audioEngine.playUiClick(false);
+        this.chamberWeaponEquipped = null;
+        this.emitHud();
+        return;
+      }
+      if (!infiniteAbil) {
+        state.charges = Math.max(0, state.charges - 1);
+      }
+      this.chamberFireCooldown = 0.25;
+      this.fireRayWeaponCustom({
+        headDmg: SENTINEL_CONSTANTS.chamber.headhunterHeadDamage,
+        bodyDmg: SENTINEL_CONSTANTS.chamber.headhunterBodyDamage,
+        legDmg: SENTINEL_CONSTANTS.chamber.headhunterLegDamage,
+        tracerColor: 0xfacc15,
+        spawnSlowOnKill: false,
+      });
+      audioEngine.playGunshot('sheriff');
+      if (!infiniteAbil && state.charges <= 0) {
+        this.chamberWeaponEquipped = null;
+      }
+      this.emitHud();
+      return;
+    }
+
+    if (this.chamberWeaponEquipped === 'tour_de_force') {
+      if (this.chamberTourDeForceBullets <= 0) {
+        this.chamberWeaponEquipped = null;
+        this.isScoped = false;
+        this.scopeZoomLevel = 1;
+        this.updateCameraFov();
+        this.emitHud();
+        return;
+      }
+      this.chamberTourDeForceBullets = Math.max(0, this.chamberTourDeForceBullets - 1);
+      this.chamberFireCooldown = 1.15;
+      this.fireRayWeaponCustom({
+        headDmg: SENTINEL_CONSTANTS.chamber.tourDeForceDamage,
+        bodyDmg: SENTINEL_CONSTANTS.chamber.tourDeForceDamage,
+        legDmg: SENTINEL_CONSTANTS.chamber.tourDeForceDamage,
+        tracerColor: 0xf59e0b,
+        spawnSlowOnKill: true,
+      });
+      audioEngine.playGunshot('operator');
+      if (this.chamberTourDeForceBullets <= 0) {
+        this.chamberWeaponEquipped = null;
+        this.isScoped = false;
+        this.scopeZoomLevel = 1;
+        this.updateCameraFov();
+      }
+      this.emitHud();
+    }
+  }
+
+  private fireRayWeaponCustom(opts: {
+    headDmg: number;
+    bodyDmg: number;
+    legDmg: number;
+    tracerColor: number;
+    spawnSlowOnKill: boolean;
+  }) {
+    const eye = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+    _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+    const dir = new THREE.Vector3(0, 0, -1).applyEuler(_euler).normalize();
+    const wallHit = this.raycastWorld(eye, dir, 120);
+    const maxDist = wallHit ? wallHit.dist : 120;
+
+    let bestHit: {
+      actorId: string;
+      actor: any;
+      dist: number;
+      zone: 'head' | 'body' | 'legs';
+      point: THREE.Vector3;
+    } | null = null;
+
+    this.forEachEnemyActor((actorId, a) => {
+      if (!a.alive) return;
+      const toActor = a.pos.clone().sub(eye);
+      const proj = toActor.dot(dir);
+      if (proj < 0.3 || proj > maxDist) return;
+      const rayPt = eye.clone().addScaledVector(dir, proj);
+      const horizDist = Math.hypot(rayPt.x - a.pos.x, rayPt.z - a.pos.z);
+      const relY = rayPt.y - a.pos.y;
+      if (relY < -0.1 || relY > 1.85) return;
+      const hitRadius = relY >= 1.32 ? 0.25 : 0.42;
+      if (horizDist <= hitRadius) {
+        const zone: 'head' | 'body' | 'legs' =
+          relY >= 1.32 ? 'head' : relY >= 0.65 ? 'body' : 'legs';
+        if (!bestHit || proj < bestHit.dist) {
+          bestHit = { actorId, actor: a, dist: proj, zone, point: rayPt };
+        }
+      }
+    });
+
+    const hitRes = bestHit as {
+      actorId: string;
+      actor: any;
+      dist: number;
+      zone: 'head' | 'body' | 'legs';
+      point: THREE.Vector3;
+    } | null;
+    const endPoint = hitRes ? hitRes.point : eye.clone().addScaledVector(dir, maxDist);
+    this.spawnTracer(eye.clone().addScaledVector(dir, 0.35), endPoint, opts.tracerColor);
+    this.vmKickPitchVel += 0.22;
+    this.vmKickZVel += 0.14;
+
+    if (bestHit) {
+      const h = bestHit as {
+        actorId: string;
+        actor: any;
+        dist: number;
+        zone: 'head' | 'body' | 'legs';
+        point: THREE.Vector3;
+      };
+      const dmg =
+        h.zone === 'head' ? opts.headDmg : h.zone === 'body' ? opts.bodyDmg : opts.legDmg;
+      const wasAlive = h.actor.alive;
+      const killPos = h.actor.pos.clone();
+      this.applyAbilityDamageToEnemy(h.actor, dmg, h.zone === 'head');
+      if (wasAlive && !h.actor.alive && opts.spawnSlowOnKill) {
+        this.spawnSlowField(
+          killPos,
+          SENTINEL_CONSTANTS.chamber.tourDeForceSlowRadius,
+          SENTINEL_CONSTANTS.chamber.tourDeForceSlowDurationSec,
+          0.45,
+          0xf59e0b,
+          this.playerTeam
+        );
+      }
+    }
+  }
+
+  private triggerSentinelAbility(
+    key: AbilityKey,
+    def: (typeof AGENTS)[AgentId]['abilities'][number],
+    state: AbilityChargeState,
+    infiniteAbil: boolean
+  ) {
+    // 0. If currently viewing Cypher Spycam -> pressing E exits camera view cleanly
+    if (def.id === 'cypher_e' && this.cypherSpycamState?.viewing) {
+      this.exitCypherSpycam();
+      audioEngine.playUiClick(true);
+      return;
+    }
+
+    // 1. Cypher E Spycam already placed -> pressing E enters Spycam POV!
+    if (def.id === 'cypher_e' && this.cypherSpycamState && !this.cypherSpycamState.viewing) {
+      this.armedAbility = null;
+      this.cypherSpycamState.viewing = true;
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+
+    // 2. Killjoy Q Alarmbot recall (re-press Q to recall with 20s CD)
+    if (def.id === 'killjoy_q' && this.killjoyAlarmbotState) {
+      this.disposeObj(this.killjoyAlarmbotState.mesh);
+      this.killjoyAlarmbotState = null;
+      state.cooldownRemaining = SENTINEL_CONSTANTS.killjoy.alarmbotRecallCooldownSec;
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+
+    // 3. Killjoy E Turret recall (re-press E to recall with 20s CD)
+    if (def.id === 'killjoy_e' && this.killjoyTurretState) {
+      this.disposeObj(this.killjoyTurretState.mesh);
+      this.killjoyTurretState = null;
+      state.cooldownRemaining = SENTINEL_CONSTANTS.killjoy.turretRecallCooldownSec;
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+
+    // 4. Chamber C Trademark recall (re-press C to recall)
+    if (def.id === 'chamber_c' && this.chamberTrademarkState) {
+      this.disposeObj(this.chamberTrademarkState.mesh);
+      this.chamberTrademarkState = null;
+      state.charges = Math.min(def.maxCharges, state.charges + 1);
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+
+    // 5. Chamber E Rendezvous -> if anchor placed and player is inside 13m radius, instant teleport!
+    if (def.id === 'chamber_e' && this.chamberRendezvousAnchor) {
+      const dist = Math.hypot(
+        this.playerPos.x - this.chamberRendezvousAnchor.pos.x,
+        this.playerPos.z - this.chamberRendezvousAnchor.pos.z
+      );
+      if (dist <= SENTINEL_CONSTANTS.chamber.rendezvousRadiusMeters) {
+        const dest = this.chamberRendezvousAnchor.pos.clone();
+        this.spawnTracer(
+          this.playerPos.clone().setY(1.0),
+          dest.clone().setY(1.0),
+          0xfacc15
+        );
+        this.playerPos.set(dest.x, dest.y, dest.z);
+        this.disposeObj(this.chamberRendezvousAnchor.mesh);
+        this.chamberRendezvousAnchor = null;
+        state.cooldownRemaining = SENTINEL_CONSTANTS.chamber.rendezvousRecallCooldownSec;
+        state.charges = 0;
+        audioEngine.playAbility('dash');
+        this.emitHud();
+        return;
+      }
+    }
+
+    // 6. Chamber Q Headhunter toggle custom weapon
+    if (def.id === 'chamber_q') {
+      if (this.chamberWeaponEquipped === 'headhunter') {
+        this.chamberWeaponEquipped = null;
+        this.isAds = false;
+        this.updateCameraFov();
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return;
+      }
+      if (state.charges <= 0 && !infiniteAbil) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      this.armedAbility = null;
+      this.chamberWeaponEquipped = 'headhunter';
+      this.isScoped = false;
+      this.isAds = false;
+      this.updateCameraFov();
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+
+    // 7. Chamber X Tour De Force custom 5-shot sniper
+    if (def.id === 'chamber_x') {
+      if (this.chamberWeaponEquipped === 'tour_de_force') {
+        this.chamberWeaponEquipped = null;
+        this.isScoped = false;
+        this.scopeZoomLevel = 1;
+        this.updateCameraFov();
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return;
+      }
+      if (this.chamberTourDeForceBullets > 0) {
+        this.armedAbility = null;
+        this.chamberWeaponEquipped = 'tour_de_force';
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return;
+      }
+      if (this.ultPoints < this.ultMaxPoints && !infiniteAbil) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      if (!infiniteAbil) {
+        this.ultPoints = 0;
+      }
+      this.armedAbility = null;
+      this.chamberTourDeForceBullets = SENTINEL_CONSTANTS.chamber.tourDeForceBullets;
+      this.chamberWeaponEquipped = 'tour_de_force';
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+
+    // 8. Vyse C Razorvine -> if an unactivated razorvine is on ground and player is not arming, C recast activates it remotely!
+    if (def.id === 'vyse_c' && !this.armedAbility) {
+      const inactiveVine = this.sentinelRemoteDeployables.find(
+        (d) => d.kind === 'vyse_razorvine' && !d.active
+      );
+      if (inactiveVine) {
+        this.activateSentinelRemoteDeployable(inactiveVine);
+        this.emitHud();
+        return;
+      }
+    }
+
+    // 9. Vyse E Arc Rose -> if Arc Rose is placed on wall, pressing E triggers flash through walls!
+    if (def.id === 'vyse_e' && this.vyseArcRoseState) {
+      if (
+        this.vyseArcRoseState.rearmCd <= 0 &&
+        this.vyseArcRoseState.flashingTimer <= 0
+      ) {
+        this.vyseArcRoseState.flashingTimer = SENTINEL_CONSTANTS.vyse.arcRoseWindupSec;
+        audioEngine.playUiClick(true);
+        this.emitHud();
+      } else {
+        audioEngine.playUiClick(false);
+      }
+      return;
+    }
+
+    // 10. Veto C Crosscut -> if looking at a placed vortex within 30m (even through walls), pressing C teleports immediately!
+    if (def.id === 'veto_c' && this.vetoCrosscutVortices.length > 0) {
+      const tpVortex = this.findLookedAtVetoVortex();
+      if (tpVortex && tpVortex.armTimer <= 0) {
+        this.teleportToVetoVortex(tpVortex);
+        return;
+      }
+    }
+
+    // 11. Veto E Interceptor -> if placed and not yet active, pressing E activates 9s anti-projectile field!
+    if (def.id === 'veto_e' && this.vetoInterceptorState && !this.vetoInterceptorState.active) {
+      this.vetoInterceptorState.active = true;
+      this.vetoInterceptorState.activeTimer = SENTINEL_CONSTANTS.veto.interceptorActiveSec;
+      audioEngine.playAbility('wall');
+      this.emitHud();
+      return;
+    }
+
+    // 12. Veto X Evolution -> immediate mutation on X press! (Lasts entire round, combat stim + OOC regen + ability debuff/damage immunity)
+    if (def.id === 'veto_x') {
+      if (this.vetoEvolutionActive) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      if (this.ultPoints < this.ultMaxPoints && !infiniteAbil) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      if (!infiniteAbil) {
+        this.ultPoints = 0;
+      }
+      this.vetoEvolutionActive = true;
+      this.playerAbilityImmuneTimer = Math.max(this.playerAbilityImmuneTimer, 180.0);
+      this.playerStunTimer = 0;
+      this.playerVulnerableTimer = 0;
+      this.playerSuppressTimer = 0;
+      this.playerDetainTimer = 0;
+      this.playerDeafenTimer = 0;
+      this.deadlockGravNetTrapped = false;
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+
+    // Toggle off if pressing the same armed key again (except Sage C while holding for rotation)
+    if (this.armedAbility && this.armedAbility.key === key) {
+      this.armedAbility = null;
+      this.disposeSageWallPreview();
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+
+    // Check ULT points or ability charges
+    if (key === 'X') {
+      if (this.ultPoints < this.ultMaxPoints && !infiniteAbil) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+    } else {
+      if ((state.charges <= 0 || state.cooldownRemaining > 0) && !infiniteAbil) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+    }
+
+    const ctrl = getSentinelControlConfig(def.id);
+    this.chamberWeaponEquipped = null;
+    this.disposeSageWallPreview();
+    if (def.id === 'sage_c') {
+      this.sageWallYawOffset = 0;
+    }
+    this.armedAbility = {
+      key,
+      abilityId: def.id,
+      nameJa: def.nameJa,
+      hintJa: ctrl?.hintJa ?? `${def.nameJa}を構え中：左クリックで発動`,
+      expireTimer: 15.0,
+    };
+    audioEngine.playUiClick(true);
+    this.emitHud();
+  }
+
+  private handleArmedSentinelFire(mode: 'primary' | 'secondary') {
+    const armed = this.armedAbility;
+    if (!armed) return;
+    const agentCfg = AGENTS[this.playerAgent];
+    const def = agentCfg.abilities.find((a) => a.key === armed.key);
+    const state = this.abilities.find((a) => a.key === armed.key);
+    if (!def || !state) {
+      this.armedAbility = null;
+      return;
+    }
+    const infiniteAbil =
+      this.mode === 'practice'
+        ? this.practiceController.getConfig().infiniteAbilities !== false
+        : Boolean(this.customMatchConfig?.infiniteAbilities);
+
+    const eye = new THREE.Vector3(
+      this.playerPos.x,
+      this.playerPos.y + this.eyeHeight,
+      this.playerPos.z
+    );
+    _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+    const lookDir = new THREE.Vector3(0, 0, -1).applyEuler(_euler).normalize();
+
+    const consumeAbility = () => {
+      if (!infiniteAbil) {
+        if (armed.key === 'X') {
+          this.ultPoints = 0;
+        } else {
+          state.charges = Math.max(0, state.charges - 1);
+          if (state.charges === 0 && def.cooldown > 0) {
+            state.cooldownRemaining = def.cooldown;
+          }
+        }
+      }
+      this.armedAbility = null;
+      this.disposeSageWallPreview();
+      this.emitHud();
+    };
+
+    switch (def.id) {
+      // ======================================================================
+      // 1. SAGE (セージ)
+      // ======================================================================
+      case 'sage_c': {
+        // RMB toggles horizontal (横) / vertical (縦) wall orientation
+        if (mode === 'secondary') {
+          this.sageWallHorizontal = !this.sageWallHorizontal;
+          audioEngine.playUiClick(true);
+          this.emitHud();
+          return;
+        }
+        // LMB places solid opaque ice wall (400HP -> 800HP after 3.3s, 40s duration)
+        const placeDist = 4.5;
+        const wallPos = new THREE.Vector3(
+          this.playerPos.x - Math.sin(this.playerYaw) * placeDist,
+          0,
+          this.playerPos.z - Math.cos(this.playerYaw) * placeDist
+        );
+        const wallYaw =
+          this.playerYaw +
+          (this.sageWallHorizontal ? 0 : Math.PI * 0.5) +
+          this.sageWallYawOffset;
+        this.spawnSageBarrierWall(wallPos, wallYaw);
+        consumeAbility();
+        return;
+      }
+
+      case 'sage_q': {
+        if (mode === 'secondary') return;
+        // LMB throws Slow Orb (bounces off walls, shatters on floor impact into 7s ice slow field)
+        const spec = getAbilitySpec(def.id, def.effect);
+        this.spawnProjectile(
+          'slow_orb',
+          this.playerPos,
+          lookDir,
+          19.5,
+          this.playerTeam,
+          'YOU',
+          spec,
+          6.5,
+          true,
+          armed.key,
+          this.playerAgent
+        );
+        consumeAbility();
+        return;
+      }
+
+      case 'sage_e': {
+        // LMB heals wounded ally up to 100HP over 5s; RMB heals self up to 50HP over 5s
+        if (mode === 'primary') {
+          const ally = this.findTargetedWoundedAlly(18.0);
+          if (!ally) {
+            // If in solo/practice with no wounded ally in crosshair, inform click
+            audioEngine.playUiClick(false);
+            return;
+          }
+          ally.hp = Math.min(100, ally.hp + SENTINEL_CONSTANTS.sage.healAllyTotalHp);
+          this.spawnTracer(
+            eye.clone().setY(1.2),
+            ally.pos.clone().setY(1.1),
+            0x34d399
+          );
+          audioEngine.playAbility('heal');
+          if (!infiniteAbil) {
+            state.charges = 0;
+            state.cooldownRemaining = SENTINEL_CONSTANTS.sage.healCooldownSec;
+          }
+          this.armedAbility = null;
+          this.emitHud();
+          return;
+        } else {
+          // RMB self-heal: 50 HP over 5s (10 HP/s)
+          this.sageHealOverTimeTimer = SENTINEL_CONSTANTS.sage.healDurationSec;
+          this.sageHealOverTimeRate =
+            SENTINEL_CONSTANTS.sage.healSelfTotalHp / SENTINEL_CONSTANTS.sage.healDurationSec;
+          audioEngine.playAbility('heal');
+          if (!infiniteAbil) {
+            state.charges = 0;
+            state.cooldownRemaining = SENTINEL_CONSTANTS.sage.healCooldownSec;
+          }
+          this.armedAbility = null;
+          this.emitHud();
+          return;
+        }
+      }
+
+      case 'sage_x': {
+        if (mode === 'secondary') return;
+        // LMB targets dead ally corpse -> 1.5s resurrection to 100 HP
+        const corpsePos = this.findNearestDeadAllyCorpsePos(12.0);
+        this.sageResurrectChannel = {
+          corpsePos,
+          targetName: 'ALLY',
+          timer: SENTINEL_CONSTANTS.sage.resurrectChannelSec,
+        };
+        audioEngine.playAbility('heal');
+        consumeAbility();
+        return;
+      }
+
+      // ======================================================================
+      // 2. CYPHER (サイファー)
+      // ======================================================================
+      case 'cypher_c': {
+        if (mode === 'secondary') return;
+        const hit = this.raycastWorld(eye, lookDir, 10.0);
+        const pA = hit
+          ? hit.point.clone()
+          : this.playerPos
+              .clone()
+              .addScaledVector(
+                new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)),
+                3.2
+              )
+              .setY(0.85);
+        const pB = pA
+          .clone()
+          .addScaledVector(
+            new THREE.Vector3(Math.cos(this.playerYaw), 0, -Math.sin(this.playerYaw)),
+            3.6
+          );
+        this.spawnSentinelRemoteDeployable('cypher_tripwire', pA, pB);
+        consumeAbility();
+        return;
+      }
+
+      case 'cypher_q': {
+        if (mode === 'secondary') return;
+        const tossPos = this.computeSentinelFloorTarget(9.5);
+        this.spawnSentinelRemoteDeployable('cypher_cage', tossPos);
+        consumeAbility();
+        return;
+      }
+
+      case 'cypher_e': {
+        if (mode === 'secondary') return;
+        const hit = this.raycastWorld(eye, lookDir, 14.0);
+        const camPos = hit
+          ? hit.point.clone().addScaledVector(lookDir, -0.25)
+          : eye.clone().addScaledVector(lookDir, 4.5);
+        camPos.y = Math.max(1.8, camPos.y);
+        const mesh = new THREE.Mesh(
+          new THREE.BoxGeometry(0.28, 0.22, 0.34),
+          new THREE.MeshStandardMaterial({
+            color: 0x38bdf8,
+            emissive: 0x0284c7,
+            emissiveIntensity: 0.7,
+          })
+        );
+        mesh.position.copy(camPos);
+        this.scene.add(mesh);
+        if (this.cypherSpycamState) {
+          this.disposeObj(this.cypherSpycamState.mesh);
+        }
+        this.cypherSpycamState = {
+          pos: camPos,
+          normal: lookDir.clone().negate(),
+          yaw: this.playerYaw + Math.PI,
+          pitch: -0.15,
+          viewing: false,
+          dartCd: 0,
+          mesh,
+        };
+        audioEngine.playAbility('recon');
+        consumeAbility();
+        return;
+      }
+
+      case 'cypher_x': {
+        if (mode === 'secondary') return;
+        // Neural Theft: target enemy corpse (or within range) -> after 2s reveals all living enemies twice
+        this.cypherNeuralTheftPulseTimer = SENTINEL_CONSTANTS.cypher.neuralTheftDelaySec;
+        this.cypherNeuralTheftPulsesLeft = SENTINEL_CONSTANTS.cypher.neuralTheftPulses;
+        audioEngine.playAbility('recon');
+        consumeAbility();
+        return;
+      }
+
+      // ======================================================================
+      // 3. KILLJOY (キルジョイ)
+      // ======================================================================
+      case 'killjoy_c': {
+        // LMB overhand toss / RMB underhand toss stealth Nanoswarm on floor (F to activate)
+        const maxDist = mode === 'secondary' ? 4.5 : 13.0;
+        const pos = this.computeSentinelFloorTarget(maxDist);
+        this.spawnSentinelRemoteDeployable('killjoy_nanoswarm', pos);
+        consumeAbility();
+        return;
+      }
+
+      case 'killjoy_q': {
+        if (mode === 'secondary') return;
+        const pos = this.computeSentinelFloorTarget(7.5);
+        if (this.killjoyAlarmbotState) {
+          this.disposeObj(this.killjoyAlarmbotState.mesh);
+        }
+        const mesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.28, 0.32, 0.18, 16),
+          new THREE.MeshStandardMaterial({
+            color: 0xfacc15,
+            emissive: 0xca8a04,
+            emissiveIntensity: 0.5,
+            transparent: true,
+            opacity: 0.55,
+          })
+        );
+        mesh.position.copy(pos).setY(0.1);
+        this.scene.add(mesh);
+        this.killjoyAlarmbotState = {
+          pos,
+          chasingTargetPos: null,
+          hp: 50,
+          mesh,
+        };
+        audioEngine.playAbility('recon');
+        consumeAbility();
+        return;
+      }
+
+      case 'killjoy_e': {
+        // RMB flips turret 180 degrees before placement
+        if (mode === 'secondary') {
+          this.killjoyTurretFlip180 = !this.killjoyTurretFlip180;
+          audioEngine.playUiClick(true);
+          this.emitHud();
+          return;
+        }
+        const pos = this.computeSentinelFloorTarget(7.0);
+        if (this.killjoyTurretState) {
+          this.disposeObj(this.killjoyTurretState.mesh);
+        }
+        const group = new THREE.Group();
+        const base = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.35, 0.45, 0.55, 14),
+          new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 })
+        );
+        base.position.y = 0.28;
+        const barrel = new THREE.Mesh(
+          new THREE.BoxGeometry(0.18, 0.18, 0.55),
+          new THREE.MeshStandardMaterial({ color: 0x1e293b })
+        );
+        barrel.position.set(0, 0.55, -0.2);
+        group.add(base, barrel);
+        group.position.copy(pos);
+        const facingYaw =
+          this.playerYaw + (this.killjoyTurretFlip180 ? Math.PI : 0);
+        group.rotation.y = facingYaw;
+        this.scene.add(group);
+        this.killjoyTurretState = {
+          pos,
+          facingYaw,
+          hp: SENTINEL_CONSTANTS.killjoy.turretHp,
+          maxHp: SENTINEL_CONSTANTS.killjoy.turretHp,
+          burstCd: 0.4,
+          mesh: group,
+        };
+        audioEngine.playAbility('wall');
+        consumeAbility();
+        return;
+      }
+
+      case 'killjoy_x': {
+        if (mode === 'secondary') return;
+        const pos = this.computeSentinelFloorTarget(3.5);
+        if (this.killjoyLockdownState) {
+          this.disposeObj(this.killjoyLockdownState.mesh);
+        }
+        const group = new THREE.Group();
+        const core = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.45, 1),
+          new THREE.MeshStandardMaterial({
+            color: 0xfacc15,
+            emissive: 0xeab308,
+            emissiveIntensity: 0.9,
+          })
+        );
+        core.position.y = 0.65;
+        const dome = new THREE.Mesh(
+          new THREE.RingGeometry(
+            SENTINEL_CONSTANTS.killjoy.lockdownRadiusMeters - 0.25,
+            SENTINEL_CONSTANTS.killjoy.lockdownRadiusMeters,
+            48
+          ),
+          new THREE.MeshBasicMaterial({
+            color: 0xfacc15,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.55,
+          })
+        );
+        dome.rotation.x = -Math.PI * 0.5;
+        dome.position.y = 0.06;
+        group.add(core, dome);
+        group.position.copy(pos);
+        this.scene.add(group);
+        this.killjoyLockdownState = {
+          pos,
+          timer: SENTINEL_CONSTANTS.killjoy.lockdownWindupSec,
+          hp: SENTINEL_CONSTANTS.killjoy.lockdownHp,
+          maxHp: SENTINEL_CONSTANTS.killjoy.lockdownHp,
+          ownerTeam: this.playerTeam,
+          mesh: group,
+        };
+        audioEngine.playAbility('shock');
+        consumeAbility();
+        return;
+      }
+
+      // ======================================================================
+      // 4. CHAMBER (チェンバー)
+      // ======================================================================
+      case 'chamber_c': {
+        if (mode === 'secondary') return;
+        const pos = this.computeSentinelFloorTarget(7.5);
+        if (this.chamberTrademarkState) {
+          this.disposeObj(this.chamberTrademarkState.mesh);
+        }
+        const mesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.32, 0.36, 0.16, 18),
+          new THREE.MeshStandardMaterial({
+            color: 0xf59e0b,
+            emissive: 0xd97706,
+            emissiveIntensity: 0.6,
+          })
+        );
+        mesh.position.copy(pos).setY(0.08);
+        this.scene.add(mesh);
+        this.chamberTrademarkState = {
+          pos,
+          triggeredTimer: 0,
+          triggered: false,
+          hp: 50,
+          mesh,
+        };
+        audioEngine.playAbility('recon');
+        consumeAbility();
+        return;
+      }
+
+      case 'chamber_e': {
+        if (mode === 'secondary') return;
+        const pos = this.computeSentinelFloorTarget(10.0);
+        if (this.chamberRendezvousAnchor) {
+          this.disposeObj(this.chamberRendezvousAnchor.mesh);
+        }
+        const group = new THREE.Group();
+        const card = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.25, 0.25, 0.45, 12),
+          new THREE.MeshStandardMaterial({
+            color: 0xfacc15,
+            emissive: 0xf59e0b,
+            emissiveIntensity: 0.75,
+          })
+        );
+        card.position.y = 0.23;
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(
+            SENTINEL_CONSTANTS.chamber.rendezvousRadiusMeters - 0.18,
+            SENTINEL_CONSTANTS.chamber.rendezvousRadiusMeters,
+            48
+          ),
+          new THREE.MeshBasicMaterial({
+            color: 0xfacc15,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.42,
+          })
+        );
+        ring.rotation.x = -Math.PI * 0.5;
+        ring.position.y = 0.05;
+        group.add(card, ring);
+        group.position.copy(pos);
+        this.scene.add(group);
+        this.chamberRendezvousAnchor = {
+          pos,
+          hp: 50,
+          mesh: group,
+        };
+        audioEngine.playAbility('dash');
+        consumeAbility();
+        return;
+      }
+
+      // ======================================================================
+      // 5. DEADLOCK (デッドロック)
+      // ======================================================================
+      case 'deadlock_c': {
+        // GravNet: LMB overhand / RMB underhand -> forces crouch + slow until F held 1.5s
+        const dist = mode === 'secondary' ? 5.5 : 15.0;
+        const pos = this.computeSentinelFloorTarget(dist);
+        this.spawnSlowField(pos, 5.0, 6.0, 0.35, 0x94a3b8, this.playerTeam);
+        this.forEachEnemyActor((_, a) => {
+          if (!a.alive) return;
+          if (Math.hypot(a.pos.x - pos.x, a.pos.z - pos.z) <= 5.0) {
+            a.concussTimer = Math.max(a.concussTimer ?? 0, 4.5);
+          }
+        });
+        audioEngine.playAbility('shock');
+        consumeAbility();
+        return;
+      }
+
+      case 'deadlock_q': {
+        if (mode === 'secondary') return;
+        const hit = this.raycastWorld(eye, lookDir, 9.0);
+        const pos = hit ? hit.point.clone() : this.computeSentinelFloorTarget(5.0);
+        const mesh = new THREE.Mesh(
+          new THREE.BoxGeometry(0.28, 0.28, 0.14),
+          new THREE.MeshStandardMaterial({
+            color: 0x38bdf8,
+            emissive: 0x0284c7,
+            emissiveIntensity: 0.55,
+          })
+        );
+        mesh.position.copy(pos);
+        this.scene.add(mesh);
+        this.deadlockSonicSensors.push({
+          pos,
+          normal: lookDir.clone().negate(),
+          triggeredTimer: 0,
+          triggered: false,
+          hp: 50,
+          mesh,
+        });
+        audioEngine.playAbility('recon');
+        consumeAbility();
+        return;
+      }
+
+      case 'deadlock_e': {
+        if (mode === 'secondary') return;
+        const pos = this.computeSentinelFloorTarget(12.0);
+        this.spawnDeadlockBarrierMesh(pos);
+        consumeAbility();
+        return;
+      }
+
+      case 'deadlock_x': {
+        if (mode === 'secondary') return;
+        this.fireDeadlockAnnihilation(eye, lookDir);
+        consumeAbility();
+        return;
+      }
+
+      // ======================================================================
+      // 6. VYSE (ヴァイス)
+      // ======================================================================
+      case 'vyse_c': {
+        if (mode === 'secondary') return;
+        const pos = this.computeSentinelFloorTarget(12.0);
+        this.spawnSentinelRemoteDeployable('vyse_razorvine', pos);
+        consumeAbility();
+        return;
+      }
+
+      case 'vyse_q': {
+        if (mode === 'secondary') return;
+        const pos = this.computeSentinelFloorTarget(7.5);
+        const mesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.32, 0.35, 0.08, 16),
+          new THREE.MeshStandardMaterial({
+            color: 0xa855f7,
+            emissive: 0x7e22ce,
+            emissiveIntensity: 0.45,
+            transparent: true,
+            opacity: 0.45,
+          })
+        );
+        mesh.position.copy(pos).setY(0.05);
+        this.scene.add(mesh);
+        this.vyseShearTraps.push({
+          pos,
+          yaw: this.playerYaw,
+          triggered: false,
+          wallTimer: 0,
+          mesh,
+        });
+        audioEngine.playAbility('wall');
+        consumeAbility();
+        return;
+      }
+
+      case 'vyse_e': {
+        // LMB places on near surface, RMB places through thin wall on opposite surface
+        const hit = this.raycastWorld(eye, lookDir, 10.0);
+        const throughOffset = mode === 'secondary' ? 0.55 : -0.15;
+        const pos = hit
+          ? hit.point.clone().addScaledVector(lookDir, throughOffset)
+          : eye.clone().addScaledVector(lookDir, 3.8);
+        if (this.vyseArcRoseState) {
+          this.disposeObj(this.vyseArcRoseState.mesh);
+        }
+        const mesh = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.24, 0),
+          new THREE.MeshStandardMaterial({
+            color: 0xe879f9,
+            emissive: 0xc026d3,
+            emissiveIntensity: 0.85,
+          })
+        );
+        mesh.position.copy(pos);
+        this.scene.add(mesh);
+        this.vyseArcRoseState = {
+          pos,
+          flashingTimer: 0,
+          rearmCd: 0,
+          hp: 40,
+          mesh,
+        };
+        audioEngine.playAbility('flash');
+        consumeAbility();
+        return;
+      }
+
+      case 'vyse_x': {
+        if (mode === 'secondary') return;
+        this.vyseSteelGardenTimer = SENTINEL_CONSTANTS.vyse.steelGardenWindupSec;
+        this.vyseSteelGardenOrigin.copy(this.playerPos);
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(
+            SENTINEL_CONSTANTS.vyse.steelGardenRadiusMeters - 0.35,
+            SENTINEL_CONSTANTS.vyse.steelGardenRadiusMeters,
+            52
+          ),
+          new THREE.MeshBasicMaterial({
+            color: 0xc084fc,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.65,
+          })
+        );
+        ring.rotation.x = -Math.PI * 0.5;
+        ring.position.copy(this.playerPos).setY(0.08);
+        this.scene.add(ring);
+        this.deployables.push({
+          id: `vyse_garden_${Date.now()}`,
+          abilityId: 'vyse_x',
+          ownerTeam: this.playerTeam,
+          ownerName: 'YOU',
+          pos: this.playerPos.clone(),
+          hp: 9999,
+          maxHp: 9999,
+          life: SENTINEL_CONSTANTS.vyse.steelGardenWindupSec + 1.0,
+          mesh: ring,
+        });
+        audioEngine.playAbility('shock');
+        consumeAbility();
+        return;
+      }
+
+      // ======================================================================
+      // 7. VETO (ヴィトー)
+      // ======================================================================
+      case 'veto_c': {
+        if (mode === 'secondary') return;
+        const pos = this.computeSentinelFloorTarget(11.0);
+        const mesh = new THREE.Mesh(
+          new THREE.TorusGeometry(0.48, 0.1, 12, 24),
+          new THREE.MeshStandardMaterial({
+            color: 0x38bdf8,
+            emissive: 0x0284c7,
+            emissiveIntensity: 0.85,
+          })
+        );
+        mesh.rotation.x = Math.PI * 0.5;
+        mesh.position.copy(pos).setY(0.12);
+        this.scene.add(mesh);
+        this.vetoCrosscutVortices.push({
+          id: `vortex_${Date.now()}_${Math.random()}`,
+          pos,
+          armTimer: SENTINEL_CONSTANTS.veto.crosscutArmDelaySec,
+          hp: 50,
+          mesh,
+        });
+        audioEngine.playAbility('dash');
+        consumeAbility();
+        return;
+      }
+
+      case 'veto_q': {
+        // LMB overhand / RMB underhand Chokehold trap (deafen + 75 decay + snare)
+        const dist = mode === 'secondary' ? 5.0 : 12.5;
+        const pos = this.computeSentinelFloorTarget(dist);
+        const mesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.4, 0.45, 0.14, 16),
+          new THREE.MeshStandardMaterial({
+            color: 0x6366f1,
+            emissive: 0x4338ca,
+            emissiveIntensity: 0.7,
+          })
+        );
+        mesh.position.copy(pos).setY(0.08);
+        this.scene.add(mesh);
+        this.vetoChokeholdTraps.push({
+          pos,
+          hp: 40,
+          mesh,
+        });
+        audioEngine.playAbility('shock');
+        consumeAbility();
+        return;
+      }
+
+      case 'veto_e': {
+        if (mode === 'secondary') return;
+        const pos = this.computeSentinelFloorTarget(9.0);
+        if (this.vetoInterceptorState) {
+          this.disposeObj(this.vetoInterceptorState.mesh);
+        }
+        const mesh = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.36, 1),
+          new THREE.MeshStandardMaterial({
+            color: 0x22d3ee,
+            emissive: 0x0891b2,
+            emissiveIntensity: 0.85,
+          })
+        );
+        mesh.position.copy(pos).setY(0.85);
+        this.scene.add(mesh);
+        this.vetoInterceptorState = {
+          pos,
+          active: false,
+          activeTimer: 0,
+          hp: 60,
+          mesh,
+        };
+        audioEngine.playAbility('wall');
+        consumeAbility();
+        return;
+      }
+
+      default: {
+        const spec = getAbilitySpec(def.id, def.effect);
+        this.spawnProjectile(
+          'slow_orb',
+          this.playerPos,
+          lookDir,
+          mode === 'secondary' ? 11.0 : 19.5,
+          this.playerTeam,
+          'YOU',
+          spec,
+          6.5,
+          true,
+          armed.key,
+          this.playerAgent
+        );
+        consumeAbility();
+      }
+    }
+  }
+
+  private trySentinelInteractF(): boolean {
+    const eye = new THREE.Vector3(
+      this.playerPos.x,
+      this.playerPos.y + this.eyeHeight,
+      this.playerPos.z
+    );
+    _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+    const lookDir = new THREE.Vector3(0, 0, -1).applyEuler(_euler).normalize();
+
+    // 1. Veto C Crosscut vortex: looking at vortex within 30m + pressing F teleports through walls!
+    if (this.playerAgent === 'veto' && this.vetoCrosscutVortices.length > 0) {
+      const vortex = this.findLookedAtVetoVortex();
+      if (vortex) {
+        if (this.phase === 'buy') {
+          // During buy phase, F picks up vortex back into inventory
+          const idx = this.vetoCrosscutVortices.indexOf(vortex);
+          if (idx >= 0) this.vetoCrosscutVortices.splice(idx, 1);
+          this.disposeObj(vortex.mesh);
+          const st = this.abilities.find((a) => a.key === 'C');
+          if (st) st.charges = Math.min(2, st.charges + 1);
+          audioEngine.playUiClick(true);
+          this.emitHud();
+          return true;
+        }
+        if (vortex.armTimer <= 0) {
+          this.teleportToVetoVortex(vortex);
+          return true;
+        }
+      }
+    }
+
+    // 2. Veto E Interceptor recall with F (20s CD)
+    if (this.playerAgent === 'veto' && this.vetoInterceptorState) {
+      if (this.playerPos.distanceTo(this.vetoInterceptorState.pos) <= 5.5) {
+        this.disposeObj(this.vetoInterceptorState.mesh);
+        this.vetoInterceptorState = null;
+        const st = this.abilities.find((a) => a.key === 'E');
+        if (st) st.cooldownRemaining = SENTINEL_CONSTANTS.veto.interceptorRecallCooldownSec;
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return true;
+      }
+    }
+
+    // 3. Remote activation through walls: Cypher Q Cyber Cage, Killjoy C Nanoswarm, Vyse C Razorvine
+    for (let i = 0; i < this.sentinelRemoteDeployables.length; i++) {
+      const d = this.sentinelRemoteDeployables[i];
+      if (d.active) continue;
+      if (
+        d.kind === 'cypher_cage' ||
+        d.kind === 'killjoy_nanoswarm' ||
+        d.kind === 'vyse_razorvine'
+      ) {
+        const toDep = d.pos.clone().sub(eye).normalize();
+        if (toDep.dot(lookDir) >= 0.9) {
+          this.activateSentinelRemoteDeployable(d);
+          this.emitHud();
+          return true;
+        }
+      }
+      // Cypher C Tripwire pickup with F
+      if (d.kind === 'cypher_tripwire' && this.playerPos.distanceTo(d.pos) <= 4.5) {
+        this.disposeObj(d.mesh);
+        this.sentinelRemoteDeployables.splice(i, 1);
+        const st = this.abilities.find((a) => a.key === 'C');
+        if (st) st.charges = Math.min(2, st.charges + 1);
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return true;
+      }
+    }
+
+    // 4. Cypher E Spycam pickup with F (15s recall cooldown)
+    if (this.playerAgent === 'cypher' && this.cypherSpycamState) {
+      const toCam = this.cypherSpycamState.pos.clone().sub(eye).normalize();
+      if (
+        this.playerPos.distanceTo(this.cypherSpycamState.pos) <= 9.0 ||
+        toCam.dot(lookDir) >= 0.92
+      ) {
+        this.disposeObj(this.cypherSpycamState.mesh);
+        this.cypherSpycamState = null;
+        const st = this.abilities.find((a) => a.key === 'E');
+        if (st) st.cooldownRemaining = SENTINEL_CONSTANTS.cypher.spycamRecallCooldownSec;
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return true;
+      }
+    }
+
+    // 5. Chamber E Rendezvous recall with F (30s cooldown)
+    if (this.playerAgent === 'chamber' && this.chamberRendezvousAnchor) {
+      const toAnc = this.chamberRendezvousAnchor.pos.clone().sub(eye).normalize();
+      if (
+        this.playerPos.distanceTo(this.chamberRendezvousAnchor.pos) <= 6.0 ||
+        toAnc.dot(lookDir) >= 0.92
+      ) {
+        this.disposeObj(this.chamberRendezvousAnchor.mesh);
+        this.chamberRendezvousAnchor = null;
+        const st = this.abilities.find((a) => a.key === 'E');
+        if (st) {
+          st.charges = 0;
+          st.cooldownRemaining = SENTINEL_CONSTANTS.chamber.rendezvousRecallCooldownSec;
+        }
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return true;
+      }
+    }
+
+    // 6. Vyse E Arc Rose pickup with F when nearby (20s cooldown)
+    if (this.playerAgent === 'vyse' && this.vyseArcRoseState) {
+      if (this.playerPos.distanceTo(this.vyseArcRoseState.pos) <= 5.5) {
+        this.disposeObj(this.vyseArcRoseState.mesh);
+        this.vyseArcRoseState = null;
+        const st = this.abilities.find((a) => a.key === 'E');
+        if (st) {
+          st.charges = 0;
+          st.cooldownRemaining = SENTINEL_CONSTANTS.vyse.arcRoseRecallCooldownSec;
+        }
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return true;
+      }
+    }
+
+    // 7. Deadlock Q Sonic Sensor pickup with F
+    if (this.playerAgent === 'deadlock' && this.deadlockSonicSensors.length > 0) {
+      for (let i = 0; i < this.deadlockSonicSensors.length; i++) {
+        const s = this.deadlockSonicSensors[i];
+        if (!s.triggered && this.playerPos.distanceTo(s.pos) <= 4.5) {
+          this.disposeObj(s.mesh);
+          this.deadlockSonicSensors.splice(i, 1);
+          const st = this.abilities.find((a) => a.key === 'Q');
+          if (st) st.charges = Math.min(2, st.charges + 1);
+          audioEngine.playUiClick(true);
+          this.emitHud();
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  private computeSentinelFloorTarget(maxDist: number): THREE.Vector3 {
+    const eye = new THREE.Vector3(
+      this.playerPos.x,
+      this.playerPos.y + this.eyeHeight,
+      this.playerPos.z
+    );
+    _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+    const dir = new THREE.Vector3(0, 0, -1).applyEuler(_euler).normalize();
+    const hit = this.raycastWorld(eye, dir, maxDist);
+    if (hit) {
+      return new THREE.Vector3(hit.point.x, 0, hit.point.z);
+    }
+    const horizDist = Math.min(maxDist, 5.5);
+    return new THREE.Vector3(
+      THREE.MathUtils.clamp(
+        this.playerPos.x - Math.sin(this.playerYaw) * horizDist,
+        MAP_BOUNDS.minX + 1.0,
+        MAP_BOUNDS.maxX - 1.0
+      ),
+      0,
+      THREE.MathUtils.clamp(
+        this.playerPos.z - Math.cos(this.playerYaw) * horizDist,
+        MAP_BOUNDS.minZ + 1.0,
+        MAP_BOUNDS.maxZ - 1.0
+      )
+    );
+  }
+
+  private spawnSageBarrierWall(pos: THREE.Vector3, yaw: number) {
+    const len = 7.2;
+    const thick = 0.72;
+    const height = 2.65;
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.35,
+      roughness: 0.22,
+      metalness: 0.1,
+    });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(len, height, thick), mat);
+    mesh.position.set(pos.x, height * 0.5, pos.z);
+    mesh.rotation.y = yaw;
+    this.scene.add(mesh);
+
+    // Register solid dynamic collider so bullets and player movement are blocked
+    const halfX = Math.max(Math.abs(Math.cos(yaw)) * (len * 0.5), thick * 0.5);
+    const halfZ = Math.max(Math.abs(Math.sin(yaw)) * (len * 0.5), thick * 0.5);
+    let colRef: any = undefined;
+    if (this.map) {
+      colRef = {
+        minX: pos.x - halfX,
+        maxX: pos.x + halfX,
+        minY: 0,
+        maxY: height,
+        minZ: pos.z - halfZ,
+        maxZ: pos.z + halfZ,
+        isDynamicWall: true,
+        hp: SENTINEL_CONSTANTS.sage.barrierInitialHp,
+        mesh,
+      };
+      this.map.staticColliders.push(colRef);
+    }
+
+    this.sageActiveWalls.push({
+      pos: pos.clone(),
+      yaw,
+      age: 0,
+      life: SENTINEL_CONSTANTS.sage.barrierDurationSec,
+      fortified: false,
+      hp: SENTINEL_CONSTANTS.sage.barrierInitialHp,
+      maxHp: SENTINEL_CONSTANTS.sage.barrierInitialHp,
+      colliderRef: colRef,
+      mesh,
+    });
+    audioEngine.playAbility('wall');
+  }
+
+  private spawnSentinelRemoteDeployable(
+    kind: 'cypher_tripwire' | 'cypher_cage' | 'killjoy_nanoswarm' | 'vyse_razorvine',
+    pos: THREE.Vector3,
+    posB?: THREE.Vector3
+  ) {
+    let mesh: THREE.Object3D;
+    if (kind === 'cypher_tripwire' && posB) {
+      const mid = pos.clone().add(posB).multiplyScalar(0.5);
+      const len = pos.distanceTo(posB);
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.025, 0.025, len, 8),
+        new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          transparent: true,
+          opacity: 0.45,
+        })
+      );
+      beam.position.copy(mid);
+      beam.lookAt(posB);
+      beam.rotateX(Math.PI * 0.5);
+      mesh = beam;
+    } else {
+      const color =
+        kind === 'cypher_cage'
+          ? 0xe2e8f0
+          : kind === 'killjoy_nanoswarm'
+          ? 0xfacc15
+          : 0xc084fc;
+      mesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.26, 0.3, 0.12, 16),
+        new THREE.MeshStandardMaterial({
+          color,
+          emissive: color,
+          emissiveIntensity: 0.45,
+          transparent: true,
+          opacity: 0.55,
+        })
+      );
+      mesh.position.copy(pos).setY(0.06);
+    }
+    this.scene.add(mesh);
+    this.sentinelRemoteDeployables.push({
+      id: `${kind}_${Date.now()}_${Math.random()}`,
+      kind,
+      pos: pos.clone(),
+      posB: posB?.clone(),
+      active: false,
+      activeTimer: 0,
+      hp: 30,
+      mesh,
+    });
+    audioEngine.playAbility('recon');
+  }
+
+  private activateSentinelRemoteDeployable(
+    d: {
+      id: string;
+      kind: 'cypher_tripwire' | 'cypher_cage' | 'killjoy_nanoswarm' | 'vyse_razorvine';
+      pos: THREE.Vector3;
+      active: boolean;
+      activeTimer: number;
+      mesh: THREE.Object3D;
+    }
+  ) {
+    d.active = true;
+    if (d.kind === 'cypher_cage') {
+      d.activeTimer = SENTINEL_CONSTANTS.cypher.cyberCageDurationSec;
+      // Spawn hollow white cylinder cage blocking vision
+      this.spawnSmokeSphere(
+        d.pos.clone(),
+        3.6,
+        SENTINEL_CONSTANTS.cypher.cyberCageDurationSec,
+        0xf8fafc,
+        0xcbd5e1
+      );
+      audioEngine.playAbility('smoke');
+    } else if (d.kind === 'killjoy_nanoswarm') {
+      d.activeTimer = SENTINEL_CONSTANTS.killjoy.nanoswarmDurationSec;
+      this.spawnDotPool(
+        d.pos.clone(),
+        3.8,
+        SENTINEL_CONSTANTS.killjoy.nanoswarmDurationSec,
+        SENTINEL_CONSTANTS.killjoy.nanoswarmDps,
+        this.playerTeam,
+        'YOU',
+        0xfacc15,
+        false,
+        undefined,
+        true
+      );
+      audioEngine.playAbility('shock');
+    } else if (d.kind === 'vyse_razorvine') {
+      d.activeTimer = SENTINEL_CONSTANTS.vyse.razorvineDurationSec;
+      this.spawnSlowField(
+        d.pos.clone(),
+        4.2,
+        SENTINEL_CONSTANTS.vyse.razorvineDurationSec,
+        0.5,
+        0xc084fc,
+        this.playerTeam
+      );
+      this.spawnDotPool(
+        d.pos.clone(),
+        4.2,
+        SENTINEL_CONSTANTS.vyse.razorvineDurationSec,
+        SENTINEL_CONSTANTS.vyse.razorvineMoveDps,
+        this.playerTeam,
+        'YOU',
+        0xa855f7,
+        false,
+        undefined,
+        true
+      );
+      audioEngine.playAbility('shock');
+    }
+  }
+
+  private spawnDeadlockBarrierMesh(pos: THREE.Vector3) {
+    const group = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.4,
+      transparent: true,
+      opacity: 0.35,
+    });
+    const arm1 = new THREE.Mesh(new THREE.BoxGeometry(6.8, 2.2, 0.22), mat);
+    arm1.position.y = 1.1;
+    const arm2 = new THREE.Mesh(new THREE.BoxGeometry(0.22, 2.2, 6.8), mat);
+    arm2.position.y = 1.1;
+    group.add(arm1, arm2);
+    group.position.copy(pos);
+    this.scene.add(group);
+    this.deadlockBarrierMeshes.push({
+      pos: pos.clone(),
+      life: SENTINEL_CONSTANTS.deadlock.barrierMeshDurationSec,
+      hp: SENTINEL_CONSTANTS.deadlock.barrierMeshCoreHp,
+      colliders: [],
+      mesh: group,
+    });
+    audioEngine.playAbility('wall');
+  }
+
+  private fireDeadlockAnnihilation(eye: THREE.Vector3, dir: THREE.Vector3) {
+    const end = eye.clone().addScaledVector(dir, 26);
+    this.spawnTracer(eye, end, 0x38bdf8);
+    audioEngine.playAbility('shock');
+    let hitId: string | null = null;
+    let hitActor: any = null;
+    let bestDist = 26;
+    this.forEachEnemyActor((actorId, a) => {
+      if (!a.alive) return;
+      const d = a.pos.distanceTo(eye);
+      if (d > bestDist) return;
+      const toA = a.pos.clone().setY(eye.y).sub(eye).normalize();
+      if (toA.dot(dir) >= 0.92) {
+        bestDist = d;
+        hitId = actorId;
+        hitActor = a;
+      }
+    });
+    if (hitId && hitActor) {
+      const mesh = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.48, 1.1, 8, 16),
+        new THREE.MeshStandardMaterial({
+          color: 0x38bdf8,
+          emissive: 0x0284c7,
+          emissiveIntensity: 0.7,
+          transparent: true,
+          opacity: 0.75,
+        })
+      );
+      mesh.position.copy(hitActor.pos).setY(1.0);
+      this.scene.add(mesh);
+      if (this.deadlockCocoonState) {
+        this.disposeObj(this.deadlockCocoonState.mesh);
+      }
+      this.deadlockCocoonState = {
+        targetActorId: hitId,
+        startPos: hitActor.pos.clone(),
+        endPos: this.playerPos.clone(),
+        timer: SENTINEL_CONSTANTS.deadlock.annihilationPullSec,
+        duration: SENTINEL_CONSTANTS.deadlock.annihilationPullSec,
+        hp: 300,
+        mesh,
+      };
+    }
+  }
+
+  private findLookedAtVetoVortex() {
+    const eye = new THREE.Vector3(
+      this.playerPos.x,
+      this.playerPos.y + this.eyeHeight,
+      this.playerPos.z
+    );
+    _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+    const lookDir = new THREE.Vector3(0, 0, -1).applyEuler(_euler).normalize();
+    let best: (typeof this.vetoCrosscutVortices)[number] | null = null;
+    let bestDot = 0.88;
+    for (const v of this.vetoCrosscutVortices) {
+      const dist = this.playerPos.distanceTo(v.pos);
+      if (dist > SENTINEL_CONSTANTS.veto.crosscutMaxRangeMeters) continue;
+      const toV = v.pos.clone().setY(eye.y - 0.5).sub(eye).normalize();
+      const dot = toV.dot(lookDir);
+      if (dot > bestDot) {
+        bestDot = dot;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  private teleportToVetoVortex(vortex: (typeof this.vetoCrosscutVortices)[number]) {
+    const dest = vortex.pos.clone();
+    this.spawnTracer(
+      this.playerPos.clone().setY(1.0),
+      dest.clone().setY(1.0),
+      0x38bdf8
+    );
+    this.playerPos.set(dest.x, dest.y, dest.z);
+    const idx = this.vetoCrosscutVortices.indexOf(vortex);
+    if (idx >= 0) this.vetoCrosscutVortices.splice(idx, 1);
+    this.disposeObj(vortex.mesh);
+    this.armedAbility = null;
+    audioEngine.playAbility('dash');
+    this.emitHud();
+  }
+
+  private findTargetedWoundedAlly(maxRange: number): any | null {
+    const eye = new THREE.Vector3(
+      this.playerPos.x,
+      this.playerPos.y + this.eyeHeight,
+      this.playerPos.z
+    );
+    _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+    const dir = new THREE.Vector3(0, 0, -1).applyEuler(_euler).normalize();
+    let bestAlly: any = null;
+    let bestDot = 0.86;
+    for (const b of this.actors) {
+      if (!b.alive || b.team !== this.playerTeam || b.hp >= 100) continue;
+      if (this.playerPos.distanceTo(b.pos) > maxRange) continue;
+      const toB = b.pos.clone().setY(eye.y).sub(eye).normalize();
+      const dot = toB.dot(dir);
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestAlly = b;
+      }
+    }
+    return bestAlly;
+  }
+
+  private findNearestDeadAllyCorpsePos(maxRange: number): THREE.Vector3 {
+    for (const b of this.actors) {
+      if (!b.alive && b.team === this.playerTeam && this.playerPos.distanceTo(b.pos) <= maxRange) {
+        return b.pos.clone();
+      }
+    }
+    return this.playerPos
+      .clone()
+      .addScaledVector(
+        new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)),
+        2.5
+      );
+  }
+
+  private updateSentinelStates(dt: number) {
+    if (this.chamberFireCooldown > 0) {
+      this.chamberFireCooldown = Math.max(0, this.chamberFireCooldown - dt);
+    }
+
+    // 1. Sage C Barrier Orb preview mesh & active walls hardening (3.3s -> 400HP to 800HP)
+    if (this.armedAbility?.abilityId === 'sage_c' && this.playerAlive) {
+      if (!this.sageWallPreviewMesh) {
+        this.sageWallPreviewMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(7.2, 2.65, 0.72),
+          new THREE.MeshBasicMaterial({
+            color: 0x38bdf8,
+            transparent: true,
+            opacity: 0.36,
+            wireframe: false,
+          })
+        );
+        this.scene.add(this.sageWallPreviewMesh);
+      }
+      const placeDist = 4.5;
+      this.sageWallPreviewMesh.position.set(
+        this.playerPos.x - Math.sin(this.playerYaw) * placeDist,
+        1.325,
+        this.playerPos.z - Math.cos(this.playerYaw) * placeDist
+      );
+      this.sageWallPreviewMesh.rotation.y =
+        this.playerYaw +
+        (this.sageWallHorizontal ? 0 : Math.PI * 0.5) +
+        this.sageWallYawOffset;
+    } else if (this.sageWallPreviewMesh) {
+      this.disposeSageWallPreview();
+    }
+
+    for (let i = this.sageActiveWalls.length - 1; i >= 0; i--) {
+      const w = this.sageActiveWalls[i];
+      w.age += dt;
+      w.life -= dt;
+      const newMax = computeSageBarrierMaxHp(w.age);
+      if (!w.fortified && newMax > w.maxHp) {
+        w.fortified = true;
+        w.hp += newMax - w.maxHp;
+        w.maxHp = newMax;
+        if (w.colliderRef) w.colliderRef.hp = w.hp;
+      }
+      if (w.colliderRef && typeof w.colliderRef.hp === 'number') {
+        w.hp = w.colliderRef.hp;
+      }
+      if (w.life <= 0 || w.hp <= 0) {
+        this.disposeObj(w.mesh);
+        if (w.colliderRef && this.map) {
+          const idx = this.map.staticColliders.indexOf(w.colliderRef);
+          if (idx >= 0) this.map.staticColliders.splice(idx, 1);
+        }
+        this.sageActiveWalls.splice(i, 1);
+      }
+    }
+
+    // Sage E Self-Heal over time (50 HP over 5s)
+    if (this.sageHealOverTimeTimer > 0 && this.playerAlive) {
+      const step = Math.min(this.sageHealOverTimeTimer, dt);
+      this.sageHealOverTimeTimer = Math.max(0, this.sageHealOverTimeTimer - dt);
+      this.hp = Math.min(this.maxHp, this.hp + this.sageHealOverTimeRate * step);
+    }
+
+    // Sage X Resurrection 1.5s channel -> revives dead ally bot at full 100 HP
+    if (this.sageResurrectChannel) {
+      this.sageResurrectChannel.timer -= dt;
+      if (this.sageResurrectChannel.timer <= 0) {
+        const deadAlly = this.actors.find((b) => !b.alive && b.team === this.playerTeam);
+        if (deadAlly) {
+          deadAlly.alive = true;
+          deadAlly.hp = 100;
+          deadAlly.pos.copy(this.sageResurrectChannel.corpsePos);
+          deadAlly.model.root.visible = true;
+        }
+        this.sageResurrectChannel = null;
+      }
+    }
+
+    // 2. Cypher Spycam dart cooldown, tagged enemies periodic pings & Neural Theft 2 pulses
+    if (this.cypherSpycamState && this.cypherSpycamState.dartCd > 0) {
+      this.cypherSpycamState.dartCd = Math.max(0, this.cypherSpycamState.dartCd - dt);
+    }
+    for (let i = this.cypherTaggedEnemies.length - 1; i >= 0; i--) {
+      const t = this.cypherTaggedEnemies[i];
+      t.pingTimer -= dt;
+      if (t.pingTimer <= 0) {
+        t.pingTimer = 2.0;
+        this.forEachEnemyActor((actorId, a) => {
+          if (actorId === t.actorId && a.alive) {
+            this.revealEnemiesNear(a.pos, 4.0, 1.2);
+          }
+        });
+      }
+    }
+    if (this.cypherNeuralTheftPulsesLeft > 0) {
+      this.cypherNeuralTheftPulseTimer -= dt;
+      if (this.cypherNeuralTheftPulseTimer <= 0) {
+        this.cypherNeuralTheftPulsesLeft--;
+        this.cypherNeuralTheftPulseTimer = 2.0;
+        this.revealEnemiesNear(this.playerPos, 150, 1.6);
+        audioEngine.playAbility('recon');
+      }
+    }
+
+    // 3. Killjoy E Turret 180-degree front cone 3-round burst & Q Alarmbot chase + 4s Vulnerable
+    if (this.killjoyTurretState) {
+      const tur = this.killjoyTurretState;
+      tur.burstCd = Math.max(0, tur.burstCd - dt);
+      if (tur.burstCd <= 0) {
+        const fwd = new THREE.Vector3(-Math.sin(tur.facingYaw), 0, -Math.cos(tur.facingYaw));
+        let targetEnemy: any = null;
+        let bestDist = 28.0;
+        this.forEachEnemyActor((_, a) => {
+          if (!a.alive) return;
+          const dist = a.pos.distanceTo(tur.pos);
+          if (dist > bestDist) return;
+          const toE = a.pos.clone().sub(tur.pos).setY(0).normalize();
+          // 180-degree frontal cone: dot >= 0
+          if (
+            toE.dot(fwd) >= 0 &&
+            this.hasLineOfSight(
+              tur.pos.clone().setY(0.65),
+              a.pos.clone().setY(1.0)
+            )
+          ) {
+            bestDist = dist;
+            targetEnemy = a;
+          }
+        });
+        if (targetEnemy) {
+          tur.burstCd = 0.75;
+          const from = tur.pos.clone().setY(0.65);
+          const to = targetEnemy.pos.clone().setY(1.0);
+          this.spawnTracer(from, to, 0xfacc15);
+          this.applyAbilityDamageToEnemy(
+            targetEnemy,
+            SENTINEL_CONSTANTS.killjoy.turretBurstDamage * 3,
+            false
+          );
+          audioEngine.playGunshot('classic');
+        }
+      }
+    }
+
+    if (this.killjoyAlarmbotState) {
+      const ab = this.killjoyAlarmbotState;
+      let triggeredEnemy: any = null;
+      this.forEachEnemyActor((_, a) => {
+        if (!a.alive) return;
+        if (a.pos.distanceTo(ab.pos) <= 6.5) {
+          triggeredEnemy = a;
+        }
+      });
+      if (triggeredEnemy) {
+        this.applyAbilityDamageToEnemy(triggeredEnemy, 30, false);
+        triggeredEnemy.vulnerableTimer = Math.max(
+          triggeredEnemy.vulnerableTimer ?? 0,
+          SENTINEL_CONSTANTS.killjoy.alarmbotVulnerableSec
+        );
+        audioEngine.playAbility('shock');
+        this.disposeObj(ab.mesh);
+        this.killjoyAlarmbotState = null;
+      }
+    }
+
+    // Killjoy X Lockdown 13s windup -> detains all enemies in 22m for 8s
+    if (this.killjoyLockdownState) {
+      const ld = this.killjoyLockdownState;
+      ld.timer -= dt;
+      if (ld.timer <= 0) {
+        this.forEachEnemyActor((_, a) => {
+          if (!a.alive) return;
+          if (a.pos.distanceTo(ld.pos) <= SENTINEL_CONSTANTS.killjoy.lockdownRadiusMeters) {
+            a.detainTimer = Math.max(
+              a.detainTimer ?? 0,
+              SENTINEL_CONSTANTS.killjoy.lockdownDetainSec
+            );
+          }
+        });
+        audioEngine.playAbility('shock');
+        this.disposeObj(ld.mesh);
+        this.killjoyLockdownState = null;
+      }
+    }
+
+    // 4. Chamber C Trademark proximity -> 0.85s countdown -> 4s slow field
+    if (this.chamberTrademarkState) {
+      const tm = this.chamberTrademarkState;
+      if (!tm.triggered) {
+        this.forEachEnemyActor((_, a) => {
+          if (!a.alive) return;
+          if (
+            a.pos.distanceTo(tm.pos) <= 8.5 &&
+            this.hasLineOfSight(tm.pos.clone().setY(0.5), a.pos.clone().setY(1.0))
+          ) {
+            tm.triggered = true;
+            tm.triggeredTimer = SENTINEL_CONSTANTS.chamber.trademarkCountdownSec;
+          }
+        });
+      } else {
+        tm.triggeredTimer -= dt;
+        if (tm.triggeredTimer <= 0) {
+          this.spawnSlowField(
+            tm.pos.clone(),
+            5.0,
+            SENTINEL_CONSTANTS.chamber.trademarkSlowDurationSec,
+            0.45,
+            0xf59e0b,
+            this.playerTeam
+          );
+          audioEngine.playAbility('shock');
+          this.disposeObj(tm.mesh);
+          this.chamberTrademarkState = null;
+        }
+      }
+    }
+
+    // 5. Deadlock Q Sonic Sensors, E Barrier Mesh & X Annihilation Cocoon pull
+    for (let i = this.deadlockSonicSensors.length - 1; i >= 0; i--) {
+      const s = this.deadlockSonicSensors[i];
+      if (!s.triggered) {
+        this.forEachEnemyActor((_, a) => {
+          if (!a.alive) return;
+          if (a.pos.distanceTo(s.pos) <= 7.0) {
+            s.triggered = true;
+            s.triggeredTimer = SENTINEL_CONSTANTS.deadlock.sonicSensorWindupSec;
+          }
+        });
+      } else {
+        s.triggeredTimer -= dt;
+        if (s.triggeredTimer <= 0) {
+          this.forEachEnemyActor((_, a) => {
+            if (!a.alive) return;
+            if (a.pos.distanceTo(s.pos) <= 7.5) {
+              a.concussTimer = Math.max(
+                a.concussTimer ?? 0,
+                SENTINEL_CONSTANTS.deadlock.sonicSensorConcussSec
+              );
+            }
+          });
+          audioEngine.playAbility('shock');
+          this.disposeObj(s.mesh);
+          this.deadlockSonicSensors.splice(i, 1);
+        }
+      }
+    }
+
+    for (let i = this.deadlockBarrierMeshes.length - 1; i >= 0; i--) {
+      const bm = this.deadlockBarrierMeshes[i];
+      bm.life -= dt;
+      // Block enemy actors from crossing the barrier mesh radius
+      this.forEachEnemyActor((_, a) => {
+        if (!a.alive) return;
+        const dx = a.pos.x - bm.pos.x;
+        const dz = a.pos.z - bm.pos.z;
+        if (Math.abs(dx) < 3.4 && Math.abs(dz) < 0.65) {
+          a.pos.z = bm.pos.z + (dz >= 0 ? 0.68 : -0.68);
+        } else if (Math.abs(dz) < 3.4 && Math.abs(dx) < 0.65) {
+          a.pos.x = bm.pos.x + (dx >= 0 ? 0.68 : -0.68);
+        }
+      });
+      if (bm.life <= 0 || bm.hp <= 0) {
+        this.disposeObj(bm.mesh);
+        this.deadlockBarrierMeshes.splice(i, 1);
+      }
+    }
+
+    if (this.deadlockCocoonState) {
+      const cc = this.deadlockCocoonState;
+      cc.timer -= dt;
+      const alpha = 1 - Math.max(0, cc.timer / cc.duration);
+      const curPos = cc.startPos.clone().lerp(cc.endPos, alpha);
+      cc.mesh.position.copy(curPos).setY(1.0);
+      this.forEachEnemyActor((actorId, a) => {
+        if (actorId === cc.targetActorId && a.alive) {
+          a.pos.copy(curPos);
+          if (cc.timer <= 0) {
+            this.applyAbilityDamageToEnemy(a, 999, false);
+          }
+        }
+      });
+      if (cc.timer <= 0 || cc.hp <= 0) {
+        this.disposeObj(cc.mesh);
+        this.deadlockCocoonState = null;
+      }
+    }
+
+    // Player holding F to remove Cypher Spycam Dart or Deadlock GravNet
+    if ((this.playerCypherDartTagged || this.deadlockGravNetTrapped) && this.keys['KeyF']) {
+      if (this.playerCypherDartTagged) {
+        this.playerCypherDartRemoveProgress +=
+          dt / SENTINEL_CONSTANTS.cypher.spycamDartRemoveHoldSec;
+        if (this.playerCypherDartRemoveProgress >= 1) {
+          this.playerCypherDartTagged = false;
+          this.playerCypherDartRemoveProgress = 0;
+        }
+      }
+      if (this.deadlockGravNetTrapped) {
+        this.deadlockGravNetRemoveProgress +=
+          dt / SENTINEL_CONSTANTS.deadlock.gravNetRemoveHoldSec;
+        if (this.deadlockGravNetRemoveProgress >= 1) {
+          this.deadlockGravNetTrapped = false;
+          this.deadlockGravNetRemoveProgress = 0;
+        }
+      }
+    } else {
+      this.playerCypherDartRemoveProgress = 0;
+      this.deadlockGravNetRemoveProgress = 0;
+    }
+
+    // 6. Vyse Q Shear indestructible 6s wall trap, E Arc Rose flash & X Steel Garden primary jam
+    for (let i = this.vyseShearTraps.length - 1; i >= 0; i--) {
+      const st = this.vyseShearTraps[i];
+      if (!st.triggered) {
+        this.forEachEnemyActor((_, a) => {
+          if (!a.alive) return;
+          if (a.pos.distanceTo(st.pos) <= 2.4) {
+            st.triggered = true;
+            st.wallTimer = SENTINEL_CONSTANTS.vyse.shearWallDurationSec;
+            this.disposeObj(st.mesh);
+            const wallMesh = new THREE.Mesh(
+              new THREE.BoxGeometry(5.5, 2.5, 0.55),
+              new THREE.MeshStandardMaterial({
+                color: 0x7e22ce,
+                emissive: 0x581c87,
+                emissiveIntensity: 0.5,
+                metalness: 0.75,
+                roughness: 0.25,
+              })
+            );
+            wallMesh.position.set(st.pos.x, 1.25, st.pos.z);
+            wallMesh.rotation.y = st.yaw;
+            this.scene.add(wallMesh);
+            st.mesh = wallMesh;
+            audioEngine.playAbility('wall');
+          }
+        });
+      } else {
+        st.wallTimer -= dt;
+        if (st.wallTimer <= 0) {
+          this.disposeObj(st.mesh);
+          this.vyseShearTraps.splice(i, 1);
+        }
+      }
+    }
+
+    if (this.vyseArcRoseState) {
+      const ar = this.vyseArcRoseState;
+      if (ar.rearmCd > 0) {
+        ar.rearmCd = Math.max(0, ar.rearmCd - dt);
+      }
+      if (ar.flashingTimer > 0) {
+        ar.flashingTimer -= dt;
+        if (ar.flashingTimer <= 0) {
+          ar.rearmCd = SENTINEL_CONSTANTS.vyse.arcRoseCooldownSec;
+          this.forEachEnemyActor((_, a) => {
+            if (!a.alive) return;
+            if (
+              a.pos.distanceTo(ar.pos) <= 28.0 &&
+              this.hasLineOfSight(ar.pos, a.pos.clone().setY(1.2))
+            ) {
+              a.blindTimer = Math.max(
+                a.blindTimer ?? 0,
+                SENTINEL_CONSTANTS.vyse.arcRoseBlindSec
+              );
+            }
+          });
+          audioEngine.playAbility('flash');
+        }
+      }
+    }
+
+    if (this.vyseSteelGardenTimer > 0) {
+      this.vyseSteelGardenTimer -= dt;
+      if (this.vyseSteelGardenTimer <= 0) {
+        this.forEachEnemyActor((_, a) => {
+          if (!a.alive) return;
+          if (
+            a.pos.distanceTo(this.vyseSteelGardenOrigin) <=
+            SENTINEL_CONSTANTS.vyse.steelGardenRadiusMeters
+          ) {
+            a.disarmPrimaryTimer = Math.max(
+              a.disarmPrimaryTimer ?? 0,
+              SENTINEL_CONSTANTS.vyse.steelGardenJamSec
+            );
+          }
+        });
+        audioEngine.playAbility('shock');
+      }
+    }
+
+    // 7. Veto C Crosscut arming, Q Chokehold trap, E Interceptor anti-projectile & X Evolution regen
+    for (const v of this.vetoCrosscutVortices) {
+      if (v.armTimer > 0) {
+        v.armTimer = Math.max(0, v.armTimer - dt);
+      }
+      v.mesh.rotation.z += dt * 2.5;
+    }
+
+    for (let i = this.vetoChokeholdTraps.length - 1; i >= 0; i--) {
+      const ct = this.vetoChokeholdTraps[i];
+      let trapped: any = null;
+      this.forEachEnemyActor((_, a) => {
+        if (!a.alive) return;
+        if (a.pos.distanceTo(ct.pos) <= 3.2) {
+          trapped = a;
+        }
+      });
+      if (trapped) {
+        this.applyAbilityDamageToEnemy(
+          trapped,
+          SENTINEL_CONSTANTS.veto.chokeholdDecayAmount,
+          false
+        );
+        trapped.deafenTimer = Math.max(
+          trapped.deafenTimer ?? 0,
+          SENTINEL_CONSTANTS.veto.chokeholdDeafenSec
+        );
+        this.spawnSlowField(ct.pos.clone(), 3.6, 4.0, 0.2, 0x6366f1, this.playerTeam);
+        audioEngine.playAbility('shock');
+        this.disposeObj(ct.mesh);
+        this.vetoChokeholdTraps.splice(i, 1);
+      }
+    }
+
+    if (this.vetoInterceptorState?.active) {
+      this.vetoInterceptorState.activeTimer -= dt;
+      this.vetoInterceptorState.mesh.rotation.y += dt * 5.0;
+      // Automatically intercept and destroy incoming enemy projectiles within 9.5m
+      for (let pIdx = this.projectiles.length - 1; pIdx >= 0; pIdx--) {
+        const p = this.projectiles[pIdx];
+        if (p.ownerTeam !== this.playerTeam) {
+          if (
+            p.pos.distanceTo(this.vetoInterceptorState.pos) <=
+            SENTINEL_CONSTANTS.veto.interceptorRadiusMeters
+          ) {
+            this.spawnTracer(this.vetoInterceptorState.pos, p.pos.clone(), 0x22d3ee);
+            p.life = 0;
+          }
+        }
+      }
+      if (this.vetoInterceptorState.activeTimer <= 0) {
+        this.disposeObj(this.vetoInterceptorState.mesh);
+        this.vetoInterceptorState = null;
+      }
+    }
+
+    if (this.vetoEvolutionActive && this.playerAlive) {
+      this.vetoLastCombatTimer += dt;
+      this.playerAbilityImmuneTimer = 10.0;
+      if (this.vetoLastCombatTimer >= 2.5 && this.hp < this.maxHp) {
+        this.hp = Math.min(
+          this.maxHp,
+          this.hp + SENTINEL_CONSTANTS.veto.evolutionRegenPerSec * dt
+        );
+      }
+    }
+
+    // 8. Cypher Tripwire proximity tether -> 0.7s concuss + reveal, and remote deployable expiry
+    for (let i = this.sentinelRemoteDeployables.length - 1; i >= 0; i--) {
+      const d = this.sentinelRemoteDeployables[i];
+      if (d.kind === 'cypher_tripwire') {
+        if (!d.tetheredActorId) {
+          this.forEachEnemyActor((actorId, a) => {
+            if (!a.alive) return;
+            const mid = d.posB
+              ? d.pos.clone().add(d.posB).multiplyScalar(0.5)
+              : d.pos;
+            if (a.pos.distanceTo(mid) <= 2.3) {
+              d.tetheredActorId = actorId;
+              d.tetherTimer = SENTINEL_CONSTANTS.cypher.tripwireConcussDelaySec;
+              this.revealEnemiesNear(a.pos, 3.5, 2.0);
+              audioEngine.playAbility('shock');
+            }
+          });
+        } else {
+          d.tetherTimer = (d.tetherTimer ?? 0) - dt;
+          if ((d.tetherTimer ?? 0) <= 0) {
+            this.forEachEnemyActor((actorId, a) => {
+              if (actorId === d.tetheredActorId && a.alive) {
+                a.concussTimer = Math.max(a.concussTimer ?? 0, 3.0);
+              }
+            });
+            this.disposeObj(d.mesh);
+            this.sentinelRemoteDeployables.splice(i, 1);
+            continue;
+          }
+        }
+      } else if (d.active) {
+        d.activeTimer -= dt;
+        if (d.activeTimer <= 0) {
+          this.disposeObj(d.mesh);
+          this.sentinelRemoteDeployables.splice(i, 1);
+        }
+      }
+    }
+  }
+
   private updatePlayerMovement(dt: number) {
     // Astra Astral Form top-down free-flight camera (WASD moves overhead camera across the map)
     if (this.astraAstralForm && this.playerAlive) {
@@ -17237,6 +19712,15 @@ export class TacticalGameEngine {
       return;
     }
 
+    // Cypher E Spycam POV camera override (freezes player movement while looking through Spycam)
+    if (this.cypherSpycamState?.viewing && this.playerAlive) {
+      this.playerVel.set(0, 0, 0);
+      this.camera.position.copy(this.cypherSpycamState.pos);
+      _euler.set(this.cypherSpycamState.pitch, this.cypherSpycamState.yaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_euler);
+      return;
+    }
+
     // KAY/O Downed state freezes player movement cleanly
     if (this.kayoDownedTimer > 0 && this.playerAlive) {
       this.playerVel.set(0, 0, 0);
@@ -17249,7 +19733,7 @@ export class TacticalGameEngine {
     const wId = this.getCurrentWeaponId();
     const weaponCfg = WEAPONS[wId];
     const isWalking = this.isActionHeld('walk');
-    const isCrouching = this.isActionHeld('crouch');
+    const isCrouching = this.isActionHeld('crouch') || this.deadlockGravNetTrapped;
     const activePlayerHeight = isCrouching ? CROUCH_PLAYER_HEIGHT : PLAYER_HEIGHT;
 
     const targetEye = isCrouching ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT;
@@ -22889,6 +25373,106 @@ export class TacticalGameEngine {
               : null,
           }
         : null,
+      sentinelHudState:
+        isSentinelAgent(this.playerAgent) ||
+        this.playerCypherDartTagged ||
+        this.deadlockGravNetTrapped ||
+        this.playerDisarmPrimaryTimer > 0
+          ? {
+              sageWallOrientation:
+                this.playerAgent === 'sage'
+                  ? this.sageWallHorizontal
+                    ? 'horizontal'
+                    : 'vertical'
+                  : undefined,
+              sageWallYawOffsetDeg:
+                this.playerAgent === 'sage'
+                  ? Math.round(THREE.MathUtils.radToDeg(this.sageWallYawOffset))
+                  : undefined,
+              sageWallFortified:
+                this.playerAgent === 'sage' && this.sageActiveWalls.length > 0
+                  ? this.sageActiveWalls[0].fortified
+                  : undefined,
+              sageResurrectProgress: this.sageResurrectChannel
+                ? Number(
+                    (
+                      1 -
+                      this.sageResurrectChannel.timer /
+                        SENTINEL_CONSTANTS.sage.resurrectChannelSec
+                    ).toFixed(2)
+                  )
+                : undefined,
+              cypherSpycamActive: Boolean(this.cypherSpycamState?.viewing),
+              cypherSpycamPlaced: Boolean(this.cypherSpycamState),
+              cypherTaggedByDart: this.playerCypherDartTagged,
+              cypherDartRemoveProgress: Number(
+                this.playerCypherDartRemoveProgress.toFixed(2)
+              ),
+              killjoyTurretPlaced: Boolean(this.killjoyTurretState),
+              killjoyTurretFlipped: this.killjoyTurretFlip180,
+              killjoyAlarmbotPlaced: Boolean(this.killjoyAlarmbotState),
+              killjoyLockdownTimerSec: this.killjoyLockdownState
+                ? Number(this.killjoyLockdownState.timer.toFixed(1))
+                : undefined,
+              killjoyLockdownHp: this.killjoyLockdownState?.hp,
+              chamberWeaponEquipped: this.chamberWeaponEquipped,
+              chamberHeadhunterBullets:
+                this.playerAgent === 'chamber'
+                  ? this.abilities.find((a) => a.key === 'Q')?.charges ?? 0
+                  : undefined,
+              chamberTourDeForceBullets:
+                this.playerAgent === 'chamber'
+                  ? this.chamberTourDeForceBullets
+                  : undefined,
+              chamberRendezvousInRange:
+                this.playerAgent === 'chamber' && this.chamberRendezvousAnchor
+                  ? Math.hypot(
+                      this.playerPos.x - this.chamberRendezvousAnchor.pos.x,
+                      this.playerPos.z - this.chamberRendezvousAnchor.pos.z
+                    ) <= SENTINEL_CONSTANTS.chamber.rendezvousRadiusMeters
+                  : false,
+              deadlockGravNetTrapped: this.deadlockGravNetTrapped,
+              deadlockGravNetRemoveProgress: Number(
+                this.deadlockGravNetRemoveProgress.toFixed(2)
+              ),
+              deadlockCocoonPullSec: this.deadlockCocoonState
+                ? Number(this.deadlockCocoonState.timer.toFixed(1))
+                : undefined,
+              vyseArcRosePlaced: Boolean(this.vyseArcRoseState),
+              vyseArcRoseThroughWall: this.vyseArcRoseThroughWall,
+              vyseSteelGardenTimerSec:
+                this.vyseSteelGardenTimer > 0
+                  ? Number(this.vyseSteelGardenTimer.toFixed(1))
+                  : undefined,
+              primaryWeaponJammedSec:
+                this.playerDisarmPrimaryTimer > 0
+                  ? Number(this.playerDisarmPrimaryTimer.toFixed(1))
+                  : undefined,
+              vetoCrosscutCount:
+                this.playerAgent === 'veto'
+                  ? this.vetoCrosscutVortices.length
+                  : undefined,
+              vetoCrosscutTeleportReady:
+                this.playerAgent === 'veto'
+                  ? Boolean(this.findLookedAtVetoVortex())
+                  : false,
+              vetoInterceptorActiveSec:
+                this.vetoInterceptorState?.active
+                  ? Number(this.vetoInterceptorState.activeTimer.toFixed(1))
+                  : undefined,
+              vetoEvolutionActive: this.vetoEvolutionActive,
+              fKeyPromptJa:
+                this.playerAgent === 'veto' && this.findLookedAtVetoVortex()
+                  ? '[F / C] クロスカット渦へ即時テレポート'
+                  : this.sentinelRemoteDeployables.some((d) => !d.active)
+                  ? '[F] 設置済みトラップ／ケージ／ナノスワーム／ヴァインを遠隔起動・回収'
+                  : this.cypherSpycamState && !this.cypherSpycamState.viewing
+                  ? '[E] スパイカメラ視点 / [F] カメラ回収'
+                  : this.chamberRendezvousAnchor
+                  ? '[E] 範囲内即時テレポート / [F] アンカー回収'
+                  : null,
+            }
+          : null,
       harborCoveShieldReady: Boolean(
         this.playerAgent === 'harbor' && this.harborCoveSmokeId && !this.harborCoveShieldActive
       ),
