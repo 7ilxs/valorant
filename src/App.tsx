@@ -467,7 +467,7 @@ export default function App() {
             autoStartAgentSelect: payload.autoStartAgentSelect,
             preferHost: false,
             role: 'player',
-            fillBots: true,
+            fillBots: false,
           });
         },
       }
@@ -1067,6 +1067,7 @@ export default function App() {
       queueType?: MatchQueueType;
       isCompetitive?: boolean;
       autoStartAgentSelect?: boolean;
+      expectedHumanCount?: number;
       preferHost?: boolean;
       role?: ParticipantRole;
       fillBots?: boolean;
@@ -1147,6 +1148,7 @@ export default function App() {
           hostPeerId: params.hostPeerId,
           preferHost: params.preferHost,
           autoStartAgentSelect: params.autoStartAgentSelect,
+          expectedHumanCount: params.expectedHumanCount,
           partyId: resolvedPartyId,
         });
       });
@@ -1478,7 +1480,6 @@ export default function App() {
       queueType: resolvedQueueType,
       isCompetitive: resolvedIsCompetitive,
       mapPref: 'random',
-      botBackfillTimeoutSec: 14,
       onStatus: (st) => setMatchmakingStatus(st),
       onMatched: (res) => {
         const finalQueueType: MatchQueueType = res.queueType ?? resolvedQueueType;
@@ -1535,6 +1536,7 @@ export default function App() {
             fillBots: res.fillBots,
             preferHost: res.isHost,
             autoStartAgentSelect: res.autoStartAgentSelect,
+            expectedHumanCount: res.expectedHumanCount,
           });
         });
       },

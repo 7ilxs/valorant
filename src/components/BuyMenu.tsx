@@ -676,12 +676,16 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
                     const charges = st?.charges ?? 0;
                     const isUlt = ab.key === 'X';
                     const isFull = isUlt ? false : charges >= ab.maxCharges;
-                    const unitCost = isFreeBuy ? 0 : getAbilityCreditCost(ab.key, ab.effect);
+                    const unitCost = isFreeBuy
+                      ? 0
+                      : getAbilityCreditCost(ab.key, ab.effect, ab.creditCost);
                     const canBuyCharge =
                       !isUlt && canBuy && !isFull && hud.credits >= unitCost;
                     const refundableCount = getRefundableAbilityCount(ab.key);
                     const isSelected =
                       inspect.kind === 'ability' && inspect.ability.key === ab.key;
+                    const pipCount = Math.min(8, Math.max(1, ab.maxCharges));
+                    const pipSize = pipCount > 4 ? 'h-1 w-1' : 'h-1.5 w-1.5';
                     return (
                       <div
                         key={ab.key}
@@ -714,18 +718,18 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
                             <span className="font-mono text-[10px] font-bold text-[#18E6B8]">
                               [{ab.key}]
                             </span>
-                            <div className="flex gap-0.5">
-                              {Array.from({ length: Math.min(4, Math.max(1, ab.maxCharges)) }).map(
-                                (_, idx) => (
+                            {!isUlt && (
+                              <div className="flex gap-0.5">
+                                {Array.from({ length: pipCount }).map((_, idx) => (
                                   <span
                                     key={idx}
-                                    className={`h-1.5 w-1.5 rounded-full ${
+                                    className={`${pipSize} rounded-full ${
                                       idx < charges ? 'bg-[#ECE8A1]' : 'bg-white/25'
                                     }`}
                                   />
-                                )
-                              )}
-                            </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
                           <div className="my-1 flex justify-center">
                             <img
@@ -748,7 +752,9 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
                               }`}
                             >
                               {isUlt
-                                ? `ULT ${hud.ultPoints ?? 0}/${hud.ultMaxPoints ?? 7}`
+                                ? `ULT ${hud.ultPoints ?? 0}/${
+                                    hud.ultMaxPoints ?? agentCfg.ultPoints ?? ab.ultCost ?? 7
+                                  }`
                                 : isFull
                                 ? 'FULL'
                                 : unitCost === 0
@@ -792,6 +798,28 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
                 </h3>
                 <div className="font-mono text-[11px] font-bold text-[#7eead1]">
                   [{inspect.ability.key}] {inspect.ability.nameJa}
+                </div>
+                <div className="mt-1 font-mono text-[10px] text-[#ece8a1] tabular-nums">
+                  {(() => {
+                    const ab = inspect.ability;
+                    if (ab.key === 'X') {
+                      return `ULT ${agentCfg.ultPoints ?? ab.ultCost ?? 7} PT`;
+                    }
+                    const cost = getAbilityCreditCost(ab.key, ab.effect, ab.creditCost);
+                    const costText =
+                      ab.isSignature && cost > 0
+                        ? `無料 (追加 ¤${cost})`
+                        : cost === 0
+                        ? '無料 / 固有'
+                        : `¤${cost}`;
+                    const cdText =
+                      ab.rechargeType === 'kills'
+                        ? ` · ${ab.killsToRecharge ?? 2}キル再チャージ`
+                        : ab.rechargeType === 'cooldown' && ab.cooldown > 0
+                        ? ` · CD ${ab.cooldown}s`
+                        : '';
+                    return `${costText} · 最大${ab.maxCharges}${cdText}`;
+                  })()}
                 </div>
                 <div className="my-3 h-px w-full bg-white/15" />
                 <p className="text-left text-xs leading-relaxed text-[#dce5e3]/90">

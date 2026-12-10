@@ -44,6 +44,7 @@ import {
 import { MAP_IDS, pickRandomMapId } from '../src/game/mapsData.ts';
 import { DRIVE_GLB_MAP_IDS } from '../src/game/driveMapArena.ts';
 import { SupabaseMatchmaker } from '../src/game/supabaseOnline.ts';
+import { PeerMatchTransport } from '../src/game/peerMatchTransport.ts';
 import {
   CROUCH_TRANSITION_SEC,
   CharacterAnimationController,
@@ -2388,10 +2389,10 @@ describe('Matchmaking & 11-Map 3D Pool: Random Map Selection, Random Sides, PvP 
     }
   });
 
-  it('uses random 11-map pool in SupabaseMatchmaker and supports immediate bot backfill when requested', async () => {
+  it('uses random 11-map pool in SupabaseMatchmaker, never auto-backfills bots on idle timer, and supports manual bot backfill', async () => {
     const mm = new SupabaseMatchmaker();
     let latestStatus: any = null;
-    let matchedResult: any = null;
+    const matchedResults: any[] = [];
 
     await mm.startQueue({
       userId: 'user_test_1',
@@ -2406,19 +2407,211 @@ describe('Matchmaking & 11-Map 3D Pool: Random Map Selection, Random Sides, PvP 
         latestStatus = st;
       },
       onMatched: (res) => {
-        matchedResult = res;
+        matchedResults.push(res);
       },
     });
 
     assert.ok(latestStatus, 'Should emit initial matchmaking queue status');
     assert.equal(latestStatus.mapPref, 'random');
-    assert.equal(latestStatus.botBackfillInSec, 12);
+    assert.equal(latestStatus.botBackfillInSec, 0, 'Automatic timer-based bot backfill must be disabled');
+    assert.equal(matchedResults.length, 0, 'Match must not auto-start with bots without explicit user action');
 
     mm.forceStartWithBots();
-    assert.ok(matchedResult, 'forceStartWithBots should complete match');
+    assert.equal(matchedResults.length, 1, 'Explicit forceStartWithBots should complete match');
+    const matchedResult = matchedResults[0];
     assert.ok(MAP_IDS.includes(matchedResult.mapId), `Matched mapId ${matchedResult.mapId} must be in 11-map pool`);
     assert.equal(matchedResult.fillBots, true);
+    assert.equal(matchedResult.expectedHumanCount, 1);
     mm.cancel();
+  });
+
+  const makeTestPeerCallbacks = (onSnap: (snap: any) => void) => ({
+    onWelcome: (_clientId: string, snap: any) => onSnap(snap),
+    onSnapshot: (snap: any) => onSnap(snap),
+    onTracer: () => {},
+    onHitConfirm: () => {},
+    onDamaged: () => {},
+    onAbilityFx: () => {},
+    onChat: () => {},
+    onDisconnect: () => {},
+  });
+
+  it('evicts auto-bots so matched human players never become spectators and teams stay balanced', () => {
+    let latestSnapshot: any = null;
+    const transport = new PeerMatchTransport(
+      makeTestPeerCallbacks((snap) => {
+        latestSnapshot = snap;
+      })
+    );
+
+    transport.connectAndJoin({
+      roomId: 'mm_test_no_spec_4p',
+      name: 'Host#0001',
+      userId: 'uid_host',
+      displayTag: 'Host#0001',
+      role: 'player',
+      team: 'random',
+      agentId: 'jett',
+      mode: 'tactical',
+      queueType: 'unrated',
+      fillBots: true,
+      initialMapId: 'ascent',
+      preferHost: true,
+      autoStartAgentSelect: true,
+      expectedHumanCount: 4,
+      localOnly: true,
+    });
+
+    assert.ok(latestSnapshot, 'Host should emit initial room snapshot');
+    assert.equal(latestSnapshot.phase, 'agentSelect');
+
+    for (let i = 2; i <= 4; i++) {
+      transport.injectClientMessageForTest(`guest_cid_${i}`, {
+        type: 'room:join',
+        roomId: 'mm_test_no_spec_4p',
+        name: `Guest${i}#000${i}`,
+        userId: `uid_guest_${i}`,
+        displayTag: `Guest${i}#000${i}`,
+        role: 'player',
+        team: 'random',
+        agentId: 'sova',
+        mode: 'tactical',
+        queueType: 'unrated',
+        fillBots: true,
+      });
+    }
+
+    const humans = latestSnapshot.players.filter((p: any) => !p.isBot);
+    const bots = latestSnapshot.players.filter((p: any) => p.isBot);
+    const spectators = latestSnapshot.players.filter((p: any) => p.role === 'spectator');
+    assert.equal(humans.length, 4, 'All 4 matched humans must be present');
+    assert.equal(spectators.length, 0, 'No matched human may be forced into spectator mode');
+    assert.ok(humans.every((p: any) => p.role === 'player'), 'Every matched human must have role="player"');
+    const atkHumans = humans.filter((p: any) => p.team === 'attackers').length;
+    const defHumans = humans.filter((p: any) => p.team === 'defenders').length;
+    assert.equal(atkHumans, 2, 'Matched humans must be balanced (2 Attackers)');
+    assert.equal(defHumans, 2, 'Matched humans must be balanced (2 Defenders)');
+    assert.equal(humans.length + bots.length, 10, 'Total active slots must remain 10 (4 humans + 6 bots)');
+
+    // Reconnecting guest with same userId and new clientId must reclaim slot without turning into spectator
+    transport.injectClientMessageForTest('guest_cid_2_reconnected', {
+      type: 'room:join',
+      roomId: 'mm_test_no_spec_4p',
+      name: 'Guest2#0002',
+      userId: 'uid_guest_2',
+      displayTag: 'Guest2#0002',
+      role: 'player',
+      team: 'random',
+      agentId: 'sova',
+      mode: 'tactical',
+      queueType: 'unrated',
+      fillBots: true,
+    });
+    const humansAfterReconnect = latestSnapshot.players.filter((p: any) => !p.isBot);
+    assert.equal(humansAfterReconnect.length, 4, 'Reconnect with same userId must replace stale human slot');
+    assert.equal(
+      latestSnapshot.players.filter((p: any) => p.role === 'spectator').length,
+      0,
+      'Reconnecting human must not become spectator'
+    );
+
+    // Fill remaining 6 human slots (total 10 humans): all 10 must be players, 0 bots, 0 spectators
+    for (let i = 5; i <= 10; i++) {
+      transport.injectClientMessageForTest(`guest_cid_${i}`, {
+        type: 'room:join',
+        roomId: 'mm_test_no_spec_4p',
+        name: `Guest${i}#000${i}`,
+        userId: `uid_guest_${i}`,
+        displayTag: `Guest${i}#000${i}`,
+        role: 'player',
+        team: 'random',
+        agentId: 'reyna',
+        mode: 'tactical',
+        queueType: 'unrated',
+        fillBots: true,
+      });
+    }
+    const all10Humans = latestSnapshot.players.filter((p: any) => !p.isBot);
+    const remainingBots = latestSnapshot.players.filter((p: any) => p.isBot);
+    assert.equal(all10Humans.length, 10, 'All 10 matched humans must fit in the match');
+    assert.equal(remainingBots.length, 0, 'All auto-bots must be evicted when 10 humans join');
+    assert.equal(
+      latestSnapshot.players.filter((p: any) => p.role === 'spectator').length,
+      0,
+      'Zero spectators in a 10-human match'
+    );
+    assert.equal(all10Humans.filter((p: any) => p.team === 'attackers').length, 5);
+    assert.equal(all10Humans.filter((p: any) => p.team === 'defenders').length, 5);
+
+    transport.disconnect();
+  });
+
+  it('holds agentSelect when Host locks in before expected matched guest arrives, then advances once both lock in', () => {
+    let latestSnapshot: any = null;
+    const transport = new PeerMatchTransport(
+      makeTestPeerCallbacks((snap) => {
+        latestSnapshot = snap;
+      })
+    );
+
+    transport.connectAndJoin({
+      roomId: 'mm_test_grace_2p',
+      name: 'Host#0001',
+      userId: 'uid_host_grace',
+      displayTag: 'Host#0001',
+      role: 'player',
+      team: 'random',
+      agentId: 'jett',
+      mode: 'tactical',
+      queueType: 'swiftplay',
+      fillBots: false,
+      initialMapId: 'ascent',
+      preferHost: true,
+      autoStartAgentSelect: true,
+      expectedHumanCount: 2,
+      localOnly: true,
+    });
+
+    assert.equal(latestSnapshot.phase, 'agentSelect');
+
+    // Host locks in before Guest #2 joins — must stay in agentSelect during grace period
+    transport.send({ type: 'room:selectAgent', agentId: 'jett', lock: true });
+    assert.equal(
+      latestSnapshot.phase,
+      'agentSelect',
+      'Agent select must wait for expected matched guests instead of launching Round 1 immediately'
+    );
+
+    // Guest #2 arrives and locks in
+    transport.injectClientMessageForTest('guest_grace_2', {
+      type: 'room:join',
+      roomId: 'mm_test_grace_2p',
+      name: 'Guest2#0002',
+      userId: 'uid_guest_grace_2',
+      displayTag: 'Guest2#0002',
+      role: 'player',
+      team: 'random',
+      agentId: 'omen',
+      mode: 'tactical',
+      queueType: 'swiftplay',
+      fillBots: false,
+    });
+    const guest2 = latestSnapshot.players.find((p: any) => p.userId === 'uid_guest_grace_2');
+    assert.ok(guest2, 'Guest #2 must join room');
+    assert.equal(guest2.role, 'player', 'Guest #2 must join as player, not spectator');
+
+    transport.injectClientMessageForTest('guest_grace_2', {
+      type: 'room:selectAgent',
+      agentId: 'omen',
+      lock: true,
+    });
+    assert.equal(
+      latestSnapshot.phase,
+      'buy',
+      'Once all expected matched humans arrive and lock in, match must advance to buy phase'
+    );
+
+    transport.disconnect();
   });
 });
 

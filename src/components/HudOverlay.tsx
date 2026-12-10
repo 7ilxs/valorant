@@ -984,12 +984,48 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             </div>
           )}
 
-          {hud.detainActive && (
+          {hud.levitateActive && (
+            <div
+              className="border border-pink-400 px-3 py-1 text-xs font-bold text-pink-200"
+              style={{ backgroundColor: 'rgba(38, 10, 28, 0.94)' }}
+            >
+              浮遊拘束 (SUSPEND) — 移動・射撃・スキル封印
+            </div>
+          )}
+
+          {hud.detainActive && !hud.levitateActive && (
             <div
               className="border border-red-500 px-3 py-1 text-xs font-bold text-red-200"
               style={{ backgroundColor: 'rgba(40, 10, 14, 0.94)' }}
             >
               拘束 (DETAINED) — 移動・射撃・スキル封印
+            </div>
+          )}
+
+          {hud.hinderActive && (
+            <div
+              className="border border-cyan-400 px-3 py-1 text-xs font-bold text-cyan-200"
+              style={{ backgroundColor: 'rgba(10, 24, 34, 0.92)' }}
+            >
+              行動妨害 (HINDER) — 移動・連射・リロード速度低下
+            </div>
+          )}
+
+          {hud.abilityImmuneActive && (
+            <div
+              className="border border-violet-400 px-3 py-1 text-xs font-bold text-violet-200"
+              style={{ backgroundColor: 'rgba(24, 12, 38, 0.92)' }}
+            >
+              完全変異 (EVOLUTION) — 敵スキル無効 / 戦闘刺激 / 自動回復
+            </div>
+          )}
+
+          {hud.harborCoveShieldReady && (
+            <div
+              className="border border-sky-400/80 px-3 py-1 text-xs font-bold text-sky-200"
+              style={{ backgroundColor: 'rgba(10, 24, 36, 0.9)' }}
+            >
+              [E] 再発動でコーヴに防弾シールドを展開
             </div>
           )}
 
@@ -1051,6 +1087,15 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   style={{ width: `${hud.viperFuel ?? 100}%` }}
                 />
               </div>
+            </div>
+          )}
+
+          {hud.playerAgent === 'hush' && (hud.hushTelekinesisCd ?? 0) > 0 && (
+            <div
+              className="border border-pink-400/60 px-3 py-1 font-mono text-[10px] font-bold text-pink-200 tabular-nums"
+              style={{ backgroundColor: 'rgba(30, 12, 24, 0.88)' }}
+            >
+              TELEKINESIS [F] · CD {Math.ceil(hud.hushTelekinesisCd ?? 0)}s
             </div>
           )}
 

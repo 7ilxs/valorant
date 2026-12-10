@@ -2039,9 +2039,15 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                               </span>
                               <span className="border border-white/20 bg-[#122030] px-2 py-0.5 font-mono text-[10px] font-bold text-[#18e6b8]">
                                 {(() => {
-                                  const c = getAbilityCreditCost(activeAbility.key, activeAbility.effect);
+                                  const c = getAbilityCreditCost(
+                                    activeAbility.key,
+                                    activeAbility.effect,
+                                    activeAbility.creditCost
+                                  );
                                   return activeAbility.key === 'X'
-                                    ? `${activeAbility.ultCost ?? 7} ULT PT`
+                                    ? `${focusedAgent.ultPoints ?? activeAbility.ultCost ?? 7} ULT PT`
+                                    : activeAbility.isSignature && c > 0
+                                    ? `無料 / 追加 ${c} CR`
                                     : c === 0
                                     ? '無料 / 固有'
                                     : `${c} CREDITS`;
@@ -2052,8 +2058,20 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                               {activeAbility.key === 'X'
                                 ? 'アルティメット [X]'
                                 : activeAbility.isSignature
-                                ? `[${activeAbility.key}] シグネチャー`
-                                : `[${activeAbility.key}] アビリティ · 最大${activeAbility.maxCharges}回`}
+                                ? `[${activeAbility.key}] シグネチャー · 最大${activeAbility.maxCharges}回${
+                                    activeAbility.rechargeType === 'kills'
+                                      ? ` · ${activeAbility.killsToRecharge ?? 2}キル再チャージ`
+                                      : activeAbility.rechargeType === 'cooldown' &&
+                                        activeAbility.cooldown > 0
+                                      ? ` · CD ${activeAbility.cooldown}秒`
+                                      : ''
+                                  }`
+                                : `[${activeAbility.key}] アビリティ · 最大${activeAbility.maxCharges}回${
+                                    activeAbility.rechargeType === 'cooldown' &&
+                                    activeAbility.cooldown > 0
+                                      ? ` · CD ${activeAbility.cooldown}秒`
+                                      : ''
+                                  }`}
                             </div>
                             <p className="text-xs leading-relaxed text-[#cbd5e1]">
                               {activeAbility.description}

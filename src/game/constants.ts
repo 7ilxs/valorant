@@ -763,12 +763,16 @@ export const ECONOMY = {
   plantReward: 300,
 };
 
-/** Authentic VALORANT per-charge ability purchase credit pricing */
+/** Authentic VALORANT Patch 13.11 per-charge ability purchase credit pricing */
 export function getAbilityCreditCost(
   key: 'C' | 'Q' | 'E' | 'X',
-  effect: string
+  effect: string,
+  creditCostOverride?: number
 ): number {
   if (key === 'X') return 0; // Ultimate earned via orbs / kills / plants
+  if (typeof creditCostOverride === 'number' && Number.isFinite(creditCostOverride)) {
+    return Math.max(0, Math.round(creditCostOverride));
+  }
   if (key === 'E') {
     // Signature ability: 1 free charge each round, extra charges cost 150-200
     return effect === 'smoke' ? 150 : 200;
@@ -797,9 +801,15 @@ export function getAbilityCreditCost(
 
 export function getFreeRoundAbilityCharges(
   key: 'C' | 'Q' | 'E' | 'X',
-  maxCharges: number
+  maxCharges: number,
+  initialChargesOverride?: number,
+  isSignature?: boolean
 ): number {
-  if (key === 'E') return Math.min(1, maxCharges);
+  if (key === 'X') return 0;
+  if (typeof initialChargesOverride === 'number' && Number.isFinite(initialChargesOverride)) {
+    return Math.min(maxCharges, Math.max(0, Math.round(initialChargesOverride)));
+  }
+  if (isSignature || key === 'E') return Math.min(1, maxCharges);
   return 0;
 }
 

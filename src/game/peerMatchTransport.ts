@@ -82,6 +82,8 @@ export interface PeerJoinOptions {
   preferHost?: boolean;
   /** Jump directly into Agent Select instead of waiting in Custom Lobby (used by Auto-Matchmaking). */
   autoStartAgentSelect?: boolean;
+  /** Number of human players matched together so Agent Select waits briefly for all matched guests. */
+  expectedHumanCount?: number;
   /** Party identifier so party members are automatically placed on the same team on join. */
   partyId?: string;
   /** Optional offline/test flag to bypass Supabase Realtime channel subscription. */
@@ -197,6 +199,8 @@ interface HostRoomState {
   halftimeSwapped: boolean;
   loadingHold: boolean;
   loadingHoldElapsedSec: number;
+  expectedHumanCount: number;
+  agentSelectStartedAtMs: number;
 }
 
 interface SerializedHostRoomState {
@@ -230,6 +234,8 @@ interface SerializedHostRoomState {
   halftimeSwapped: boolean;
   loadingHold?: boolean;
   loadingHoldElapsedSec?: number;
+  expectedHumanCount?: number;
+  agentSelectStartedAtMs?: number;
 }
 
 interface RoomPresencePayload {
@@ -549,6 +555,7 @@ export class PeerMatchTransport {
   private hostTickInterval: ReturnType<typeof setInterval> | null = null;
   private pingInterval: ReturnType<typeof setInterval> | null = null;
   private guestJoinRetryInterval: ReturnType<typeof setInterval> | null = null;
+  private sendGuestJoinNow: (() => void) | null = null;
   private pendingTimers = new Set<ReturnType<typeof setTimeout>>();
   private lastTickMs = 0;
   private lastPeriodicBroadcastMs = 0;
@@ -877,12 +884,17 @@ export class PeerMatchTransport {
       }
     });
 
-    // 4. Host authority handoff (`room:transferHost`)
+    // 4. Host authority handoff (`room:transferHost`) & host-ready wake-up for waiting guests
     ch.on('broadcast', { event: 'host:handoff' }, ({ payload }) => {
       if (this.manualClose) return;
       const data = payload as { to?: string; state?: SerializedHostRoomState } | null;
       if (!data || data.to !== this.myClientId || !data.state) return;
       this.acceptHostHandoff(data.state);
+    });
+
+    ch.on('broadcast', { event: 'host:ready' }, () => {
+      if (this.manualClose || this.isHost || this.guestWelcomed) return;
+      this.sendGuestJoinNow?.();
     });
 
     // 5. Presence leave detection (cleanly removes disconnected guests or notifies on host drop)
@@ -968,6 +980,15 @@ export class PeerMatchTransport {
           } catch {
             // ignore transient presence track failure
           }
+          // Immediately wake any matched guests who subscribed to the room channel slightly before the host
+          this.sendBroadcast('host:ready', { hostId: this.myClientId });
+          const readyReannounce = setTimeout(() => {
+            this.pendingTimers.delete(readyReannounce);
+            if (!this.manualClose && this.isHost && this.channel === ch) {
+              this.sendBroadcast('host:ready', { hostId: this.myClientId });
+            }
+          }, 450);
+          this.pendingTimers.add(readyReannounce);
         } else {
           // Guest mode: track presence & send room:join until host welcomes us (NO split-brain!)
           try {
@@ -1021,14 +1042,16 @@ export class PeerMatchTransport {
       if (this.manualClose || this.guestWelcomed || this.isHost) return;
       this.sendBroadcast('c2s', { from: this.myClientId, msg: joinMsg });
     };
+    this.sendGuestJoinNow = sendJoin;
 
-    // Send immediately and retry every 1.1s while waiting for host welcome
+    // Send immediately and retry every 600ms while waiting for host welcome
     sendJoin();
-    this.guestJoinRetryInterval = setInterval(sendJoin, 1100);
+    this.guestJoinRetryInterval = setInterval(sendJoin, 600);
 
     const welcomeTimeout = setTimeout(() => {
       this.pendingTimers.delete(welcomeTimeout);
       if (this.manualClose || this.guestWelcomed || this.isHost) return;
+      this.sendGuestJoinNow = null;
       if (this.guestJoinRetryInterval !== null) {
         clearInterval(this.guestJoinRetryInterval);
         this.guestJoinRetryInterval = null;
@@ -1038,7 +1061,7 @@ export class PeerMatchTransport {
       );
       this.disconnect();
       this.callbacks.onDisconnect();
-    }, 6500);
+    }, 15000);
     this.pendingTimers.add(welcomeTimeout);
   }
 
@@ -1046,6 +1069,7 @@ export class PeerMatchTransport {
     if (this.guestWelcomed) return;
     this.guestWelcomed = true;
     this.connected = true;
+    this.sendGuestJoinNow = null;
     this.lastWindowResetMs = nowMs();
     if (this.guestJoinRetryInterval !== null) {
       clearInterval(this.guestJoinRetryInterval);
@@ -1160,6 +1184,8 @@ export class PeerMatchTransport {
       halftimeSwapped: false,
       loadingHold: false,
       loadingHoldElapsedSec: 0,
+      expectedHumanCount: Math.max(1, opts.expectedHumanCount ?? 1),
+      agentSelectStartedAtMs: 0,
     };
     this.hostState = room;
 
@@ -1251,6 +1277,8 @@ export class PeerMatchTransport {
       botBrains,
       loadingHold: Boolean(state.loadingHold),
       loadingHoldElapsedSec: state.loadingHoldElapsedSec ?? 0,
+      expectedHumanCount: Math.max(1, state.expectedHumanCount ?? 1),
+      agentSelectStartedAtMs: state.agentSelectStartedAtMs ?? 0,
     };
     this.isHost = true;
     this.connected = true;
@@ -1301,6 +1329,8 @@ export class PeerMatchTransport {
       halftimeSwapped: r.halftimeSwapped,
       loadingHold: r.loadingHold,
       loadingHoldElapsedSec: r.loadingHoldElapsedSec,
+      expectedHumanCount: r.expectedHumanCount,
+      agentSelectStartedAtMs: r.agentSelectStartedAtMs,
     };
   }
 
@@ -1448,35 +1478,72 @@ export class PeerMatchTransport {
     return -1;
   }
 
+  private evictBotForHuman(team: Team): number {
+    const r = this.hostState!;
+    // First prefer evicting auto-fill bots so manual lobby bots stay intact when possible
+    let victim: NetPlayerState | null = null;
+    for (const p of r.players.values()) {
+      if (p.isBot && p.role === 'player' && p.team === team && p.id.startsWith('bot_auto_')) {
+        if (!victim || (p.slotIndex ?? 0) > (victim.slotIndex ?? 0)) {
+          victim = p;
+        }
+      }
+    }
+    // In active matchmade / non-lobby rooms, evict any bot on the team rather than demoting a real human to spectator
+    if (!victim && (r.fillBots || r.phase !== 'lobby')) {
+      for (const p of r.players.values()) {
+        if (p.isBot && p.role === 'player' && p.team === team) {
+          if (!victim || (p.slotIndex ?? 0) > (victim.slotIndex ?? 0)) {
+            victim = p;
+          }
+        }
+      }
+    }
+    if (!victim) return -1;
+    const freedSlot = typeof victim.slotIndex === 'number' ? victim.slotIndex : -1;
+    r.players.delete(victim.id);
+    r.botBrains.delete(victim.id);
+    return freedSlot >= 0 ? freedSlot : this.findFreeSlot('player', team);
+  }
+
   private chooseBalancedTeam(pref: TeamPreference, partyId?: string): Team {
     if (pref === 'attackers' || pref === 'defenders') return pref;
     const r = this.hostState!;
     const teamLimit = this.getSlotCapacity('player');
 
-    let atk = 0;
-    let def = 0;
+    // Count real human players separately from auto-fill bots so bots never distort team balance
+    let atkHumans = 0;
+    let defHumans = 0;
+    let atkFixed = 0;
+    let defFixed = 0;
     let partyTeam: Team | null = null;
     r.players.forEach((p) => {
-      if (p.role === 'player') {
-        if (p.team === 'attackers') atk++;
-        else def++;
-        if (!p.isBot && partyId && p.partyId && p.partyId === partyId && !partyTeam) {
+      if (p.role !== 'player') return;
+      const isEvictableAutoBot = p.isBot && (p.id.startsWith('bot_auto_') || r.phase !== 'lobby');
+      if (!p.isBot) {
+        if (p.team === 'attackers') atkHumans++;
+        else defHumans++;
+        if (partyId && p.partyId && p.partyId === partyId && !partyTeam) {
           partyTeam = p.team;
         }
+      }
+      if (!isEvictableAutoBot) {
+        if (p.team === 'attackers') atkFixed++;
+        else defFixed++;
       }
     });
 
     if (partyTeam) {
-      if (partyTeam === 'attackers' && atk < teamLimit) return 'attackers';
-      if (partyTeam === 'defenders' && def < teamLimit) return 'defenders';
+      if (partyTeam === 'attackers' && atkFixed < teamLimit) return 'attackers';
+      if (partyTeam === 'defenders' && defFixed < teamLimit) return 'defenders';
     }
 
-    if (atk < teamLimit && def < teamLimit) {
-      return atk <= def ? 'attackers' : 'defenders';
+    if (atkFixed < teamLimit && defFixed < teamLimit) {
+      return atkHumans <= defHumans ? 'attackers' : 'defenders';
     }
-    if (atk < teamLimit) return 'attackers';
-    if (def < teamLimit) return 'defenders';
-    return 'attackers';
+    if (atkFixed < teamLimit) return 'attackers';
+    if (defFixed < teamLimit) return 'defenders';
+    return atkHumans <= defHumans ? 'attackers' : 'defenders';
   }
 
   private pickUnusedAgent(team: Team, preferred?: AgentId, excludePlayerId?: string): AgentId {
@@ -1694,6 +1761,7 @@ export class PeerMatchTransport {
     r.halftimeSwapped = false;
     r.killFeed = [];
     r.phase = 'agentSelect';
+    r.agentSelectStartedAtMs = nowMs();
     r.roundBanner = null;
 
     r.players.forEach((p) => {
@@ -2150,18 +2218,40 @@ export class PeerMatchTransport {
         return;
       }
 
-      let role: ParticipantRole = msg.role || 'player';
-      let team: Team = this.chooseBalancedTeam(msg.team, msg.partyId);
-      let slotIndex = this.findFreeSlot(role, team, senderId);
+      // Deduplicate reconnecting human with same userId so ghost entries never consume player slots
+      let reclaimedTeam: Team | null = null;
+      let reclaimedSlot: number | undefined = undefined;
+      if (msg.userId) {
+        for (const [oldId, oldPlayer] of r.players.entries()) {
+          if (oldId !== senderId && !oldPlayer.isBot && oldPlayer.userId === msg.userId) {
+            if (oldPlayer.role === 'player') {
+              reclaimedTeam = oldPlayer.team;
+              reclaimedSlot = oldPlayer.slotIndex;
+            }
+            r.players.delete(oldId);
+          }
+        }
+      }
 
-      // Overflow handling: try opposite team first, then spectator
+      let role: ParticipantRole = msg.role || 'player';
+      let team: Team = reclaimedTeam ?? this.chooseBalancedTeam(msg.team, msg.partyId);
+      let slotIndex = this.findFreeSlot(role, team, senderId, reclaimedSlot);
+
+      // For real player joins: ALWAYS evict an auto-fill bot before ever overflowing to opposite team or spectator!
+      if (slotIndex < 0 && role === 'player') {
+        slotIndex = this.evictBotForHuman(team);
+      }
       if (slotIndex < 0 && role === 'player') {
         const otherTeam: Team = team === 'attackers' ? 'defenders' : 'attackers';
-        const altSlot = this.findFreeSlot('player', otherTeam, senderId);
+        let altSlot = this.findFreeSlot('player', otherTeam, senderId);
+        if (altSlot < 0) {
+          altSlot = this.evictBotForHuman(otherTeam);
+        }
         if (altSlot >= 0) {
           team = otherTeam;
           slotIndex = altSlot;
-        } else {
+        } else if (r.phase === 'lobby') {
+          // Only overflow to spectator in a genuinely full (10-human) custom lobby
           const specSlot = this.findFreeSlot('spectator', team, senderId);
           if (specSlot >= 0) {
             role = 'spectator';
@@ -2173,6 +2263,12 @@ export class PeerMatchTransport {
             });
             return;
           }
+        } else {
+          this.sendToClient(senderId, {
+            type: 'room:error',
+            message: 'このマッチのプレイヤー枠が満員です。',
+          });
+          return;
         }
       } else if (slotIndex < 0 && role === 'spectator') {
         this.sendToClient(senderId, {
@@ -2187,6 +2283,11 @@ export class PeerMatchTransport {
         .map((p) => ({ x: p.x, y: p.y, z: p.z }));
       const sp = this.pickSpawnForPlayer(team, Math.max(0, slotIndex), r.mode, occupied);
 
+      const isLateMidRoundJoin =
+        role === 'player' &&
+        r.mode === 'tactical' &&
+        (r.phase === 'combat' || r.phase === 'planted');
+
       const player: NetPlayerState = {
         id: senderId,
         userId: msg.userId,
@@ -2196,15 +2297,16 @@ export class PeerMatchTransport {
         team,
         slotIndex,
         ready: senderId === r.hostId,
+        matchLoadReady: role !== 'player',
         invulnerable: false,
         agentId:
           role === 'player'
             ? this.pickUnusedAgent(team, msg.agentId, senderId)
             : msg.agentId,
-        agentLocked: false,
+        agentLocked: r.phase !== 'lobby' && r.phase !== 'agentSelect',
         isBot: false,
         partyId: msg.partyId,
-        alive: true,
+        alive: role === 'player' && !isLateMidRoundJoin,
         hp: 100,
         maxHp: 100,
         shield: r.mode === 'deathmatch' ? 50 : 0,
@@ -2226,6 +2328,11 @@ export class PeerMatchTransport {
         reconTimer: 0,
       };
       r.players.set(senderId, player);
+
+      if (r.phase === 'agentSelect' && role === 'player') {
+        // Give newly arrived matched players enough time to pick an agent
+        r.phaseTimer = Math.max(r.phaseTimer, 20);
+      }
 
       if (r.phase !== 'lobby') {
         this.syncBotsIfNeeded();
@@ -2545,7 +2652,10 @@ export class PeerMatchTransport {
         const humans = Array.from(r.players.values()).filter(
           (p) => !p.isBot && p.role === 'player'
         );
-        if (humans.length > 0 && humans.every((h) => h.agentLocked)) {
+        const waitingForMatchedGuests =
+          r.expectedHumanCount > humans.length &&
+          nowMs() - r.agentSelectStartedAtMs < 10_000;
+        if (!waitingForMatchedGuests && humans.length > 0 && humans.every((h) => h.agentLocked)) {
           this.randomizeAndLockBots();
           this.startNextRoundInHostRoom();
         } else {
@@ -2845,7 +2955,15 @@ export class PeerMatchTransport {
 
     if (r.phase === 'agentSelect') {
       r.phaseTimer -= dt;
-      if (r.phaseTimer <= 0) {
+      const humans = Array.from(r.players.values()).filter(
+        (p) => !p.isBot && p.role === 'player'
+      );
+      const graceExpired = now - r.agentSelectStartedAtMs >= 10_000;
+      const allExpectedLocked =
+        humans.length > 0 &&
+        humans.every((h) => h.agentLocked) &&
+        (humans.length >= r.expectedHumanCount || graceExpired);
+      if (r.phaseTimer <= 0 || allExpectedLocked) {
         this.randomizeAndLockBots();
         this.startNextRoundInHostRoom();
         return;
@@ -3832,6 +3950,7 @@ export class PeerMatchTransport {
     this.connected = false;
     this.isHost = false;
     this.guestWelcomed = false;
+    this.sendGuestJoinNow = null;
     this.channelSubscribed = false;
     this.lastPingMs = null;
 

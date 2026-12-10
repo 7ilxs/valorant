@@ -60,7 +60,7 @@ export const MatchmakingQueueModal: React.FC<MatchmakingQueueModalProps> = ({
               <span className="font-mono font-bold text-[#ece8e1] tabular-nums">
                 対人戦待機プレイヤー: {status.foundPlayers} / {status.neededPlayers} 名
               </span>
-              {remainingSlots > 0 && status.botBackfillInSec > 0 && (
+              {remainingSlots > 0 && status.botBackfillInSec > 0 ? (
                 <>
                   <span aria-hidden="true" className="text-white/25">
                     ·
@@ -69,7 +69,16 @@ export const MatchmakingQueueModal: React.FC<MatchmakingQueueModalProps> = ({
                     自動BOT補充まで {status.botBackfillInSec}秒
                   </span>
                 </>
-              )}
+              ) : remainingSlots > 0 ? (
+                <>
+                  <span aria-hidden="true" className="text-white/25">
+                    ·
+                  </span>
+                  <span className="text-[11px] font-medium text-[#18e6b8]/90">
+                    自動BOT補充なし
+                  </span>
+                </>
+              ) : null}
               <span aria-hidden="true" className="text-white/25">
                 ·
               </span>

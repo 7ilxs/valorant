@@ -146,6 +146,7 @@ export interface AbilityDef {
   effect: AbilityEffect;
   cooldown: number;
   maxCharges: number;
+  initialCharges?: number;
   isSignature?: boolean;
   rechargeType?: AbilityRechargeType;
   killsToRecharge?: number;
@@ -826,6 +827,11 @@ export interface HudSnapshot {
   suppressActive?: boolean;
   deafenActive?: boolean;
   detainActive?: boolean;
+  hinderActive?: boolean;
+  levitateActive?: boolean;
+  abilityImmuneActive?: boolean;
+  hushTelekinesisCd?: number;
+  harborCoveShieldReady?: boolean;
   decayAmount?: number;
   viperFuel?: number;
   isoDuelActive?: boolean;

@@ -28,6 +28,7 @@ export type NetJoinRequest = Extract<ClientToServerMessage, { type: 'room:join' 
   hostPeerId?: string;
   preferHost?: boolean;
   autoStartAgentSelect?: boolean;
+  expectedHumanCount?: number;
 };
 
 /**
@@ -132,6 +133,7 @@ export class TacticalNetClient {
       hostPeerId: joinMsg.hostPeerId,
       preferHost: joinMsg.preferHost,
       autoStartAgentSelect: joinMsg.autoStartAgentSelect,
+      expectedHumanCount: joinMsg.expectedHumanCount,
       partyId: joinMsg.partyId,
     };
     const transport = new PeerMatchTransport({

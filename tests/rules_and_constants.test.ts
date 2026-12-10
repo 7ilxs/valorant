@@ -7,8 +7,10 @@ import {
   DEFAULT_SETTINGS,
   WEAPONS,
   getAbilityCreditCost,
+  getFreeRoundAbilityCharges,
   getWeaponDamageAtDistance,
 } from '../src/game/constants.ts';
+import { ABILITY_SPECS } from '../src/game/abilityCatalog.ts';
 import {
   DEFAULT_KEYBINDS,
   findConflictingActions,
@@ -336,5 +338,156 @@ describe('Weapons, Agents, Settings & Keybinds Integrity', () => {
     assert.equal(dupes.has('KeyW'), true);
     assert.equal(formatKeyCode('Mouse0', true), 'LMB');
     assert.equal(formatKeyCode('KeyB', true), 'B');
+  });
+});
+
+describe('Patch 13.11 Full 30 Official Agents + 3 Custom Agents Specs', () => {
+  const getAb = (agentId: keyof typeof AGENTS, key: 'C' | 'Q' | 'E' | 'X') => {
+    const ab = AGENTS[agentId].abilities.find((a) => a.key === key);
+    assert.ok(ab, `Missing ${agentId}.${key}`);
+    return ab;
+  };
+
+  it('includes all 30 official agents and preserves custom agents with complete ability catalog entries', () => {
+    const official30 = [
+      // 9 Duelists
+      'phoenix', 'jett', 'raze', 'reyna', 'yoru', 'neon', 'iso', 'waylay', 'hush',
+      // 7 Initiators
+      'sova', 'breach', 'skye', 'kayo', 'fade', 'gekko', 'tejo',
+      // 7 Controllers
+      'brimstone', 'omen', 'viper', 'astra', 'harbor', 'clove', 'miks',
+      // 7 Sentinels
+      'sage', 'cypher', 'killjoy', 'chamber', 'deadlock', 'vyse', 'veto',
+    ] as const;
+    const custom3 = ['oishi', 'ube', 'ito'] as const;
+
+    assert.equal(official30.length, 30);
+    for (const id of [...official30, ...custom3]) {
+      const ag = AGENTS[id];
+      assert.ok(ag, `Missing agent ${id}`);
+      assert.equal(ag.abilities.length, 4);
+      for (const k of ['C', 'Q', 'E', 'X'] as const) {
+        const ab = getAb(id, k);
+        const specKey = `${id}_${k.toLowerCase()}`;
+        assert.ok(ABILITY_SPECS[specKey], `Missing ABILITY_SPECS.${specKey}`);
+        const cost = getAbilityCreditCost(ab.key, ab.effect, ab.creditCost);
+        assert.ok(cost >= 0 && cost <= 500, `Invalid cost for ${id}.${k}: ${cost}`);
+      }
+    }
+  });
+
+  it('enforces exact Patch 13.11 Duelist specs (Phoenix Q/E swap, Yoru/Neon/Iso/Waylay/Hush)', () => {
+    // Phoenix
+    assert.equal(getAb('phoenix', 'C').creditCost, 150);
+    assert.equal(getAb('phoenix', 'Q').name, 'Hot Hands');
+    assert.equal(getAb('phoenix', 'Q').creditCost, 200);
+    assert.equal(getAb('phoenix', 'E').name, 'Curveball');
+    assert.equal(getAb('phoenix', 'E').isSignature, true);
+    assert.equal(getAb('phoenix', 'E').creditCost, 250);
+    assert.equal(getAb('phoenix', 'E').maxCharges, 2);
+    assert.equal(getAb('phoenix', 'E').killsToRecharge, 2);
+    assert.equal(AGENTS.phoenix.ultPoints, 7);
+
+    // Reyna shared Q/E pool at 100 CR
+    assert.equal(getAb('reyna', 'Q').creditCost, 100);
+    assert.equal(getAb('reyna', 'E').creditCost, 100);
+    assert.equal(getAb('reyna', 'Q').sharedPoolKey, 'QE');
+    assert.equal(getAb('reyna', 'E').sharedPoolKey, 'QE');
+    assert.equal(AGENTS.reyna.ultPoints, 6);
+
+    // Yoru, Neon, Iso, Waylay
+    assert.equal(getAb('yoru', 'C').creditCost, 200);
+    assert.equal(getAb('yoru', 'Q').maxCharges, 1);
+    assert.equal(getAb('yoru', 'E').creditCost, 150);
+    assert.equal(AGENTS.yoru.ultPoints, 8);
+    assert.equal(AGENTS.neon.ultPoints, 8);
+    assert.ok(AGENTS.neon.passive, 'Neon must have Battery passive');
+    assert.equal(getAb('iso', 'C').creditCost, 200);
+    assert.equal(getAb('iso', 'E').maxCharges, 1);
+    assert.equal(AGENTS.iso.ultPoints, 7);
+    assert.equal(getAb('waylay', 'Q').maxCharges, 1);
+    assert.equal(AGENTS.waylay.ultPoints, 8);
+
+    // Hush (Patch 13.11)
+    assert.ok(AGENTS.hush.passive, 'Hush must have Telekinesis passive');
+    assert.equal(getAb('hush', 'C').creditCost, 200);
+    assert.equal(getAb('hush', 'Q').creditCost, 250);
+    assert.equal(getAb('hush', 'Q').maxCharges, 1);
+    assert.equal(getAb('hush', 'E').isSignature, true);
+    assert.equal(getAb('hush', 'E').killsToRecharge, 2);
+    assert.equal(ABILITY_SPECS.hush_e.damage, 0);
+    assert.equal(AGENTS.hush.ultPoints, 8);
+    assert.equal(ABILITY_SPECS.hush_x.damage, 0);
+    assert.equal(ABILITY_SPECS.hush_x.applyLevitate, 4.0);
+  });
+
+  it('enforces exact Patch 13.11 Initiator, Controller (Harbor Rework & Miks), and Sentinel (Deadlock/Vyse/Veto) specs', () => {
+    // Initiator 50s signature cooldowns + Tejo
+    assert.equal(getAb('sova', 'E').cooldown, 50);
+    assert.equal(getAb('breach', 'E').cooldown, 50);
+    assert.equal(AGENTS.breach.ultPoints, 9);
+    assert.equal(getAb('skye', 'E').cooldown, 50);
+    assert.equal(getAb('skye', 'E').maxCharges, 1);
+    assert.equal(getAb('kayo', 'E').cooldown, 50);
+    assert.equal(getAb('fade', 'E').cooldown, 50);
+    assert.equal(getAb('tejo', 'C').creditCost, 400);
+    assert.equal(getAb('tejo', 'E').creditCost, 150);
+    assert.equal(getAb('tejo', 'E').rechargeType, 'none');
+    assert.equal(AGENTS.tejo.ultPoints, 9);
+
+    // Controllers: Harbor Rework + 40s CDs + Brimstone 150 + Miks
+    assert.equal(getAb('brimstone', 'E').creditCost, 150);
+    assert.equal(getAb('brimstone', 'E').maxCharges, 3);
+    assert.equal(getAb('omen', 'E').cooldown, 40);
+    assert.equal(getAb('harbor', 'C').name, 'Storm Surge');
+    assert.equal(getAb('harbor', 'C').creditCost, 200);
+    assert.equal(getAb('harbor', 'Q').name, 'High Tide');
+    assert.equal(getAb('harbor', 'Q').creditCost, 300);
+    assert.equal(getAb('harbor', 'E').name, 'Cove');
+    assert.equal(getAb('harbor', 'E').isSignature, true);
+    assert.equal(getAb('harbor', 'E').cooldown, 40);
+    assert.equal(AGENTS.harbor.ultPoints, 7);
+    assert.equal(getAb('clove', 'E').cooldown, 40);
+    assert.equal(getAb('miks', 'C').creditCost, 250);
+    assert.equal(getAb('miks', 'C').maxCharges, 2);
+    assert.equal(getAb('miks', 'Q').creditCost, 200);
+    assert.equal(getAb('miks', 'E').creditCost, 100);
+    assert.equal(getAb('miks', 'E').cooldown, 40);
+    assert.equal(AGENTS.miks.ultPoints, 8);
+    assert.equal(ABILITY_SPECS.miks_x.applyStun, undefined);
+
+    // Sentinels: Cypher, Chamber, Deadlock swap, Vyse, Veto
+    assert.equal(AGENTS.cypher.ultPoints, 7);
+    assert.equal(getAb('chamber', 'Q').creditCost, 100);
+    assert.equal(getAb('chamber', 'Q').maxCharges, 8);
+    assert.equal(getAb('deadlock', 'C').name, 'GravNet');
+    assert.equal(getAb('deadlock', 'C').creditCost, 200);
+    assert.equal(getAb('deadlock', 'E').name, 'Barrier Mesh');
+    assert.equal(getAb('deadlock', 'E').isSignature, true);
+    assert.equal(AGENTS.deadlock.ultPoints, 8);
+    assert.equal(getAb('vyse', 'C').creditCost, 150);
+    assert.equal(getAb('vyse', 'Q').creditCost, 200);
+    assert.equal(ABILITY_SPECS.vyse_x.radius, 28);
+    assert.equal(getAb('veto', 'E').cooldown, 20);
+    assert.equal(AGENTS.veto.ultPoints, 7);
+    assert.ok((ABILITY_SPECS.veto_x.abilityImmuneDuration ?? 0) >= 60);
+
+    // Verify helper pricing & round-start charge overrides
+    const phoenixE = getAb('phoenix', 'E');
+    assert.equal(getAbilityCreditCost(phoenixE.key, phoenixE.effect, phoenixE.creditCost), 250);
+    assert.equal(
+      getFreeRoundAbilityCharges(phoenixE.key, phoenixE.maxCharges, phoenixE.initialCharges, phoenixE.isSignature),
+      1
+    );
+    const deadlockC = getAb('deadlock', 'C');
+    assert.equal(
+      getFreeRoundAbilityCharges(deadlockC.key, deadlockC.maxCharges, deadlockC.initialCharges, deadlockC.isSignature),
+      0
+    );
+    const deadlockE = getAb('deadlock', 'E');
+    assert.equal(
+      getFreeRoundAbilityCharges(deadlockE.key, deadlockE.maxCharges, deadlockE.initialCharges, deadlockE.isSignature),
+      1
+    );
   });
 });

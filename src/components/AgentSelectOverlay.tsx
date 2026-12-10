@@ -883,6 +883,8 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                 <span className="font-mono text-[11px] font-bold text-white/90 tabular-nums">
                   {selectedAbility.key === 'X'
                     ? `ULT ${activeAgent.ultPoints ?? selectedAbility.ultCost ?? 7}pt`
+                    : selectedAbility.isSignature && (selectedAbility.creditCost ?? 0) > 0
+                    ? `無料 (追加 ${selectedAbility.creditCost} CR)`
                     : (selectedAbility.creditCost ?? 0) > 0
                     ? `${selectedAbility.creditCost} CR`
                     : '無料'}
@@ -890,6 +892,16 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
               </div>
               <div className="mt-0.5 font-mono text-[11px] uppercase tracking-wider text-white/75">
                 [{selectedAbility.key}] {selectedAbility.name}
+                {selectedAbility.key !== 'X'
+                  ? ` · MAX ${selectedAbility.maxCharges}${
+                      selectedAbility.rechargeType === 'kills'
+                        ? ` · ${selectedAbility.killsToRecharge ?? 2}KILL RECHARGE`
+                        : selectedAbility.rechargeType === 'cooldown' &&
+                          selectedAbility.cooldown > 0
+                        ? ` · CD ${selectedAbility.cooldown}S`
+                        : ''
+                    }`
+                  : ''}
               </div>
               <p className="mt-2.5 text-[13px] leading-relaxed text-white/95">
                 {selectedAbility.description}

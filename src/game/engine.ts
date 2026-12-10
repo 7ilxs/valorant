@@ -938,6 +938,7 @@ export class TacticalGameEngine {
   private playerNearsightTimer = 0;
   private playerDeafenTimer = 0;
   private playerDetainTimer = 0;
+  private playerLevitateTimer = 0;
   private playerDetainAnchorPos = new THREE.Vector3();
   private playerDecayTimer = 0;
   private playerDecayAmount = 0;
@@ -962,12 +963,15 @@ export class TacticalGameEngine {
     pos: THREE.Vector3;
     yaw: number;
     timer: number;
+    initialShield: number;
     mesh: THREE.Mesh;
   } | null = null;
   private anchorBeacons = new Map<
     string,
     { pos: THREE.Vector3; timer: number; mesh: THREE.Mesh; invulnDuration?: number }
   >();
+  private harborCoveSmokeId: string | null = null;
+  private harborCoveShieldActive = false;
   private cloveReviveTimer = 0;
   private kayoCommandTimer = 0;
   private kayoPulseAccum = 0;
@@ -2921,6 +2925,7 @@ export class TacticalGameEngine {
     preferHost?: boolean;
     autoStartAgentSelect?: boolean;
     partyId?: string;
+    expectedHumanCount?: number;
   }) {
     this.disconnectMultiplayer();
     this.isMultiplayer = true;
@@ -3932,6 +3937,9 @@ export class TacticalGameEngine {
       }
     }
 
+    this.ultMaxPoints =
+      agentCfg.ultPoints ?? agentCfg.abilities.find((a) => a.key === 'X')?.ultCost ?? 7;
+
     this.abilities = agentCfg.abilities.map((a) => {
       let charges: number;
       if (unrestricted) {
@@ -3939,7 +3947,12 @@ export class TacticalGameEngine {
       } else if (a.key === 'X') {
         charges = this.ultPoints >= this.ultMaxPoints ? 1 : 0;
       } else {
-        const freeBase = getFreeRoundAbilityCharges(a.key, a.maxCharges);
+        const freeBase = getFreeRoundAbilityCharges(
+          a.key,
+          a.maxCharges,
+          a.initialCharges,
+          a.isSignature
+        );
         const carried = resetPaidAbilities ? 0 : prevMap.get(a.key) ?? 0;
         charges = Math.min(a.maxCharges, Math.max(freeBase, carried));
       }
@@ -4269,13 +4282,19 @@ export class TacticalGameEngine {
     if (abState.charges >= abState.maxCharges) {
       return { ok: false, reason: '既に最大チャージ数です' };
     }
-    const cost = unrestricted ? 0 : getAbilityCreditCost(key, abDef.effect);
+    const cost = unrestricted ? 0 : getAbilityCreditCost(key, abDef.effect, abDef.creditCost);
     if (this.credits < cost) {
       audioEngine.playUiClick(false);
       return { ok: false, reason: 'クレジットが不足しています' };
     }
     this.credits -= cost;
     abState.charges += 1;
+    // Reyna Q & E share the same max-2 soul-orb pool
+    if (abDef.sharedPoolKey === 'QE') {
+      const peerKey: AbilityKey = key === 'Q' ? 'E' : 'Q';
+      const peerState = this.abilities.find((a) => a.key === peerKey);
+      if (peerState) peerState.charges = abState.charges;
+    }
     if (this.phase === 'buy' && !unrestricted) {
       const prev = this.roundPurchases.abilities[key] || { count: 0, totalCost: 0 };
       this.roundPurchases.abilities[key] = {
@@ -4301,6 +4320,12 @@ export class TacticalGameEngine {
     const unitRefund = Math.round(rec.totalCost / rec.count);
     this.credits = Math.min(ECONOMY.maxCredits, this.credits + unitRefund);
     abState.charges = Math.max(0, abState.charges - 1);
+    const abDef = AGENTS[this.playerAgent].abilities.find((a) => a.key === key);
+    if (abDef?.sharedPoolKey === 'QE') {
+      const peerKey: AbilityKey = key === 'Q' ? 'E' : 'Q';
+      const peerState = this.abilities.find((a) => a.key === peerKey);
+      if (peerState) peerState.charges = abState.charges;
+    }
     rec.count -= 1;
     rec.totalCost = Math.max(0, rec.totalCost - unitRefund);
     if (rec.count <= 0) {
@@ -4835,6 +4860,9 @@ export class TacticalGameEngine {
     this.curtainWalls.forEach((w) => this.disposeObj(w.mesh));
     this.curtainWalls = [];
     this.levitateTimers.clear();
+    this.playerLevitateTimer = 0;
+    this.harborCoveSmokeId = null;
+    this.harborCoveShieldActive = false;
     this.sprintTimer = 0;
     this.healMaxCap = 100;
     this.teleporterCooldown = 0;
@@ -5752,37 +5780,103 @@ export class TacticalGameEngine {
         return;
       }
     }
-    // Hush Passive (Telekinesis): Remote Spike pickup up to 37m away (CD 30s)
+    // Hush Passive (Telekinesis): Remote Spike or Dropped Weapon pickup up to 37m away with LoS (CD 30s)
     if (
       e.code === 'KeyF' &&
       this.phase !== 'buy' &&
       this.playerAlive &&
       this.playerAgent === 'hush' &&
-      this.hushTelekinesisCd <= 0 &&
-      this.mode === 'tactical' &&
-      this.playerTeam === 'attackers' &&
-      this.spikeState === 'dropped'
+      this.hushTelekinesisCd <= 0
     ) {
-      const distToSpike = this.playerPos.distanceTo(this.spikePos);
-      if (distToSpike <= 37.0) {
-        this.hushTelekinesisCd = 30.0;
-        if (this.isMultiplayer) {
-          this.netClient?.send({
-            type: 'spike:action',
-            action: 'pickup',
-            pos: { x: this.playerPos.x, y: 0, z: this.playerPos.z },
-          });
-        } else {
-          this.spikeState = 'carried';
-          this.spikeCarrierId = 'player';
-          this.spikeMesh.visible = false;
+      let usedTelekinesis = false;
+      if (
+        this.mode === 'tactical' &&
+        this.playerTeam === 'attackers' &&
+        this.spikeState === 'dropped'
+      ) {
+        const distToSpike = this.playerPos.distanceTo(this.spikePos);
+        if (distToSpike <= 37.0 && this.hasLineOfSight(this.playerPos, this.spikePos)) {
+          this.hushTelekinesisCd = 30.0;
+          usedTelekinesis = true;
+          if (this.isMultiplayer) {
+            this.netClient?.send({
+              type: 'spike:action',
+              action: 'pickup',
+              pos: { x: this.playerPos.x, y: 0, z: this.playerPos.z },
+            });
+          } else {
+            this.spikeState = 'carried';
+            this.spikeCarrierId = 'player';
+            this.spikeMesh.visible = false;
+          }
+          this.spawnTracer(
+            this.spikePos.clone().setY(0.5),
+            this.playerPos.clone().setY(1.2),
+            0xf472b6
+          );
+          audioEngine.playAbility('dash');
         }
-        this.spawnTracer(
-          this.spikePos.clone().setY(0.5),
-          this.playerPos.clone().setY(1.2),
-          0xc4b5fd
-        );
-        audioEngine.playAbility('dash');
+      }
+      if (!usedTelekinesis && this.droppedWeapons.length > 0) {
+        _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+        _dir.set(0, 0, -1).applyEuler(_euler).normalize();
+        let bestIdx = -1;
+        let bestDot = 0.94;
+        for (let i = 0; i < this.droppedWeapons.length; i++) {
+          const dw = this.droppedWeapons[i];
+          const dist = this.playerPos.distanceTo(dw.pos);
+          if (dist > 37.0) continue;
+          const toW = dw.pos.clone().sub(this.playerPos).normalize();
+          const dot = toW.dot(_dir);
+          if (dot > bestDot && this.hasLineOfSight(this.playerPos, dw.pos)) {
+            bestDot = dot;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx >= 0) {
+          const picked = this.droppedWeapons[bestIdx];
+          const cfg = WEAPONS[picked.weaponId];
+          this.droppedWeapons.splice(bestIdx, 1);
+          this.disposeObj(picked.mesh);
+          const dropPos = this.playerPos.clone().add(
+            new THREE.Vector3(-Math.sin(this.playerYaw) * 0.75, 0, -Math.cos(this.playerYaw) * 0.75)
+          );
+          if (cfg.slot === 1) {
+            if (this.primaryWeapon) {
+              this.spawnDroppedWeapon(
+                this.primaryWeapon,
+                dropPos,
+                this.magAmmo[this.primaryWeapon],
+                this.reserveAmmo[this.primaryWeapon]
+              );
+            }
+            this.primaryWeapon = picked.weaponId;
+            this.magAmmo[picked.weaponId] = picked.ammoInMag;
+            this.reserveAmmo[picked.weaponId] = picked.ammoReserve;
+            this.equipSlot(1);
+          } else {
+            if (this.secondaryWeapon !== 'classic') {
+              this.spawnDroppedWeapon(
+                this.secondaryWeapon,
+                dropPos,
+                this.magAmmo[this.secondaryWeapon],
+                this.reserveAmmo[this.secondaryWeapon]
+              );
+            }
+            this.secondaryWeapon = picked.weaponId;
+            this.magAmmo[picked.weaponId] = picked.ammoInMag;
+            this.reserveAmmo[picked.weaponId] = picked.ammoReserve;
+            this.equipSlot(2);
+          }
+          this.hushTelekinesisCd = 30.0;
+          this.spawnTracer(
+            picked.pos.clone().setY(0.45),
+            this.playerPos.clone().setY(1.2),
+            0xf472b6
+          );
+          audioEngine.playWeaponPickup();
+          this.emitHud();
+        }
       }
     }
     if (e.code === 'KeyZ') {
@@ -5961,7 +6055,56 @@ export class TacticalGameEngine {
         : Boolean(this.customMatchConfig?.infiniteAbilities);
     if (!state) return;
 
-    // Second-stage recall for Anchor Teleport (Chamber E, Waylay E, Yoru E, Veto C, Hush C) works without consuming extra charge
+    // Hush X (Suspension) early recast detonation while guided orb is in flight
+    if (def.id === 'hush_x' && this.playerAlive) {
+      const flyingOrb = this.projectiles.find((p) => p.kind === 'levitate_orb' && p.ownerIsLocal);
+      if (flyingOrb) {
+        flyingOrb.life = 0;
+        return;
+      }
+    }
+
+    // Harbor Rework E (Cove): Recast E while Cove water smoke is active to harden it into a destructible 500HP bulletproof shield!
+    if (def.id === 'harbor_e' && this.playerAlive && this.harborCoveSmokeId && !this.harborCoveShieldActive) {
+      const coveSmoke = this.smokes.find((s) => s.id === this.harborCoveSmokeId && s.life > 0);
+      if (coveSmoke) {
+        this.harborCoveShieldActive = true;
+        const shieldMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(coveSmoke.baseRadius * 1.03, 24, 18),
+          new THREE.MeshStandardMaterial({
+            color: 0x5eead4,
+            emissive: 0x0d9488,
+            emissiveIntensity: 0.55,
+            wireframe: true,
+            transparent: true,
+            opacity: 0.72,
+          })
+        );
+        shieldMesh.position.copy(coveSmoke.pos);
+        const depId = `dep_harbor_cove_shield_${Date.now()}`;
+        shieldMesh.userData.deployableId = depId;
+        this.scene.add(shieldMesh);
+        this.deployables.push({
+          id: depId,
+          abilityId: 'harbor_e',
+          ownerTeam: this.playerTeam,
+          ownerName: 'YOU',
+          pos: coveSmoke.pos.clone(),
+          hp: 500,
+          maxHp: 500,
+          life: coveSmoke.life,
+          mesh: shieldMesh,
+        });
+        this.spawnImpact(coveSmoke.pos.clone(), 0x5eead4);
+        audioEngine.playAbility('wall');
+        this.emitHud();
+        return;
+      } else {
+        this.harborCoveSmokeId = null;
+      }
+    }
+
+    // Second-stage recall for Anchor Teleport (Chamber E, Waylay E, Yoru E, Veto C) works without consuming extra charge
     const existingAnchor = this.anchorBeacons.get(def.id);
     if (existingAnchor && this.playerAlive) {
       this.playerPos.set(
@@ -6129,50 +6272,76 @@ export class TacticalGameEngine {
       audioEngine.playAbility('dash');
     } else if (mech === 'anchor_teleport') {
       if (isLocal) {
-        // Place anchor beacon (or project forward for Hush Flow / Yoru Gatecrash); pressing key again recalls/blinks!
-        const forwardDist = abilityId === 'hush_c' || abilityId === 'yoru_e' ? Math.min(spec.range || 14, 11.5) : 0.0;
-        const anchorPos = pos.clone();
-        if (forwardDist > 0.5) {
+        if (abilityId === 'hush_c') {
+          // Patch 13.11 Hush C (Flow): instant anchor at aimed point (floor/wall/air) -> brief hover if airborne -> fast pull-dash/leap retaining momentum!
           const eyeOrigin = pos.clone().setY(pos.y + 1.5);
           const normDir = dir.clone().normalize();
-          let dist = forwardDist;
+          const maxRange = spec.range || 15;
+          let dist = maxRange;
           if (this.driveArena) {
-            const dHit = this.driveArena.physics.raycast(eyeOrigin, normDir, forwardDist);
-            if (dHit) dist = Math.max(1.4, dHit.dist - 1.0);
+            const dHit = this.driveArena.physics.raycast(eyeOrigin, normDir, maxRange);
+            if (dHit) dist = Math.max(2.0, dHit.dist - 0.8);
           } else {
             _raycaster.set(eyeOrigin, normDir);
-            _raycaster.far = forwardDist;
+            _raycaster.far = maxRange;
             const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
-            if (hits.length > 0) dist = Math.max(1.4, hits[0].distance - 1.0);
+            if (hits.length > 0) dist = Math.max(2.0, hits[0].distance - 0.8);
           }
-          anchorPos.copy(eyeOrigin).addScaledVector(normDir, dist);
-          this.constrainTeleportDestination(anchorPos, pos, PLAYER_RADIUS);
-          anchorPos.y = this.getSupportHeight(anchorPos.x, anchorPos.z, anchorPos.y + 2, PLAYER_RADIUS);
-          // Hush Flow midair brief hover + immediate blink
-          if (abilityId === 'hush_c' && !this.playerGrounded) {
-            this.playerVel.y = 1.6;
+          const anchorPos = eyeOrigin.clone().addScaledVector(normDir, dist);
+          const pullVec = anchorPos.clone().sub(eyeOrigin);
+          const horizPull = new THREE.Vector3(pullVec.x, 0, pullVec.z);
+          if (horizPull.lengthSq() > 0.01) horizPull.normalize();
+          this.dashVel.copy(horizPull).multiplyScalar(22.5);
+          this.dashTimer = 0.34;
+          this.dashSpeedEffect = 1.0;
+          if (!this.playerGrounded || normDir.y > 0.18) {
+            this.playerVel.y = Math.max(this.playerVel.y, 6.4 + Math.max(0, normDir.y) * 5.2);
+            this.playerGrounded = false;
           }
+          this.spawnTracer(eyeOrigin, anchorPos, spec.color);
+          this.spawnImpact(anchorPos, spec.color);
+        } else {
+          // Place anchor beacon (or project forward for Yoru Gatecrash); pressing key again recalls/blinks!
+          const forwardDist = abilityId === 'yoru_e' ? Math.min(spec.range || 14, 11.5) : 0.0;
+          const anchorPos = pos.clone();
+          if (forwardDist > 0.5) {
+            const eyeOrigin = pos.clone().setY(pos.y + 1.5);
+            const normDir = dir.clone().normalize();
+            let dist = forwardDist;
+            if (this.driveArena) {
+              const dHit = this.driveArena.physics.raycast(eyeOrigin, normDir, forwardDist);
+              if (dHit) dist = Math.max(1.4, dHit.dist - 1.0);
+            } else {
+              _raycaster.set(eyeOrigin, normDir);
+              _raycaster.far = forwardDist;
+              const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+              if (hits.length > 0) dist = Math.max(1.4, hits[0].distance - 1.0);
+            }
+            anchorPos.copy(eyeOrigin).addScaledVector(normDir, dist);
+            this.constrainTeleportDestination(anchorPos, pos, PLAYER_RADIUS);
+            anchorPos.y = this.getSupportHeight(anchorPos.x, anchorPos.z, anchorPos.y + 2, PLAYER_RADIUS);
+          }
+          const prev = this.anchorBeacons.get(abilityId);
+          if (prev) this.disposeObj(prev.mesh);
+          const beaconMesh = new THREE.Mesh(
+            new THREE.TorusGeometry(0.45, 0.09, 10, 20),
+            new THREE.MeshBasicMaterial({ color: spec.color, transparent: true, opacity: 0.88 })
+          );
+          beaconMesh.rotation.x = Math.PI / 2;
+          beaconMesh.position.set(anchorPos.x, anchorPos.y + 0.14, anchorPos.z);
+          this.scene.add(beaconMesh);
+          this.anchorBeacons.set(abilityId, {
+            pos: anchorPos.clone(),
+            timer: spec.duration || 15.0,
+            mesh: beaconMesh,
+            invulnDuration: spec.invulnDuration,
+          });
         }
-        const prev = this.anchorBeacons.get(abilityId);
-        if (prev) this.disposeObj(prev.mesh);
-        const beaconMesh = new THREE.Mesh(
-          new THREE.TorusGeometry(0.45, 0.09, 10, 20),
-          new THREE.MeshBasicMaterial({ color: spec.color, transparent: true, opacity: 0.88 })
-        );
-        beaconMesh.rotation.x = Math.PI / 2;
-        beaconMesh.position.set(anchorPos.x, anchorPos.y + 0.14, anchorPos.z);
-        this.scene.add(beaconMesh);
-        this.anchorBeacons.set(abilityId, {
-          pos: anchorPos.clone(),
-          timer: spec.duration || 15.0,
-          mesh: beaconMesh,
-          invulnDuration: spec.invulnDuration,
-        });
       }
       this.spawnImpact(pos.clone().setY(0.8), spec.color);
       audioEngine.playAbility('dash');
     } else if (mech === 'return_ult') {
-      // Phoenix Run It Back: drop glowing flame anchor; expire or fatal hit returns player with full HP!
+      // Phoenix Run It Back: drop glowing flame anchor; expire or fatal hit returns player with full HP & original shield!
       if (isLocal) {
         if (this.phoenixReturnAnchor) this.disposeObj(this.phoenixReturnAnchor.mesh);
         const marker = new THREE.Mesh(
@@ -6185,6 +6354,7 @@ export class TacticalGameEngine {
           pos: pos.clone(),
           yaw,
           timer: spec.returnMarkerDuration || 10.0,
+          initialShield: this.shield,
           mesh: marker,
         };
         this.overclockTimer = Math.max(this.overclockTimer, 2.5);
@@ -6217,7 +6387,11 @@ export class TacticalGameEngine {
       this.spawnImpact(pos.clone().setY(1.2), spec.color);
       audioEngine.playAbility('dash');
     } else if (mech === 'smoke') {
-      this.spawnProjectile('smoke', pos, dir, 24, casterTeam, casterName, spec, 9.8, isLocal, sourceKey);
+      const smokeSpec =
+        abilityId === 'clove_e' && isLocal && !this.playerAlive
+          ? { ...spec, duration: 6.0 }
+          : spec;
+      this.spawnProjectile('smoke', pos, dir, 24, casterTeam, casterName, smokeSpec, 9.8, isLocal, sourceKey, casterAgentId);
       audioEngine.playAbility('smoke');
     } else if (mech === 'slow_orb') {
       this.spawnProjectile('slow_orb', pos, dir, 26, casterTeam, casterName, spec, 9.8, isLocal, sourceKey);
@@ -6339,10 +6513,10 @@ export class TacticalGameEngine {
       audioEngine.playAbility('heal');
     } else if (mech === 'stim_beacon') {
       if (isLocal) {
-        this.overclockTimer = Math.max(this.overclockTimer, spec.duration || 10.0);
+        this.overclockTimer = Math.max(this.overclockTimer, spec.duration || 8.0);
         this.sprintTimer = Math.max(this.sprintTimer, 4.0);
         if (abilityId === 'miks_q') {
-          this.miksHarmonizeTimer = spec.duration || 10.0;
+          this.miksHarmonizeTimer = spec.duration || 8.0;
         }
         this.healFlash = 0.65;
       }
@@ -6909,6 +7083,11 @@ export class TacticalGameEngine {
         if (spec.applyDetain) {
           this.playerDetainTimer = Math.max(this.playerDetainTimer, spec.applyDetain);
           this.playerDetainAnchorPos.copy(this.playerPos);
+        }
+        if (spec.applyLevitate) {
+          this.playerLevitateTimer = Math.max(this.playerLevitateTimer, spec.applyLevitate);
+          this.playerDetainTimer = Math.max(this.playerDetainTimer, spec.applyLevitate);
+          this.playerVel.y = 0;
         }
         if (spec.applyBlind) {
           this.blindFlash = Math.max(this.blindFlash, 0.9);
@@ -8477,10 +8656,10 @@ export class TacticalGameEngine {
           this.cloveReviveTimer = 0;
           this.healFlash = 0.85;
         }
-        // Miks Harmonize: kill extends battle stim
+        // Miks Harmonize: kill refreshes 8s combat stim
         if (this.miksHarmonizeTimer > 0) {
-          this.miksHarmonizeTimer = Math.min(12.0, this.miksHarmonizeTimer + 4.0);
-          this.overclockTimer = Math.max(this.overclockTimer, this.miksHarmonizeTimer);
+          this.miksHarmonizeTimer = 8.0;
+          this.overclockTimer = Math.max(this.overclockTimer, 8.0);
         }
         // Jett Blade Storm: kill with ability refills X charge briefly
         if (this.playerAgent === 'jett' && weaponId === 'ability') {
@@ -8490,9 +8669,9 @@ export class TacticalGameEngine {
             xSt.cooldownRemaining = 0;
           }
         }
-        // Neon Overdrive: kill resets 20s duration
+        // Neon Overdrive: kill resets 10s duration (Patch 13.11)
         if (this.playerAgent === 'neon' && this.sprintTimer > 0) {
-          this.sprintTimer = Math.max(this.sprintTimer, 20.0);
+          this.sprintTimer = Math.max(this.sprintTimer, 10.0);
         }
         // Sync X charge when ultPoints reaches max
         if (this.ultPoints >= this.ultMaxPoints) {
@@ -8748,13 +8927,14 @@ export class TacticalGameEngine {
       if (this.damageIndicators.length > 4) this.damageIndicators.shift();
     }
 
-    // Phoenix Run It Back: lethal damage returns player safely to flame marker with full HP
+    // Phoenix Run It Back: lethal damage returns player safely to flame marker with full HP & original shield
     if (this.hp <= 0 && this.phoenixReturnAnchor) {
       const anc = this.phoenixReturnAnchor;
       this.playerPos.copy(anc.pos);
       this.playerYaw = anc.yaw;
       this.playerVel.set(0, 0, 0);
       this.hp = 100;
+      this.shield = anc.initialShield;
       this.disposeObj(anc.mesh);
       this.phoenixReturnAnchor = null;
       this.healFlash = 1.0;
@@ -9748,7 +9928,7 @@ export class TacticalGameEngine {
     if (this.miksHarmonizeTimer > 0) this.miksHarmonizeTimer = Math.max(0, this.miksHarmonizeTimer - dt);
     if (this.hushTelekinesisCd > 0) this.hushTelekinesisCd = Math.max(0, this.hushTelekinesisCd - dt);
 
-    // Phoenix Run It Back timer expiry -> return to flame anchor with full HP
+    // Phoenix Run It Back timer expiry -> return to flame anchor with full HP & original shield
     if (this.phoenixReturnAnchor) {
       this.phoenixReturnAnchor.timer -= dt;
       this.phoenixReturnAnchor.mesh.rotation.y += dt * 3.0;
@@ -9759,6 +9939,7 @@ export class TacticalGameEngine {
           this.playerYaw = anc.yaw;
           this.playerVel.set(0, 0, 0);
           this.hp = Math.max(this.hp, 100);
+          this.shield = Math.max(this.shield, anc.initialShield);
           this.healFlash = 0.85;
           audioEngine.playAbility('heal');
         }
@@ -13885,24 +14066,37 @@ export class TacticalGameEngine {
         const land = p.pos.clone();
         land.y = Math.max(0.1, land.y);
         if (p.kind === 'smoke') {
-          this.spawnSmokeSphere(land, p.spec.radius || 3.4, p.spec.duration || 8.5, p.spec.color, p.spec.secondaryColor || 0x0c4a6e);
+          const spawnedId = this.spawnSmokeSphere(
+            land,
+            p.spec.radius || 3.4,
+            p.spec.duration || 8.5,
+            p.spec.color,
+            p.spec.secondaryColor || 0x0c4a6e
+          );
+          if (p.ownerIsLocal && p.casterAgentId === 'harbor' && p.sourceAbilityKey === 'E') {
+            this.harborCoveSmokeId = spawnedId;
+            this.harborCoveShieldActive = false;
+          }
           if (p.spec.applyDecay) {
             this.spawnDotPool(land, p.spec.radius || 3.8, p.spec.duration || 10.0, 14, p.ownerTeam, p.ownerName, p.spec.color, false, p.spec, p.ownerIsLocal);
           }
         } else if (p.kind === 'slow_orb') {
           this.spawnSlowField(land, p.spec.radius || 4.8, p.spec.duration || 7.0, p.spec.slowFactor || 0.42, p.spec.color, p.ownerTeam, p.spec);
-          if (p.spec.applyDecay || p.spec.applyStun || p.spec.applyVulnerable) {
-            this.applyStatusEffectsInRadius(land, p.spec.radius || 5.0, p.ownerTeam, p.spec);
+          if (p.spec.applyDecay || p.spec.applyStun || p.spec.applyVulnerable || p.spec.applyNearsight) {
+            this.applyStatusEffectsInRadius(land, p.spec.radius || 5.0, p.ownerTeam, p.spec, p.casterAgentId);
           }
         } else if (p.kind === 'vortex_pull') {
           this.spawnImpact(land, p.spec.color);
-          this.applyStatusEffectsInRadius(land, p.spec.radius || 5.4, p.ownerTeam, p.spec);
-          if (p.spec.damage) {
+          this.applyStatusEffectsInRadius(land, p.spec.radius || 5.4, p.ownerTeam, p.spec, p.casterAgentId);
+          if (p.spec.damage && p.spec.damage > 0) {
             this.detonateShock(land, p.ownerTeam, p.ownerName, p.spec.damage, p.spec.radius || 5.4, p.spec.color, p.spec);
           }
         } else if (p.kind === 'levitate_orb') {
-          this.spawnDotPool(land, p.spec.radius || 7.5, p.spec.duration || 4.0, p.spec.damage || 20, p.ownerTeam, p.ownerName, p.spec.color, false, p.spec, p.ownerIsLocal);
-          this.applyStatusEffectsInRadius(land, p.spec.radius || 7.5, p.ownerTeam, p.spec);
+          this.spawnImpact(land, p.spec.color);
+          if (p.spec.damage && p.spec.damage > 0) {
+            this.spawnDotPool(land, p.spec.radius || 7.5, p.spec.duration || 4.0, p.spec.damage, p.ownerTeam, p.ownerName, p.spec.color, false, p.spec, p.ownerIsLocal);
+          }
+          this.applyStatusEffectsInRadius(land, p.spec.radius || 7.5, p.ownerTeam, p.spec, p.casterAgentId);
         } else if (p.kind === 'molotov') {
           this.spawnDotPool(land, p.spec.radius || 4.2, p.spec.duration || 5.0, p.spec.damage || 32, p.ownerTeam, p.ownerName, p.spec.color, false, p.spec, p.ownerIsLocal);
         } else if (p.kind === 'rocket') {
@@ -14137,6 +14331,19 @@ export class TacticalGameEngine {
         this.levitateTimers.set(id, next);
       }
     });
+    if (this.playerLevitateTimer > 0) {
+      this.playerLevitateTimer = Math.max(0, this.playerLevitateTimer - dt);
+      if (this.playerAlive) {
+        const baseY = this.getSupportHeight(this.playerPos.x, this.playerPos.z, this.playerPos.y + 1, PLAYER_RADIUS);
+        this.playerPos.y = baseY + 2.0 + Math.sin(this.playerLevitateTimer * 5) * 0.2;
+        this.playerVel.y = 0;
+        this.playerGrounded = false;
+      }
+    }
+    if (this.harborCoveSmokeId && !this.smokes.some((s) => s.id === this.harborCoveSmokeId)) {
+      this.harborCoveSmokeId = null;
+      this.harborCoveShieldActive = false;
+    }
 
     // Update pooled shell casings & impact particles
     this.ballisticFx?.update(dt, () => audioEngine.playShellClink());
@@ -14389,8 +14596,9 @@ export class TacticalGameEngine {
     innerMesh.scale.setScalar(0.13);
     this.scene.add(innerMesh);
 
+    const smokeId = `smoke_${this.smokeIdSeq++}`;
     this.smokes.push({
-      id: `smoke_${this.smokeIdSeq++}`,
+      id: smokeId,
       mesh,
       innerMesh,
       pos: groundPos,
@@ -14401,6 +14609,7 @@ export class TacticalGameEngine {
       age: 0,
       colorHex,
     });
+    return smokeId;
   }
 
   private detonateShock(
@@ -14822,6 +15031,13 @@ export class TacticalGameEngine {
       suppressActive: this.playerSuppressTimer > 0,
       deafenActive: this.playerDeafenTimer > 0,
       detainActive: this.playerDetainTimer > 0,
+      hinderActive: this.playerHinderTimer > 0,
+      levitateActive: this.playerLevitateTimer > 0,
+      abilityImmuneActive: this.playerAbilityImmuneTimer > 0,
+      hushTelekinesisCd: Math.ceil(this.hushTelekinesisCd),
+      harborCoveShieldReady: Boolean(
+        this.playerAgent === 'harbor' && this.harborCoveSmokeId && !this.harborCoveShieldActive
+      ),
       decayAmount: Math.round(this.playerDecayAmount),
       viperFuel: Math.round(this.viperFuel),
       isoDuelActive: this.isoDuelTimer > 0,
