@@ -4,6 +4,10 @@ export const LOBBY_BGM_YOUTUBE_URL =
   'https://www.youtube.com/watch?v=ZwvzFDFlzkg&list=RDZwvzFDFlzkg&start_radio=1';
 export const LOBBY_BGM_VIDEO_ID = 'ZwvzFDFlzkg';
 
+export const AGENT_SELECT_BGM_YOUTUBE_URL =
+  'https://www.youtube.com/watch?v=4Vi9woaCJBg&list=RD4Vi9woaCJBg&start_radio=1';
+export const AGENT_SELECT_BGM_VIDEO_ID = '4Vi9woaCJBg';
+
 interface YtPlayerInstance {
   playVideo: () => void;
   pauseVideo: () => void;
@@ -106,29 +110,32 @@ interface LobbyBgmPlayerProps {
   active: boolean;
   volume: number; // Effective BGM volume in [0, 1]
   videoId?: string;
+  restartOnActivate?: boolean;
 }
 
 /**
- * Invisible YouTube IFrame API audio player for Lobby / Menu BGM.
- * Respects Master & BGM volume sliders, loops cleanly, pauses immediately when entering matches,
+ * Invisible YouTube IFrame API audio player for Lobby / Menu / Agent Select BGM.
+ * Respects Master & BGM volume sliders, loops cleanly, pauses immediately when inactive,
  * and automatically resumes on first user interaction if browser autoplay policy initially blocks sound.
  */
 export const LobbyBgmPlayer: React.FC<LobbyBgmPlayerProps> = ({
   active,
   volume,
   videoId = LOBBY_BGM_VIDEO_ID,
+  restartOnActivate = false,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YtPlayerInstance | null>(null);
   const readyRef = useRef(false);
   const activeRef = useRef(active);
+  const prevActiveRef = useRef(active);
   const volumeRef = useRef(volume);
   const needsUnlockPlayRef = useRef(false);
 
   activeRef.current = active;
   volumeRef.current = volume;
 
-  const syncPlayback = (fromUserGesture = false) => {
+  const syncPlayback = (fromUserGesture = false, seekToStart = false) => {
     const player = playerRef.current;
     if (!player || !readyRef.current) return;
 
@@ -142,11 +149,14 @@ export const LobbyBgmPlayer: React.FC<LobbyBgmPlayerProps> = ({
         return;
       }
 
+      if (seekToStart) {
+        player.seekTo(0, true);
+      }
       player.unMute();
       player.setVolume(volPct);
       const state = player.getPlayerState();
       // YT.PlayerState: PLAYING = 1, BUFFERING = 3
-      if (state !== 1 && state !== 3) {
+      if (seekToStart || (state !== 1 && state !== 3)) {
         player.playVideo();
       }
       if (!fromUserGesture) {
@@ -190,7 +200,7 @@ export const LobbyBgmPlayer: React.FC<LobbyBgmPlayerProps> = ({
           height: 200,
           videoId,
           playerVars: {
-            autoplay: 1,
+            autoplay: activeRef.current ? 1 : 0,
             controls: 0,
             disablekb: 1,
             fs: 0,
@@ -225,7 +235,7 @@ export const LobbyBgmPlayer: React.FC<LobbyBgmPlayerProps> = ({
             },
             onStateChange: (ev) => {
               if (disposed) return;
-              // 0 = ENDED -> seamlessly loop while in lobby
+              // 0 = ENDED -> seamlessly loop while active
               if (ev.data === 0 && activeRef.current && volumeRef.current > 0) {
                 try {
                   ev.target.seekTo(0, true);
@@ -237,6 +247,8 @@ export const LobbyBgmPlayer: React.FC<LobbyBgmPlayerProps> = ({
                 needsUnlockPlayRef.current = false;
                 if (!activeRef.current || volumeRef.current <= 0) {
                   try {
+                    ev.target.setVolume(0);
+                    ev.target.mute();
                     ev.target.pauseVideo();
                   } catch {
                     // ignore
@@ -268,8 +280,10 @@ export const LobbyBgmPlayer: React.FC<LobbyBgmPlayerProps> = ({
   }, [videoId]);
 
   useEffect(() => {
-    syncPlayback(false);
-  }, [active, volume]);
+    const justActivated = active && !prevActiveRef.current;
+    prevActiveRef.current = active;
+    syncPlayback(false, Boolean(restartOnActivate && justActivated));
+  }, [active, volume, restartOnActivate]);
 
   // Resume playback seamlessly on first user gesture if browser autoplay policy blocked initial start
   useEffect(() => {
