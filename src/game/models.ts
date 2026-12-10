@@ -7413,6 +7413,7 @@ export function buildAgentModel(
         locomotionUniforms.uRpArmBindDirL.value.copy(armProfile.bindDirL);
         locomotionUniforms.uRpTorsoEdgeLow.value = armProfile.torsoEdgeLow;
         locomotionUniforms.uRpArmMinY.value = armProfile.armMinY;
+        locomotionUniforms.uRpHasArmAttr.value = armProfile.hasArmWeights ? 1.0 : 0.0;
         keepSet.add(vmeshVisualMesh);
 
         // Keep headMesh / torsoMesh / leftLeg / rightLeg as exact invisible hitZone raycast proxies

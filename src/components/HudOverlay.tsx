@@ -21,13 +21,13 @@ import { Minimap } from './Minimap';
 import { MapMarkerEditor } from './MapMarkerEditor';
 import { PracticeHud } from './PracticeHud';
 import {
-  getFlashOverlayStyle,
   getValorantKillTierTheme,
   HitZoneBodySilhouetteSvg,
   OfficialAgentImg,
   OfficialWeaponIcon,
   ShieldCrestSvg,
   SpikeIconSvg,
+  ValorantFlashScreenOverlay,
   ValorantKillMedallionSvg,
   ValorantMarkSvg,
 } from './ValorantArt';
@@ -283,27 +283,13 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           }}
         />
       )}
-      {showPlayerHud && hud.blindFlash > 0 && (() => {
-        const flashPresentation = getFlashOverlayStyle(
-          hud.blindFlash,
-          settings?.flashScreenMode ?? 'full'
-        );
-        return (
-          <div
-            className="fixed inset-0 flex items-center justify-center"
-            style={{
-              background: flashPresentation.background,
-              opacity: flashPresentation.opacity,
-            }}
-          >
-            {flashPresentation.isGrayMode && hud.blindFlash > 0.25 && (
-              <div className="font-mono text-xs font-bold tracking-[0.38em] text-white/35">
-                BLINDED
-              </div>
-            )}
-          </div>
-        );
-      })()}
+      {showPlayerHud && hud.blindFlash > 0 && (
+        <ValorantFlashScreenOverlay
+          blindFlash={hud.blindFlash}
+          agentId={hud.blindFlashAgentId}
+          mode={settings?.flashScreenMode ?? 'full'}
+        />
+      )}
       {/* Task 1: 視界悪化 (Nearsight) — darkens everything beyond a 5m radius around the player */}
       {showPlayerHud && hud.nearsightActive && (
         <div

@@ -677,6 +677,7 @@ export function createMockHudSnapshot(
       slot: 1,
     },
     blindFlash: 0,
+    blindFlashAgentId: null,
     healFlash: 0,
     reconActive: false,
     overclockActive: false,

@@ -760,6 +760,7 @@ export interface HudSnapshot {
   emptyMagWarning?: boolean;
   nearbyDroppedWeapon?: NearbyDroppedWeaponInfo | null;
   blindFlash: number;
+  blindFlashAgentId?: AgentId | null;
   healFlash: number;
   reconActive: boolean;
   overclockActive: boolean;

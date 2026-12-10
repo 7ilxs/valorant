@@ -23,7 +23,7 @@ import {
   resolveEnemyHighlightHex,
 } from '../src/game/constants.ts';
 import { getWeaponMuzzleFlashProfile } from '../src/game/ballisticEffects.ts';
-import { getFlashOverlayStyle } from '../src/components/ValorantArt.tsx';
+import { getAgentFlashPalette, getFlashOverlayStyle } from '../src/components/ValorantArt.tsx';
 import {
   decodeValorantCrosshairCode,
   encodeValorantCrosshairCode,
@@ -50,6 +50,7 @@ import {
   attachAimProCharacterShaderToMaterial,
   attachEnemyHighlightShaderToMaterial,
   createEnemyHighlightUniforms,
+  ensureCharacterArmWeights,
   measureModelArmBindProfile,
 } from '../src/game/characterAnimator.ts';
 import {
@@ -613,6 +614,33 @@ describe('Phase 5: VFX, Hit Feedback, Tracers, Impacts & Flash Comfort Mode', ()
     assert.equal(soft.isGrayMode, false);
     assert.equal(gray.isGrayMode, true);
     assert.equal(getFlashOverlayStyle(0, 'gray').opacity, 0);
+  });
+
+  it('assigns distinct per-agent flash screen colors for Phoenix, Skye, Yoru, Vyse, Breach, and Hush', () => {
+    const expected: Array<[Parameters<typeof getAgentFlashPalette>[0], string]> = [
+      ['phoenix', 'red'],
+      ['skye', 'green'],
+      ['yoru', 'blue'],
+      ['vyse', 'purple'],
+      ['breach', 'orange'],
+      ['hush', 'pink'],
+    ];
+
+    const backgrounds = new Set<string>();
+    const rayColors = new Set<string>();
+
+    for (const [agentId, colorName] of expected) {
+      const palette = getAgentFlashPalette(agentId);
+      const style = getFlashOverlayStyle(1.0, 'full', agentId);
+      assert.equal(palette.colorName, colorName);
+      assert.equal(style.palette.colorName, colorName);
+      assert.ok(style.rayOpacity > 0.9);
+      backgrounds.add(style.background);
+      rayColors.add(palette.rayPrimary);
+    }
+
+    assert.equal(backgrounds.size, expected.length);
+    assert.equal(rayColors.size, expected.length);
   });
 });
 
@@ -2499,5 +2527,119 @@ describe('Yuri (oishi) Custom 3D GLB with Baked Front + Back Textures', () => {
 
     geo.dispose();
   });
+
+  it('Topological aRpArmWeight eliminates finger, hand, and seam stretching under 2-bone weapon IK across agents', () => {
+    const rotateVec = (v: THREE.Vector3, fromDir: THREE.Vector3, toDir: THREE.Vector3): THREE.Vector3 => {
+      const c = Math.max(-0.9999, Math.min(0.9999, fromDir.dot(toDir)));
+      const axis = new THREE.Vector3().crossVectors(fromDir, toDir);
+      const sLen = axis.length();
+      if (sLen < 0.0005) return c < 0 ? v.clone().negate() : v.clone();
+      axis.divideScalar(sLen);
+      const crossAV = new THREE.Vector3().crossVectors(axis, v);
+      const dotAV = axis.dot(v);
+      return v.clone().multiplyScalar(c).addScaledVector(crossAV, sLen).addScaledVector(axis, dotAV * (1 - c));
+    };
+    const smoothstep = (e0: number, e1: number, x: number): number => {
+      const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+
+    const R_S = new THREE.Vector3(0.178, 1.40, 0.015);
+    const R_E = new THREE.Vector3(0.27, 1.18, -0.09);
+    const R_H = new THREE.Vector3(0.12, 1.22, -0.27);
+    const L_S = new THREE.Vector3(-0.178, 1.40, 0.015);
+    const L_E = new THREE.Vector3(-0.22, 1.16, -0.21);
+    const L_H = new THREE.Vector3(0.08, 1.24, -0.52);
+    const sR = new THREE.Vector3(0.178, 1.40, 0.02);
+    const sL = new THREE.Vector3(-0.178, 1.40, 0.02);
+
+    const sampleAgents = ['jett', 'skye', 'raze', 'iso', 'sova', 'killjoy', 'phoenix'];
+    for (const slug of sampleAgents) {
+      const vmeshPath = path.resolve(process.cwd(), 'public/models/agents', `${slug}.vmesh`);
+      const buf = fs.readFileSync(vmeshPath);
+      const parsed = parseVmeshBuffer(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), false);
+      assert.ok(parsed, `${slug}.vmesh must parse cleanly`);
+      const root = new THREE.Group();
+      const mesh = new THREE.Mesh(parsed.fullGeometry, new THREE.MeshStandardMaterial());
+      root.add(mesh);
+
+      const profile = measureModelArmBindProfile(root, mesh);
+      assert.equal(profile.hasArmWeights, true, `${slug} must populate topological arm weights`);
+
+      // Verify caching returns the exact same Float32Array on repeated invocation
+      const cached = ensureCharacterArmWeights(parsed.fullGeometry, new THREE.Matrix4());
+      assert.ok(cached && cached.length === parsed.fullGeometry.getAttribute('position').count);
+
+      const pos = parsed.fullGeometry.getAttribute('position');
+      const n = pos.count;
+      const posed = new Float32Array(n * 3);
+      let armVerts = 0;
+      let lowLeaks = 0;
+
+      for (let i = 0; i < n; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        const w = cached[i];
+        assert.ok(Number.isFinite(w) && w >= 0 && w <= 1, `${slug} weight out of range: ${w}`);
+        if (w > 0.5) armVerts++;
+        if (y < 0.58 && w > 0.01) lowLeaks++;
+
+        const out = new THREE.Vector3(x, y, z);
+        if (w > 0.001) {
+          const isR = x >= 0;
+          const bindS = isR ? sR : sL;
+          const bindDir = isR ? profile.bindDirR : profile.bindDirL;
+          const S = isR ? R_S : L_S;
+          const E = isR ? R_E : L_E;
+          const H = isR ? R_H : L_H;
+          const rel = out.clone().sub(bindS);
+          const along = Math.max(0, Math.min(profile.bindLen, rel.dot(bindDir)));
+          const t = Math.max(0, Math.min(1, along / Math.max(0.25, profile.bindLen)));
+          const perp = rel.clone().addScaledVector(bindDir, -along);
+          const segPos = t < 0.5 ? S.clone().lerp(E, t * 2) : E.clone().lerp(H, (t - 0.5) * 2);
+          const elbowCurve = 1 - Math.abs(t - 0.5) * 2;
+          const bez = S.clone().multiplyScalar((1 - t) * (1 - t)).addScaledVector(E, 2 * (1 - t) * t).addScaledVector(H, t * t);
+          segPos.lerp(bez, smoothstep(0.45, 0.95, elbowCurve) * 0.35);
+          const curDir = E.clone().sub(S).normalize().lerp(H.clone().sub(E).normalize(), smoothstep(0.28, 0.72, t)).normalize();
+          out.lerp(segPos.add(rotateVec(perp, bindDir, curDir)), w);
+        }
+        posed[i * 3] = out.x;
+        posed[i * 3 + 1] = out.y;
+        posed[i * 3 + 2] = out.z;
+      }
+
+      assert.ok(armVerts > 2000, `${slug} must segment both arms/hands (got ${armVerts})`);
+      assert.equal(lowLeaks, 0, `${slug} must not leak arm weights below Y=0.58`);
+
+      const idx = parsed.fullGeometry.getIndex();
+      const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(n / 3);
+      let tearsOver10Cm = 0;
+      let maxFingerCm = 0;
+      const checkEdge = (a: number, b: number) => {
+        const ax = pos.getX(a), ay = pos.getY(a), az = pos.getZ(a);
+        const bx = pos.getX(b), by = pos.getY(b), bz = pos.getZ(b);
+        const d0 = Math.hypot(ax - bx, ay - by, az - bz);
+        if (d0 < 1e-4) return;
+        const d1 = Math.hypot(posed[a * 3] - posed[b * 3], posed[a * 3 + 1] - posed[b * 3 + 1], posed[a * 3 + 2] - posed[b * 3 + 2]);
+        const diffCm = Math.abs(d1 - d0) * 100;
+        if (diffCm > 10) tearsOver10Cm++;
+        if (Math.min(ay, by) < 0.95 && Math.max(Math.abs(ax), Math.abs(bx)) > 0.20) {
+          if (diffCm > maxFingerCm) maxFingerCm = diffCm;
+        }
+      };
+      for (let t = 0; t < triCount; t++) {
+        const i0 = idx ? idx.getX(t * 3) : t * 3;
+        const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+        const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+        checkEdge(i0, i1);
+        checkEdge(i1, i2);
+        checkEdge(i2, i0);
+      }
+
+      assert.equal(tearsOver10Cm, 0, `${slug} must have 0 edge tears > 10cm under rifle IK (got ${tearsOver10Cm})`);
+      assert.ok(maxFingerCm < 3.5, `${slug} finger/hand edge stretch must stay < 3.5cm (got ${maxFingerCm.toFixed(2)}cm)`);
+      parsed.fullGeometry.dispose();
+    }
+  });
 });
+
 

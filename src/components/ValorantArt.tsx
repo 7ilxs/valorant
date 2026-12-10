@@ -401,46 +401,480 @@ export function getValorantKillTierTheme(count: number): KillTierTheme {
   };
 }
 
+export interface AgentFlashPalette {
+  colorName: string;
+  veilMid: string;
+  veilOuter: string;
+  veilEdge: string;
+  softMid: string;
+  softOuter: string;
+  softEdge: string;
+  rayGlow: string;
+  rayPrimary: string;
+  rayHot: string;
+  core: string;
+}
+
+const DEFAULT_FLASH_PALETTE: AgentFlashPalette = {
+  colorName: 'orange',
+  veilMid: '#8a5532',
+  veilOuter: '#613c27',
+  veilEdge: '#472c1e',
+  softMid: '#6b4730',
+  softOuter: '#4c3323',
+  softEdge: '#362419',
+  rayGlow: '#ea580c',
+  rayPrimary: '#fb923c',
+  rayHot: '#ffedd5',
+  core: '#fffbe8',
+};
+
+export const AGENT_FLASH_PALETTES: Partial<Record<AgentId, AgentFlashPalette>> = {
+  // フェニックス：赤
+  phoenix: {
+    colorName: 'red',
+    veilMid: '#7d2f2a',
+    veilOuter: '#54211e',
+    veilEdge: '#3b1614',
+    softMid: '#612a26',
+    softOuter: '#421d1a',
+    softEdge: '#2e1412',
+    rayGlow: '#dc2626',
+    rayPrimary: '#ff4b3e',
+    rayHot: '#ffd4c7',
+    core: '#fff6f0',
+  },
+  // スカイ：緑
+  skye: {
+    colorName: 'green',
+    veilMid: '#2e633f',
+    veilOuter: '#1f442c',
+    veilEdge: '#152e1e',
+    softMid: '#274f35',
+    softOuter: '#1b3624',
+    softEdge: '#122418',
+    rayGlow: '#16a34a',
+    rayPrimary: '#4ade80',
+    rayHot: '#d9ffe4',
+    core: '#f4fff7',
+  },
+  // ヨル：青
+  yoru: {
+    colorName: 'blue',
+    veilMid: '#29487d',
+    veilOuter: '#1b3054',
+    veilEdge: '#12203b',
+    softMid: '#233c66',
+    softOuter: '#182947',
+    softEdge: '#101c30',
+    rayGlow: '#2563eb',
+    rayPrimary: '#60a5fa',
+    rayHot: '#dbeafe',
+    core: '#f2f8ff',
+  },
+  // ヴァイス：紫
+  vyse: {
+    colorName: 'purple',
+    veilMid: '#582f7d',
+    veilOuter: '#3b2054',
+    veilEdge: '#28153b',
+    softMid: '#482866',
+    softOuter: '#311b45',
+    softEdge: '#211230',
+    rayGlow: '#9333ea',
+    rayPrimary: '#c084fc',
+    rayHot: '#f3e0ff',
+    core: '#fbf5ff',
+  },
+  // ブリーチ：オレンジ
+  breach: {
+    colorName: 'orange',
+    veilMid: '#8a5532',
+    veilOuter: '#613c27',
+    veilEdge: '#472c1e',
+    softMid: '#6b4730',
+    softOuter: '#4c3323',
+    softEdge: '#362419',
+    rayGlow: '#ea580c',
+    rayPrimary: '#fb923c',
+    rayHot: '#ffedd5',
+    core: '#fffbe8',
+  },
+  // ハッシュ：ピンク
+  hush: {
+    colorName: 'pink',
+    veilMid: '#7d305a',
+    veilOuter: '#54203d',
+    veilEdge: '#3b152a',
+    softMid: '#632949',
+    softOuter: '#451c33',
+    softEdge: '#2e1222',
+    rayGlow: '#db2777',
+    rayPrimary: '#f472b6',
+    rayHot: '#fce7f3',
+    core: '#fff5fa',
+  },
+  // KAY/O：シアンブルー
+  kayo: {
+    colorName: 'cyan',
+    veilMid: '#245d75',
+    veilOuter: '#194052',
+    veilEdge: '#112b38',
+    softMid: '#204d61',
+    softOuter: '#163542',
+    softEdge: '#0f242e',
+    rayGlow: '#0284c7',
+    rayPrimary: '#38bdf8',
+    rayHot: '#e0f2fe',
+    core: '#f4fbff',
+  },
+  // ゲッコー：ライムグリーン
+  gekko: {
+    colorName: 'lime',
+    veilMid: '#516e29',
+    veilOuter: '#384d1c',
+    veilEdge: '#263612',
+    softMid: '#425923',
+    softOuter: '#2e3e18',
+    softEdge: '#1f2b10',
+    rayGlow: '#65a30d',
+    rayPrimary: '#bef264',
+    rayHot: '#ecfccb',
+    core: '#f9ffe8',
+  },
+  // レイナ：マゼンタパープル
+  reyna: {
+    colorName: 'magenta',
+    veilMid: '#6b2a75',
+    veilOuter: '#481c50',
+    veilEdge: '#301236',
+    softMid: '#57245e',
+    softOuter: '#3b1840',
+    softEdge: '#27102b',
+    rayGlow: '#a21caf',
+    rayPrimary: '#e879f9',
+    rayHot: '#fae8ff',
+    core: '#fdf4ff',
+  },
+  // オーメン：インディゴブルー
+  omen: {
+    colorName: 'indigo',
+    veilMid: '#313775',
+    veilOuter: '#212552',
+    veilEdge: '#161838',
+    softMid: '#292e61',
+    softOuter: '#1c1f42',
+    softEdge: '#12142e',
+    rayGlow: '#4f46e5',
+    rayPrimary: '#818cf8',
+    rayHot: '#e0e7ff',
+    core: '#f4f6ff',
+  },
+  // フェイド：ダークバイオレット
+  fade: {
+    colorName: 'violet',
+    veilMid: '#482d69',
+    veilOuter: '#311e47',
+    veilEdge: '#201330',
+    softMid: '#3b2554',
+    softOuter: '#28193a',
+    softEdge: '#1a1026',
+    rayGlow: '#7e22ce',
+    rayPrimary: '#a855f7',
+    rayHot: '#f3e8ff',
+    core: '#faf5ff',
+  },
+  // シンペイ（イトウ）：ゴールドイエロー
+  ito: {
+    colorName: 'gold',
+    veilMid: '#7d6328',
+    veilOuter: '#54431b',
+    veilEdge: '#3b2e12',
+    softMid: '#634f21',
+    softOuter: '#453717',
+    softEdge: '#2e240f',
+    rayGlow: '#ca8a04',
+    rayPrimary: '#facc15',
+    rayHot: '#fef9c3',
+    core: '#fffef0',
+  },
+};
+
+export function getAgentFlashPalette(agentId?: AgentId | null): AgentFlashPalette {
+  if (agentId && AGENT_FLASH_PALETTES[agentId]) {
+    return AGENT_FLASH_PALETTES[agentId] as AgentFlashPalette;
+  }
+  return DEFAULT_FLASH_PALETTE;
+}
+
 export interface FlashOverlayPresentation {
   background: string;
   opacity: number;
+  rayOpacity: number;
   isGrayMode: boolean;
+  palette: AgentFlashPalette;
 }
 
 /**
- * Pure presentation helper for flashbang blind comfort modes:
- * - 'full': Classic bright whiteout radial flash
- * - 'soft': Eye-friendly softened warm cream with reduced luminance & peak opacity
+ * Pure presentation helper for VALORANT-style radial starburst flashblind overlay & comfort modes:
+ * - 'full': Opaque dusty agent-colored veil + vivid central starburst rays matching the flashing agent
+ * - 'soft': Eye-friendly softened tint & reduced ray intensity while keeping agent color identity
  * - 'gray': Neutral charcoal/slate gray-out to eliminate bright glare
  */
 export function getFlashOverlayStyle(
   blindFlash: number,
-  mode: FlashScreenMode = 'full'
+  mode: FlashScreenMode = 'full',
+  agentId?: AgentId | null
 ): FlashOverlayPresentation {
   const clamped = Math.max(0, Math.min(1, blindFlash));
+  const palette = getAgentFlashPalette(agentId);
   if (mode === 'gray') {
     return {
       background:
-        'radial-gradient(circle at 50% 50%, #525866 0%, #3d4350 62%, #242933 100%)',
+        'radial-gradient(circle at 50% 43%, #525866 0%, #3d4350 58%, #242933 100%)',
       opacity: Math.min(0.95, clamped * 0.96),
+      rayOpacity: Math.min(0.22, clamped * 0.25),
       isGrayMode: true,
+      palette,
     };
   }
   if (mode === 'soft') {
     return {
-      background:
-        'radial-gradient(circle at 50% 50%, #dbd8cf 0%, #c6c1b4 65%, #a8a293 100%)',
+      background: `radial-gradient(circle at 50% 43%, ${palette.softMid} 0%, ${palette.softOuter} 56%, ${palette.softEdge} 100%)`,
       opacity: Math.min(0.84, clamped * 0.86),
+      rayOpacity: Math.min(0.56, clamped * 0.62),
       isGrayMode: false,
+      palette,
     };
   }
   return {
-    background:
-      'radial-gradient(circle at 50% 50%, #ffffff 0%, #fffbe6 65%, #fef08a 100%)',
-    opacity: Math.min(0.98, clamped),
+    background: `radial-gradient(circle at 50% 43%, ${palette.veilMid} 0%, ${palette.veilOuter} 56%, ${palette.veilEdge} 100%)`,
+    opacity: Math.min(0.97, clamped * 0.99),
+    rayOpacity: Math.min(1, clamped * 1.06),
     isGrayMode: false,
+    palette,
   };
 }
+
+interface StarburstRaySpec {
+  angleDeg: number;
+  length: number;
+  spreadDeg: number;
+  weight: number;
+}
+
+// Primary asymmetric VALORANT-style starburst rays (bold X-diagonals + organic secondary streaks)
+const PRIMARY_FLASH_RAYS: StarburstRaySpec[] = [
+  { angleDeg: -140, length: 1180, spreadDeg: 3.1, weight: 1.0 },
+  { angleDeg: -41, length: 1180, spreadDeg: 3.1, weight: 1.0 },
+  { angleDeg: 38, length: 1180, spreadDeg: 3.0, weight: 0.98 },
+  { angleDeg: 139, length: 1180, spreadDeg: 3.0, weight: 0.98 },
+  { angleDeg: -95, length: 820, spreadDeg: 1.9, weight: 0.72 },
+  { angleDeg: -66, length: 880, spreadDeg: 2.3, weight: 0.82 },
+  { angleDeg: 87, length: 860, spreadDeg: 1.8, weight: 0.72 },
+  { angleDeg: 113, length: 920, spreadDeg: 2.3, weight: 0.84 },
+  { angleDeg: -162, length: 1020, spreadDeg: 2.1, weight: 0.68 },
+  { angleDeg: 176, length: 1040, spreadDeg: 1.5, weight: 0.62 },
+  { angleDeg: -3, length: 1060, spreadDeg: 1.5, weight: 0.62 },
+  { angleDeg: 19, length: 1020, spreadDeg: 2.1, weight: 0.7 },
+  { angleDeg: -120, length: 740, spreadDeg: 1.5, weight: 0.56 },
+  { angleDeg: 61, length: 760, spreadDeg: 1.5, weight: 0.56 },
+];
+
+// Fine inner sunburst spikes surrounding the blinding core
+const FINE_FLASH_NEEDLES: StarburstRaySpec[] = Array.from({ length: 36 }, (_, i) => {
+  const angleDeg = -180 + i * 10 + ((i % 3) - 1) * 2.1;
+  const lenFactor = 0.62 + ((i * 37) % 11) * 0.055;
+  return {
+    angleDeg,
+    length: Math.round(330 * lenFactor),
+    spreadDeg: 1.05 + (i % 3) * 0.45,
+    weight: 0.45 + (i % 4) * 0.14,
+  };
+});
+
+function buildRayPolygonPoints(
+  cx: number,
+  cy: number,
+  angleDeg: number,
+  length: number,
+  spreadDeg: number
+): string {
+  const radA = ((angleDeg - spreadDeg) * Math.PI) / 180;
+  const radB = ((angleDeg + spreadDeg) * Math.PI) / 180;
+  const radMid = (angleDeg * Math.PI) / 180;
+  const x1 = cx + Math.cos(radA) * length;
+  const y1 = cy + Math.sin(radA) * length;
+  const xTip = cx + Math.cos(radMid) * (length * 1.06);
+  const yTip = cy + Math.sin(radMid) * (length * 1.06);
+  const x2 = cx + Math.cos(radB) * length;
+  const y2 = cy + Math.sin(radB) * length;
+  return `${cx.toFixed(1)},${cy.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)} ${xTip.toFixed(1)},${yTip.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`;
+}
+
+/**
+ * Fullscreen VALORANT starburst blind flash overlay tinted by the flashing agent's signature hue.
+ */
+export const ValorantFlashScreenOverlay: React.FC<{
+  blindFlash: number;
+  agentId?: AgentId | null;
+  mode?: FlashScreenMode;
+}> = ({ blindFlash, agentId, mode = 'full' }) => {
+  const clamped = Math.max(0, Math.min(1, blindFlash));
+  if (clamped <= 0) return null;
+
+  const presentation = getFlashOverlayStyle(clamped, mode, agentId);
+  const { palette, isGrayMode } = presentation;
+  const cx = 800;
+  const cy = 388;
+  const rayGlowColor = isGrayMode ? '#94a3b8' : palette.rayGlow;
+  const rayPrimaryColor = isGrayMode ? '#cbd5e1' : palette.rayPrimary;
+  const rayHotColor = isGrayMode ? '#e2e8f0' : palette.rayHot;
+  const coreColor = isGrayMode ? '#f1f5f9' : palette.core;
+  const scale = 0.94 + clamped * 0.1;
+
+  return (
+    <div
+      className="pointer-events-none fixed inset-0 flex items-center justify-center overflow-hidden"
+      style={{
+        background: presentation.background,
+        opacity: presentation.opacity,
+      }}
+      data-flash-agent={agentId ?? 'default'}
+      data-flash-color={palette.colorName}
+    >
+      <svg
+        viewBox="0 0 1600 900"
+        preserveAspectRatio="xMidYMid slice"
+        className="h-full w-full"
+        style={{
+          opacity: presentation.rayOpacity,
+          transform: `scale(${scale.toFixed(3)})`,
+          transformOrigin: '50% 43%',
+        }}
+        aria-hidden="true"
+      >
+        <defs>
+          <radialGradient
+            id="vflash-outer-ray-grad"
+            gradientUnits="userSpaceOnUse"
+            cx={cx}
+            cy={cy}
+            r="1120"
+          >
+            <stop offset="0%" stopColor={coreColor} stopOpacity="0.98" />
+            <stop offset="9%" stopColor={rayHotColor} stopOpacity="0.92" />
+            <stop offset="28%" stopColor={rayPrimaryColor} stopOpacity="0.72" />
+            <stop offset="65%" stopColor={rayGlowColor} stopOpacity="0.34" />
+            <stop offset="100%" stopColor={rayGlowColor} stopOpacity="0" />
+          </radialGradient>
+          <radialGradient
+            id="vflash-inner-ray-grad"
+            gradientUnits="userSpaceOnUse"
+            cx={cx}
+            cy={cy}
+            r="1020"
+          >
+            <stop offset="0%" stopColor={coreColor} stopOpacity="1" />
+            <stop offset="12%" stopColor={rayHotColor} stopOpacity="0.94" />
+            <stop offset="40%" stopColor={rayPrimaryColor} stopOpacity="0.62" />
+            <stop offset="78%" stopColor={rayGlowColor} stopOpacity="0.16" />
+            <stop offset="100%" stopColor={rayGlowColor} stopOpacity="0" />
+          </radialGradient>
+          <radialGradient
+            id="vflash-needle-grad"
+            gradientUnits="userSpaceOnUse"
+            cx={cx}
+            cy={cy}
+            r="390"
+          >
+            <stop offset="0%" stopColor={coreColor} stopOpacity="0.96" />
+            <stop offset="28%" stopColor={rayHotColor} stopOpacity="0.76" />
+            <stop offset="68%" stopColor={rayPrimaryColor} stopOpacity="0.28" />
+            <stop offset="100%" stopColor={rayGlowColor} stopOpacity="0" />
+          </radialGradient>
+          <radialGradient
+            id="vflash-core-halo"
+            gradientUnits="userSpaceOnUse"
+            cx={cx}
+            cy={cy}
+            r="260"
+          >
+            <stop offset="0%" stopColor={coreColor} stopOpacity="1" />
+            <stop offset="16%" stopColor={rayHotColor} stopOpacity="0.94" />
+            <stop offset="42%" stopColor={rayPrimaryColor} stopOpacity="0.52" />
+            <stop offset="75%" stopColor={rayGlowColor} stopOpacity="0.18" />
+            <stop offset="100%" stopColor={rayGlowColor} stopOpacity="0" />
+          </radialGradient>
+          <radialGradient
+            id="vflash-core-hotspot"
+            gradientUnits="userSpaceOnUse"
+            cx={cx}
+            cy={cy}
+            r="68"
+          >
+            <stop offset="0%" stopColor="#ffffff" stopOpacity="1" />
+            <stop offset="45%" stopColor={coreColor} stopOpacity="0.96" />
+            <stop offset="82%" stopColor={rayHotColor} stopOpacity="0.55" />
+            <stop offset="100%" stopColor={rayPrimaryColor} stopOpacity="0" />
+          </radialGradient>
+          <filter id="vflash-blur-lg" x="-20%" y="-20%" width="140%" height="140%">
+            <feGaussianBlur stdDeviation="12" />
+          </filter>
+          <filter id="vflash-blur-sm" x="-15%" y="-15%" width="130%" height="130%">
+            <feGaussianBlur stdDeviation="2.6" />
+          </filter>
+        </defs>
+
+        {/* Soft atmospheric glow behind primary beams */}
+        <g filter="url(#vflash-blur-lg)">
+          {PRIMARY_FLASH_RAYS.map((ray, idx) => (
+            <polygon
+              key={`glow-${idx}`}
+              points={buildRayPolygonPoints(cx, cy, ray.angleDeg, ray.length, ray.spreadDeg * 2.1)}
+              fill="url(#vflash-outer-ray-grad)"
+              opacity={ray.weight * 0.82}
+            />
+          ))}
+        </g>
+
+        {/* Fine sunburst needle crown around the blinding core */}
+        <g filter="url(#vflash-blur-sm)">
+          {FINE_FLASH_NEEDLES.map((ray, idx) => (
+            <polygon
+              key={`needle-${idx}`}
+              points={buildRayPolygonPoints(cx, cy, ray.angleDeg, ray.length, ray.spreadDeg)}
+              fill="url(#vflash-needle-grad)"
+              opacity={ray.weight}
+            />
+          ))}
+        </g>
+
+        {/* Razor-sharp luminous primary starburst beams */}
+        <g filter="url(#vflash-blur-sm)">
+          {PRIMARY_FLASH_RAYS.map((ray, idx) => (
+            <polygon
+              key={`beam-${idx}`}
+              points={buildRayPolygonPoints(cx, cy, ray.angleDeg, ray.length, ray.spreadDeg * 0.72)}
+              fill="url(#vflash-inner-ray-grad)"
+              opacity={ray.weight}
+            />
+          ))}
+        </g>
+
+        {/* Central blinding flare halo & white-hot star core */}
+        <circle cx={cx} cy={cy} r="260" fill="url(#vflash-core-halo)" />
+        <circle cx={cx} cy={cy} r="68" fill="url(#vflash-core-hotspot)" />
+      </svg>
+
+      {isGrayMode && clamped > 0.25 && (
+        <div className="absolute font-mono text-xs font-bold tracking-[0.38em] text-white/35">
+          BLINDED
+        </div>
+      )}
+    </div>
+  );
+};
 
 /**
  * Compact VALORANT Combat Report human-body hit-zone silhouette (head / chest / legs).

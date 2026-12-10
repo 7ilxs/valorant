@@ -130,7 +130,7 @@ export const ABILITY_SPECS: Record<string, AbilitySpec> = {
 
   // 3. PHOENIX (パッシブ: ヒーティングアップ)
   phoenix_c: { mechanic: 'curtain_wall', color: 0xf97316, secondaryColor: 0xef4444, wallWidth: 10.5, wallHeight: 3.0, duration: 8.0, damage: 30, guided: true, healsOwner: true },
-  phoenix_q: { mechanic: 'flash', color: 0xfdba74, radius: 24, speed: 24, duration: 0.8, applyBlind: 2.0, guided: true },
+  phoenix_q: { mechanic: 'flash', color: 0xef4444, radius: 24, speed: 24, duration: 0.8, applyBlind: 2.0, guided: true },
   phoenix_e: { mechanic: 'molotov', color: 0xf97316, radius: 4.5, duration: 4.0, damage: 60, healsOwner: true },
   phoenix_x: { mechanic: 'return_ult', color: 0xf97316, duration: 10.0, returnMarkerDuration: 10.0 },
 
@@ -142,7 +142,7 @@ export const ABILITY_SPECS: Record<string, AbilitySpec> = {
 
   // 5. YORU
   yoru_c: { mechanic: 'seeker', color: 0x6366f1, radius: 4.2, duration: 10.0, damage: 0, applyBlind: 2.0, destructibleHp: 50 },
-  yoru_q: { mechanic: 'flash', color: 0x818cf8, radius: 26, speed: 26, duration: 0.6, bounces: 1, applyBlind: 2.0 },
+  yoru_q: { mechanic: 'flash', color: 0x3b82f6, radius: 26, speed: 26, duration: 0.6, bounces: 1, applyBlind: 2.0 },
   yoru_e: { mechanic: 'anchor_teleport', color: 0x3b82f6, range: 22, duration: 30.0, destructibleHp: 60 },
   yoru_x: { mechanic: 'overclock', color: 0x4f46e5, duration: 12.0, invulnDuration: 12.0, applyRecon: 4.0 },
 
@@ -166,7 +166,7 @@ export const ABILITY_SPECS: Record<string, AbilitySpec> = {
 
   // 9. HUSH (パッシブ: テレキネシス CD30s)
   hush_c: { mechanic: 'anchor_teleport', color: 0xc4b5fd, range: 15, duration: 1.0 },
-  hush_q: { mechanic: 'flash', color: 0xa78bfa, radius: 26, speed: 22, guided: true, applyBlind: 2.5 },
+  hush_q: { mechanic: 'flash', color: 0xec4899, radius: 26, speed: 22, guided: true, applyBlind: 2.5 },
   hush_e: { mechanic: 'vortex_pull', color: 0x8b5cf6, radius: 5.0, duration: 3.0, speed: 24, guided: true, applyPull: true, applyStun: 3.2, damage: 15 },
   hush_x: { mechanic: 'levitate_vortex', color: 0xa78bfa, radius: 7.0, duration: 4.0, speed: 18, guided: true, damage: 20, applyLevitate: 4.0, applyDetain: 4.0, applyRecon: 4.0 },
 
@@ -181,14 +181,14 @@ export const ABILITY_SPECS: Record<string, AbilitySpec> = {
 
   // 11. BREACH
   breach_c: { mechanic: 'wall_beam', color: 0xf59e0b, damage: 60, radius: 3.0, range: 18, piercesWalls: true, subBursts: 3 },
-  breach_q: { mechanic: 'flash', color: 0xfbbf24, radius: 28, speed: 38, duration: 0.5, piercesWalls: true, applyBlind: 2.0 },
+  breach_q: { mechanic: 'flash', color: 0xf97316, radius: 28, speed: 38, duration: 0.5, piercesWalls: true, applyBlind: 2.0 },
   breach_e: { mechanic: 'wave_blind', color: 0xd97706, radius: 6.0, speed: 30, duration: 1.4, piercesWalls: true, applyStun: 3.5 },
   breach_x: { mechanic: 'barrage', color: 0xf59e0b, damage: 20, radius: 10.0, range: 35, applyStun: 6.0, applyKnockback: 9 },
 
   // 12. SKYE
   skye_c: { mechanic: 'heal', color: 0x4ade80, damage: 100, radius: 15.0, alliesOnlyHeal: true },
   skye_q: { mechanic: 'seeker', color: 0x22c55e, radius: 3.8, duration: 5.0, damage: 30, applyStun: 3.5, destructibleHp: 100 },
-  skye_e: { mechanic: 'flash', color: 0x86efac, radius: 26, speed: 22, guided: true, applyBlind: 2.5, applyRecon: 2.0, destructibleHp: 60 },
+  skye_e: { mechanic: 'flash', color: 0x22c55e, radius: 26, speed: 22, guided: true, applyBlind: 2.5, applyRecon: 2.0, destructibleHp: 60 },
   skye_x: { mechanic: 'seeker', color: 0x4ade80, radius: 4.2, duration: 15.0, damage: 0, seekerCount: 3, applyNearsight: 3.5, applyBlind: 1.5, applyRecon: 4.5, destructibleHp: 150 },
 
   // 13. KAY/O
@@ -296,7 +296,7 @@ export const ABILITY_SPECS: Record<string, AbilitySpec> = {
   // 29. VYSE
   vyse_c: { mechanic: 'trap_slow', color: 0xa855f7, radius: 4.5, duration: 7.0, slowFactor: 0.50, damage: 25, destructibleHp: 40 },
   vyse_q: { mechanic: 'solid_wall', color: 0x9333ea, secondaryColor: 0x3b0764, wallWidth: 6.4, wallHeight: 3.2, duration: 8.0 },
-  vyse_e: { mechanic: 'flash', color: 0xc084fc, radius: 26, speed: 28, piercesWalls: true, applyBlind: 2.25, destructibleHp: 20 },
+  vyse_e: { mechanic: 'flash', color: 0xa855f7, radius: 26, speed: 28, piercesWalls: true, applyBlind: 2.25, destructibleHp: 20 },
   vyse_x: { mechanic: 'trap_slow', color: 0x7e22ce, radius: 15.0, duration: 8.0, slowFactor: 0.50, applyDisarm: 8.0, applyRecon: 4.0 },
 
   // 30. VETO

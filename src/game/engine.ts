@@ -253,6 +253,7 @@ interface ActiveProjectile {
   guided?: boolean;
   ownerIsLocal?: boolean;
   sourceAbilityKey?: AbilityKey;
+  casterAgentId?: AgentId;
 }
 
 interface ActiveSlowField {
@@ -770,6 +771,7 @@ export class TacticalGameEngine {
   private hitmarkerTimer = 0;
   private damageFlash = 0;
   private blindFlash = 0;
+  private blindFlashAgentId: AgentId | null = null;
   private healFlash = 0;
   private killStreakBanner: HudSnapshot['killStreakBanner'] = null;
   private killFeed: KillFeedEntry[] = [];
@@ -5038,6 +5040,7 @@ export class TacticalGameEngine {
     this.isAds = false;
     this.damageFlash = 0;
     this.blindFlash = 0;
+    this.blindFlashAgentId = null;
     this.healFlash = 0;
     this.inSmokeIntensity = 0;
     this.dashSpeedEffect = 0;
@@ -6066,6 +6069,13 @@ export class TacticalGameEngine {
   ) {
     const spec = getAbilitySpec(abilityId, explicitEffect ?? this.resolveAbilityEffect(abilityId));
     const mech = spec.mechanic;
+    const abilityPrefix = abilityId.split('_')[0] as AgentId;
+    const casterAgentId: AgentId | undefined =
+      abilityPrefix && abilityPrefix in AGENTS
+        ? abilityPrefix
+        : isLocal
+        ? this.playerAgent
+        : undefined;
 
     if (mech === 'updraft') {
       if (isLocal) {
@@ -6234,10 +6244,10 @@ export class TacticalGameEngine {
       this.spawnProjectile('suppress', pos, dir, spec.speed || 32, casterTeam, casterName, spec, 2.5, isLocal, sourceKey);
       audioEngine.playAbility('recon');
     } else if (mech === 'flash') {
-      this.spawnProjectile('flash', pos, dir, spec.speed || 22, casterTeam, casterName, spec, 3.0, isLocal, sourceKey);
+      this.spawnProjectile('flash', pos, dir, spec.speed || 22, casterTeam, casterName, spec, 3.0, isLocal, sourceKey, casterAgentId);
       audioEngine.playAbility('flash');
     } else if (mech === 'wave_blind') {
-      this.spawnProjectile('wave_blind', pos, dir, spec.speed || 22, casterTeam, casterName, spec, 0, isLocal, sourceKey);
+      this.spawnProjectile('wave_blind', pos, dir, spec.speed || 22, casterTeam, casterName, spec, 0, isLocal, sourceKey, casterAgentId);
       audioEngine.playAbility('flash');
     } else if (mech === 'recon_wave') {
       if (isLocal) this.reconActiveTimer = spec.applyRecon || 5.0;
@@ -6355,6 +6365,7 @@ export class TacticalGameEngine {
         this.playerVulnerableTimer = 0;
         this.playerDisarmPrimaryTimer = 0;
         this.blindFlash = 0;
+        this.blindFlashAgentId = null;
         this.healFlash = 0.9;
       }
       this.spawnImpact(pos.clone().setY(1.2), spec.color);
@@ -6424,7 +6435,7 @@ export class TacticalGameEngine {
         this.spawnDotPool(forwardPos, spec.radius || 4.8, spec.duration || 8, spec.damage * 0.4, casterTeam, casterName, spec.color, false, spec, isLocal);
       }
       if (spec.applyDisarm || spec.applyStun || spec.applyVulnerable || spec.applyDecay || spec.applySuppress) {
-        this.applyStatusEffectsInRadius(forwardPos, spec.radius || 5.0, casterTeam, spec);
+        this.applyStatusEffectsInRadius(forwardPos, spec.radius || 5.0, casterTeam, spec, casterAgentId);
       }
       audioEngine.playAbility('smoke');
     } else if (mech === 'viper_pit') {
@@ -6525,6 +6536,7 @@ export class TacticalGameEngine {
       this.customAbilities?.spawnHappyCampus(pos, casterTeam);
       if (isLocal) {
         this.blindFlash = 0;
+        this.blindFlashAgentId = null;
         this.healFlash = 0.7;
       }
       audioEngine.playAbility('heal');
@@ -6784,7 +6796,8 @@ export class TacticalGameEngine {
     spec: AbilitySpec,
     gravity = 9.8,
     ownerIsLocal = false,
-    sourceAbilityKey?: AbilityKey
+    sourceAbilityKey?: AbilityKey,
+    casterAgentId?: AgentId
   ) {
     const mesh = new THREE.Mesh(
       new THREE.SphereGeometry(kind === 'rocket' || kind === 'levitate_orb' ? 0.28 : 0.17, 10, 10),
@@ -6823,6 +6836,7 @@ export class TacticalGameEngine {
       guided: Boolean(spec.guided),
       ownerIsLocal,
       sourceAbilityKey,
+      casterAgentId,
     });
   }
 
@@ -6830,7 +6844,8 @@ export class TacticalGameEngine {
     center: THREE.Vector3,
     radius: number,
     casterTeam: Team,
-    spec: AbilitySpec
+    spec: AbilitySpec,
+    casterAgentId?: AgentId
   ) {
     this.actors.forEach((b) => {
       if (!b.alive || b.team === casterTeam) return;
@@ -6895,7 +6910,10 @@ export class TacticalGameEngine {
           this.playerDetainTimer = Math.max(this.playerDetainTimer, spec.applyDetain);
           this.playerDetainAnchorPos.copy(this.playerPos);
         }
-        if (spec.applyBlind) this.blindFlash = Math.max(this.blindFlash, 0.9);
+        if (spec.applyBlind) {
+          this.blindFlash = Math.max(this.blindFlash, 0.9);
+          if (casterAgentId) this.blindFlashAgentId = casterAgentId;
+        }
         if (spec.applyDecay && this.hp > 1) {
           const drop = Math.min(this.hp - 1, spec.applyDecay);
           this.hp -= drop;
@@ -9439,7 +9457,10 @@ export class TacticalGameEngine {
       if (this.hitmarkerTimer <= 0) this.hitmarker = 'none';
     }
     if (this.damageFlash > 0) this.damageFlash = Math.max(0, this.damageFlash - dt * 2.2);
-    if (this.blindFlash > 0) this.blindFlash = Math.max(0, this.blindFlash - dt * 0.42);
+    if (this.blindFlash > 0) {
+      this.blindFlash = Math.max(0, this.blindFlash - dt * 0.42);
+      if (this.blindFlash <= 0) this.blindFlashAgentId = null;
+    }
     if (this.healFlash > 0) this.healFlash = Math.max(0, this.healFlash - dt * 1.4);
     if (this.reconActiveTimer > 0) this.reconActiveTimer = Math.max(0, this.reconActiveTimer - dt);
     if (this.overclockTimer > 0) this.overclockTimer = Math.max(0, this.overclockTimer - dt);
@@ -9814,7 +9835,7 @@ export class TacticalGameEngine {
     if (this.customAbilities) {
       this.customAbilities.update(dt, this.actors, this.playerPos, this.playerTeam, {
         onBugTrapAlert: () => audioEngine.playPingSound(true),
-        onSolutionFlash: (p) => this.detonateFlash(p, 0xfef08a, CUSTOM_ABILITY_CONFIG.ito.solutionPitch.blindSec),
+        onSolutionFlash: (p) => this.detonateFlash(p, 0xfef08a, CUSTOM_ABILITY_CONFIG.ito.solutionPitch.blindSec, undefined, 'ito'),
         onSonarPulse: () => audioEngine.playAbility('recon'),
         onSmileImpact: (p) => {
           this.spawnImpact(p, 0xf472b6);
@@ -11705,7 +11726,11 @@ export class TacticalGameEngine {
       audioEngine.playAbility('smoke');
     } else if (kind === 'flash') {
       const flashCenter = new THREE.Vector3(aimPos.x, aimPos.y + 2.0, aimPos.z);
-      this.detonateFlash(flashCenter, 0xfef08a, 2.2);
+      const botFlashSpec =
+        getAbilitySpec(`${bot.agentId}_q`, 'flash').mechanic === 'flash'
+          ? getAbilitySpec(`${bot.agentId}_q`, 'flash')
+          : getAbilitySpec(`${bot.agentId}_e`, 'flash');
+      this.detonateFlash(flashCenter, botFlashSpec.color ?? accentNum, 2.2, undefined, bot.agentId);
       audioEngine.playAbility('flash');
     } else if (kind === 'recon') {
       this.spawnReconWave(aimPos, bot.team, accentNum, 4.5);
@@ -13815,7 +13840,7 @@ export class TacticalGameEngine {
       }
 
       if (p.kind === 'flash' && p.life <= 0) {
-        this.detonateFlash(p.pos, p.spec.color, p.spec.applyBlind || 2.3, p.spec.applyRecon);
+        this.detonateFlash(p.pos, p.spec.color, p.spec.applyBlind || 2.3, p.spec.applyRecon, p.casterAgentId);
         if (p.spec.recoverableOrb && p.ownerIsLocal && p.sourceAbilityKey) {
           this.spawnGekkoRecoveryOrb(p.pos, p.sourceAbilityKey);
         }
@@ -13837,6 +13862,21 @@ export class TacticalGameEngine {
             }
           }
         });
+        if (
+          this.playerAlive &&
+          this.playerTeam !== p.ownerTeam &&
+          this.playerAbilityImmuneTimer <= 0 &&
+          this.playerPos.distanceTo(p.pos) < (p.spec.radius || 4.5)
+        ) {
+          if (p.spec.applyBlind) {
+            this.blindFlash = Math.max(this.blindFlash, 0.92);
+            if (p.casterAgentId) this.blindFlashAgentId = p.casterAgentId;
+          }
+          if (p.spec.applyNearsight) this.playerNearsightTimer = Math.max(this.playerNearsightTimer, p.spec.applyNearsight);
+          if (p.spec.applyDeafen) this.playerDeafenTimer = Math.max(this.playerDeafenTimer, p.spec.applyDeafen);
+          if (p.spec.applyStun) this.playerStunTimer = Math.max(this.playerStunTimer, p.spec.applyStun);
+          if (p.spec.applyVulnerable) this.playerVulnerableTimer = Math.max(this.playerVulnerableTimer, p.spec.applyVulnerable);
+        }
         if (p.life <= 0 || hitWall) {
           this.disposeObj(p.mesh);
           this.projectiles.splice(i, 1);
@@ -14388,7 +14428,13 @@ export class TacticalGameEngine {
     });
   }
 
-  private detonateFlash(pos: THREE.Vector3, colorHex = 0xfef08a, blindTime: number = STATUS_CONSTANTS.BLIND_FACING_DURATION_SEC, reconTime?: number) {
+  private detonateFlash(
+    pos: THREE.Vector3,
+    colorHex = 0xfef08a,
+    blindTime: number = STATUS_CONSTANTS.BLIND_FACING_DURATION_SEC,
+    reconTime?: number,
+    casterAgentId?: AgentId
+  ) {
     this.spawnImpact(pos, colorHex);
     this.actors.forEach((b) => {
       if (b.alive && b.pos.distanceTo(pos) < 26 && this.hasLineOfSight(b.pos, pos)) {
@@ -14417,10 +14463,12 @@ export class TacticalGameEngine {
         );
         if (flashRes.isFacing) {
           this.blindFlash = 1.0;
+          this.blindFlashAgentId = casterAgentId ?? null;
           audioEngine.playFlashTinnitus(1.0);
         } else if (flashRes.durationSec > 0) {
           // Looking away (>90 deg): brief 0.5s flash graze
           this.blindFlash = Math.max(this.blindFlash, 0.42);
+          this.blindFlashAgentId = casterAgentId ?? null;
           audioEngine.playFlashTinnitus(0.35);
         }
       }
@@ -14717,6 +14765,7 @@ export class TacticalGameEngine {
         !this.isReloading,
       nearbyDroppedWeapon,
       blindFlash: this.blindFlash,
+      blindFlashAgentId: this.blindFlashAgentId,
       healFlash: this.healFlash,
       reconActive: this.reconActiveTimer > 0,
       overclockActive: this.overclockTimer > 0,

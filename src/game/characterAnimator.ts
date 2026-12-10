@@ -140,6 +140,8 @@ export interface CharacterLocomotionUniforms {
   uRpDamageDir: { value: number };
   /** 0..1: smooth weapon ADS / cheek-weld head-tilt weight */
   uRpAdsWeight: { value: number };
+  /** 1.0 when geometry carries topological per-vertex aRpArmWeight attribute, 0.0 fallback */
+  uRpHasArmAttr: { value: number };
 }
 
 export interface CharacterAnimPoseResult {
@@ -330,6 +332,7 @@ export function createCharacterLocomotionUniforms(): CharacterLocomotionUniforms
     uRpDamageWeight: { value: 0 },
     uRpDamageDir: { value: 1 },
     uRpAdsWeight: { value: 0 },
+    uRpHasArmAttr: { value: 0 },
   };
 }
 
@@ -363,12 +366,399 @@ export interface MeasuredArmBindProfile {
   bindDirL: THREE.Vector3;
   torsoEdgeLow: number;
   armMinY: number;
+  hasArmWeights: boolean;
+}
+
+const ARM_WEIGHT_CACHE_VERSION = 'v1';
+
+/**
+ * Computes topological per-vertex arm segmentation weights (`aRpArmWeight` in [0, 1]) in
+ * character-normalized space and attaches them to `geo` (cached per geometry + transform).
+ *
+ * Uses 4mm spatial welding so UV seams and split normals on fingers/gloves never tear,
+ * connected-component shell classification so isolated gloves/watches/pauldrons move as rigid units,
+ * upper-arm-seeded BFS with an adaptive armpit gate so wide coats/holsters stay pinned to the torso,
+ * and shoulder-only Laplacian smoothing so forearms, palms, thumbs, and all five fingers stay strictly
+ * at 1.0 with zero stretching during two-handed weapon IK, unarmed posing, walking, or crouching.
+ */
+export function ensureCharacterArmWeights(
+  geo: THREE.BufferGeometry,
+  toChar: THREE.Matrix4
+): Float32Array | null {
+  const posAttr = geo.getAttribute('position');
+  if (!posAttr || posAttr.count === 0) return null;
+
+  const te = toChar.elements;
+  const sig = `${ARM_WEIGHT_CACHE_VERSION}_${posAttr.count}_${Math.round(te[0] * 1000)}_${Math.round(te[5] * 1000)}_${Math.round(te[10] * 1000)}_${Math.round(te[12] * 1000)}_${Math.round(te[13] * 1000)}_${Math.round(te[14] * 1000)}`;
+  const existingAttr = geo.getAttribute('aRpArmWeight');
+  if (
+    geo.userData.__rpArmWeightSig === sig &&
+    existingAttr instanceof THREE.BufferAttribute &&
+    existingAttr.count === posAttr.count &&
+    existingAttr.array instanceof Float32Array
+  ) {
+    return existingAttr.array;
+  }
+
+  const n = posAttr.count;
+  const px = new Float32Array(n);
+  const py = new Float32Array(n);
+  const pz = new Float32Array(n);
+
+  const m0 = te[0], m1 = te[1], m2 = te[2];
+  const m4 = te[4], m5 = te[5], m6 = te[6];
+  const m8 = te[8], m9 = te[9], m10 = te[10];
+  const m12 = te[12], m13 = te[13], m14 = te[14];
+
+  let minYAll = Infinity;
+  let maxYAll = -Infinity;
+  let maxAbsXAll = 0;
+
+  for (let i = 0; i < n; i++) {
+    const lx = posAttr.getX(i);
+    const ly = posAttr.getY(i);
+    const lz = posAttr.getZ(i);
+    const x = m0 * lx + m4 * ly + m8 * lz + m12;
+    const y = m1 * lx + m5 * ly + m9 * lz + m13;
+    const z = m2 * lx + m6 * ly + m10 * lz + m14;
+    px[i] = Number.isFinite(x) ? x : 0;
+    py[i] = Number.isFinite(y) ? y : 0;
+    pz[i] = Number.isFinite(z) ? z : 0;
+    if (py[i] < minYAll) minYAll = py[i];
+    if (py[i] > maxYAll) maxYAll = py[i];
+    const ax = Math.abs(px[i]);
+    if (ax > maxAbsXAll) maxAbsXAll = ax;
+  }
+
+  const outWeights = new Float32Array(n);
+
+  // Fast exit for tiny meshes or pure non-arm meshes (e.g., head/hat/boots-only submeshes)
+  if (n < 12 || maxAbsXAll < 0.16 || maxYAll < 0.62 || minYAll > 1.52) {
+    geo.setAttribute('aRpArmWeight', new THREE.BufferAttribute(outWeights, 1));
+    geo.userData.__rpArmWeightSig = sig;
+    return outWeights;
+  }
+
+  // 1) Spatial weld on a 4mm numeric grid (zero string allocations) so UV seams & split normals stay fused
+  const vertToWeld = new Int32Array(n);
+  const weldMap = new Map<number, number>();
+  const wxArr: number[] = [];
+  const wyArr: number[] = [];
+  const wzArr: number[] = [];
+  let W = 0;
+  for (let i = 0; i < n; i++) {
+    const gx = Math.round(px[i] * 250) + 2048;
+    const gy = Math.round(py[i] * 250) + 2048;
+    const gz = Math.round(pz[i] * 250) + 2048;
+    const key = ((gx & 0xfff) * 4096 + (gy & 0xfff)) * 4096 + (gz & 0xfff);
+    let w = weldMap.get(key);
+    if (w === undefined) {
+      w = W++;
+      weldMap.set(key, w);
+      wxArr.push(px[i]);
+      wyArr.push(py[i]);
+      wzArr.push(pz[i]);
+    }
+    vertToWeld[i] = w;
+  }
+
+  const wx = Float32Array.from(wxArr);
+  const wy = Float32Array.from(wyArr);
+  const wz = Float32Array.from(wzArr);
+
+  // 2) Build flat CSR undirected welded-vertex adjacency from triangle topology
+  const idxAttr = geo.getIndex();
+  const triCount = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(n / 3);
+  const deg = new Int32Array(W);
+  for (let t = 0; t < triCount; t++) {
+    const i0 = idxAttr ? idxAttr.getX(t * 3) : t * 3;
+    const i1 = idxAttr ? idxAttr.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = idxAttr ? idxAttr.getX(t * 3 + 2) : t * 3 + 2;
+    if (i0 >= n || i1 >= n || i2 >= n) continue;
+    const a = vertToWeld[i0];
+    const b = vertToWeld[i1];
+    const c = vertToWeld[i2];
+    if (a !== b) { deg[a]++; deg[b]++; }
+    if (b !== c) { deg[b]++; deg[c]++; }
+    if (c !== a) { deg[c]++; deg[a]++; }
+  }
+
+  const head = new Int32Array(W + 1);
+  for (let i = 0; i < W; i++) head[i + 1] = head[i] + deg[i];
+  const edges = new Int32Array(head[W]);
+  const cursor = head.slice(0, W);
+  for (let t = 0; t < triCount; t++) {
+    const i0 = idxAttr ? idxAttr.getX(t * 3) : t * 3;
+    const i1 = idxAttr ? idxAttr.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = idxAttr ? idxAttr.getX(t * 3 + 2) : t * 3 + 2;
+    if (i0 >= n || i1 >= n || i2 >= n) continue;
+    const a = vertToWeld[i0];
+    const b = vertToWeld[i1];
+    const c = vertToWeld[i2];
+    if (a !== b) { edges[cursor[a]++] = b; edges[cursor[b]++] = a; }
+    if (b !== c) { edges[cursor[b]++] = c; edges[cursor[c]++] = b; }
+    if (c !== a) { edges[cursor[c]++] = a; edges[cursor[a]++] = c; }
+  }
+
+  // 3) Connected components (shells)
+  const compId = new Int32Array(W).fill(-1);
+  const queue = new Int32Array(W);
+  const compMinY: number[] = [];
+  const compMaxY: number[] = [];
+  const compMinAX: number[] = [];
+  const compMaxAX: number[] = [];
+  const compMeanAX: number[] = [];
+  const compSize: number[] = [];
+  let numComps = 0;
+
+  for (let i = 0; i < W; i++) {
+    if (compId[i] !== -1) continue;
+    const cid = numComps++;
+    let qh = 0;
+    let qt = 0;
+    queue[qt++] = i;
+    compId[i] = cid;
+    let cMinY = Infinity;
+    let cMaxY = -Infinity;
+    let cMinAX = Infinity;
+    let cMaxAX = 0;
+    let sumAX = 0;
+    let cnt = 0;
+    while (qh < qt) {
+      const u = queue[qh++];
+      const y = wy[u];
+      const ax = Math.abs(wx[u]);
+      if (y < cMinY) cMinY = y;
+      if (y > cMaxY) cMaxY = y;
+      if (ax < cMinAX) cMinAX = ax;
+      if (ax > cMaxAX) cMaxAX = ax;
+      sumAX += ax;
+      cnt++;
+      const s = head[u];
+      const e = head[u + 1];
+      for (let k = s; k < e; k++) {
+        const v = edges[k];
+        if (compId[v] === -1) {
+          compId[v] = cid;
+          queue[qt++] = v;
+        }
+      }
+    }
+    compMinY.push(cMinY);
+    compMaxY.push(cMaxY);
+    compMinAX.push(cMinAX);
+    compMaxAX.push(cMaxAX);
+    compMeanAX.push(cnt > 0 ? sumAX / cnt : 0);
+    compSize.push(cnt);
+  }
+
+  // 4) Classify pure isolated arm shells (gloves, nails, watches, bracelets, pauldrons) -> uniform 1.0
+  //    and identify torso-attached components that need upper-arm-seeded BFS.
+  const weldWeight = new Float32Array(W);
+  const needsBfs = new Uint8Array(numComps);
+  const isPureArmShell = new Uint8Array(numComps);
+
+  for (let c = 0; c < numComps; c++) {
+    const minY = compMinY[c];
+    const maxY = compMaxY[c];
+    const minAX = compMinAX[c];
+    const maxAX = compMaxAX[c];
+    const meanAX = compMeanAX[c];
+
+    if (
+      minAX >= 0.15 &&
+      maxAX >= 0.22 &&
+      minY >= 0.62 &&
+      maxY <= 1.50 &&
+      meanAX >= 0.185 &&
+      (maxY >= 0.98 || maxAX >= 0.26)
+    ) {
+      isPureArmShell[c] = 1;
+    } else if (minAX < 0.16 && maxAX >= 0.25 && maxY >= 1.22) {
+      needsBfs[c] = 1;
+    }
+  }
+
+  for (let i = 0; i < W; i++) {
+    if (isPureArmShell[compId[i]]) {
+      weldWeight[i] = 1.0;
+    }
+  }
+
+  // 5) Upper-arm-seeded BFS with honest leak detection per side (Right = +1, Left = -1)
+  //    No artificial wall below gateY so if a jacket/cape bridges into the torso, leak detection fires
+  //    immediately and advances to a tighter armpit gate, leaving all hands & fingers 100% intact.
+  const presets: Array<[number, number]> = [
+    [0.170, 1.24],
+    [0.185, 1.18],
+    [0.198, 1.13],
+    [0.212, 1.08],
+    [0.226, 1.02],
+    [0.242, 0.96],
+    [0.258, 0.90],
+  ];
+  const visited = new Int32Array(W);
+  let visitStamp = 1;
+
+  for (const side of [1, -1] as const) {
+    let bestHit: Int32Array | null = null;
+
+    for (const [armpitCutX, gateY] of presets) {
+      const stamp = ++visitStamp;
+      let qh = 0;
+      let qt = 0;
+      const seedMinX = Math.max(0.26, armpitCutX + 0.04);
+
+      for (let i = 0; i < W; i++) {
+        if (!needsBfs[compId[i]]) continue;
+        const sx = wx[i] * side;
+        const y = wy[i];
+        // Seed strictly on upper-arm / outer-elbow band (NEVER at coat/holster height)
+        if (sx > seedMinX && y >= 1.04 && y <= 1.44) {
+          visited[i] = stamp;
+          queue[qt++] = i;
+        }
+      }
+
+      let leaked = false;
+      while (qh < qt) {
+        const u = queue[qh++];
+        const ux = wx[u] * side;
+        const uy = wy[u];
+        if (uy < 0.64 || (uy < gateY && ux < 0.182)) {
+          leaked = true;
+          break;
+        }
+        const s = head[u];
+        const e = head[u + 1];
+        for (let k = s; k < e; k++) {
+          const v = edges[k];
+          if (visited[v] === stamp) continue;
+          const vx = wx[v] * side;
+          const vy = wy[v];
+          if (vy > 1.48) continue;
+          if (vy >= gateY && vx < armpitCutX) continue;
+          visited[v] = stamp;
+          queue[qt++] = v;
+        }
+      }
+
+      if (!leaked) {
+        bestHit = queue.slice(0, qt);
+        break;
+      }
+    }
+
+    // Fallback when an outer cape/coat is fused directly to the sleeve below the elbow
+    if (!bestHit) {
+      const stamp = ++visitStamp;
+      let qh = 0;
+      let qt = 0;
+      for (let i = 0; i < W; i++) {
+        if (!needsBfs[compId[i]]) continue;
+        const sx = wx[i] * side;
+        const y = wy[i];
+        if (sx > 0.28 && y >= 1.04 && y <= 1.44) {
+          visited[i] = stamp;
+          queue[qt++] = i;
+        }
+      }
+      while (qh < qt) {
+        const u = queue[qh++];
+        const s = head[u];
+        const e = head[u + 1];
+        for (let k = s; k < e; k++) {
+          const v = edges[k];
+          if (visited[v] === stamp) continue;
+          const vx = wx[v] * side;
+          const vy = wy[v];
+          if (vy > 1.48 || vy < 0.66) continue;
+          if (vy >= 1.08 ? vx < 0.225 : vx < 0.245) continue;
+          visited[v] = stamp;
+          queue[qt++] = v;
+        }
+      }
+      bestHit = queue.slice(0, qt);
+    }
+
+    for (let k = 0; k < bestHit.length; k++) {
+      weldWeight[bestHit[k]] = 1.0;
+    }
+  }
+
+  // 6) Geodesic boundary-band Laplacian smoothing (14 iterations within 5 graph hops of any 1<->0 cut seam)
+  //    Eliminates every sharp armpit/jacket step while keeping all forearms, wrists, palms, thumbs,
+  //    and all 5 fingers strictly locked at 1.0 (and torso/coats/thighs at 0.0).
+  const seamDist = new Int8Array(W).fill(-1);
+  let sqh = 0;
+  let sqt = 0;
+  for (let u = 0; u < W; u++) {
+    if (!needsBfs[compId[u]] || weldWeight[u] < 0.5) continue;
+    const s = head[u];
+    const e = head[u + 1];
+    for (let k = s; k < e; k++) {
+      const v = edges[k];
+      if (weldWeight[v] < 0.5) {
+        if (seamDist[u] === -1) {
+          seamDist[u] = 0;
+          queue[sqt++] = u;
+        }
+        if (seamDist[v] === -1) {
+          seamDist[v] = 0;
+          queue[sqt++] = v;
+        }
+      }
+    }
+  }
+  while (sqh < sqt) {
+    const u = queue[sqh++];
+    const d = seamDist[u];
+    if (d >= 5) continue;
+    const s = head[u];
+    const e = head[u + 1];
+    for (let k = s; k < e; k++) {
+      const v = edges[k];
+      if (seamDist[v] === -1 && wy[v] >= 0.96) {
+        seamDist[v] = d + 1;
+        queue[sqt++] = v;
+      }
+    }
+  }
+
+  const wBuf = new Float32Array(W);
+  for (let iter = 0; iter < 14; iter++) {
+    wBuf.set(weldWeight);
+    for (let q = 0; q < sqt; q++) {
+      const u = queue[q];
+      if (wy[u] < 0.96) continue;
+      const s = head[u];
+      const e = head[u + 1];
+      if (e <= s) continue;
+      let sum = weldWeight[u] * 2.0;
+      let cnt = 2;
+      for (let k = s; k < e; k++) {
+        sum += weldWeight[edges[k]];
+        cnt++;
+      }
+      wBuf[u] = sum / cnt;
+    }
+    weldWeight.set(wBuf);
+  }
+
+  for (let i = 0; i < n; i++) {
+    outWeights[i] = weldWeight[vertToWeld[i]];
+  }
+
+  geo.setAttribute('aRpArmWeight', new THREE.BufferAttribute(outWeights, 1));
+  geo.userData.__rpArmWeightSig = sig;
+  return outWeights;
 }
 
 /**
  * Empirically measures the normalized character A-pose arm geometry (shoulder-to-wrist direction, length,
- * hip/cargo-pants exclusion width, and lowest fingertip Y) so every static model (.vmesh or GLB) receives
- * exact adduction AND exact 2-bone GPU arm IK retargeting without grabbing wide pants/holsters.
+ * hip/cargo-pants exclusion width, and lowest fingertip Y) AND ensures topological per-vertex arm weights
+ * (`aRpArmWeight`) are populated on every mesh so every static model (.vmesh or GLB) gets zero-stretch
+ * 2-bone GPU arm IK without distorting fingers, palms, coats, or cargo pants.
  */
 export function measureModelArmBindProfile(
   root: THREE.Group,
@@ -380,12 +770,22 @@ export function measureModelArmBindProfile(
   let maxArmHalfWidth = 0;
   const lowerThighAbsX: number[] = [];
   const sampledVerts: Array<{ x: number; y: number; z: number }> = [];
+  const segArmVertsR: Array<{ x: number; y: number; z: number }> = [];
+  const segArmVertsL: Array<{ x: number; y: number; z: number }> = [];
+  let segMinArmYR = Infinity;
+  let segMinArmYL = Infinity;
+  let hasArmWeights = false;
 
   visualGroup.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
     const posAttr = obj.geometry.getAttribute('position');
     if (!posAttr || posAttr.count === 0) return;
     computeLocalToCharMatrix(root, obj, toChar);
+    const armWeights = ensureCharacterArmWeights(obj.geometry, toChar);
+    if (armWeights) {
+      hasArmWeights = true;
+    }
+
     const step = Math.max(1, Math.floor(posAttr.count / 3200));
     for (let i = 0; i < posAttr.count; i += step) {
       v.fromBufferAttribute(posAttr, i).applyMatrix4(toChar);
@@ -402,6 +802,15 @@ export function measureModelArmBindProfile(
       }
       if (v.y >= 0.60 && v.y <= 1.06 && ax >= 0.21 && ax <= 0.95) {
         sampledVerts.push({ x: v.x, y: v.y, z: v.z });
+      }
+      if (armWeights && armWeights[i] > 0.85 && v.y >= 0.60 && v.y <= 1.18) {
+        if (v.x > 0) {
+          segArmVertsR.push({ x: v.x, y: v.y, z: v.z });
+          if (v.y < segMinArmYR) segMinArmYR = v.y;
+        } else if (v.x < 0) {
+          segArmVertsL.push({ x: v.x, y: v.y, z: v.z });
+          if (v.y < segMinArmYL) segMinArmYL = v.y;
+        }
       }
     }
   });
@@ -439,6 +848,34 @@ export function measureModelArmBindProfile(
     }
   }
 
+  // Prefer topological segmented wrist/palm band when available (avoids finger-tip bias)
+  if (segArmVertsR.length >= 6 && Number.isFinite(segMinArmYR)) {
+    let sx = 0, sy = 0, sz = 0, sc = 0;
+    const bandLo = segMinArmYR + 0.08;
+    const bandHi = segMinArmYR + 0.24;
+    for (const sv of segArmVertsR) {
+      if (sv.y >= bandLo && sv.y <= bandHi) {
+        sx += sv.x; sy += sv.y; sz += sv.z; sc++;
+      }
+    }
+    if (sc >= 4) {
+      rHandSumX = sx; rHandSumY = sy; rHandSumZ = sz; rHandCnt = sc;
+    }
+  }
+  if (segArmVertsL.length >= 6 && Number.isFinite(segMinArmYL)) {
+    let sx = 0, sy = 0, sz = 0, sc = 0;
+    const bandLo = segMinArmYL + 0.08;
+    const bandHi = segMinArmYL + 0.24;
+    for (const sv of segArmVertsL) {
+      if (sv.y >= bandLo && sv.y <= bandHi) {
+        sx += sv.x; sy += sv.y; sz += sv.z; sc++;
+      }
+    }
+    if (sc >= 4) {
+      lHandSumX = sx; lHandSumY = sy; lHandSumZ = sz; lHandCnt = sc;
+    }
+  }
+
   const armMinY = Number.isFinite(minHandY)
     ? THREE.MathUtils.clamp(minHandY - 0.02, 0.62, 0.78)
     : 0.62;
@@ -467,7 +904,7 @@ export function measureModelArmBindProfile(
   const bindDirR = vecR.lengthSq() > 1e-4 ? vecR.normalize() : new THREE.Vector3(0.32, -0.94, -0.10).normalize();
   const bindDirL = vecL.lengthSq() > 1e-4 ? vecL.normalize() : new THREE.Vector3(-0.32, -0.94, -0.10).normalize();
 
-  return { relaxAngle, bindLen, bindDirR, bindDirL, torsoEdgeLow, armMinY };
+  return { relaxAngle, bindLen, bindDirR, bindDirL, torsoEdgeLow, armMinY, hasArmWeights };
 }
 
 export function measureModelArmRelaxAngle(
@@ -563,7 +1000,7 @@ export function attachCharacterAnimShaderToMaterial(
 
   mat.customProgramCacheKey = () => {
     const base = prevCacheKey ? prevCacheKey() : '';
-    return base ? `${base}_rp_anim_v6` : 'rp_anim_v6';
+    return base ? `${base}_rp_anim_v7` : 'rp_anim_v7';
   };
 
   mat.onBeforeCompile = (shader, renderer) => {
@@ -600,6 +1037,7 @@ export function attachCharacterAnimShaderToMaterial(
     shader.uniforms.uRpDamageWeight = sharedUniforms.uRpDamageWeight;
     shader.uniforms.uRpDamageDir = sharedUniforms.uRpDamageDir;
     shader.uniforms.uRpAdsWeight = sharedUniforms.uRpAdsWeight;
+    shader.uniforms.uRpHasArmAttr = sharedUniforms.uRpHasArmAttr;
     shader.uniforms.uRpToChar = toCharUniform;
     shader.uniforms.uRpFromChar = fromCharUniform;
 
@@ -607,6 +1045,7 @@ export function attachCharacterAnimShaderToMaterial(
       .replace(
         '#include <common>',
         `#include <common>
+attribute float aRpArmWeight;
 uniform float uRpWalkPhase;
 uniform float uRpWalkAmp;
 uniform float uRpMoveX;
@@ -636,6 +1075,7 @@ uniform float uRpActionKind;
 uniform float uRpDamageWeight;
 uniform float uRpDamageDir;
 uniform float uRpAdsWeight;
+uniform float uRpHasArmAttr;
 uniform mat4 uRpToChar;
 uniform mat4 uRpFromChar;
 float rpSmoothRev(float hi, float lo, float x) {
@@ -681,20 +1121,20 @@ vec3 rpRotateVec(vec3 v, vec3 fromDir, vec3 toDir) {
   float rpWR = smoothstep(-0.03, 0.09, rpP0.x);
   float rpSide = clamp(rpP0.x / 0.06, -1.0, 1.0);
 
-  // Anatomical masks computed from bind-pose rpP0 BEFORE limb rotations
+  // Anatomical masks computed from bind-pose rpP0 + topological aRpArmWeight attribute
   float rpAbsX = abs(rpP0.x);
   float rpTorsoEdge = mix(uRpTorsoEdgeLow, 0.170, smoothstep(0.92, 1.26, rpP0.y));
   float rpArmX = smoothstep(rpTorsoEdge, rpTorsoEdge + 0.048, rpAbsX);
   float rpArmY = smoothstep(uRpArmMinY, uRpArmMinY + 0.06, rpP0.y) * rpSmoothRev(1.52, 1.37, rpP0.y);
-  float rpArmW = rpArmX * rpArmY;
+  float rpArmW = (uRpHasArmAttr > 0.5) ? clamp(aRpArmWeight, 0.0, 1.0) : (rpArmX * rpArmY);
   float rpForearmW = rpSmoothRev(1.18, 0.90, rpP0.y) * rpArmW;
   float rpRightArmW = rpArmW * rpWR;
   float rpLeftArmW = rpArmW * rpWL;
 
   float rpHipY = 0.86;
-  float rpLegW = rpSmoothRev(0.92, 0.62, rpP0.y) * (1.0 - rpArmW * 0.85);
-  float rpKneeW = rpSmoothRev(0.56, 0.16, rpP0.y) * (1.0 - rpArmW * 0.85);
-  float rpFootW = rpSmoothRev(0.42, 0.04, rpP0.y) * (1.0 - rpArmW * 0.85);
+  float rpLegW = rpSmoothRev(0.92, 0.62, rpP0.y) * (1.0 - rpArmW);
+  float rpKneeW = rpSmoothRev(0.56, 0.16, rpP0.y) * (1.0 - rpArmW);
+  float rpFootW = rpSmoothRev(0.42, 0.04, rpP0.y) * (1.0 - rpArmW);
   float rpUpperW = smoothstep(0.84, 1.24, rpP0.y);
   float rpHeadW = smoothstep(1.46, 1.62, rpP0.y);
   float rpAboveHip = max(0.0, rpP0.y - rpHipY);
@@ -797,9 +1237,10 @@ vec3 rpRotateVec(vec3 v, vec3 fromDir, vec3 toDir) {
     );
 
     // Rigidly transform each anatomical zone without ANY vertical squash/stretch!
-    float rpIsUpper = smoothstep(0.80, 0.90, rpP0.y);
-    float rpIsShin = rpSmoothRev(0.49, 0.39, rpP0.y) * smoothstep(0.05, 0.11, rpP0.y);
-    float rpIsFoot = rpSmoothRev(0.11, 0.04, rpP0.y);
+    // Arm/hand vertices always belong to the upper body so hanging fingers never bend forward like thighs.
+    float rpIsUpper = max(smoothstep(0.80, 0.90, rpP0.y), rpArmW);
+    float rpIsShin = rpSmoothRev(0.49, 0.39, rpP0.y) * smoothstep(0.05, 0.11, rpP0.y) * (1.0 - rpArmW);
+    float rpIsFoot = rpSmoothRev(0.11, 0.04, rpP0.y) * (1.0 - rpArmW);
     float rpIsThigh = clamp(1.0 - rpIsUpper - rpIsShin - rpIsFoot, 0.0, 1.0);
 
     // Upper body: pure rigid drop (-0.42m) + slight combat hunch forward
@@ -830,9 +1271,8 @@ vec3 rpRotateVec(vec3 v, vec3 fromDir, vec3 toDir) {
       rpCrouchShin * rpIsShin +
       rpCrouchFoot * rpIsFoot;
 
-    // Blend crouch smoothly on body & legs (arms will be retargeted by exact 2-bone IK below)
-    float rpBodyCrouchBlend = rpCrouch * (1.0 - rpArmW * rpWepPose);
-    rpP = mix(rpP, rpCrouchedLegAndBody, rpBodyCrouchBlend);
+    // Apply full crouch drop to body & shoulder seam so 0 < rpArmW < 1 transitions cleanly to crouched IK joints
+    rpP = mix(rpP, rpCrouchedLegAndBody, rpCrouch);
   }
 
   // =========================================================================
@@ -845,7 +1285,7 @@ vec3 rpRotateVec(vec3 v, vec3 fromDir, vec3 toDir) {
     float rpSideTuck = rpWL * rpTuckL + rpWR * rpTuckR;
     rpP.y += rpSideTuck * rpFootW * rpAir;
     rpP.z += (0.16 + 0.05 * max(0.0, rpAscend)) * rpKneeW * rpAir;
-    float rpThighBand = rpSmoothRev(0.88, 0.62, rpP0.y) * smoothstep(0.32, 0.56, rpP0.y) * (1.0 - rpArmW * 0.85);
+    float rpThighBand = rpSmoothRev(0.88, 0.62, rpP0.y) * smoothstep(0.32, 0.56, rpP0.y) * (1.0 - rpArmW);
     rpP.z -= (0.08 * rpWL + 0.04 * rpWR) * rpThighBand * rpAir;
     rpP.z += (-0.06 + 0.05 * rpAscend) * rpAboveHip * rpUpperW * rpAir;
   }
@@ -853,7 +1293,7 @@ vec3 rpRotateVec(vec3 v, vec3 fromDir, vec3 toDir) {
   // =========================================================================
   // 4) UPPER-BODY AIM PITCH (REAL-TIME VIEW PITCH LINKED), TWIST, LEAN & RECOIL
   // =========================================================================
-  float rpNonArmUpper = rpUpperW * (1.0 - rpArmW * rpWepPose);
+  float rpNonArmUpper = rpUpperW;
   if (abs(uRpAimPitch) > 0.001 && rpNonArmUpper > 0.001) {
     // Spine/Chest pivot sits at (0, 1.08 - rpHipDrop, 0); +uRpAimPitch tilts chest & head upward
     float rpSpinePivotY = 1.08 - rpHipDrop;
@@ -948,7 +1388,7 @@ vec3 rpRotateVec(vec3 v, vec3 fromDir, vec3 toDir) {
 
     vec3 rpUpperDir = normalize(rpE - rpS);
     vec3 rpLowerDir = normalize(rpH - rpE);
-    float rpSegBlend = smoothstep(0.36, 0.64, rpT);
+    float rpSegBlend = smoothstep(0.28, 0.72, rpT);
     vec3 rpCurDir = normalize(mix(rpUpperDir, rpLowerDir, rpSegBlend));
 
     // Preserve arm cross-section thickness without pinching via Rodrigues parallel transport
@@ -975,6 +1415,7 @@ export function attachCharacterAnimShaderToHierarchy(
 ): void {
   const toChar = new THREE.Matrix4();
   const fromChar = new THREE.Matrix4();
+  let attachedArmWeights = false;
 
   visualGroup.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
@@ -986,11 +1427,18 @@ export function attachCharacterAnimShaderToHierarchy(
     } else {
       fromChar.copy(toChar).invert();
     }
+    if (obj.geometry && ensureCharacterArmWeights(obj.geometry, toChar)) {
+      attachedArmWeights = true;
+    }
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
     for (const m of mats) {
       if (m) attachCharacterAnimShaderToMaterial(m, sharedUniforms, toChar, fromChar);
     }
   });
+
+  if (attachedArmWeights) {
+    sharedUniforms.uRpHasArmAttr.value = 1.0;
+  }
 }
 
 // ============================================================================
@@ -1661,6 +2109,7 @@ export class CharacterAnimationController {
     this.uniforms.uRpArmBindDirL.value.copy(profile.bindDirL);
     this.uniforms.uRpTorsoEdgeLow.value = profile.torsoEdgeLow;
     this.uniforms.uRpArmMinY.value = profile.armMinY;
+    this.uniforms.uRpHasArmAttr.value = profile.hasArmWeights ? 1.0 : 0.0;
     attachCharacterAnimShaderToHierarchy(root, visualGroup, this.uniforms);
     this.backendMode = 'vertex-shader';
     return this.backendMode;
