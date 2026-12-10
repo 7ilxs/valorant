@@ -3,7 +3,7 @@ import { AGENTS, WEAPONS } from '../game/constants';
 import { MAPS_DATA } from '../game/mapsData';
 import { ChatMessage, SpectatorCameraMode } from '../game/netTypes';
 import { HudSnapshot, ScoreboardEntry } from '../game/types';
-import { OfficialAgentImg, OfficialWeaponIcon } from './ValorantArt';
+import { OfficialAgentImg, OfficialWeaponIcon, shouldFlipAgentIconTowardCenter } from './ValorantArt';
 
 interface SpectatorOverlayProps {
   hud: HudSnapshot;
@@ -104,7 +104,8 @@ const SpectatorOverlayInner: React.FC<SpectatorOverlayProps> = ({
           agentId={p.agentId}
           variant="display"
           alt={ag.nameJa}
-          className="h-8 w-8 shrink-0 border border-white/15 bg-[#152432] object-cover object-top"
+          flipX={shouldFlipAgentIconTowardCenter(p.agentId, isTeal ? 'left' : 'right')}
+          className="h-8 w-8 shrink-0 border border-white/15 bg-[#152432] object-contain object-bottom"
         />
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-1 text-xs">

@@ -23,7 +23,11 @@ import {
   resolveEnemyHighlightHex,
 } from '../src/game/constants.ts';
 import { getWeaponMuzzleFlashProfile } from '../src/game/ballisticEffects.ts';
-import { getAgentFlashPalette, getFlashOverlayStyle } from '../src/components/ValorantArt.tsx';
+import {
+  getAgentFlashPalette,
+  getFlashOverlayStyle,
+  shouldFlipAgentIconTowardCenter,
+} from '../src/components/ValorantArt.tsx';
 import {
   decodeValorantCrosshairCode,
   encodeValorantCrosshairCode,
@@ -2612,6 +2616,24 @@ describe('Matchmaking & 11-Map 3D Pool: Random Map Selection, Random Sides, PvP 
     );
 
     transport.disconnect();
+  });
+
+  it('mirrors agent icons horizontally so both left and right sides face toward screen center', () => {
+    for (const agId of ['jett', 'sova', 'sage', 'phoenix', 'hush', 'miks', 'oishi', 'ube', 'ito'] as const) {
+      assert.equal(
+        shouldFlipAgentIconTowardCenter(agId, 'left'),
+        false,
+        `${agId} naturally faces right so left side stays unflipped toward center`
+      );
+      assert.equal(
+        shouldFlipAgentIconTowardCenter(agId, 'right'),
+        true,
+        `${agId} naturally faces right so right side must flip horizontally toward center`
+      );
+    }
+    // Cypher's official displayicon faces left natively, so left flips and right stays unflipped
+    assert.equal(shouldFlipAgentIconTowardCenter('cypher', 'left'), true);
+    assert.equal(shouldFlipAgentIconTowardCenter('cypher', 'right'), false);
   });
 });
 

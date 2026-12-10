@@ -212,12 +212,12 @@
       },
       "useSeparateAdsCrosshair": false,
       "useSeparateSniperCrosshair": false,
-      "graphicsQuality": "auto",
-      "graphicsPreset": "high",
-      "shadowQuality": "high",
-      "bloomEnabled": true,
+      "graphicsQuality": "very_low",
+      "graphicsPreset": "competitive",
+      "shadowQuality": "off",
+      "bloomEnabled": false,
       "antialiasEnabled": true,
-      "particleQuality": "high",
+      "particleQuality": "low",
       "drawDistance": "far",
       "perfMonitorMode": "off",
       "keybinds": {
@@ -252,7 +252,7 @@
         "menu": "Escape"
       },
       "fpsLimit": 0,
-      "resolutionScale": 1,
+      "resolutionScale": 0.9,
       "minimapSize": 212,
       "minimapZoom": 1,
       "minimapRotate": false,
@@ -279,6 +279,6 @@
       "groundGridOverlay": false,
       "botDifficulty": "normal"
     },
-    "updatedAt": 1796800911640
+    "updatedAt": 1796876831025
   }
 }

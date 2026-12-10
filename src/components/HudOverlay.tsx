@@ -26,6 +26,7 @@ import {
   OfficialAgentImg,
   OfficialWeaponIcon,
   ShieldCrestSvg,
+  shouldFlipAgentIconTowardCenter,
   SpikeIconSvg,
   ValorantFlashScreenOverlay,
   ValorantKillMedallionSvg,
@@ -235,6 +236,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             agentId={p.agentId}
             variant="display"
             alt={ag.nameJa}
+            flipX={shouldFlipAgentIconTowardCenter(p.agentId, isAllySide ? 'left' : 'right')}
             className={`h-full w-full object-contain object-bottom val-icon-shadow ${
               p.alive ? '' : 'grayscale brightness-50'
             }`}
@@ -532,7 +534,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   borderBottom: '1px solid rgba(255, 255, 255, 0.12)',
                 }}
               >
-                <div className="hidden items-center gap-1 md:flex">
+                <div className="hidden items-center gap-1 sm:flex">
                   {leftRoster.slice(0, 5).map((p) => renderPortraitTile(p, true))}
                 </div>
                 <span className="min-w-[24px] text-center font-valorant text-[26px] font-bold leading-none text-white tabular-nums val-text-shadow">
@@ -635,7 +637,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 <span className="min-w-[24px] text-center font-valorant text-[26px] font-bold leading-none text-white tabular-nums val-text-shadow">
                   {rightScore}
                 </span>
-                <div className="hidden items-center gap-1 md:flex">
+                <div className="hidden items-center gap-1 sm:flex">
                   {rightRoster.slice(0, 5).map((p) => renderPortraitTile(p, false))}
                 </div>
               </div>
@@ -687,6 +689,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 agentId={killerAgent}
                 variant="display"
                 alt={entry.killerName}
+                flipX={shouldFlipAgentIconTowardCenter(killerAgent, 'left')}
                 className="h-6 w-6 bg-black/25 object-contain object-bottom val-icon-shadow"
               />
               <span className="font-sans text-[11px] font-semibold tracking-wide text-white">
@@ -741,6 +744,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 agentId={victimAgent}
                 variant="display"
                 alt={entry.victimName}
+                flipX={shouldFlipAgentIconTowardCenter(victimAgent, 'right')}
                 className="h-6 w-6 bg-black/25 object-contain object-bottom val-icon-shadow"
               />
             </div>
@@ -1091,11 +1095,127 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           )}
 
           {hud.playerAgent === 'hush' && (hud.hushTelekinesisCd ?? 0) > 0 && (
-            <div
-              className="border border-pink-400/60 px-3 py-1 font-mono text-[10px] font-bold text-pink-200 tabular-nums"
-              style={{ backgroundColor: 'rgba(30, 12, 24, 0.88)' }}
-            >
+            <div className="border border-pink-400/60 bg-[#1e0c18]/90 px-3 py-1 font-mono text-[10px] font-bold text-pink-200 tabular-nums">
               TELEKINESIS [F] · CD {Math.ceil(hud.hushTelekinesisCd ?? 0)}s
+            </div>
+          )}
+
+          {hud.playerAgent === 'hush' && hud.hushTelekinesisTargetLabel && (hud.hushTelekinesisCd ?? 0) <= 0 && (
+            <div className="border border-pink-400 bg-[#2a0f22]/95 px-3.5 py-1 text-xs font-bold text-pink-200 shadow-lg">
+              テレキネシス — {hud.hushTelekinesisTargetLabel}
+            </div>
+          )}
+
+          {hud.armedAbility && (
+            <div className="flex items-center gap-2.5 border border-cyan-400/85 bg-[#0b1522]/95 px-3.5 py-1.5 text-xs shadow-lg">
+              <span className="border border-cyan-300/80 bg-cyan-400/20 px-1.5 py-0.5 font-mono text-[10px] font-black text-cyan-200">
+                {hud.armedAbility.key}
+              </span>
+              <span className="font-bold text-white">{hud.armedAbility.nameJa}</span>
+              <span className="text-cyan-200">{hud.armedAbility.hintJa}</span>
+              <span className="font-mono text-[10px] text-slate-400">[1-3] 解除</span>
+            </div>
+          )}
+
+          {!hud.armedAbility && hud.duelistHudState?.statusHintJa && (
+            <div className="border border-amber-300/75 bg-[#0d1624]/92 px-3.5 py-1 text-xs font-semibold text-amber-100 shadow-md">
+              {hud.duelistHudState.statusHintJa}
+            </div>
+          )}
+
+          {hud.duelistHudState && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {hud.duelistHudState.phoenixUltRemainingSec !== undefined && (
+                <div className="border border-orange-400 bg-[#2a120a]/92 px-2.5 py-1 font-mono text-[11px] font-bold text-orange-200 tabular-nums">
+                  RUN IT BACK {hud.duelistHudState.phoenixUltRemainingSec.toFixed(1)}s
+                </div>
+              )}
+              {hud.duelistHudState.jettTailwindRemainingSec !== undefined && (
+                <div className="border border-sky-400 bg-[#0b1c2c]/92 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-200 tabular-nums">
+                  TAILWIND {hud.duelistHudState.jettTailwindRemainingSec.toFixed(1)}s [E]
+                </div>
+              )}
+              {hud.duelistHudState.jettKnivesRemaining !== undefined && (
+                <div className="border border-cyan-300 bg-[#0a1d2b]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-cyan-200 tabular-nums">
+                  BLADE STORM {hud.duelistHudState.jettKnivesRemaining}/5
+                </div>
+              )}
+              {hud.duelistHudState.razeRocketRemainingSec !== undefined && (
+                <div className="border border-orange-400 bg-[#291308]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-orange-200 tabular-nums">
+                  SHOWSTOPPER {hud.duelistHudState.razeRocketRemainingSec.toFixed(1)}s
+                </div>
+              )}
+              {hud.duelistHudState.reynaSoulOrbAvailable && (
+                <div className="border border-fuchsia-400 bg-[#240d2b]/95 px-2.5 py-1 text-[11px] font-bold text-fuchsia-200">
+                  ソウルオーブ出現中 — [Q] デバウアー / [E] ディスミス
+                </div>
+              )}
+              {hud.duelistHudState.reynaEmpressRemainingSec !== undefined && (
+                <div className="border border-purple-400 bg-[#260b30]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-purple-200 tabular-nums">
+                  EMPRESS {hud.duelistHudState.reynaEmpressRemainingSec.toFixed(1)}s
+                </div>
+              )}
+              {hud.duelistHudState.yoruDriftRemainingSec !== undefined && (
+                <div className="border border-blue-400 bg-[#0b1633]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-blue-200 tabular-nums">
+                  DIMENSIONAL DRIFT {hud.duelistHudState.yoruDriftRemainingSec.toFixed(1)}s
+                </div>
+              )}
+              {hud.duelistHudState.neonBatteryPct !== undefined && (
+                <div className="w-44 border border-sky-400/65 bg-[#09192b]/92 px-3 py-1 text-center">
+                  <div className="flex items-center justify-between font-mono text-[10px] font-bold text-sky-300 tabular-nums">
+                    <span>
+                      {hud.duelistHudState.neonOverdriveRemainingSec !== undefined
+                        ? `OVERDRIVE ${hud.duelistHudState.neonOverdriveRemainingSec.toFixed(1)}s`
+                        : hud.duelistHudState.neonHighGearActive
+                        ? 'HIGH GEAR ON'
+                        : 'ENERGY'}
+                    </span>
+                    <span>
+                      {hud.duelistHudState.neonBatteryPct}% · SLIDE {hud.duelistHudState.neonSlideCharges ?? 0}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full bg-black/50">
+                    <div
+                      className={`h-full transition-all ${
+                        hud.duelistHudState.neonHighGearActive || hud.duelistHudState.neonOverdriveRemainingSec !== undefined
+                          ? 'bg-cyan-300'
+                          : 'bg-sky-500'
+                      }`}
+                      style={{ width: `${hud.duelistHudState.neonBatteryPct}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {hud.duelistHudState.isoFocusRemainingSec !== undefined && (
+                <div className="border border-violet-300 bg-[#1e1033]/92 px-2.5 py-1 font-mono text-[11px] font-bold text-violet-200 tabular-nums">
+                  FOCUS {hud.duelistHudState.isoFocusRemainingSec.toFixed(1)}s
+                </div>
+              )}
+              {hud.duelistHudState.isoFlowRemainingSec !== undefined && (
+                <div className="border border-purple-400 bg-[#201038]/92 px-2.5 py-1 font-mono text-[11px] font-bold text-purple-200 tabular-nums">
+                  DOUBLE TAP {hud.duelistHudState.isoFlowRemainingSec.toFixed(1)}s
+                </div>
+              )}
+              {hud.duelistHudState.isoShieldActive && (
+                <div className="border border-fuchsia-300 bg-[#2a1242]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-fuchsia-200">
+                  SHIELD ACTIVE
+                </div>
+              )}
+              {hud.duelistHudState.waylayRefractRemainingSec !== undefined && (
+                <div className="border border-cyan-400 bg-[#0b202c]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-cyan-200 tabular-nums">
+                  REFRACT {hud.duelistHudState.waylayRefractRemainingSec.toFixed(1)}s [E]
+                </div>
+              )}
+              {hud.duelistHudState.hushFlashStandbySec !== undefined && (
+                <div className="border border-pink-400 bg-[#2a0f22]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-pink-200 tabular-nums">
+                  FLASH STANDBY {hud.duelistHudState.hushFlashStandbySec.toFixed(1)}s [Q]
+                </div>
+              )}
+              {hud.duelistHudState.hushPullStandbySec !== undefined && (
+                <div className="border border-pink-400 bg-[#2a0f22]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-pink-200 tabular-nums">
+                  PULL STANDBY {hud.duelistHudState.hushPullStandbySec.toFixed(1)}s [E]
+                </div>
+              )}
             </div>
           )}
 

@@ -831,11 +831,51 @@ export interface HudSnapshot {
   levitateActive?: boolean;
   abilityImmuneActive?: boolean;
   hushTelekinesisCd?: number;
+  hushTelekinesisTargetLabel?: string | null;
   harborCoveShieldReady?: boolean;
   decayAmount?: number;
   viperFuel?: number;
   isoDuelActive?: boolean;
   supportBuffActive?: boolean;
+  armedAbility?: {
+    key: AbilityKey;
+    abilityId: string;
+    nameJa: string;
+    hintJa: string;
+    remainingSec?: number;
+  } | null;
+  duelistHudState?: {
+    /** Active hint for 2-stage / deployed / standby abilities */
+    statusHintJa?: string | null;
+    /** Jett E 12s Tailwind window */
+    jettTailwindRemainingSec?: number;
+    /** Jett X Blade Storm remaining knives (1..5) */
+    jettKnivesRemaining?: number;
+    jettKnivesEquipped?: boolean;
+    /** Raze X Showstopper remaining time */
+    razeRocketRemainingSec?: number;
+    /** Phoenix X Run It Back remaining time */
+    phoenixUltRemainingSec?: number;
+    /** Reyna active Soul Orb ready indicator + Empress timer */
+    reynaSoulOrbAvailable?: boolean;
+    reynaEmpressRemainingSec?: number;
+    /** Yoru X Dimensional Drift remaining time */
+    yoruDriftRemainingSec?: number;
+    /** Neon E Battery 0..100 + High Gear active + Slide charges + Overdrive timer */
+    neonBatteryPct?: number;
+    neonHighGearActive?: boolean;
+    neonSlideCharges?: number;
+    neonOverdriveRemainingSec?: number;
+    /** Iso C Double Tap focus / flow / shield */
+    isoFocusRemainingSec?: number;
+    isoFlowRemainingSec?: number;
+    isoShieldActive?: boolean;
+    /** Waylay E Refract remaining time */
+    waylayRefractRemainingSec?: number;
+    /** Hush Q / E 8s standby timers */
+    hushFlashStandbySec?: number;
+    hushPullStandbySec?: number;
+  } | null;
   ultPoints?: number;
   ultMaxPoints?: number;
   fps?: number;

@@ -183,6 +183,14 @@ import {
 } from './systems/statusEffects';
 import { MATCH_RULE_CONSTANTS } from './systems/matchRules';
 import { globalMapMarkerRegistry } from './systems/mapMarkers';
+import {
+  DUELIST_CONSTANTS,
+  getDuelistControlConfig,
+  getJettKnifeDamage,
+  getNeonOverdriveDamage,
+  isDuelistAgent,
+  stepNeonBattery,
+} from './duelistAbilities';
 
 interface ActiveTracer {
   mesh: THREE.Mesh;
@@ -250,7 +258,30 @@ interface ActiveProjectile {
   ownerName: string;
   spec: AbilitySpec;
   bouncesLeft?: number;
+  bouncedCount?: number;
   guided?: boolean;
+  holdKeyToGuide?: 'ability1' | 'fire';
+  recastGuided?: boolean;
+  curveLateral?: number;
+  maxAirTimeBeforeDrop?: number;
+  airTime?: number;
+  droppedStraight?: boolean;
+  requireBounceToFlash?: boolean;
+  postBounceFuseSec?: number;
+  stickySatchel?: boolean;
+  stuckToSurface?: boolean;
+  delayedSubCluster?: boolean;
+  traveledDist?: number;
+  maxRange?: number;
+  piercesWalls?: boolean;
+  isBlazeWallBuilder?: boolean;
+  blazeSegmentsLeft?: number;
+  blazeSegAccum?: number;
+  isNeonRelay?: boolean;
+  isHushDisplacement?: boolean;
+  isWaylaySaturate?: boolean;
+  isReynaLeer?: boolean;
+  abilityId?: string;
   ownerIsLocal?: boolean;
   sourceAbilityKey?: AbilityKey;
   casterAgentId?: AgentId;
@@ -317,6 +348,15 @@ interface ActiveSeeker {
   ownerIsLocal?: boolean;
   recoverableKey?: AbilityKey;
   guided?: boolean;
+  abilityId?: string;
+  isBoomBot?: boolean;
+  lockedTargetId?: string | null;
+  warnTimer?: number;
+  isYoruDecoy?: boolean;
+  dormant?: boolean;
+  hp?: number;
+  maxHp?: number;
+  deployableId?: string;
 }
 
 interface ActiveCurtainWall {
@@ -326,6 +366,8 @@ interface ActiveCurtainWall {
   normalZ: number;
   halfLen: number;
   life: number;
+  maxLife?: number;
+  fadeDuration?: number;
   dps: number;
   ownerTeam: Team;
   ownerName: string;
@@ -333,6 +375,8 @@ interface ActiveCurtainWall {
   velZ: number;
   tickAccum: number;
   healsOwner?: boolean;
+  residualHealOwner?: boolean;
+  blocksBullets?: boolean;
   ownerIsLocal?: boolean;
   slowFactor?: number;
   applyDecay?: number;
@@ -978,11 +1022,81 @@ export class TacticalGameEngine {
   private miksPulseHealMode = false;
   private miksHarmonizeTimer = 0;
   private hushTelekinesisCd = 0;
+  private hushTelekinesisTargetLabel: string | null = null;
   private gekkoOrbs: Array<{
     abilityKey: AbilityKey;
     pos: THREE.Vector3;
     mesh: THREE.Mesh;
     life: number;
+  }> = [];
+
+  // Patch 13.11 Duelist Exact Equip/Active/Multi-Stage State
+  private armedAbility: {
+    key: AbilityKey;
+    abilityId: string;
+    nameJa: string;
+    hintJa: string;
+    expireTimer?: number;
+  } | null = null;
+  private phoenixResidualHealTimer = 0;
+  private jettTailwindWindowTimer = 0;
+  private jettKnivesRemaining = 0;
+  private jettKnivesEquipped = false;
+  private razeRocketTimer = 0;
+  private razeRocketEquipped = false;
+  private reynaSoulOrbs: Array<{ id: string; pos: THREE.Vector3; life: number; mesh: THREE.Mesh }> = [];
+  private reynaDevourTether: { orbPos: THREE.Vector3; timer: number; mesh: THREE.Mesh } | null = null;
+  private reynaOverhealDecayDelay = 0;
+  private reynaDismissTimer = 0;
+  private reynaEmpressTimer = 0;
+  private reynaLeerEyes: Array<{
+    id: string;
+    pos: THREE.Vector3;
+    life: number;
+    hp: number;
+    ownerTeam: Team;
+    mesh: THREE.Mesh;
+  }> = [];
+  private yoruGatecrashOrb: {
+    pos: THREE.Vector3;
+    vel: THREE.Vector3;
+    moving: boolean;
+    timer: number;
+    mesh: THREE.Mesh;
+    hp: number;
+    depId: string;
+  } | null = null;
+  private yoruDriftTimer = 0;
+  private neonBattery = 100;
+  private neonHighGearActive = false;
+  private neonSlideCharges = 1;
+  private neonSlideKillProgress = 0;
+  private neonSlideTimer = 0;
+  private neonSlideDir = new THREE.Vector3();
+  private neonOverdriveTimer = 0;
+  private neonOverdriveBeamCooldown = 0;
+  private isoFocusTimer = 0;
+  private isoFlowTimer = 0;
+  private isoEnergyOrbs: Array<{ id: string; pos: THREE.Vector3; life: number; mesh: THREE.Mesh }> = [];
+  private waylaySecondDashPending: { delay: number; speed: number; duration: number } | null = null;
+  private waylaySpeedBoostTimer = 0;
+  private hushFlowHover: { timer: number; anchorPos: THREE.Vector3 } | null = null;
+  private hushFlowLeapTimer = 0;
+  private hushStandbyOrbs: {
+    Q?: { timer: number; mesh: THREE.Mesh };
+    E?: { timer: number; mesh: THREE.Mesh };
+  } = {};
+  private delayedExplosions: Array<{
+    timer: number;
+    pos: THREE.Vector3;
+    kind: 'neon_stun' | 'raze_sub' | 'waylay_saturate' | 'waylay_x' | 'yoru_decoy_flash';
+    ownerTeam: Team;
+    ownerName: string;
+    yaw?: number;
+    dir?: THREE.Vector3;
+    spec: AbilitySpec;
+    casterAgentId?: AgentId;
+    ringMesh?: THREE.Mesh;
   }> = [];
 
   private customModsCache = {
@@ -4905,6 +5019,57 @@ export class TacticalGameEngine {
     this.anchorBeacons.clear();
     this.gekkoOrbs.forEach((o) => this.disposeObj(o.mesh));
     this.gekkoOrbs = [];
+    this.armedAbility = null;
+    this.phoenixResidualHealTimer = 0;
+    this.jettTailwindWindowTimer = 0;
+    this.jettKnivesRemaining = 0;
+    this.jettKnivesEquipped = false;
+    this.razeRocketTimer = 0;
+    this.razeRocketEquipped = false;
+    this.reynaSoulOrbs.forEach((o) => this.disposeObj(o.mesh));
+    this.reynaSoulOrbs = [];
+    if (this.reynaDevourTether) {
+      this.disposeObj(this.reynaDevourTether.mesh);
+      this.reynaDevourTether = null;
+    }
+    this.reynaOverhealDecayDelay = 0;
+    this.reynaDismissTimer = 0;
+    this.reynaEmpressTimer = 0;
+    this.reynaLeerEyes.forEach((e) => this.disposeObj(e.mesh));
+    this.reynaLeerEyes = [];
+    if (this.yoruGatecrashOrb) {
+      this.disposeObj(this.yoruGatecrashOrb.mesh);
+      this.yoruGatecrashOrb = null;
+    }
+    this.yoruDriftTimer = 0;
+    this.neonBattery = 100;
+    this.neonHighGearActive = false;
+    this.neonSlideCharges = 1;
+    this.neonSlideKillProgress = 0;
+    this.neonSlideTimer = 0;
+    this.neonOverdriveTimer = 0;
+    this.neonOverdriveBeamCooldown = 0;
+    this.isoFocusTimer = 0;
+    this.isoFlowTimer = 0;
+    this.isoEnergyOrbs.forEach((o) => this.disposeObj(o.mesh));
+    this.isoEnergyOrbs = [];
+    this.waylaySecondDashPending = null;
+    this.waylaySpeedBoostTimer = 0;
+    this.hushFlowHover = null;
+    this.hushFlowLeapTimer = 0;
+    if (this.hushStandbyOrbs.Q) {
+      this.disposeObj(this.hushStandbyOrbs.Q.mesh);
+      delete this.hushStandbyOrbs.Q;
+    }
+    if (this.hushStandbyOrbs.E) {
+      this.disposeObj(this.hushStandbyOrbs.E.mesh);
+      delete this.hushStandbyOrbs.E;
+    }
+    this.delayedExplosions.forEach((ex) => {
+      if (ex.ringMesh) this.disposeObj(ex.ringMesh);
+    });
+    this.delayedExplosions = [];
+    this.hushTelekinesisTargetLabel = null;
 
     if (this.reconWaveMesh) {
       this.disposeObj(this.reconWaveMesh);
@@ -5347,6 +5512,11 @@ export class TacticalGameEngine {
     if (this.isReloading) {
       this.resetViewModelReloadPose(this.activeViewModel);
     }
+    // Equipping a weapon cancels armed abilities, stows Jett X knives / Raze X rocket, and exits Neon High Gear
+    this.armedAbility = null;
+    this.jettKnivesEquipped = false;
+    this.razeRocketEquipped = false;
+    this.neonHighGearActive = false;
     this.activeSlot = slot;
     this.isReloading = false;
     this.prevReloading = false;
@@ -5364,7 +5534,9 @@ export class TacticalGameEngine {
     this.updateCameraFov();
 
     const wId = this.getCurrentWeaponId();
-    this.equipTimer = WEAPONS[wId].equipTime;
+    const empressEquipMult =
+      this.reynaEmpressTimer > 0 ? DUELIST_CONSTANTS.reyna.empressHandlingMult : 1.0;
+    this.equipTimer = WEAPONS[wId].equipTime * empressEquipMult;
     if (this.mode === 'practice') {
       this.practiceController.setWeaponUsed(wId);
     }
@@ -5619,19 +5791,86 @@ export class TacticalGameEngine {
   private triggerPrimaryFirePress() {
     this.mouseDownLeft = true;
     this.inspectTimer = 0;
-    if (this.playerAlive) {
-      const wId = this.getCurrentWeaponId();
-      const cfg = WEAPONS[wId];
-      const adsBurst = this.isAds && (cfg.altFireMode === 'burst3' || cfg.altFireMode === 'burst4');
-      this.tryPlayerFire(adsBurst, false);
+    if (!this.playerAlive) return;
+
+    // 1. Hush X (Suspension) orb in flight -> LMB detonates immediately
+    if (this.playerAgent === 'hush') {
+      const flyingOrb = this.projectiles.find((p) => p.kind === 'levitate_orb' && p.ownerIsLocal);
+      if (flyingOrb) {
+        flyingOrb.life = 0;
+        return;
+      }
     }
+
+    // 2. Armed Duelist ability -> LMB executes primary cast
+    if (this.armedAbility) {
+      this.handleArmedAbilityFire('primary');
+      return;
+    }
+
+    // 3. Active Duelist ultimate weapon modes
+    if (this.jettKnivesEquipped && this.jettKnivesRemaining > 0) {
+      this.fireJettBladeStorm(false);
+      return;
+    }
+    if (this.razeRocketEquipped && this.razeRocketTimer > 0) {
+      this.fireRazeShowstopper();
+      return;
+    }
+    if (this.neonOverdriveTimer > 0) {
+      this.fireNeonOverdriveBeam();
+      return;
+    }
+
+    // 4. Cannot fire normal weapons during Reyna Dismiss, Yoru Dimensional Drift, Neon High Gear, or Levitation
+    if (
+      this.reynaDismissTimer > 0 ||
+      this.yoruDriftTimer > 0 ||
+      this.neonHighGearActive ||
+      this.playerLevitateTimer > 0
+    ) {
+      return;
+    }
+
+    const wId = this.getCurrentWeaponId();
+    const cfg = WEAPONS[wId];
+    const adsBurst = this.isAds && (cfg.altFireMode === 'burst3' || cfg.altFireMode === 'burst4');
+    this.tryPlayerFire(adsBurst, false);
   }
 
   private triggerAdsOrAltFirePress() {
     this.inspectTimer = 0;
+    if (!this.playerAlive) return;
+
+    // 1. Armed Duelist ability -> RMB executes alt cast (underhand, right curve, stationary, standby, single dash, etc.)
+    if (this.armedAbility) {
+      this.handleArmedAbilityFire('secondary');
+      return;
+    }
+
+    // 2. Jett X Blade Storm -> RMB fires all remaining knives simultaneously with spread
+    if (this.jettKnivesEquipped && this.jettKnivesRemaining > 0) {
+      this.fireJettBladeStorm(true);
+      return;
+    }
+
+    // 3. Neon High Gear / Overdrive -> RMB directional Slide
+    if (this.playerAgent === 'neon' && (this.neonHighGearActive || this.neonOverdriveTimer > 0)) {
+      this.tryNeonSlide();
+      return;
+    }
+
+    if (
+      this.reynaDismissTimer > 0 ||
+      this.yoruDriftTimer > 0 ||
+      this.razeRocketEquipped ||
+      this.playerLevitateTimer > 0
+    ) {
+      return;
+    }
+
     const wId = this.getCurrentWeaponId();
     const cfg = WEAPONS[wId];
-    if (!this.playerAlive) return;
 
     if (cfg.hasScope) {
       if (!this.isScoped) {
@@ -5772,6 +6011,12 @@ export class TacticalGameEngine {
       audioEngine.playUiClick(true);
     }
     if (e.code === 'KeyF') {
+      // Yoru C (dormant Fakeout orb) & Yoru E (Gatecrash fake warp) F-key interactions
+      if (this.playerAlive && this.playerAgent === 'yoru') {
+        if (this.tryYoruInteractF()) {
+          return;
+        }
+      }
       if (this.tryPickupNearbyWeapon()) {
         return;
       }
@@ -6008,7 +6253,12 @@ export class TacticalGameEngine {
     if (this.magAmmo[wId] >= cfg.magSize || this.reserveAmmo[wId] <= 0) return;
     this.isReloading = true;
     this.inspectTimer = 0;
-    const baseReload = this.overclockTimer > 0 ? cfg.reloadTime * 0.68 : cfg.reloadTime;
+    const baseReload =
+      this.reynaEmpressTimer > 0
+        ? cfg.reloadTime * DUELIST_CONSTANTS.reyna.empressHandlingMult
+        : this.overclockTimer > 0
+        ? cfg.reloadTime * 0.68
+        : cfg.reloadTime;
     this.reloadTimer = baseReload * this.customModsCache.reloadMult;
     this.reloadTotalDuration = Math.max(0.4, this.reloadTimer);
     this.activeViewModel?.playGlbClip?.('reload', this.reloadTotalDuration);
@@ -6054,6 +6304,12 @@ export class TacticalGameEngine {
         ? this.practiceController.getConfig().infiniteAbilities !== false
         : Boolean(this.customMatchConfig?.infiniteAbilities);
     if (!state) return;
+
+    // Exact Patch 13.11 Duelist activation, equip/arm, 2-stage, standby & recast controls
+    if (isDuelistAgent(this.playerAgent)) {
+      this.triggerDuelistAbility(key, def, state, infiniteAbil);
+      return;
+    }
 
     // Hush X (Suspension) early recast detonation while guided orb is in flight
     if (def.id === 'hush_x' && this.playerAlive) {
@@ -6171,6 +6427,1622 @@ export class TacticalGameEngine {
       def.effect,
       key
     );
+  }
+
+  private consumeAbilityCharge(
+    key: AbilityKey,
+    def: (typeof AGENTS)[AgentId]['abilities'][number],
+    state: AbilityChargeState,
+    infiniteAbil: boolean
+  ): boolean {
+    if (!infiniteAbil && (state.charges <= 0 || state.cooldownRemaining > 0)) {
+      audioEngine.playUiClick(false);
+      return false;
+    }
+    if (!infiniteAbil) {
+      state.charges = Math.max(0, state.charges - 1);
+      state.cooldownRemaining = def.cooldown;
+      if (def.sharedPoolKey === 'QE') {
+        const peerKey: AbilityKey = key === 'Q' ? 'E' : 'Q';
+        const peer = this.abilities.find((a) => a.key === peerKey);
+        if (peer) peer.charges = state.charges;
+      }
+      if (key === 'X') {
+        this.ultPoints = 0;
+      }
+    }
+    if (this.mode !== 'practice') {
+      this.matchAbilityUsage[key] = (this.matchAbilityUsage[key] ?? 0) + 1;
+    }
+    if (this.isMultiplayer) {
+      _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+      _dir.set(0, 0, -1).applyEuler(_euler).normalize();
+      this.netClient?.send({
+        type: 'player:ability',
+        abilityId: def.id,
+        effect: def.effect,
+        pos: { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
+        dir: { x: _dir.x, y: _dir.y, z: _dir.z },
+        yaw: this.playerYaw,
+      });
+    }
+    return true;
+  }
+
+  private getPlayerLookDir(): THREE.Vector3 {
+    _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+    return new THREE.Vector3(0, 0, -1).applyEuler(_euler).normalize();
+  }
+
+  private triggerDuelistAbility(
+    key: AbilityKey,
+    def: (typeof AGENTS)[AgentId]['abilities'][number],
+    state: AbilityChargeState,
+    infiniteAbil: boolean
+  ) {
+    if (!this.playerAlive) return;
+    const ctrl = getDuelistControlConfig(def.id);
+    const spec = getAbilitySpec(def.id, def.effect);
+    const lookDir = this.getPlayerLookDir();
+
+    // --- 1. ACTIVE RECAST / SECOND-STAGE / TOGGLE ACTIONS (no extra charge consumed) ---
+
+    // Jett E (Tailwind): 2nd E during 12s window -> instant high-speed horizontal dash!
+    if (def.id === 'jett_e' && this.jettTailwindWindowTimer > 0) {
+      this.jettTailwindWindowTimer = 0;
+      const moveX = (this.isActionHeld('moveRight') ? 1 : 0) - (this.isActionHeld('moveLeft') ? 1 : 0);
+      const moveZ = (this.isActionHeld('moveBackward') ? 1 : 0) - (this.isActionHeld('moveForward') ? 1 : 0);
+      _forward.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+      _right.set(Math.cos(this.playerYaw), 0, -Math.sin(this.playerYaw));
+      this.dashVel.set(0, 0, 0);
+      if (moveX === 0 && moveZ === 0) this.dashVel.copy(_forward);
+      else this.dashVel.addScaledVector(_forward, -moveZ).addScaledVector(_right, moveX).normalize();
+      this.dashVel.multiplyScalar(DUELIST_CONSTANTS.jett.tailwindDashSpeed);
+      this.dashTimer = DUELIST_CONSTANTS.jett.tailwindDashDurationSec;
+      this.dashSpeedEffect = 1.0;
+      audioEngine.playAbility('dash');
+      this.emitHud();
+      return;
+    }
+
+    // Jett X (Blade Storm): Re-equip remaining knives if already activated this round
+    if (def.id === 'jett_x' && this.jettKnivesRemaining > 0) {
+      this.armedAbility = null;
+      this.jettKnivesEquipped = true;
+      this.isScoped = false;
+      this.isAds = false;
+      this.updateCameraFov();
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+
+    // Raze Q (Blast Pack): Recast Q while a satchel is in flight or stuck -> instant detonation!
+    if (def.id === 'raze_q') {
+      const satchelIdx = this.projectiles.findIndex(
+        (p) => p.stickySatchel && p.ownerIsLocal && p.abilityId === 'raze_q'
+      );
+      if (satchelIdx >= 0) {
+        const sat = this.projectiles[satchelIdx];
+        this.detonateRazeBlastPack(sat.pos.clone(), sat.ownerTeam, sat.ownerName, sat.spec, true);
+        this.disposeObj(sat.mesh);
+        this.projectiles.splice(satchelIdx, 1);
+        this.emitHud();
+        return;
+      }
+    }
+
+    // Raze X (Showstopper): Re-equip rocket launcher if timer still active
+    if (def.id === 'raze_x' && this.razeRocketTimer > 0) {
+      this.armedAbility = null;
+      this.razeRocketEquipped = true;
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+
+    // Yoru E (Gatecrash): Recast E while portal orb is active -> short recovery then warp!
+    if (def.id === 'yoru_e' && this.yoruGatecrashOrb) {
+      const orb = this.yoruGatecrashOrb;
+      this.playerPos.set(
+        orb.pos.x,
+        this.getSupportHeight(orb.pos.x, orb.pos.z, orb.pos.y + 2.0, PLAYER_RADIUS),
+        orb.pos.z
+      );
+      this.playerVel.set(0, 0, 0);
+      this.dashSpeedEffect = 0.95;
+      this.equipTimer = Math.max(this.equipTimer, DUELIST_CONSTANTS.yoru.gatecrashWarpRecoverySec);
+      this.spawnImpact(this.playerPos.clone().setY(1.1), 0x3b82f6);
+      this.disposeObj(orb.mesh);
+      this.yoruGatecrashOrb = null;
+      audioEngine.playAbility('dash');
+      this.emitHud();
+      return;
+    }
+
+    // Yoru X (Dimensional Drift): Recast X while in Drift -> early cancel!
+    if (def.id === 'yoru_x' && this.yoruDriftTimer > 0) {
+      this.yoruDriftTimer = 0;
+      this.playerInvulnTimer = 0;
+      this.equipTimer = Math.max(this.equipTimer, DUELIST_CONSTANTS.yoru.driftExitRecoverySec);
+      this.spawnImpact(this.playerPos.clone().setY(1.2), 0x3b82f6);
+      audioEngine.playAbility('dash');
+      this.emitHud();
+      return;
+    }
+
+    // Neon E (High Gear): Free toggle using 16s battery gauge (no charge consumption!)
+    if (def.id === 'neon_e') {
+      if (this.neonOverdriveTimer > 0) return;
+      if (this.neonHighGearActive) {
+        this.neonHighGearActive = false;
+        this.equipSlot(this.activeSlot);
+        audioEngine.playUiClick(true);
+      } else if (this.neonBattery > 5) {
+        this.armedAbility = null;
+        this.isScoped = false;
+        this.isAds = false;
+        this.updateCameraFov();
+        this.neonHighGearActive = true;
+        audioEngine.playAbility('dash');
+      } else {
+        audioEngine.playUiClick(false);
+      }
+      this.emitHud();
+      return;
+    }
+
+    // Waylay E (Refract): 2nd E during 9s beacon -> invulnerable rewind back to beacon!
+    if (def.id === 'waylay_e') {
+      const existingBeacon = this.anchorBeacons.get('waylay_e');
+      if (existingBeacon) {
+        this.spawnTracer(
+          this.playerPos.clone().setY(1.1),
+          existingBeacon.pos.clone().setY(1.1),
+          0x22d3ee,
+          { isAbilityBeam: true }
+        );
+        this.playerPos.set(
+          existingBeacon.pos.x,
+          this.getSupportHeight(existingBeacon.pos.x, existingBeacon.pos.z, existingBeacon.pos.y + 2, PLAYER_RADIUS),
+          existingBeacon.pos.z
+        );
+        this.playerVel.set(0, 0, 0);
+        this.dashSpeedEffect = 1.0;
+        this.playerInvulnTimer = Math.max(
+          this.playerInvulnTimer,
+          DUELIST_CONSTANTS.waylay.refractRewindInvulnSec
+        );
+        this.disposeObj(existingBeacon.mesh);
+        this.anchorBeacons.delete('waylay_e');
+        this.spawnImpact(this.playerPos.clone().setY(1.1), 0x22d3ee);
+        audioEngine.playAbility('dash');
+        this.emitHud();
+        return;
+      }
+    }
+
+    // Hush Q (Flash Valve) & E (Displacement): Recast while flying steers toward crosshair; recast while in 8s standby launches & steers!
+    if (def.id === 'hush_q' || def.id === 'hush_e') {
+      const slotKey = def.id === 'hush_q' ? 'Q' : 'E';
+      const flying = this.projectiles.find(
+        (p) => p.ownerIsLocal && p.abilityId === def.id
+      );
+      if (flying) {
+        flying.recastGuided = true;
+        const spd = Math.max(16, flying.vel.length());
+        flying.vel.copy(lookDir).multiplyScalar(spd);
+        audioEngine.playUiClick(true);
+        this.emitHud();
+        return;
+      }
+      const standby = this.hushStandbyOrbs[slotKey];
+      if (standby) {
+        this.disposeObj(standby.mesh);
+        delete this.hushStandbyOrbs[slotKey];
+        this.launchHushOrb(def.id, lookDir, true);
+        this.emitHud();
+        return;
+      }
+    }
+
+    // Hush X (Suspension): Recast while guided orb is in flight -> immediate detonation!
+    if (def.id === 'hush_x') {
+      const flyingOrb = this.projectiles.find((p) => p.kind === 'levitate_orb' && p.ownerIsLocal);
+      if (flyingOrb) {
+        flyingOrb.life = 0;
+        return;
+      }
+    }
+
+    // --- 2. RESTRICTIONS DURING INVULNERABLE STATES ---
+    // Reyna Dismiss forbids other abilities; Yoru Drift ALLOWS C/Q/E (already handled X cancel above)
+    if (this.reynaDismissTimer > 0) {
+      audioEngine.playUiClick(false);
+      return;
+    }
+
+    // --- 3. INSTANT / TWO-STAGE INSTANT / ULT WEAPON ACTIVATIONS ---
+
+    // Phoenix X (Run It Back): Instant flame anchor, 10s duration
+    if (def.id === 'phoenix_x') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.armedAbility = null;
+      if (this.phoenixReturnAnchor) this.disposeObj(this.phoenixReturnAnchor.mesh);
+      const marker = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.65, 0.75, 0.25, 18),
+        new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.88 })
+      );
+      marker.position.set(this.playerPos.x, this.playerPos.y + 0.12, this.playerPos.z);
+      this.scene.add(marker);
+      this.phoenixReturnAnchor = {
+        pos: this.playerPos.clone(),
+        yaw: this.playerYaw,
+        timer: DUELIST_CONSTANTS.phoenix.runItBackDurationSec,
+        initialShield: this.shield,
+        mesh: marker,
+      };
+      this.healFlash = 0.8;
+      this.spawnImpact(this.playerPos.clone().setY(1.0), 0xf97316);
+      audioEngine.playAbility('heal');
+      this.emitHud();
+      return;
+    }
+
+    // Jett C (Cloudburst): Instant throw, curve ONLY while C key is held!
+    if (def.id === 'jett_c') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.spawnProjectile('smoke', this.playerPos, lookDir, 25, this.playerTeam, 'YOU', spec, 6.2, true, 'C', 'jett');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'jett_c';
+        proj.guided = false;
+        proj.holdKeyToGuide = 'ability1';
+        proj.life = 2.6;
+      }
+      audioEngine.playAbility('smoke');
+      this.emitHud();
+      return;
+    }
+
+    // Jett Q (Updraft): Instant upward leap while keeping weapon equipped!
+    if (def.id === 'jett_q') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.playerVel.y = DUELIST_CONSTANTS.jett.updraftVelocityY;
+      this.playerGrounded = false;
+      this.spawnImpact(this.playerPos.clone().setY(0.45), 0x7dd3fc);
+      audioEngine.playAbility('updraft');
+      this.emitHud();
+      return;
+    }
+
+    // Jett E (Tailwind): 1st E -> consume charge and enter 12s ready window
+    if (def.id === 'jett_e') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.jettTailwindWindowTimer = DUELIST_CONSTANTS.jett.tailwindWindowSec;
+      this.spawnImpact(this.playerPos.clone().setY(1.0), 0x38bdf8);
+      audioEngine.playAbility('updraft');
+      this.emitHud();
+      return;
+    }
+
+    // Jett X (Blade Storm): Equip 5 knives lasting until round end
+    if (def.id === 'jett_x') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.armedAbility = null;
+      this.jettKnivesRemaining = DUELIST_CONSTANTS.jett.bladeStormMaxKnives;
+      this.jettKnivesEquipped = true;
+      this.isScoped = false;
+      this.isAds = false;
+      this.updateCameraFov();
+      audioEngine.playAbility('updraft');
+      this.emitHud();
+      return;
+    }
+
+    // Raze X (Showstopper): Equip 10s rocket launcher
+    if (def.id === 'raze_x') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.armedAbility = null;
+      this.razeRocketTimer = DUELIST_CONSTANTS.raze.showstopperDurationSec;
+      this.razeRocketEquipped = true;
+      this.isScoped = false;
+      this.isAds = false;
+      this.updateCameraFov();
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+
+    // Reyna Q (Devour): Requires looking at an active Soul Orb (within 26m + LoS)
+    if (def.id === 'reyna_q') {
+      const orbIdx = this.findVisibleReynaSoulOrb(true);
+      if (orbIdx < 0) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      const orb = this.reynaSoulOrbs[orbIdx];
+      this.startReynaDevour(orb.pos.clone());
+      this.disposeObj(orb.mesh);
+      this.reynaSoulOrbs.splice(orbIdx, 1);
+      this.emitHud();
+      return;
+    }
+
+    // Reyna E (Dismiss): Requires an active Soul Orb nearby/visible; 2s invuln + speed (invisible in Empress)
+    if (def.id === 'reyna_e') {
+      const orbIdx = this.findVisibleReynaSoulOrb(false);
+      if (orbIdx < 0) {
+        audioEngine.playUiClick(false);
+        return;
+      }
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      const orb = this.reynaSoulOrbs[orbIdx];
+      this.disposeObj(orb.mesh);
+      this.reynaSoulOrbs.splice(orbIdx, 1);
+      this.armedAbility = null;
+      this.reynaDismissTimer = DUELIST_CONSTANTS.reyna.dismissDurationSec;
+      this.playerInvulnTimer = Math.max(this.playerInvulnTimer, DUELIST_CONSTANTS.reyna.dismissDurationSec);
+      this.dashSpeedEffect = 0.85;
+      this.spawnImpact(this.playerPos.clone().setY(1.1), 0xa855f7);
+      audioEngine.playAbility('dash');
+      this.emitHud();
+      return;
+    }
+
+    // Reyna X (Empress): Instant 30s frenzy (+10% fire rate, 90% reload/equip time, auto-Devour & 30s reset on kill)
+    if (def.id === 'reyna_x') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.reynaEmpressTimer = DUELIST_CONSTANTS.reyna.empressDurationSec;
+      this.healFlash = 0.75;
+      this.spawnImpact(this.playerPos.clone().setY(1.2), 0xc026d3);
+      audioEngine.playAbility('heal');
+      this.emitHud();
+      return;
+    }
+
+    // Neon C (Fast Lane): Instant twin non-curving blue walls along ground stopping at obstacles (4s + 2s fade)
+    if (def.id === 'neon_c') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.spawnNeonFastLaneWalls(this.playerPos, this.playerYaw, this.playerTeam, 'YOU', spec, true);
+      audioEngine.playAbility('wall');
+      this.emitHud();
+      return;
+    }
+
+    // Neon Q (Relay Bolt): Instant throw, 1 bounce, 1.1s delayed wall-piercing 2.5s stun at BOTH bounce & land points!
+    if (def.id === 'neon_q') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.spawnProjectile('shock', this.playerPos, lookDir, 34, this.playerTeam, 'YOU', spec, 2.2, true, 'Q', 'neon');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'neon_q';
+        proj.isNeonRelay = true;
+        proj.bouncesLeft = 1;
+        proj.life = 2.8;
+      }
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+
+    // Neon X (Overdrive): Instant 10s sprint + lightning beam, resets battery to 100% & slide charge!
+    if (def.id === 'neon_x') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.armedAbility = null;
+      this.neonBattery = 100;
+      this.neonSlideCharges = 1;
+      this.neonHighGearActive = false;
+      this.neonOverdriveTimer = DUELIST_CONSTANTS.neon.overdriveDurationSec;
+      this.neonOverdriveBeamCooldown = 0;
+      this.isScoped = false;
+      this.isAds = false;
+      this.updateCameraFov();
+      this.dashSpeedEffect = 0.85;
+      audioEngine.playAbility('shock');
+      this.emitHud();
+      return;
+    }
+
+    // Iso C (Double Tap): Instant 1s focus -> 12s flow -> shootable orb above damaged/killed enemy -> 1-hit shield
+    if (def.id === 'iso_c') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      this.isoFocusTimer = DUELIST_CONSTANTS.iso.doubleTapFocusSec;
+      this.spawnImpact(this.playerPos.clone().setY(1.2), 0xa5b4fc);
+      audioEngine.playAbility('heal');
+      this.emitHud();
+      return;
+    }
+
+    // Waylay E (Refract): 1st E drops 9s light beacon at feet
+    if (def.id === 'waylay_e') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      const prev = this.anchorBeacons.get('waylay_e');
+      if (prev) this.disposeObj(prev.mesh);
+      const beaconMesh = new THREE.Mesh(
+        new THREE.TorusGeometry(0.5, 0.1, 10, 22),
+        new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.92 })
+      );
+      beaconMesh.rotation.x = Math.PI / 2;
+      beaconMesh.position.set(this.playerPos.x, this.playerPos.y + 0.14, this.playerPos.z);
+      this.scene.add(beaconMesh);
+      this.anchorBeacons.set('waylay_e', {
+        pos: this.playerPos.clone(),
+        timer: DUELIST_CONSTANTS.waylay.refractBeaconSec,
+        mesh: beaconMesh,
+        invulnDuration: DUELIST_CONSTANTS.waylay.refractRewindInvulnSec,
+      });
+      this.spawnImpact(this.playerPos.clone().setY(0.6), 0x22d3ee);
+      audioEngine.playAbility('dash');
+      this.emitHud();
+      return;
+    }
+
+    // Hush C (Flow): Instant anchor at aimed point (floor/wall/air) -> brief hover if airborne -> leap with WASD air steering!
+    if (def.id === 'hush_c') {
+      if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
+      const eyeOrigin = this.playerPos.clone().setY(this.playerPos.y + 1.5);
+      const maxRange = DUELIST_CONSTANTS.hush.flowRange;
+      let dist: number = maxRange;
+      if (this.driveArena) {
+        const dHit = this.driveArena.physics.raycast(eyeOrigin, lookDir, maxRange);
+        if (dHit) dist = Math.max(2.2, dHit.dist - 0.6);
+      } else {
+        _raycaster.set(eyeOrigin, lookDir);
+        _raycaster.far = maxRange;
+        const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+        if (hits.length > 0) dist = Math.max(2.2, hits[0].distance - 0.6);
+      }
+      const anchorPos = eyeOrigin.clone().addScaledVector(lookDir, dist);
+      this.spawnTracer(eyeOrigin, anchorPos, 0xf472b6, { isAbilityBeam: true });
+      this.spawnImpact(anchorPos, 0xf472b6);
+      if (!this.playerGrounded) {
+        // Airborne cast: brief hover before launching toward anchor
+        this.playerVel.y = Math.max(0, this.playerVel.y * 0.15);
+        this.hushFlowHover = { timer: DUELIST_CONSTANTS.hush.flowAirHoverSec, anchorPos };
+      } else {
+        this.launchHushFlowToward(anchorPos);
+      }
+      audioEngine.playAbility('dash');
+      this.emitHud();
+      return;
+    }
+
+    // --- 4. EQUIP / ARM MODE ABILITIES (C/Q/E/X arms -> LMB / RMB executes; pressing same key again cancels) ---
+    if (!infiniteAbil && (state.charges <= 0 || state.cooldownRemaining > 0)) {
+      audioEngine.playUiClick(false);
+      return;
+    }
+    if (this.armedAbility && this.armedAbility.abilityId === def.id) {
+      // Pressing the same key again puts the ability away cleanly
+      this.armedAbility = null;
+      audioEngine.playUiClick(true);
+      this.emitHud();
+      return;
+    }
+    this.isScoped = false;
+    this.isAds = false;
+    this.jettKnivesEquipped = false;
+    this.razeRocketEquipped = false;
+    this.neonHighGearActive = false;
+    this.updateCameraFov();
+    this.armedAbility = {
+      key,
+      abilityId: def.id,
+      nameJa: def.nameJa,
+      hintJa: ctrl?.hintJa || '左クリックで発動 / 武器キーでキャンセル',
+    };
+    audioEngine.playUiClick(true);
+    this.emitHud();
+  }
+
+  private handleArmedAbilityFire(button: 'primary' | 'secondary') {
+    if (!this.armedAbility || !this.playerAlive) return;
+    const { key, abilityId } = this.armedAbility;
+    const agentCfg = AGENTS[this.playerAgent];
+    const def = agentCfg.abilities.find((a) => a.key === key);
+    const state = this.abilities.find((a) => a.key === key);
+    if (!def || !state) {
+      this.armedAbility = null;
+      return;
+    }
+    const infiniteAbil =
+      this.mode === 'practice'
+        ? this.practiceController.getConfig().infiniteAbilities !== false
+        : Boolean(this.customMatchConfig?.infiniteAbilities);
+
+    // Some armed abilities only respond to LMB (primary)
+    const primaryOnlyIds = new Set([
+      'phoenix_c',
+      'raze_c',
+      'raze_q',
+      'reyna_c',
+      'yoru_x',
+      'iso_e',
+      'iso_x',
+      'waylay_c',
+      'waylay_x',
+      'hush_x',
+    ]);
+    if (button === 'secondary' && primaryOnlyIds.has(abilityId)) {
+      return;
+    }
+
+    if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) {
+      this.armedAbility = null;
+      this.emitHud();
+      return;
+    }
+
+    const spec = getAbilitySpec(abilityId, def.effect);
+    const lookDir = this.getPlayerLookDir();
+    this.armedAbility = null;
+
+    // --- PHOENIX ---
+    if (abilityId === 'phoenix_c') {
+      // Wall-piercing builder orb: LMB short goes straight, LMB hold curves toward crosshair!
+      const horizDir = new THREE.Vector3(lookDir.x, 0, lookDir.z);
+      if (horizDir.lengthSq() < 0.001) horizDir.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+      horizDir.normalize();
+      this.spawnProjectile('molotov', this.playerPos, horizDir, 18.0, this.playerTeam, 'YOU', spec, 0.0, true, 'C', 'phoenix');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'phoenix_c';
+        proj.pos.y = this.playerPos.y + 0.9;
+        proj.vel.copy(horizDir).multiplyScalar(18.0);
+        proj.gravity = 0;
+        proj.life = 1.05;
+        proj.piercesWalls = true;
+        proj.isBlazeWallBuilder = true;
+        proj.blazeSegmentsLeft = 10;
+        proj.blazeSegAccum = 0.02;
+        proj.holdKeyToGuide = 'fire';
+        proj.guided = false;
+      }
+      audioEngine.playAbility('wall');
+    } else if (abilityId === 'phoenix_q') {
+      // LMB lob / RMB underhand, wall bounce, straight midair drop after 1.15s -> 3.25s 60 DPS red fire pool + owner heal
+      const spd = button === 'primary' ? 25.0 : 12.5;
+      this.spawnProjectile('molotov', this.playerPos, lookDir, spd, this.playerTeam, 'YOU', spec, 10.5, true, 'Q', 'phoenix');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'phoenix_q';
+        if (button === 'secondary') proj.vel.y = Math.min(proj.vel.y, 1.4);
+        proj.bouncesLeft = 2;
+        proj.maxAirTimeBeforeDrop = DUELIST_CONSTANTS.phoenix.hotHandsAirDropSec;
+        proj.airTime = 0;
+        proj.life = 3.5;
+      }
+      audioEngine.playAbility('shock');
+    } else if (abilityId === 'phoenix_e') {
+      // LMB left curve / RMB right curve, wall non-piercing, 0.6s fuse -> 1.5s red flash
+      this.spawnProjectile('flash', this.playerPos, lookDir, 22.0, this.playerTeam, 'YOU', spec, 0.0, true, 'E', 'phoenix');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'phoenix_e';
+        proj.vel.copy(lookDir).multiplyScalar(22.0);
+        proj.gravity = 0;
+        proj.life = DUELIST_CONSTANTS.phoenix.curveballFuseSec;
+        proj.curveLateral = button === 'primary' ? -1 : 1;
+        proj.bouncesLeft = 0;
+        proj.guided = false;
+      }
+      audioEngine.playAbility('flash');
+
+    // --- RAZE ---
+    } else if (abilityId === 'raze_c') {
+      // Boom Bot: 5s floor patrol, bounces off walls, cone scan -> lock-on accelerate -> warning -> 80 dmg, 60 HP destructible
+      this.spawnRazeBoomBot(this.playerPos, this.playerYaw, this.playerTeam, 'YOU', spec, true);
+      audioEngine.playAbility('recon');
+    } else if (abilityId === 'raze_q') {
+      // Blast Pack: sticky satchel, Q recast detonates immediately or 5s auto-detonate
+      this.spawnProjectile('shock', this.playerPos, lookDir, 19.5, this.playerTeam, 'YOU', spec, 14.5, true, 'Q', 'raze');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'raze_q';
+        proj.stickySatchel = true;
+        proj.stuckToSurface = false;
+        proj.bouncesLeft = 0;
+        proj.life = DUELIST_CONSTANTS.raze.blastPackAutoDetonateSec;
+      }
+      audioEngine.playAbility('shock');
+    } else if (abilityId === 'raze_e') {
+      // Paint Shells: LMB lob / RMB underhand, bounces, 1.1s primary + 4 delayed 0.8s sub-clusters!
+      const spd = button === 'primary' ? 24.5 : 12.0;
+      this.spawnProjectile('cluster', this.playerPos, lookDir, spd, this.playerTeam, 'YOU', spec, 11.5, true, 'E', 'raze');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'raze_e';
+        if (button === 'secondary') proj.vel.y = Math.min(proj.vel.y, 1.2);
+        proj.bouncesLeft = 2;
+        proj.delayedSubCluster = true;
+        proj.life = 2.8;
+      }
+      audioEngine.playAbility('shock');
+
+    // --- REYNA ---
+    } else if (abilityId === 'reyna_c') {
+      // Leer: wall-piercing purple eye travels 7.5m forward then hovers 2s (80 HP destructible), 7m Nearsight for enemies looking at it
+      this.spawnProjectile('wave_blind', this.playerPos, lookDir, 18.0, this.playerTeam, 'YOU', spec, 0.0, true, 'C', 'reyna');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'reyna_c';
+        proj.isReynaLeer = true;
+        proj.piercesWalls = true;
+        proj.vel.copy(lookDir).multiplyScalar(18.0);
+        proj.gravity = 0;
+        proj.maxRange = 7.5;
+        proj.traveledDist = 0;
+        proj.life = 0.45;
+      }
+      audioEngine.playAbility('flash');
+
+    // --- YORU ---
+    } else if (abilityId === 'yoru_c') {
+      // Fakeout: LMB walking decoy (10s) / RMB dormant orb on floor (F activates walk). Destroyed -> 0.5s delayed 1.75s blue flash!
+      this.spawnYoruDecoy(this.playerPos, this.playerYaw, this.playerTeam, 'YOU', spec, button === 'secondary', true);
+      audioEngine.playAbility('recon');
+    } else if (abilityId === 'yoru_q') {
+      // Blindside: LMB lob / RMB underhand, MUST bounce once -> 0.6s fuse -> 1.75s blue flash (no flash if never bounced!)
+      const spd = button === 'primary' ? 26.0 : 13.5;
+      this.spawnProjectile('flash', this.playerPos, lookDir, spd, this.playerTeam, 'YOU', spec, 9.2, true, 'Q', 'yoru');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'yoru_q';
+        if (button === 'secondary') proj.vel.y = Math.min(proj.vel.y, 1.4);
+        proj.bouncesLeft = 1;
+        proj.bouncedCount = 0;
+        proj.requireBounceToFlash = true;
+        proj.postBounceFuseSec = DUELIST_CONSTANTS.yoru.blindsidePostBounceFuseSec;
+        proj.life = 2.4;
+      }
+      audioEngine.playAbility('flash');
+    } else if (abilityId === 'yoru_e') {
+      // Gatecrash: LMB moving floor portal (stops at wall) / RMB stationary portal at feet; 20s duration
+      this.spawnYoruGatecrashOrb(button === 'primary');
+      audioEngine.playAbility('dash');
+    } else if (abilityId === 'yoru_x') {
+      // Dimensional Drift: LMB equips mask -> 10s invuln + invisible (X recast early cancel, abilities allowed, no gun fire)
+      this.yoruDriftTimer = DUELIST_CONSTANTS.yoru.driftDurationSec;
+      this.playerInvulnTimer = Math.max(this.playerInvulnTimer, DUELIST_CONSTANTS.yoru.driftDurationSec);
+      this.dashSpeedEffect = 0.85;
+      this.spawnImpact(this.playerPos.clone().setY(1.2), 0x3b82f6);
+      audioEngine.playAbility('dash');
+
+    // --- ISO ---
+    } else if (abilityId === 'iso_q') {
+      // Contingency: LMB normal speed (5.8m/s) / RMB slow speed (2.8m/s) moving indestructible bulletproof purple wall!
+      const wallSpec: AbilitySpec = {
+        ...spec,
+        speed:
+          button === 'primary'
+            ? DUELIST_CONSTANTS.iso.contingencyNormalSpeed
+            : DUELIST_CONSTANTS.iso.contingencySlowSpeed,
+        duration: DUELIST_CONSTANTS.iso.contingencyDurationSec,
+        blocksBullets: true,
+      };
+      this.spawnCurtainWall(this.playerPos, this.playerYaw, this.playerTeam, 'YOU', wallSpec, true, true);
+      audioEngine.playAbility('wall');
+    } else if (abilityId === 'iso_e') {
+      // Undercut: straight wall-piercing molecular bolt applying Vulnerable (2x dmg) to all players touched
+      this.spawnProjectile('wave_blind', this.playerPos, lookDir, 26.0, this.playerTeam, 'YOU', spec, 0.0, true, 'E', 'iso');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'iso_e';
+        proj.vel.copy(lookDir).multiplyScalar(26.0);
+        proj.gravity = 0;
+        proj.piercesWalls = true;
+        proj.life = 1.6;
+      }
+      audioEngine.playAbility('flash');
+    } else if (abilityId === 'iso_x') {
+      // Kill Contract: project wide wall-piercing energy corridor forward; first enemy inside corridor pulled into 15s 1v1!
+      this.startIsoKillContractDuel(DUELIST_CONSTANTS.iso.killContractDurationSec, lookDir);
+      audioEngine.playAbility('recon');
+
+    // --- WAYLAY ---
+    } else if (abilityId === 'waylay_c') {
+      // Saturate: bouncing light orb -> drops straight down after 0.9s -> 0.45s land fuse -> 3s Hinder!
+      this.spawnProjectile('slow_orb', this.playerPos, lookDir, 24.0, this.playerTeam, 'YOU', spec, 8.8, true, 'C', 'waylay');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'waylay_c';
+        proj.isWaylaySaturate = true;
+        proj.bouncesLeft = 1;
+        proj.maxAirTimeBeforeDrop = DUELIST_CONSTANTS.waylay.saturateAirDropSec;
+        proj.airTime = 0;
+        proj.life = 3.0;
+      }
+      audioEngine.playAbility('smoke');
+    } else if (abilityId === 'waylay_q') {
+      // Lightspeed: LMB 2-stage dash (with mid mouse-turn window, ~18m total); RMB single dash (high upward jump if looking up!)
+      const horiz = new THREE.Vector3(lookDir.x, 0, lookDir.z);
+      if (horiz.lengthSq() < 0.001) horiz.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+      horiz.normalize();
+      this.dashVel.copy(horiz).multiplyScalar(DUELIST_CONSTANTS.waylay.lightspeedDash1Speed);
+      this.dashTimer = DUELIST_CONSTANTS.waylay.lightspeedDash1Sec;
+      this.dashSpeedEffect = 1.0;
+      if (lookDir.y > 0.2) {
+        this.playerVel.y = Math.max(this.playerVel.y, 9.6 + lookDir.y * 4.5);
+        this.playerGrounded = false;
+      }
+      if (button === 'primary') {
+        this.waylaySecondDashPending = {
+          delay: DUELIST_CONSTANTS.waylay.lightspeedDash1Sec + DUELIST_CONSTANTS.waylay.lightspeedPivotSec,
+          speed: DUELIST_CONSTANTS.waylay.lightspeedDash2Speed,
+          duration: DUELIST_CONSTANTS.waylay.lightspeedDash2Sec,
+        };
+      }
+      audioEngine.playAbility('dash');
+    } else if (abilityId === 'waylay_x') {
+      // Convergent Paths: 1s windup -> 13.5m wide beam -> 6s Hinder to enemies + 10% self speed boost for 6s!
+      const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+      this.waylaySpeedBoostTimer = DUELIST_CONSTANTS.waylay.convergentSelfSpeedSec;
+      const ring = new THREE.Mesh(
+        new THREE.PlaneGeometry(DUELIST_CONSTANTS.waylay.convergentWidth, DUELIST_CONSTANTS.waylay.convergentLength),
+        new THREE.MeshBasicMaterial({
+          color: 0x06b6d4,
+          transparent: true,
+          opacity: 0.28,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.rotation.z = this.playerYaw;
+      const center = this.playerPos.clone().addScaledVector(fwd, DUELIST_CONSTANTS.waylay.convergentLength * 0.5);
+      ring.position.set(center.x, this.playerPos.y + 0.1, center.z);
+      this.scene.add(ring);
+      this.delayedExplosions.push({
+        timer: DUELIST_CONSTANTS.waylay.convergentWindupSec,
+        pos: this.playerPos.clone(),
+        kind: 'waylay_x',
+        ownerTeam: this.playerTeam,
+        ownerName: 'YOU',
+        yaw: this.playerYaw,
+        dir: fwd,
+        spec,
+        casterAgentId: 'waylay',
+        ringMesh: ring,
+      });
+      audioEngine.playAbility('recon');
+
+    // --- HUSH ---
+    } else if (abilityId === 'hush_q' || abilityId === 'hush_e') {
+      // LMB throw (2.5s max flight, bouncing) / RMB 8s Standby (weapons usable, key recast launches & guides!)
+      if (button === 'primary') {
+        this.launchHushOrb(abilityId, lookDir, false);
+      } else {
+        this.spawnHushStandbyOrb(abilityId === 'hush_q' ? 'Q' : 'E');
+      }
+    } else if (abilityId === 'hush_x') {
+      // Suspension: launch large crosshair-guided pink orb (max 6s / 50m; X or LMB recast detonates!)
+      this.spawnProjectile('levitate_orb', this.playerPos, lookDir, DUELIST_CONSTANTS.hush.suspensionMaxRange / DUELIST_CONSTANTS.hush.suspensionMaxFlightSec + 5.5, this.playerTeam, 'YOU', spec, 0.0, true, 'X', 'hush');
+      const proj = this.projectiles[this.projectiles.length - 1];
+      if (proj) {
+        proj.abilityId = 'hush_x';
+        proj.guided = true;
+        proj.life = DUELIST_CONSTANTS.hush.suspensionMaxFlightSec;
+        proj.traveledDist = 0;
+        proj.maxRange = DUELIST_CONSTANTS.hush.suspensionMaxRange;
+        proj.bouncesLeft = 0;
+      }
+      audioEngine.playAbility('recon');
+    }
+
+    this.emitHud();
+  }
+
+  private fireJettBladeStorm(rightClickBurst: boolean) {
+    if (this.jettKnivesRemaining <= 0 || this.fireCooldown > 0) return;
+    const count = rightClickBurst ? this.jettKnivesRemaining : 1;
+    this.jettKnivesRemaining = Math.max(0, this.jettKnivesRemaining - count);
+    this.fireCooldown = rightClickBurst ? 0.45 : 0.14;
+
+    const baseDir = this.getPlayerLookDir();
+    const start = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+    _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+    const rightVec = new THREE.Vector3(1, 0, 0).applyEuler(_euler).normalize();
+    const upVec = new THREE.Vector3(0, 1, 0).applyEuler(_euler).normalize();
+
+    for (let i = 0; i < count; i++) {
+      const d = baseDir.clone();
+      if (rightClickBurst) {
+        const ang = (i / Math.max(1, count)) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+        const rad = 0.032 + Math.random() * 0.048;
+        d.addScaledVector(rightVec, Math.cos(ang) * rad)
+          .addScaledVector(upVec, Math.sin(ang) * rad)
+          .normalize();
+      }
+      // Single LMB knife has STRICT ZERO spread even while moving or airborne!
+      this.firePreciseDuelistRay(start, d, 75, 0x38bdf8, (zone) => getJettKnifeDamage(zone));
+    }
+
+    audioEngine.playGunshot('sheriff');
+    if (this.jettKnivesRemaining <= 0) {
+      this.jettKnivesEquipped = false;
+      this.equipSlot(this.activeSlot);
+    }
+    this.emitHud();
+  }
+
+  private fireRazeShowstopper() {
+    if (!this.razeRocketEquipped || this.razeRocketTimer <= 0) return;
+    const spec = getAbilitySpec('raze_x', 'damage');
+    const lookDir = this.getPlayerLookDir();
+    this.razeRocketTimer = 0;
+    this.razeRocketEquipped = false;
+    this.spawnProjectile(
+      'rocket',
+      this.playerPos,
+      lookDir,
+      DUELIST_CONSTANTS.raze.showstopperRecoilSpeed * 4.8,
+      this.playerTeam,
+      'YOU',
+      spec,
+      0.0,
+      true,
+      'X',
+      'raze'
+    );
+    const proj = this.projectiles[this.projectiles.length - 1];
+    if (proj) {
+      proj.abilityId = 'raze_x';
+      proj.vel.copy(lookDir).multiplyScalar(36.0);
+      proj.gravity = 0;
+      proj.life = 4.0;
+    }
+    // Recoil pushback on Raze
+    const horizBack = new THREE.Vector3(-lookDir.x, 0, -lookDir.z);
+    if (horizBack.lengthSq() > 0.001) horizBack.normalize();
+    this.dashVel.copy(horizBack).multiplyScalar(DUELIST_CONSTANTS.raze.showstopperRecoilSpeed);
+    this.dashTimer = 0.16;
+    if (lookDir.y < -0.25) {
+      this.playerVel.y = Math.max(this.playerVel.y, 6.2);
+      this.playerGrounded = false;
+    }
+    audioEngine.playAbility('shock');
+    this.equipSlot(this.activeSlot);
+    this.emitHud();
+  }
+
+  private tryNeonSlide() {
+    if (this.neonSlideTimer > 0 || this.neonSlideCharges <= 0 || !this.playerGrounded) {
+      audioEngine.playUiClick(false);
+      return;
+    }
+    this.neonSlideCharges -= 1;
+    const moveX = (this.isActionHeld('moveRight') ? 1 : 0) - (this.isActionHeld('moveLeft') ? 1 : 0);
+    const moveZ = (this.isActionHeld('moveBackward') ? 1 : 0) - (this.isActionHeld('moveForward') ? 1 : 0);
+    _forward.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+    _right.set(Math.cos(this.playerYaw), 0, -Math.sin(this.playerYaw));
+    this.neonSlideDir.set(0, 0, 0);
+    if (moveX === 0 && moveZ === 0) this.neonSlideDir.copy(_forward);
+    else this.neonSlideDir.addScaledVector(_forward, -moveZ).addScaledVector(_right, moveX).normalize();
+    this.neonSlideTimer = DUELIST_CONSTANTS.neon.slideDurationSec;
+    this.dashSpeedEffect = 0.95;
+    if (this.neonHighGearActive) {
+      // Sliding out of High Gear draws weapon in 0.2s with full stopped accuracy during slide!
+      this.neonHighGearActive = false;
+      this.equipTimer = DUELIST_CONSTANTS.neon.slideWeaponDrawSec;
+    }
+    audioEngine.playAbility('dash');
+    this.emitHud();
+  }
+
+  private fireNeonOverdriveBeam() {
+    if (this.neonOverdriveTimer <= 0 || this.neonOverdriveBeamCooldown > 0) return;
+    this.neonOverdriveBeamCooldown = DUELIST_CONSTANTS.neon.overdriveFireIntervalSec;
+
+    const d = this.getPlayerLookDir();
+    // Running & sliding have ZERO spread; jumping has large spread!
+    if (!this.playerGrounded) {
+      _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+      const rightVec = new THREE.Vector3(1, 0, 0).applyEuler(_euler).normalize();
+      const upVec = new THREE.Vector3(0, 1, 0).applyEuler(_euler).normalize();
+      const ang = Math.random() * Math.PI * 2;
+      const rad = Math.sqrt(Math.random()) * DUELIST_CONSTANTS.neon.overdriveJumpSpreadRad;
+      d.addScaledVector(rightVec, Math.cos(ang) * rad)
+        .addScaledVector(upVec, Math.sin(ang) * rad)
+        .normalize();
+    }
+    const start = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+    this.firePreciseDuelistRay(start, d, 48, 0x38bdf8, (zone) => getNeonOverdriveDamage(zone));
+    audioEngine.playAbility('shock');
+  }
+
+  private firePreciseDuelistRay(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxRange: number,
+    beamColor: number,
+    damageByZone: (zone: 'head' | 'body' | 'limb') => number
+  ) {
+    let maxDist = maxRange;
+    if (this.driveArena) {
+      const dHit = this.driveArena.physics.raycast(origin, dir, maxRange);
+      if (dHit) maxDist = dHit.dist;
+    } else {
+      _raycaster.set(origin, dir);
+      _raycaster.far = maxRange;
+      const worldHits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+      if (worldHits.length > 0) maxDist = worldHits[0].distance;
+    }
+    // Check Iso Q Contingency bulletproof walls
+    const wallHit = this.checkBulletAgainstIsoWalls(origin, dir, maxDist);
+    if (wallHit && wallHit.dist < maxDist) {
+      maxDist = wallHit.dist;
+      this.spawnTracer(origin, wallHit.point, beamColor, { isAbilityBeam: true });
+      this.spawnImpact(wallHit.point, 0x818cf8);
+      return;
+    }
+
+    // Raycast actors with real head/body/limb hitboxes
+    const enemyMeshes: THREE.Object3D[] = [];
+    this.actors.forEach((b) => {
+      if (b.alive && b.team !== this.playerTeam) enemyMeshes.push(b.model.root);
+    });
+    _raycaster.set(origin, dir);
+    _raycaster.far = maxDist;
+    const hits = _raycaster.intersectObjects(enemyMeshes, true);
+    if (hits.length > 0) {
+      const hit = hits[0];
+      const hitActor = this.findActorFromObject(hit.object);
+      const end = hit.point.clone();
+      this.spawnTracer(origin, end, beamColor, { isAbilityBeam: true });
+      if (hitActor) {
+        const hitZone = (hit.object.userData.hitZone as 'head' | 'body' | 'limb') || 'body';
+        const isHead = hitZone === 'head';
+        this.applyDamageToActor(hitActor, damageByZone(hitZone), isHead, 'YOU', this.playerTeam, 'ability', hitZone);
+        this.spawnImpact(end, isHead ? 0xff4655 : beamColor, isHead ? 1.25 : 0.9);
+        return;
+      }
+    }
+    const end = origin.clone().addScaledVector(dir, maxDist);
+    this.spawnTracer(origin, end, beamColor, { isAbilityBeam: true });
+    this.spawnImpact(end, beamColor, 0.7);
+  }
+
+  private checkBulletAgainstIsoWalls(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ): { point: THREE.Vector3; dist: number } | null {
+    const bulletWalls = this.curtainWalls.filter((cw) => cw.blocksBullets);
+    if (bulletWalls.length === 0) return null;
+    _raycaster.set(origin, dir);
+    _raycaster.far = maxDist;
+    const hits = _raycaster.intersectObjects(
+      bulletWalls.map((cw) => cw.mesh),
+      false
+    );
+    if (hits.length > 0) {
+      return { point: hits[0].point.clone(), dist: hits[0].distance };
+    }
+    return null;
+  }
+
+  private detonateRazeBlastPack(
+    satPos: THREE.Vector3,
+    ownerTeam: Team,
+    ownerName: string,
+    spec: AbilitySpec,
+    ownerIsLocal: boolean
+  ) {
+    this.detonateShock(
+      satPos,
+      ownerTeam,
+      ownerName,
+      DUELIST_CONSTANTS.raze.blastPackDamage,
+      DUELIST_CONSTANTS.raze.blastPackRadius,
+      spec.color,
+      spec
+    );
+    // Raze self-launch: ZERO self-damage, strong directional leap away from pack + upward boost!
+    if (ownerIsLocal && this.playerAlive) {
+      const toPlayer = this.playerPos.clone().setY(this.playerPos.y + 0.9).sub(satPos);
+      const dist = toPlayer.length();
+      if (dist <= DUELIST_CONSTANTS.raze.blastPackRadius + 1.2) {
+        const horiz = new THREE.Vector3(toPlayer.x, 0, toPlayer.z);
+        if (horiz.lengthSq() < 0.04) {
+          horiz.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+        } else {
+          horiz.normalize();
+        }
+        const falloff = THREE.MathUtils.clamp(1.15 - dist / 6.5, 0.55, 1.0);
+        this.dashVel.copy(horiz).multiplyScalar(19.5 * falloff);
+        this.dashTimer = 0.30;
+        this.playerVel.y = Math.max(this.playerVel.y, 11.4 * falloff);
+        this.playerGrounded = false;
+        this.dashSpeedEffect = 1.0;
+      }
+    }
+    audioEngine.playAbility('shock');
+  }
+
+  private spawnRazeBoomBot(
+    originPos: THREE.Vector3,
+    yaw: number,
+    ownerTeam: Team,
+    ownerName: string,
+    spec: AbilitySpec,
+    ownerIsLocal: boolean
+  ) {
+    const root = new THREE.Group();
+    const chassis = new THREE.Mesh(
+      new THREE.BoxGeometry(0.55, 0.36, 0.65),
+      new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.45 })
+    );
+    chassis.position.y = 0.28;
+    const visor = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.14, 0.12),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a })
+    );
+    visor.position.set(0, 0.35, -0.34);
+    const depId = `seeker_boombot_${Date.now()}_${Math.floor(Math.random() * 999)}`;
+    chassis.userData.deployableId = depId;
+    visor.userData.deployableId = depId;
+    root.add(chassis, visor);
+    const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)).normalize();
+    const start = originPos.clone().addScaledVector(fwd, 1.2);
+    start.y = this.getSupportHeight(start.x, start.z, originPos.y + 1.5, 0.35);
+    root.position.copy(start);
+    root.rotation.y = yaw;
+    this.scene.add(root);
+    this.seekers.push({
+      mesh: root,
+      pos: start,
+      vel: fwd.multiplyScalar(DUELIST_CONSTANTS.raze.boomBotPatrolSpeed),
+      life: DUELIST_CONSTANTS.raze.boomBotDurationSec,
+      radius: spec.radius || 3.8,
+      damage: DUELIST_CONSTANTS.raze.boomBotDamage,
+      ownerTeam,
+      ownerName,
+      ownerIsLocal,
+      abilityId: 'raze_c',
+      isBoomBot: true,
+      lockedTargetId: null,
+      warnTimer: 0,
+      hp: DUELIST_CONSTANTS.raze.boomBotHp,
+      maxHp: DUELIST_CONSTANTS.raze.boomBotHp,
+      deployableId: depId,
+    });
+  }
+
+  private spawnReynaSoulOrb(pos: THREE.Vector3) {
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.44, 14, 12),
+      new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.88 })
+    );
+    const orbPos = pos.clone().setY(pos.y + 1.45);
+    mesh.position.copy(orbPos);
+    this.scene.add(mesh);
+    this.reynaSoulOrbs.push({
+      id: `soul_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+      pos: orbPos,
+      life: DUELIST_CONSTANTS.reyna.soulOrbLifetimeSec,
+      mesh,
+    });
+    this.reynaSoulOrbTimer = Math.max(this.reynaSoulOrbTimer, DUELIST_CONSTANTS.reyna.soulOrbLifetimeSec);
+  }
+
+  private findVisibleReynaSoulOrb(requireLooking: boolean): number {
+    if (this.reynaSoulOrbs.length === 0) return -1;
+    const eye = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+    const look = this.getPlayerLookDir();
+    let bestIdx = -1;
+    let bestScore = -1;
+    for (let i = 0; i < this.reynaSoulOrbs.length; i++) {
+      const orb = this.reynaSoulOrbs[i];
+      const dist = eye.distanceTo(orb.pos);
+      if (dist > DUELIST_CONSTANTS.reyna.soulOrbUseRange) continue;
+      if (!this.hasLineOfSight(this.playerPos, orb.pos)) continue;
+      const toOrb = orb.pos.clone().sub(eye).normalize();
+      const dot = toOrb.dot(look);
+      if (requireLooking && dot < 0.72) continue;
+      if (dot > bestScore) {
+        bestScore = dot;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  private startReynaDevour(orbPos: THREE.Vector3) {
+    if (this.reynaDevourTether) this.disposeObj(this.reynaDevourTether.mesh);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.82 });
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1, 8), mat);
+    this.scene.add(mesh);
+    this.reynaDevourTether = {
+      orbPos: orbPos.clone(),
+      timer: DUELIST_CONSTANTS.reyna.devourDurationSec,
+      mesh,
+    };
+    this.healMaxCap = DUELIST_CONSTANTS.reyna.devourMaxHp;
+    this.healRemaining = Math.max(this.healRemaining, 100);
+    this.reynaOverhealDecayDelay = 5.0;
+    this.healFlash = 0.9;
+    audioEngine.playAbility('heal');
+  }
+
+  private spawnReynaLeerEye(pos: THREE.Vector3, ownerTeam: Team) {
+    const eyeMesh = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.56, 1),
+      new THREE.MeshStandardMaterial({
+        color: 0xc084fc,
+        emissive: 0x9333ea,
+        emissiveIntensity: 0.85,
+        roughness: 0.2,
+      })
+    );
+    eyeMesh.position.copy(pos);
+    const id = `leer_${Date.now()}_${Math.floor(Math.random() * 999)}`;
+    eyeMesh.userData.reynaLeerId = id;
+    this.scene.add(eyeMesh);
+    this.reynaLeerEyes.push({
+      id,
+      pos: pos.clone(),
+      life: DUELIST_CONSTANTS.reyna.leerDurationSec,
+      hp: DUELIST_CONSTANTS.reyna.leerHp,
+      ownerTeam,
+      mesh: eyeMesh,
+    });
+  }
+
+  private spawnYoruDecoy(
+    originPos: THREE.Vector3,
+    yaw: number,
+    ownerTeam: Team,
+    ownerName: string,
+    spec: AbilitySpec,
+    dormant: boolean,
+    ownerIsLocal: boolean
+  ) {
+    const root = new THREE.Group();
+    const body = new THREE.Mesh(
+      dormant ? new THREE.SphereGeometry(0.32, 12, 10) : new THREE.CapsuleGeometry(0.32, 1.05, 6, 10),
+      new THREE.MeshStandardMaterial({
+        color: 0x3b82f6,
+        emissive: 0x1d4ed8,
+        emissiveIntensity: 0.55,
+        transparent: true,
+        opacity: dormant ? 0.85 : 0.92,
+      })
+    );
+    body.position.y = dormant ? 0.35 : 0.95;
+    const depId = `seeker_yoru_decoy_${Date.now()}_${Math.floor(Math.random() * 999)}`;
+    body.userData.deployableId = depId;
+    root.add(body);
+    const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)).normalize();
+    const start = originPos.clone().addScaledVector(fwd, 1.25);
+    start.y = this.getSupportHeight(start.x, start.z, originPos.y + 1.5, 0.35);
+    root.position.copy(start);
+    root.rotation.y = yaw;
+    this.scene.add(root);
+    this.seekers.push({
+      mesh: root,
+      pos: start,
+      vel: fwd.multiplyScalar(5.4),
+      life: dormant ? 30.0 : DUELIST_CONSTANTS.yoru.fakeoutDurationSec,
+      radius: 4.5,
+      damage: 0,
+      blind: DUELIST_CONSTANTS.yoru.fakeoutBlindSec,
+      ownerTeam,
+      ownerName,
+      ownerIsLocal,
+      abilityId: 'yoru_c',
+      isYoruDecoy: true,
+      dormant,
+      hp: DUELIST_CONSTANTS.yoru.fakeoutHp,
+      maxHp: DUELIST_CONSTANTS.yoru.fakeoutHp,
+      deployableId: depId,
+    });
+  }
+
+  private spawnYoruGatecrashOrb(moving: boolean) {
+    if (this.yoruGatecrashOrb) {
+      this.disposeObj(this.yoruGatecrashOrb.mesh);
+      this.yoruGatecrashOrb = null;
+    }
+    const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+    const start = this.playerPos.clone().addScaledVector(fwd, moving ? 1.1 : 0.4);
+    start.y = this.getSupportHeight(start.x, start.z, this.playerPos.y + 1.5, 0.3) + 0.35;
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.32, 14, 12),
+      new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.9 })
+    );
+    mesh.position.copy(start);
+    const depId = `yoru_gatecrash_${Date.now()}`;
+    mesh.userData.deployableId = depId;
+    this.scene.add(mesh);
+    this.yoruGatecrashOrb = {
+      pos: start,
+      vel: moving ? fwd.multiplyScalar(DUELIST_CONSTANTS.yoru.gatecrashSpeed) : new THREE.Vector3(),
+      moving,
+      timer: DUELIST_CONSTANTS.yoru.gatecrashDurationSec,
+      mesh,
+      hp: 60,
+      depId,
+    };
+  }
+
+  private tryYoruInteractF(): boolean {
+    const eye = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+    const look = this.getPlayerLookDir();
+
+    // 1. Activate dormant Fakeout decoy (RMB placement -> F starts 10s straight walk)
+    const dormantDecoy = this.seekers.find((sk) => sk.isYoruDecoy && sk.dormant && sk.ownerIsLocal);
+    if (dormantDecoy) {
+      dormantDecoy.dormant = false;
+      dormantDecoy.life = DUELIST_CONSTANTS.yoru.fakeoutDurationSec;
+      // Switch visual from orb to full humanoid decoy silhouette
+      this.disposeObj(dormantDecoy.mesh);
+      const root = new THREE.Group();
+      const body = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.32, 1.05, 6, 10),
+        new THREE.MeshStandardMaterial({ color: 0x3b82f6, emissive: 0x1d4ed8, emissiveIntensity: 0.55 })
+      );
+      body.position.y = 0.95;
+      body.userData.deployableId = dormantDecoy.deployableId;
+      root.add(body);
+      root.position.copy(dormantDecoy.pos);
+      this.scene.add(root);
+      dormantDecoy.mesh = root;
+      audioEngine.playAbility('recon');
+      this.emitHud();
+      return true;
+    }
+
+    // 2. Fake Gatecrash warp when looking at active portal orb
+    if (this.yoruGatecrashOrb) {
+      const toOrb = this.yoruGatecrashOrb.pos.clone().sub(eye).normalize();
+      if (toOrb.dot(look) > 0.78) {
+        this.spawnImpact(this.yoruGatecrashOrb.pos.clone().setY(1.1), 0x3b82f6, 1.6);
+        audioEngine.playAbility('dash');
+        this.disposeObj(this.yoruGatecrashOrb.mesh);
+        this.yoruGatecrashOrb = null;
+        this.emitHud();
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private spawnNeonFastLaneWalls(
+    originPos: THREE.Vector3,
+    yaw: number,
+    ownerTeam: Team,
+    ownerName: string,
+    spec: AbilitySpec,
+    ownerIsLocal: boolean
+  ) {
+    const fwdX = -Math.sin(yaw);
+    const fwdZ = -Math.cos(yaw);
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+    const maxLen = spec.wallWidth || 20.0;
+    const h = spec.wallHeight || 3.6;
+
+    for (const side of [-1, 1]) {
+      const startPos = originPos
+        .clone()
+        .add(new THREE.Vector3(rightX * 1.9 * side, 1.2, rightZ * 1.9 * side));
+      const fwdDir = new THREE.Vector3(fwdX, 0, fwdZ).normalize();
+      let wallLen = maxLen;
+      if (this.driveArena) {
+        const hit = this.driveArena.physics.raycast(startPos, fwdDir, maxLen);
+        if (hit) wallLen = Math.max(2.0, hit.dist - 0.3);
+      } else {
+        _raycaster.set(startPos, fwdDir);
+        _raycaster.far = maxLen;
+        const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+        if (hits.length > 0) wallLen = Math.max(2.0, hits[0].distance - 0.3);
+      }
+      const center = startPos.clone().addScaledVector(fwdDir, wallLen * 0.5);
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(wallLen, h, 0.35),
+        new THREE.MeshStandardMaterial({
+          color: 0x38bdf8,
+          emissive: 0x0284c7,
+          emissiveIntensity: 0.65,
+          transparent: true,
+          opacity: 0.92,
+        })
+      );
+      mesh.position.set(center.x, originPos.y + h * 0.5, center.z);
+      mesh.rotation.y = yaw + Math.PI / 2;
+      this.scene.add(mesh);
+      const totalLife = DUELIST_CONSTANTS.neon.fastLaneDurationSec + DUELIST_CONSTANTS.neon.fastLaneFadeSec;
+      this.curtainWalls.push({
+        mesh,
+        pos: mesh.position.clone(),
+        normalX: -fwdZ,
+        normalZ: fwdX,
+        halfLen: wallLen * 0.5,
+        life: totalLife,
+        maxLife: totalLife,
+        fadeDuration: DUELIST_CONSTANTS.neon.fastLaneFadeSec,
+        dps: DUELIST_CONSTANTS.neon.fastLaneDps,
+        ownerTeam,
+        ownerName,
+        velX: 0,
+        velZ: 0,
+        tickAccum: 0,
+        ownerIsLocal,
+      });
+    }
+  }
+
+  private spawnBlazeWallSegment(
+    segPos: THREE.Vector3,
+    segYaw: number,
+    ownerTeam: Team,
+    ownerName: string,
+    ownerIsLocal: boolean
+  ) {
+    const h = 3.1;
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2, h, 0.42),
+      new THREE.MeshStandardMaterial({
+        color: 0xdc2626,
+        emissive: 0xf97316,
+        emissiveIntensity: 0.72,
+        transparent: true,
+        opacity: 0.96,
+      })
+    );
+    const groundY = this.getSupportHeight(segPos.x, segPos.z, segPos.y + 1.5, 0.25);
+    mesh.position.set(segPos.x, groundY + h * 0.5, segPos.z);
+    mesh.rotation.y = segYaw + Math.PI / 2;
+    this.scene.add(mesh);
+    this.curtainWalls.push({
+      mesh,
+      pos: mesh.position.clone(),
+      normalX: Math.cos(segYaw),
+      normalZ: -Math.sin(segYaw),
+      halfLen: 1.1,
+      life: DUELIST_CONSTANTS.phoenix.blazeDurationSec,
+      dps: DUELIST_CONSTANTS.phoenix.blazeEnemyDps,
+      ownerTeam,
+      ownerName,
+      velX: 0,
+      velZ: 0,
+      tickAccum: 0,
+      healsOwner: true,
+      residualHealOwner: true,
+      ownerIsLocal,
+    });
+  }
+
+  private spawnIsoEnergyOrb(pos: THREE.Vector3) {
+    const orbPos = pos.clone().setY(pos.y + 2.15);
+    const mesh = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.42, 1),
+      new THREE.MeshBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.92 })
+    );
+    mesh.position.copy(orbPos);
+    const id = `iso_orb_${Date.now()}_${Math.floor(Math.random() * 999)}`;
+    mesh.userData.isoOrbId = id;
+    this.scene.add(mesh);
+    this.isoEnergyOrbs.push({
+      id,
+      pos: orbPos,
+      life: DUELIST_CONSTANTS.iso.doubleTapOrbLifeSec,
+      mesh,
+    });
+  }
+
+  private launchHushFlowToward(anchorPos: THREE.Vector3) {
+    const eyeOrigin = this.playerPos.clone().setY(this.playerPos.y + 1.5);
+    const pullVec = anchorPos.clone().sub(eyeOrigin);
+    const horizPull = new THREE.Vector3(pullVec.x, 0, pullVec.z);
+    if (horizPull.lengthSq() > 0.01) horizPull.normalize();
+    else horizPull.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+    this.dashVel.copy(horizPull).multiplyScalar(DUELIST_CONSTANTS.hush.flowPullSpeed);
+    this.dashTimer = DUELIST_CONSTANTS.hush.flowPullDurationSec;
+    this.hushFlowLeapTimer = DUELIST_CONSTANTS.hush.flowPullDurationSec + 0.55;
+    this.dashSpeedEffect = 1.0;
+    const upLift = Math.max(6.8, Math.min(12.2, pullVec.y * 1.35 + 5.8));
+    this.playerVel.y = Math.max(this.playerVel.y, upLift);
+    this.playerGrounded = false;
+  }
+
+  private spawnHushStandbyOrb(slot: 'Q' | 'E') {
+    const prev = this.hushStandbyOrbs[slot];
+    if (prev) this.disposeObj(prev.mesh);
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.22, 12, 10),
+      new THREE.MeshBasicMaterial({ color: slot === 'Q' ? 0xf472b6 : 0xec4899, transparent: true, opacity: 0.9 })
+    );
+    this.scene.add(mesh);
+    this.hushStandbyOrbs[slot] = {
+      timer:
+        slot === 'Q'
+          ? DUELIST_CONSTANTS.hush.flashValveStandbySec
+          : DUELIST_CONSTANTS.hush.displacementStandbySec,
+      mesh,
+    };
+    audioEngine.playUiClick(true);
+  }
+
+  private launchHushOrb(abilityId: 'hush_q' | 'hush_e', dir: THREE.Vector3, startGuided: boolean) {
+    const isFlash = abilityId === 'hush_q';
+    const spec = getAbilitySpec(abilityId, isFlash ? 'flash' : 'slow');
+    this.spawnProjectile(
+      isFlash ? 'flash' : 'vortex_pull',
+      this.playerPos,
+      dir,
+      21.0,
+      this.playerTeam,
+      'YOU',
+      spec,
+      2.6,
+      true,
+      isFlash ? 'Q' : 'E',
+      'hush'
+    );
+    const proj = this.projectiles[this.projectiles.length - 1];
+    if (proj) {
+      proj.abilityId = abilityId;
+      proj.life = isFlash
+        ? DUELIST_CONSTANTS.hush.flashValveMaxFlightSec
+        : DUELIST_CONSTANTS.hush.displacementMaxFlightSec;
+      proj.bouncesLeft = 1;
+      proj.guided = false;
+      proj.recastGuided = startGuided;
+      proj.isHushDisplacement = !isFlash;
+    }
+    // Flash Valve has ultra-short gun recovery time
+    if (isFlash) {
+      this.equipTimer = Math.min(this.equipTimer, DUELIST_CONSTANTS.hush.flashValveRecoverySec);
+    }
+    audioEngine.playAbility(isFlash ? 'flash' : 'recon');
+  }
+
+  private detonateHushDisplacement(center: THREE.Vector3, spec: AbilitySpec) {
+    const radius = DUELIST_CONSTANTS.hush.displacementRadius;
+    const stunSec = DUELIST_CONSTANTS.hush.displacementCollisionStunSec;
+    this.spawnImpact(center, spec.color, 1.45);
+    audioEngine.playAbility('recon');
+
+    // Collect ALL alive actors in radius (including allies!) + local player if in radius
+    const pulledBots: Array<{ bot: ActorEntity; startPos: THREE.Vector3; expectedDist: number }> = [];
+    this.actors.forEach((b) => {
+      if (!b.alive) return;
+      const d = Math.hypot(b.pos.x - center.x, b.pos.z - center.z);
+      if (d <= radius && d > 0.35) {
+        const pullDist = Math.min(4.2, d * 0.78);
+        const startPos = b.pos.clone();
+        const dx = ((center.x - b.pos.x) / d) * pullDist;
+        const dz = ((center.z - b.pos.z) / d) * pullDist;
+        this.moveAndSlide(b.pos, dx, dz, PLAYER_RADIUS);
+        pulledBots.push({ bot: b, startPos, expectedDist: pullDist });
+      }
+    });
+
+    // Collision check ONLY: wall/obstacle collision (moved less than 78% of expected pull) OR player-to-player collision!
+    for (let i = 0; i < pulledBots.length; i++) {
+      const entry = pulledBots[i];
+      const actualMoved = Math.hypot(
+        entry.bot.pos.x - entry.startPos.x,
+        entry.bot.pos.z - entry.startPos.z
+      );
+      let collided = actualMoved < entry.expectedDist * 0.78;
+      if (!collided) {
+        for (let j = 0; j < pulledBots.length; j++) {
+          if (i === j) continue;
+          if (entry.bot.pos.distanceTo(pulledBots[j].bot.pos) < PLAYER_RADIUS * 2.4) {
+            collided = true;
+            break;
+          }
+        }
+      }
+      if (!collided && this.playerAlive && entry.bot.pos.distanceTo(this.playerPos) < PLAYER_RADIUS * 2.4) {
+        collided = true;
+      }
+      if (collided) {
+        entry.bot.stunTimer = Math.max(entry.bot.stunTimer ?? 0, stunSec);
+      }
+    }
+
+    // Also pull local player if caught in radius (0 damage, collision-only stun)
+    if (this.playerAlive) {
+      const pd = Math.hypot(this.playerPos.x - center.x, this.playerPos.z - center.z);
+      if (pd <= radius && pd > 0.35) {
+        const pullDist = Math.min(4.2, pd * 0.78);
+        const startPos = this.playerPos.clone();
+        const dx = ((center.x - this.playerPos.x) / pd) * pullDist;
+        const dz = ((center.z - this.playerPos.z) / pd) * pullDist;
+        this.moveAndSlide(this.playerPos, dx, dz, PLAYER_RADIUS);
+        const actualMoved = Math.hypot(this.playerPos.x - startPos.x, this.playerPos.z - startPos.z);
+        let collided = actualMoved < pullDist * 0.78;
+        if (!collided) {
+          for (const entry of pulledBots) {
+            if (entry.bot.pos.distanceTo(this.playerPos) < PLAYER_RADIUS * 2.4) {
+              collided = true;
+              break;
+            }
+          }
+        }
+        if (collided && this.playerAbilityImmuneTimer <= 0) {
+          this.playerStunTimer = Math.max(this.playerStunTimer, stunSec);
+        }
+      }
+    }
+  }
+
+  private detonateHushSuspension(center: THREE.Vector3, ownerIsLocal: boolean, ownerName: string, spec: AbilitySpec) {
+    const radius = DUELIST_CONSTANTS.hush.suspensionRadius;
+    const levSec = DUELIST_CONSTANTS.hush.suspensionLevitateSec;
+    this.spawnImpact(center, spec.color, 1.8);
+    audioEngine.playAbility('recon');
+
+    // Affects ALL other players (including allies!) in radius with Line of Sight (blocked by walls!), excludes caster
+    this.actors.forEach((b) => {
+      if (!b.alive) return;
+      if (!ownerIsLocal && b.name === ownerName) return;
+      const d = Math.hypot(b.pos.x - center.x, b.pos.z - center.z);
+      if (d <= radius && this.hasLineOfSight(center, b.pos)) {
+        b.pos.y = Math.max(b.pos.y, 2.5);
+        b.detainTimer = Math.max(b.detainTimer ?? 0, levSec);
+        b.suppressTimer = Math.max(b.suppressTimer ?? 0, levSec);
+        this.levitateTimers.set(b.id, levSec);
+      }
+    });
+    if (!ownerIsLocal && this.playerAlive && this.playerAbilityImmuneTimer <= 0) {
+      const pd = Math.hypot(this.playerPos.x - center.x, this.playerPos.z - center.z);
+      if (pd <= radius && this.hasLineOfSight(center, this.playerPos)) {
+        this.playerLevitateTimer = Math.max(this.playerLevitateTimer, levSec);
+        this.playerSuppressTimer = Math.max(this.playerSuppressTimer, levSec);
+        this.playerVel.y = 0;
+      }
+    }
+  }
+
+  private scheduleDelayedExplosion(
+    delaySec: number,
+    pos: THREE.Vector3,
+    kind: 'neon_stun' | 'raze_sub' | 'waylay_saturate' | 'waylay_x' | 'yoru_decoy_flash',
+    ownerTeam: Team,
+    ownerName: string,
+    spec: AbilitySpec,
+    casterAgentId?: AgentId
+  ) {
+    const r =
+      kind === 'neon_stun'
+        ? DUELIST_CONSTANTS.neon.relayBoltRadius
+        : kind === 'waylay_saturate'
+        ? DUELIST_CONSTANTS.waylay.saturateRadius
+        : kind === 'raze_sub'
+        ? 3.2
+        : 2.2;
+    const ringMesh = new THREE.Mesh(
+      new THREE.RingGeometry(Math.max(0.2, r * 0.72), r, 24),
+      new THREE.MeshBasicMaterial({
+        color: spec.color,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    ringMesh.rotation.x = -Math.PI / 2;
+    const gy = this.getSupportHeight(pos.x, pos.z, pos.y + 3.0, 0.25);
+    const groundPos = new THREE.Vector3(pos.x, Math.max(0, gy) + 0.08, pos.z);
+    ringMesh.position.copy(groundPos);
+    this.scene.add(ringMesh);
+    this.delayedExplosions.push({
+      timer: delaySec,
+      pos: groundPos,
+      kind,
+      ownerTeam,
+      ownerName,
+      spec,
+      casterAgentId,
+      ringMesh,
+    });
   }
 
   private resolveAbilityEffect(abilityId: string): AbilityEffect {
@@ -6806,20 +8678,36 @@ export class TacticalGameEngine {
     }
   }
 
-  private startIsoKillContractDuel(durationSec: number) {
+  private startIsoKillContractDuel(durationSec: number, aimDir?: THREE.Vector3) {
+    const fwd = aimDir
+      ? new THREE.Vector3(aimDir.x, 0, aimDir.z).normalize()
+      : new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+    const maxRange = DUELIST_CONSTANTS.iso.killContractRange;
+    const halfWidth = DUELIST_CONSTANTS.iso.killContractHalfWidth;
+
+    // Visual wide wall-piercing purple corridor beam
+    const startBeam = this.playerPos.clone().setY(this.playerPos.y + 0.35);
+    const endBeam = startBeam.clone().addScaledVector(fwd, maxRange);
+    this.spawnTracer(startBeam, endBeam, 0x818cf8, { isAbilityBeam: true });
+
+    // Pick the FIRST enemy hit along the wide wall-piercing corridor
     let bestEnemy: ActorEntity | null = null;
-    let bestDist = Infinity;
+    let bestAlong = Infinity;
     for (const b of this.actors) {
       if (!b.alive || b.team === this.playerTeam) continue;
-      const d = b.pos.distanceTo(this.playerPos);
-      if (d < bestDist) {
-        bestDist = d;
+      const dx = b.pos.x - this.playerPos.x;
+      const dz = b.pos.z - this.playerPos.z;
+      const along = dx * fwd.x + dz * fwd.z;
+      if (along < 0 || along > maxRange) continue;
+      const perp = Math.abs(dx * -fwd.z + dz * fwd.x);
+      if (perp <= halfWidth && along < bestAlong) {
+        bestAlong = along;
         bestEnemy = b;
       }
     }
     if (!bestEnemy) return;
 
-    this.endIsoKillContractDuel();
+    this.endIsoKillContractDuel(false);
 
     this.isoDuelTimer = durationSec;
     this.isoDuelSavedPlayerPos = this.playerPos.clone();
@@ -6857,16 +8745,24 @@ export class TacticalGameEngine {
     bestEnemy.model.root.position.copy(bestEnemy.pos);
   }
 
-  private endIsoKillContractDuel() {
+  private endIsoKillContractDuel(timedOut = false) {
     if (this.isoDuelTimer <= 0 && !this.isoDuelArenaMesh) return;
     this.isoDuelTimer = 0;
-    if (this.isoDuelSavedPlayerPos && this.playerAlive) {
-      this.playerPos.copy(this.isoDuelSavedPlayerPos);
-      this.playerVel.set(0, 0, 0);
-    }
-    if (this.isoDuelTargetBotId && this.isoDuelSavedBotPos) {
-      const targetBot = this.actors.find((b) => b.id === this.isoDuelTargetBotId);
-      if (targetBot && targetBot.alive) {
+    const targetBot = this.isoDuelTargetBotId
+      ? this.actors.find((b) => b.id === this.isoDuelTargetBotId)
+      : null;
+
+    if (timedOut && this.playerAlive && targetBot && targetBot.alive) {
+      // Exact Iso Kill Contract rule: if 15s timer expires with both alive, BOTH die!
+      this.applyDamageToActor(targetBot, 999, false, 'KILL CONTRACT', this.playerTeam, 'ability');
+      const enemyTeam: Team = this.playerTeam === 'attackers' ? 'defenders' : 'attackers';
+      this.applyDamageToPlayer(999, false, 'KILL CONTRACT', enemyTeam, 'ability');
+    } else {
+      if (this.isoDuelSavedPlayerPos && this.playerAlive) {
+        this.playerPos.copy(this.isoDuelSavedPlayerPos);
+        this.playerVel.set(0, 0, 0);
+      }
+      if (targetBot && targetBot.alive && this.isoDuelSavedBotPos) {
         targetBot.pos.copy(this.isoDuelSavedBotPos);
         targetBot.model.root.position.copy(targetBot.pos);
       }
@@ -7366,6 +9262,7 @@ export class TacticalGameEngine {
       velZ: isMoving ? forwardZ * (spec.speed || 5.0) : 0,
       tickAccum: 0,
       healsOwner: spec.healsOwner,
+      blocksBullets: spec.blocksBullets,
       ownerIsLocal,
       slowFactor: spec.slowFactor,
       applyDecay: spec.applyDecay,
@@ -7417,7 +9314,23 @@ export class TacticalGameEngine {
   private tryPlayerFire(isBurst: boolean, isAltSpecial = false) {
     if (!this.playerAlive || this.myRole !== 'player' || this.equipTimer > 0 || this.fireCooldown > 0)
       return;
-    if (this.playerDetainTimer > 0 && this.playerAbilityImmuneTimer <= 0) return;
+    if (
+      (this.playerDetainTimer > 0 || this.playerLevitateTimer > 0) &&
+      this.playerAbilityImmuneTimer <= 0
+    ) {
+      return;
+    }
+    if (
+      this.armedAbility ||
+      this.jettKnivesEquipped ||
+      this.razeRocketEquipped ||
+      this.neonHighGearActive ||
+      this.neonOverdriveTimer > 0 ||
+      this.reynaDismissTimer > 0 ||
+      this.yoruDriftTimer > 0
+    ) {
+      return;
+    }
     if (this.actionLabel) return;
     if (this.phase === 'lobby' || this.phase === 'agentSelect') return;
 
@@ -7430,7 +9343,12 @@ export class TacticalGameEngine {
 
     const wId = this.getCurrentWeaponId();
     const cfg = WEAPONS[wId];
-    const baseRateMult = this.overclockTimer > 0 ? 0.72 : 1.0;
+    const baseRateMult =
+      this.reynaEmpressTimer > 0
+        ? 1 / DUELIST_CONSTANTS.reyna.empressFireRateBonus
+        : this.overclockTimer > 0
+        ? 0.72
+        : 1.0;
     // Task 1: Concuss / Stun cuts fire rate by -50% (2.0x fire interval)
     const debuffFirePenalty =
       this.playerAbilityImmuneTimer > 0
@@ -7884,6 +9802,17 @@ export class TacticalGameEngine {
     const horizontalSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
     const stopThresholdSpeed = maxRunSpeed * STOPPING_SPEED_THRESHOLD_RATIO;
 
+    // Neon Slide grants stopped shooting accuracy while sliding on ground!
+    if (this.playerAgent === 'neon' && this.neonSlideTimer > 0 && this.playerGrounded) {
+      return {
+        moveSpread: 0,
+        isAccurate: true,
+        horizontalSpeed,
+        maxRunSpeed,
+        counterStrafeState: 'ok',
+      };
+    }
+
     // Airborne (jump / fall) or active dash -> maximum movement inaccuracy
     if (!this.playerGrounded || this.dashTimer > 0) {
       return {
@@ -8045,6 +9974,14 @@ export class TacticalGameEngine {
     this.deployables.forEach((d) => {
       if (d.hp > 0 && d.ownerTeam !== this.playerTeam) targets.push(d.mesh);
     });
+    // Shootable Iso Double Tap purple orbs, Reyna Leer eyes, and destructible seekers (Boom Bot / Yoru Decoy)
+    this.isoEnergyOrbs.forEach((orb) => targets.push(orb.mesh));
+    this.reynaLeerEyes.forEach((eye) => {
+      if (eye.hp > 0 && eye.ownerTeam !== this.playerTeam) targets.push(eye.mesh);
+    });
+    this.seekers.forEach((sk) => {
+      if ((sk.hp ?? 0) > 0 && sk.ownerTeam !== this.playerTeam) targets.push(sk.mesh);
+    });
 
     const hits = _raycaster.intersectObjects(targets, true);
     const driveWorldHit = this.driveArena
@@ -8069,7 +10006,7 @@ export class TacticalGameEngine {
       ? firstObjHit.distance
       : 85;
 
-    // Check custom barriers (Oishi's Firewall lets ally bullets pass, stops enemy bullets; Ube's Wide Block stops all)
+    // Check custom barriers & Iso Q Contingency moving bulletproof walls (stops ALL bullets!)
     const barrierHit = this.customAbilities?.checkBulletAgainstBarriers(
       origin,
       _dir,
@@ -8077,8 +10014,18 @@ export class TacticalGameEngine {
       this.playerTeam,
       cfg.damageBody
     );
+    const isoWallHit = this.checkBulletAgainstIsoWalls(origin, _dir, candidateMaxDist);
 
-    if (barrierHit?.blocked && barrierHit.hitPoint) {
+    if (
+      isoWallHit &&
+      (!barrierHit?.blocked || isoWallHit.dist < (barrierHit.dist ?? Infinity))
+    ) {
+      endPoint = isoWallHit.point;
+      hitDist = isoWallHit.dist;
+      impactMaterial = 'metal';
+      didHitWorldOrActor = true;
+      this.spawnImpact(endPoint, 0x818cf8);
+    } else if (barrierHit?.blocked && barrierHit.hitPoint) {
       endPoint = barrierHit.hitPoint;
       hitDist = barrierHit.dist ?? candidateMaxDist;
       impactMaterial = 'metal';
@@ -8143,6 +10090,37 @@ export class TacticalGameEngine {
             if (rmIdx >= 0) this.map.raycastMeshes.splice(rmIdx, 1);
             const colIdx = this.map.staticColliders.indexOf(sageCol);
             if (colIdx >= 0) this.map.staticColliders.splice(colIdx, 1);
+          }
+        }
+        const hitIsoOrbId = hit.object.userData?.isoOrbId as string | undefined;
+        if (hitIsoOrbId) {
+          const orbIdx = this.isoEnergyOrbs.findIndex((o) => o.id === hitIsoOrbId);
+          if (orbIdx >= 0) {
+            const orb = this.isoEnergyOrbs[orbIdx];
+            this.spawnImpact(orb.pos.clone(), 0xa855f7, 1.5);
+            this.disposeObj(orb.mesh);
+            this.isoEnergyOrbs.splice(orbIdx, 1);
+            this.isoDoubleTapShield = true;
+            this.equipTimer = 0;
+            this.healFlash = 0.55;
+            this.hitmarker = 'head';
+            this.hitmarkerTimer = 0.18;
+            audioEngine.playAbility('wall');
+          }
+        }
+        const hitLeerId = hit.object.userData?.reynaLeerId as string | undefined;
+        if (hitLeerId) {
+          const leerIdx = this.reynaLeerEyes.findIndex((e) => e.id === hitLeerId);
+          if (leerIdx >= 0) {
+            const eye = this.reynaLeerEyes[leerIdx];
+            eye.hp -= cfg.damageBody;
+            this.hitmarker = 'body';
+            this.hitmarkerTimer = 0.14;
+            if (eye.hp <= 0) {
+              this.spawnImpact(eye.pos.clone(), 0xc084fc, 1.3);
+              this.disposeObj(eye.mesh);
+              this.reynaLeerEyes.splice(leerIdx, 1);
+            }
           }
         }
         const hitDepId = hit.object.userData?.deployableId as string | undefined;
@@ -8641,14 +10619,17 @@ export class TacticalGameEngine {
             }
           }
         }
-        // Reyna Soul Harvest passive + Empress auto-Devour & extend
+        // Iso C Double Tap: damaging/killing an enemy during Flow spawns a shootable purple energy orb above them!
+        if (this.playerAgent === 'iso' && this.isoFlowTimer > 0) {
+          this.spawnIsoEnergyOrb(bot.pos);
+        }
+
+        // Reyna Soul Harvest passive: spawn 3s Soul Orb on corpse + Empress auto-Devour & 30s reset
         if (this.playerAgent === 'reyna') {
-          this.reynaSoulOrbTimer = 3.0;
-          if (this.overclockTimer > 0) {
-            this.overclockTimer = Math.max(this.overclockTimer, 10.0);
-            this.healMaxCap = 150;
-            this.healRemaining = Math.max(this.healRemaining, 80);
-            this.healFlash = 0.85;
+          this.spawnReynaSoulOrb(bot.pos);
+          if (this.reynaEmpressTimer > 0) {
+            this.reynaEmpressTimer = DUELIST_CONSTANTS.reyna.empressDurationSec;
+            this.startReynaDevour(bot.pos.clone().setY(bot.pos.y + 1.45));
           }
         }
         // Clove Not Dead Yet: kill confirms permanent survival
@@ -8661,17 +10642,25 @@ export class TacticalGameEngine {
           this.miksHarmonizeTimer = 8.0;
           this.overclockTimer = Math.max(this.overclockTimer, 8.0);
         }
-        // Jett Blade Storm: kill with ability refills X charge briefly
-        if (this.playerAgent === 'jett' && weaponId === 'ability') {
-          const xSt = this.abilities.find((a) => a.key === 'X');
-          if (xSt && xSt.charges === 0) {
-            xSt.charges = 1;
-            xSt.cooldownRemaining = 0;
+        // Jett Blade Storm: killing an enemy refills knives to 5!
+        if (this.playerAgent === 'jett' && (this.jettKnivesEquipped || weaponId === 'ability')) {
+          if (this.jettKnivesEquipped || this.jettKnivesRemaining > 0) {
+            this.jettKnivesRemaining = DUELIST_CONSTANTS.jett.bladeStormMaxKnives;
           }
         }
-        // Neon Overdrive: kill resets 10s duration (Patch 13.11)
-        if (this.playerAgent === 'neon' && this.sprintTimer > 0) {
-          this.sprintTimer = Math.max(this.sprintTimer, 10.0);
+        // Neon Overdrive & High Gear Slide: 2 kills reset slide charge; Overdrive kill resets battery & 10s timer!
+        if (this.playerAgent === 'neon') {
+          if (this.neonSlideCharges < 1) {
+            this.neonSlideKillProgress += 1;
+            if (this.neonSlideKillProgress >= 2) {
+              this.neonSlideKillProgress = 0;
+              this.neonSlideCharges = 1;
+            }
+          }
+          if (this.neonOverdriveTimer > 0) {
+            this.neonBattery = 100;
+            this.neonOverdriveTimer = DUELIST_CONSTANTS.neon.overdriveDurationSec;
+          }
         }
         // Sync X charge when ultPoints reaches max
         if (this.ultPoints >= this.ultMaxPoints) {
@@ -8710,6 +10699,15 @@ export class TacticalGameEngine {
           }
         }
       } else {
+        // Iso C Double Tap: dealing damage during Flow also spawns a shootable energy orb above the enemy (max 1 nearby)
+        if (
+          this.playerAgent === 'iso' &&
+          this.isoFlowTimer > 0 &&
+          finalDmg >= 35 &&
+          !this.isoEnergyOrbs.some((o) => o.pos.distanceTo(bot.pos) < 3.5)
+        ) {
+          this.spawnIsoEnergyOrb(bot.pos);
+        }
         this.hitmarker = headshot ? 'head' : 'body';
         this.hitmarkerTimer = 0.18;
         audioEngine.playHitmarker(headshot);
@@ -8752,6 +10750,18 @@ export class TacticalGameEngine {
         if (!primaryAssisterName) primaryAssisterName = c.attackerName;
         if (c.attackerId === 'player') {
           this.playerAssists += 1;
+          // Patch 13.11: Reyna Soul Harvest & Iso Double Tap trigger on enemies the player damaged within 3s!
+          if (nowMs - c.atMs <= 3000 && this.playerAlive && bot.team !== this.playerTeam) {
+            if (this.playerAgent === 'reyna') {
+              this.spawnReynaSoulOrb(bot.pos);
+              if (this.reynaEmpressTimer > 0) {
+                this.startReynaDevour(bot.pos);
+                this.reynaEmpressTimer = DUELIST_CONSTANTS.reyna.empressDurationSec;
+              }
+            } else if (this.playerAgent === 'iso' && this.isoFlowTimer > 0) {
+              this.spawnIsoEnergyOrb(bot.pos);
+            }
+          }
         } else {
           const assisterActor = this.actors.find((a) => a.id === c.attackerId);
           if (assisterActor) assisterActor.assists += 1;
@@ -9511,6 +11521,41 @@ export class TacticalGameEngine {
   }
 
   private damageDeployable(deployableId: string, damage: number) {
+    // Also support destroying Boom Bot / Yoru Decoy seekers & Yoru Gatecrash orb
+    const skIdx = this.seekers.findIndex((s) => s.deployableId === deployableId);
+    if (skIdx >= 0) {
+      const sk = this.seekers[skIdx];
+      sk.hp = (sk.hp ?? 60) - damage;
+      this.spawnImpact(sk.pos.clone().setY(sk.pos.y + 0.6), 0x38bdf8);
+      if (sk.hp <= 0) {
+        if (sk.isYoruDecoy) {
+          // Yoru C Fakeout: when destroyed by enemy, after 0.5s delay explodes into 1.75s blue flash!
+          this.scheduleDelayedExplosion(
+            DUELIST_CONSTANTS.yoru.fakeoutFlashDelaySec,
+            sk.pos.clone().setY(sk.pos.y + 1.2),
+            'yoru_decoy_flash',
+            sk.ownerTeam,
+            sk.ownerName,
+            getAbilitySpec('yoru_c', 'flash'),
+            'yoru'
+          );
+        }
+        this.disposeObj(sk.mesh);
+        this.seekers.splice(skIdx, 1);
+      }
+      return;
+    }
+
+    if (this.yoruGatecrashOrb && this.yoruGatecrashOrb.depId === deployableId) {
+      this.yoruGatecrashOrb.hp -= damage;
+      if (this.yoruGatecrashOrb.hp <= 0) {
+        this.spawnImpact(this.yoruGatecrashOrb.pos.clone(), 0x3b82f6);
+        this.disposeObj(this.yoruGatecrashOrb.mesh);
+        this.yoruGatecrashOrb = null;
+      }
+      return;
+    }
+
     const idx = this.deployables.findIndex((d) => d.id === deployableId);
     if (idx < 0) return;
     const dep = this.deployables[idx];
@@ -9912,10 +11957,14 @@ export class TacticalGameEngine {
       const duelBot = this.isoDuelTargetBotId
         ? this.actors.find((b) => b.id === this.isoDuelTargetBotId)
         : null;
-      if (this.isoDuelTimer <= 0 || !this.playerAlive || !duelBot || !duelBot.alive) {
-        this.endIsoKillContractDuel();
+      const timedOut = this.isoDuelTimer <= 0;
+      if (timedOut || !this.playerAlive || !duelBot || !duelBot.alive) {
+        this.endIsoKillContractDuel(timedOut);
       }
     }
+
+    // --- Patch 13.11 Duelist Per-Frame State & Timers ---
+    this.updateDuelistStates(dt);
     for (let dIdx = this.deployables.length - 1; dIdx >= 0; dIdx--) {
       const dep = this.deployables[dIdx];
       dep.life -= dt;
@@ -10484,6 +12533,371 @@ export class TacticalGameEngine {
     }
   }
 
+  private updateDuelistStates(dt: number) {
+    // 1. Phoenix Blaze residual heal (continues briefly even after leaving flame wall)
+    if (this.phoenixResidualHealTimer > 0) {
+      this.phoenixResidualHealTimer = Math.max(0, this.phoenixResidualHealTimer - dt);
+      if (this.playerAlive && this.hp < 100) {
+        this.hp = Math.min(100, this.hp + DUELIST_CONSTANTS.phoenix.blazeHealPerSec * dt);
+        this.healFlash = Math.max(this.healFlash, 0.25);
+      }
+    }
+
+    // 2. Jett Tailwind 12s standby window
+    if (this.jettTailwindWindowTimer > 0) {
+      this.jettTailwindWindowTimer = Math.max(0, this.jettTailwindWindowTimer - dt);
+    }
+
+    // 3. Raze Showstopper 10s rocket timer
+    if (this.razeRocketTimer > 0) {
+      this.razeRocketTimer = Math.max(0, this.razeRocketTimer - dt);
+      if (this.razeRocketTimer <= 0 && this.razeRocketEquipped) {
+        this.razeRocketEquipped = false;
+        this.equipTimer = Math.max(this.equipTimer, 0.25);
+      }
+    }
+
+    // 4. Reyna Soul Orbs, Devour tether, Overheal decay, Dismiss, Empress, Leer eyes
+    for (let i = this.reynaSoulOrbs.length - 1; i >= 0; i--) {
+      const orb = this.reynaSoulOrbs[i];
+      orb.life -= dt;
+      orb.mesh.rotation.y += dt * 3.0;
+      orb.mesh.position.y = orb.pos.y + Math.sin(orb.life * 6) * 0.1;
+      if (orb.life <= 0) {
+        this.disposeObj(orb.mesh);
+        this.reynaSoulOrbs.splice(i, 1);
+      }
+    }
+    if (this.reynaDevourTether) {
+      const t = this.reynaDevourTether;
+      t.timer -= dt;
+      const eye = new THREE.Vector3(this.playerPos.x, this.playerPos.y + 1.25, this.playerPos.z);
+      const dist = eye.distanceTo(t.orbPos);
+      const losOk =
+        this.playerAlive &&
+        dist <= DUELIST_CONSTANTS.reyna.soulOrbUseRange + 2.0 &&
+        this.hasLineOfSight(this.playerPos, t.orbPos);
+      if (!losOk || t.timer <= 0) {
+        this.disposeObj(t.mesh);
+        this.reynaDevourTether = null;
+        if (!losOk) {
+          this.healRemaining = 0;
+        }
+      } else {
+        const mid = eye.clone().add(t.orbPos).multiplyScalar(0.5);
+        t.mesh.position.copy(mid);
+        t.mesh.scale.set(1, Math.max(0.2, dist), 1);
+        t.mesh.quaternion.setFromUnitVectors(
+          new THREE.Vector3(0, 1, 0),
+          t.orbPos.clone().sub(eye).normalize()
+        );
+      }
+    }
+    if (this.hp > 100 && this.playerAlive) {
+      if (this.reynaOverhealDecayDelay > 0) {
+        this.reynaOverhealDecayDelay = Math.max(0, this.reynaOverhealDecayDelay - dt);
+      } else if (this.healRemaining <= 0) {
+        this.hp = Math.max(100, this.hp - 12 * dt);
+      }
+    }
+    if (this.reynaDismissTimer > 0) {
+      this.reynaDismissTimer = Math.max(0, this.reynaDismissTimer - dt);
+      this.playerAbilityImmuneTimer = Math.max(this.playerAbilityImmuneTimer, 0.08);
+      if (this.reynaDismissTimer <= 0) {
+        this.equipTimer = Math.max(this.equipTimer, 0.24);
+      }
+    }
+    if (this.reynaEmpressTimer > 0) {
+      this.reynaEmpressTimer = Math.max(0, this.reynaEmpressTimer - dt);
+    }
+    for (let i = this.reynaLeerEyes.length - 1; i >= 0; i--) {
+      const eye = this.reynaLeerEyes[i];
+      eye.life -= dt;
+      eye.mesh.rotation.y += dt * 2.8;
+      // Nearsight enemies who look at Leer with Line of Sight
+      this.actors.forEach((b) => {
+        if (!b.alive || b.team === eye.ownerTeam) return;
+        const d = b.pos.distanceTo(eye.pos);
+        if (d < 34 && this.hasLineOfSight(b.pos, eye.pos)) {
+          const toEye = eye.pos.clone().sub(b.pos).setY(0).normalize();
+          const bFwd = new THREE.Vector3(-Math.sin(b.yaw), 0, -Math.cos(b.yaw));
+          if (bFwd.dot(toEye) > 0.25) {
+            b.nearsightTimer = Math.max(b.nearsightTimer ?? 0, 0.28);
+          }
+        }
+      });
+      if (this.playerAlive && this.playerTeam !== eye.ownerTeam && this.playerAbilityImmuneTimer <= 0) {
+        const pd = this.playerPos.distanceTo(eye.pos);
+        if (pd < 34 && this.hasLineOfSight(this.playerPos, eye.pos)) {
+          const toEye = eye.pos.clone().sub(this.camera.position).normalize();
+          const camDir = this.getPlayerLookDir();
+          if (camDir.dot(toEye) > 0.22) {
+            this.playerNearsightTimer = Math.max(this.playerNearsightTimer, 0.28);
+          }
+        }
+      }
+      if (eye.life <= 0 || eye.hp <= 0) {
+        this.disposeObj(eye.mesh);
+        this.reynaLeerEyes.splice(i, 1);
+      }
+    }
+
+    // 5. Yoru Gatecrash portal orb & Dimensional Drift
+    if (this.yoruGatecrashOrb) {
+      const orb = this.yoruGatecrashOrb;
+      orb.timer -= dt;
+      orb.mesh.rotation.y += dt * 4.0;
+      if (orb.moving) {
+        const stepDist = orb.vel.length() * dt;
+        const dir = orb.vel.clone().normalize();
+        let hitWall = false;
+        if (this.driveArena) {
+          const hit = this.driveArena.physics.raycast(orb.pos, dir, stepDist + 0.35);
+          if (hit) hitWall = true;
+        } else {
+          _raycaster.set(orb.pos, dir);
+          _raycaster.far = stepDist + 0.35;
+          if (_raycaster.intersectObjects(this.map.raycastMeshes, false).length > 0) hitWall = true;
+        }
+        if (hitWall) {
+          orb.moving = false;
+          orb.vel.set(0, 0, 0);
+        } else {
+          orb.pos.addScaledVector(orb.vel, dt);
+          const gy = this.getSupportHeight(orb.pos.x, orb.pos.z, orb.pos.y + 1.4, 0.3);
+          orb.pos.y = gy + 0.35;
+          orb.mesh.position.copy(orb.pos);
+        }
+      }
+      if (orb.timer <= 0 || orb.hp <= 0) {
+        this.disposeObj(orb.mesh);
+        this.yoruGatecrashOrb = null;
+      }
+    }
+    if (this.yoruDriftTimer > 0) {
+      this.yoruDriftTimer = Math.max(0, this.yoruDriftTimer - dt);
+      this.playerAbilityImmuneTimer = Math.max(this.playerAbilityImmuneTimer, 0.08);
+      if (this.yoruDriftTimer <= 0) {
+        this.equipTimer = Math.max(this.equipTimer, DUELIST_CONSTANTS.yoru.driftExitRecoverySec);
+      }
+    }
+
+    // 6. Neon High Gear battery (16s drain / 60s regen), Slide, Overdrive
+    if (this.playerAgent === 'neon') {
+      const draining = (this.neonHighGearActive || this.neonOverdriveTimer > 0) && this.playerAlive;
+      this.neonBattery = stepNeonBattery(this.neonBattery, draining, dt);
+      if (this.neonBattery <= 0 && this.neonHighGearActive) {
+        this.neonHighGearActive = false;
+        this.equipTimer = Math.max(this.equipTimer, 0.25);
+      }
+    }
+    if (this.neonSlideTimer > 0) {
+      this.neonSlideTimer = Math.max(0, this.neonSlideTimer - dt);
+    }
+    if (this.neonOverdriveTimer > 0) {
+      this.neonOverdriveTimer = Math.max(0, this.neonOverdriveTimer - dt);
+      if (this.neonOverdriveTimer <= 0) {
+        this.equipTimer = Math.max(this.equipTimer, 0.25);
+      }
+    }
+
+    // 7. Iso Double Tap Focus -> Flow & Shootable Energy Orbs
+    if (this.isoFocusTimer > 0) {
+      this.isoFocusTimer = Math.max(0, this.isoFocusTimer - dt);
+      if (this.isoFocusTimer <= 0 && this.playerAlive) {
+        this.isoFlowTimer = DUELIST_CONSTANTS.iso.doubleTapFlowSec;
+        audioEngine.playUiClick(true);
+      }
+    }
+    if (this.isoFlowTimer > 0) {
+      this.isoFlowTimer = Math.max(0, this.isoFlowTimer - dt);
+    }
+    for (let i = this.isoEnergyOrbs.length - 1; i >= 0; i--) {
+      const orb = this.isoEnergyOrbs[i];
+      orb.life -= dt;
+      orb.mesh.rotation.y += dt * 3.5;
+      orb.mesh.rotation.x += dt * 2.0;
+      if (orb.life <= 0) {
+        this.disposeObj(orb.mesh);
+        this.isoEnergyOrbs.splice(i, 1);
+      }
+    }
+
+    // 8. Waylay Lightspeed 2nd Dash & Convergent Paths Speed Boost
+    if (this.waylaySecondDashPending) {
+      this.waylaySecondDashPending.delay -= dt;
+      if (this.waylaySecondDashPending.delay <= 0) {
+        const pending = this.waylaySecondDashPending;
+        this.waylaySecondDashPending = null;
+        if (this.playerAlive) {
+          const lookDir = this.getPlayerLookDir();
+          const horiz = new THREE.Vector3(lookDir.x, 0, lookDir.z);
+          if (horiz.lengthSq() > 0.01) horiz.normalize();
+          else horiz.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+          this.dashVel.copy(horiz).multiplyScalar(pending.speed);
+          this.dashTimer = pending.duration;
+          this.dashSpeedEffect = 1.0;
+          audioEngine.playAbility('dash');
+        }
+      }
+    }
+    if (this.waylaySpeedBoostTimer > 0) {
+      this.waylaySpeedBoostTimer = Math.max(0, this.waylaySpeedBoostTimer - dt);
+    }
+
+    // 9. Hush Flow midair hover/leap, Standby Orbs (Q/E 8s), Telekinesis Target Label
+    if (this.hushFlowHover) {
+      this.hushFlowHover.timer -= dt;
+      if (this.hushFlowHover.timer <= 0) {
+        const anchor = this.hushFlowHover.anchorPos.clone();
+        this.hushFlowHover = null;
+        if (this.playerAlive) {
+          this.launchHushFlowToward(anchor);
+        }
+      }
+    }
+    if (this.hushFlowLeapTimer > 0) {
+      this.hushFlowLeapTimer = Math.max(0, this.hushFlowLeapTimer - dt);
+    }
+    const fwdFlat = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+    const rightFlat = new THREE.Vector3(Math.cos(this.playerYaw), 0, -Math.sin(this.playerYaw));
+    for (const slot of ['Q', 'E'] as const) {
+      const st = this.hushStandbyOrbs[slot];
+      if (!st) continue;
+      st.timer -= dt;
+      const side = slot === 'Q' ? -0.68 : 0.68;
+      st.mesh.position.set(
+        this.playerPos.x + fwdFlat.x * 0.85 + rightFlat.x * side,
+        this.playerPos.y + this.eyeHeight - 0.12 + Math.sin(st.timer * 5.0) * 0.06,
+        this.playerPos.z + fwdFlat.z * 0.85 + rightFlat.z * side
+      );
+      st.mesh.rotation.y += dt * 4.0;
+      if (st.timer <= 0) {
+        this.disposeObj(st.mesh);
+        delete this.hushStandbyOrbs[slot];
+      }
+    }
+
+    // Hush Telekinesis HUD target label (dropped Spike or Dropped Weapon <= 37m with LoS)
+    this.hushTelekinesisTargetLabel = null;
+    if (this.playerAgent === 'hush' && this.playerAlive && this.hushTelekinesisCd <= 0 && this.phase !== 'buy') {
+      if (
+        this.mode === 'tactical' &&
+        this.playerTeam === 'attackers' &&
+        this.spikeState === 'dropped' &&
+        this.playerPos.distanceTo(this.spikePos) <= DUELIST_CONSTANTS.hush.telekinesisMaxRange &&
+        this.hasLineOfSight(this.playerPos, this.spikePos)
+      ) {
+        this.hushTelekinesisTargetLabel = 'スパイク回収 [F]';
+      } else if (this.droppedWeapons.length > 0) {
+        const look = this.getPlayerLookDir();
+        for (const dw of this.droppedWeapons) {
+          if (this.playerPos.distanceTo(dw.pos) > DUELIST_CONSTANTS.hush.telekinesisMaxRange) continue;
+          const toW = dw.pos.clone().sub(this.playerPos).normalize();
+          if (toW.dot(look) > 0.94 && this.hasLineOfSight(this.playerPos, dw.pos)) {
+            this.hushTelekinesisTargetLabel = `${WEAPONS[dw.weaponId].name} 回収 [F]`;
+            break;
+          }
+        }
+      }
+    }
+
+    // 10. Delayed Explosions (Neon Q 1.1s stun, Raze E 0.8s sub-clusters, Waylay C/X Hinder, Yoru C 0.5s flash)
+    for (let i = this.delayedExplosions.length - 1; i >= 0; i--) {
+      const ex = this.delayedExplosions[i];
+      ex.timer -= dt;
+      if (ex.ringMesh) {
+        const mat = ex.ringMesh.material as THREE.MeshBasicMaterial;
+        mat.opacity = 0.35 + Math.abs(Math.sin(ex.timer * 14)) * 0.4;
+      }
+      if (ex.timer <= 0) {
+        if (ex.ringMesh) this.disposeObj(ex.ringMesh);
+        if (ex.kind === 'neon_stun') {
+          const rad = DUELIST_CONSTANTS.neon.relayBoltRadius;
+          const stunSec = DUELIST_CONSTANTS.neon.relayBoltStunSec;
+          this.spawnImpact(ex.pos, ex.spec.color, 1.5);
+          audioEngine.playAbility('shock');
+          // Wall-piercing 0-damage concuss
+          this.actors.forEach((b) => {
+            if (b.alive && b.team !== ex.ownerTeam && Math.hypot(b.pos.x - ex.pos.x, b.pos.z - ex.pos.z) <= rad) {
+              b.stunTimer = Math.max(b.stunTimer ?? 0, stunSec);
+            }
+          });
+          if (
+            this.playerAlive &&
+            this.playerTeam !== ex.ownerTeam &&
+            this.playerAbilityImmuneTimer <= 0 &&
+            Math.hypot(this.playerPos.x - ex.pos.x, this.playerPos.z - ex.pos.z) <= rad
+          ) {
+            this.playerStunTimer = Math.max(this.playerStunTimer, stunSec);
+          }
+        } else if (ex.kind === 'raze_sub') {
+          this.detonateShock(
+            ex.pos,
+            ex.ownerTeam,
+            ex.ownerName,
+            DUELIST_CONSTANTS.raze.paintShellsSubDmg,
+            3.2,
+            ex.spec.color
+          );
+          audioEngine.playAbility('shock');
+        } else if (ex.kind === 'waylay_saturate') {
+          const rad = DUELIST_CONSTANTS.waylay.saturateRadius;
+          const hinderSec = DUELIST_CONSTANTS.waylay.saturateHinderSec;
+          this.spawnImpact(ex.pos, ex.spec.color, 1.5);
+          audioEngine.playAbility('recon');
+          this.actors.forEach((b) => {
+            if (b.alive && b.team !== ex.ownerTeam && Math.hypot(b.pos.x - ex.pos.x, b.pos.z - ex.pos.z) <= rad) {
+              b.hinderTimer = Math.max(b.hinderTimer ?? 0, hinderSec);
+            }
+          });
+          if (
+            this.playerAlive &&
+            this.playerTeam !== ex.ownerTeam &&
+            this.playerAbilityImmuneTimer <= 0 &&
+            Math.hypot(this.playerPos.x - ex.pos.x, this.playerPos.z - ex.pos.z) <= rad
+          ) {
+            this.playerHinderTimer = Math.max(this.playerHinderTimer, hinderSec);
+          }
+        } else if (ex.kind === 'waylay_x') {
+          const dir = ex.dir ?? new THREE.Vector3(0, 0, -1);
+          const halfW = DUELIST_CONSTANTS.waylay.convergentWidth * 0.5;
+          const len = DUELIST_CONSTANTS.waylay.convergentLength;
+          const hinderSec = DUELIST_CONSTANTS.waylay.convergentHinderSec;
+          const right = new THREE.Vector3(-dir.z, 0, dir.x).normalize();
+          this.spawnImpact(ex.pos.clone().addScaledVector(dir, 8), ex.spec.color, 2.2);
+          audioEngine.playAbility('shock');
+          this.actors.forEach((b) => {
+            if (!b.alive || b.team === ex.ownerTeam) return;
+            const rel = b.pos.clone().sub(ex.pos);
+            const along = rel.x * dir.x + rel.z * dir.z;
+            const lateral = Math.abs(rel.x * right.x + rel.z * right.z);
+            if (along >= 0 && along <= len && lateral <= halfW) {
+              b.hinderTimer = Math.max(b.hinderTimer ?? 0, hinderSec);
+            }
+          });
+          if (this.playerAlive && this.playerTeam !== ex.ownerTeam && this.playerAbilityImmuneTimer <= 0) {
+            const rel = this.playerPos.clone().sub(ex.pos);
+            const along = rel.x * dir.x + rel.z * dir.z;
+            const lateral = Math.abs(rel.x * right.x + rel.z * right.z);
+            if (along >= 0 && along <= len && lateral <= halfW) {
+              this.playerHinderTimer = Math.max(this.playerHinderTimer, hinderSec);
+            }
+          }
+        } else if (ex.kind === 'yoru_decoy_flash') {
+          this.detonateFlash(
+            ex.pos.clone().setY(ex.pos.y + 1.3),
+            0x3b82f6,
+            DUELIST_CONSTANTS.yoru.fakeoutBlindSec,
+            undefined,
+            'yoru'
+          );
+        }
+        this.delayedExplosions.splice(i, 1);
+      }
+    }
+  }
+
   private updatePlayerMovement(dt: number) {
     const wId = this.getCurrentWeaponId();
     const weaponCfg = WEAPONS[wId];
@@ -10510,8 +12924,23 @@ export class TacticalGameEngine {
     if (this.sprintTimer > 0) this.sprintTimer = Math.max(0, this.sprintTimer - dt);
     if (this.teleporterCooldown > 0) this.teleporterCooldown = Math.max(0, this.teleporterCooldown - dt);
 
-    if (this.dashTimer > 0) {
+    if (this.neonSlideTimer > 0) {
+      this.playerVel.x = this.neonSlideDir.x * DUELIST_CONSTANTS.neon.slideSpeed;
+      this.playerVel.z = this.neonSlideDir.z * DUELIST_CONSTANTS.neon.slideSpeed;
+    } else if (this.dashTimer > 0) {
       this.dashTimer -= dt;
+      // Hush Flow (C): allow WASD air steering during leap while preserving momentum
+      if (this.hushFlowLeapTimer > 0) {
+        const moveX = (this.isActionHeld('moveRight') ? 1 : 0) - (this.isActionHeld('moveLeft') ? 1 : 0);
+        const moveZ = (this.isActionHeld('moveBackward') ? 1 : 0) - (this.isActionHeld('moveForward') ? 1 : 0);
+        if (moveX !== 0 || moveZ !== 0) {
+          _forward.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+          _right.set(Math.cos(this.playerYaw), 0, -Math.sin(this.playerYaw));
+          _vecA.set(0, 0, 0).addScaledVector(_forward, -moveZ).addScaledVector(_right, moveX).normalize();
+          const speed = Math.max(12, Math.hypot(this.dashVel.x, this.dashVel.z));
+          this.dashVel.lerp(_vecA.multiplyScalar(speed), Math.min(1, dt * 6.5));
+        }
+      }
       this.playerVel.x = this.dashVel.x;
       this.playerVel.z = this.dashVel.z;
     } else {
@@ -10524,12 +12953,30 @@ export class TacticalGameEngine {
       if (_vecA.lengthSq() > 0) _vecA.normalize();
 
       // Exact AimPro 128Hz weapon-weight movement speeds & ADS/crouch/walk multipliers
-      const weaponRunSpeed = AIMPRO_WEAPON_RUN_SPEEDS[wId] ?? weaponCfg.baseMoveSpeed ?? 5.4;
+      const weaponRunSpeed =
+        this.neonHighGearActive || this.neonOverdriveTimer > 0
+          ? AIMPRO_WEAPON_RUN_SPEEDS.knife
+          : AIMPRO_WEAPON_RUN_SPEEDS[wId] ?? weaponCfg.baseMoveSpeed ?? 5.4;
       const scopeMult = this.isScoped ? 0.6 : this.isAds ? 0.76 : 1.0;
-      const stimMult = this.sprintTimer > 0 ? 1.48 : this.overclockTimer > 0 ? 1.2 : 1.0;
+      // Patch 13.11: Neon High Gear / Overdrive sprint boost applies ONLY while grounded (not while jumping!)
+      const neonSprintMult =
+        (this.neonHighGearActive || this.neonOverdriveTimer > 0) && this.playerGrounded
+          ? DUELIST_CONSTANTS.neon.highGearSpeedMult
+          : 1.0;
+      const duelistSpeedMult =
+        neonSprintMult *
+        (this.reynaDismissTimer > 0 ? DUELIST_CONSTANTS.reyna.dismissSpeedMult : 1.0) *
+        (this.yoruDriftTimer > 0 ? DUELIST_CONSTANTS.yoru.driftSpeedMult : 1.0) *
+        (this.waylaySpeedBoostTimer > 0 ? DUELIST_CONSTANTS.waylay.convergentSelfSpeedMult : 1.0);
+      const stimMult = Math.max(
+        duelistSpeedMult,
+        this.sprintTimer > 0 ? 1.48 : this.overclockTimer > 0 ? 1.2 : 1.0
+      );
       const statusSlow =
         this.playerAbilityImmuneTimer > 0
           ? 1.0
+          : this.playerLevitateTimer > 0
+          ? 0.18
           : this.playerDetainTimer > 0
           ? 0.2
           : this.playerStunTimer > 0
@@ -10623,15 +13070,19 @@ export class TacticalGameEngine {
     const wasGrounded = this.playerGrounded;
     const prevVelY = this.playerVel.y;
     const preSlideY = this.playerPos.y;
-    this.playerVel.y -= GRAVITY * dt;
+    if (this.hushFlowHover) {
+      this.playerVel.y = 0;
+    } else {
+      this.playerVel.y -= GRAVITY * dt;
+    }
     // Jett Passive (Drift): hold Jump in midair to glide softly downward
     if (
       this.playerAgent === 'jett' &&
       !this.playerGrounded &&
-      this.playerVel.y < -1.8 &&
+      this.playerVel.y < DUELIST_CONSTANTS.jett.driftMaxFallSpeed &&
       this.isActionHeld('jump')
     ) {
-      this.playerVel.y = -1.8;
+      this.playerVel.y = DUELIST_CONSTANTS.jett.driftMaxFallSpeed;
     }
     this.moveAndSlide(
       this.playerPos,
@@ -11150,6 +13601,9 @@ export class TacticalGameEngine {
 
     if (this.equipTimer > 0) this.equipTimer = Math.max(0, this.equipTimer - dt);
     if (this.fireCooldown > 0) this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    if (this.neonOverdriveBeamCooldown > 0) {
+      this.neonOverdriveBeamCooldown = Math.max(0, this.neonOverdriveBeamCooldown - dt);
+    }
 
     if (this.isReloading) {
       this.reloadTimer -= dt;
@@ -11162,7 +13616,20 @@ export class TacticalGameEngine {
       }
     }
 
-    if (this.mouseDownLeft && cfg.fireMode === 'auto' && this.pointerLocked) {
+    if (this.mouseDownLeft && this.pointerLocked && this.neonOverdriveTimer > 0 && this.playerAlive) {
+      this.fireNeonOverdriveBeam();
+    } else if (
+      this.mouseDownLeft &&
+      cfg.fireMode === 'auto' &&
+      this.pointerLocked &&
+      !this.armedAbility &&
+      !this.jettKnivesEquipped &&
+      !this.razeRocketEquipped &&
+      !this.neonHighGearActive &&
+      this.reynaDismissTimer <= 0 &&
+      this.yoruDriftTimer <= 0 &&
+      this.playerLevitateTimer <= 0
+    ) {
       this.tryPlayerFire(false);
     }
 
@@ -12766,7 +15233,9 @@ export class TacticalGameEngine {
     // Task 1: Nearsight restricts vision radius to 5m
     const maxSight = (bot.nearsightTimer ?? 0) > 0 ? STATUS_CONSTANTS.NEARSIGHT_MAX_SIGHT_METERS : 32;
 
-    if (this.playerAlive && bot.team !== this.playerTeam) {
+    const playerInvisible =
+      this.yoruDriftTimer > 0 || (this.reynaDismissTimer > 0 && this.reynaEmpressTimer > 0);
+    if (this.playerAlive && !playerInvisible && bot.team !== this.playerTeam) {
       const dist = bot.pos.distanceTo(this.playerPos);
       if (
         dist < maxSight &&
@@ -12955,6 +15424,18 @@ export class TacticalGameEngine {
         enemy: bot.team !== this.playerTeam,
       });
       this.spawnImpact(barrierBlock.hitPoint, 0x38bdf8);
+      return;
+    }
+
+    // Iso Contingency (Q) indestructible bulletproof energy wall blocks bot bullets too
+    const isoWallHit = this.checkBulletAgainstIsoWalls(origin, aimDir, dist);
+    if (isoWallHit) {
+      this.spawnTracer(botTracerOrigin, isoWallHit.point, tracerColor, {
+        silenced: botSilenced,
+        sniper: botSniper,
+        enemy: bot.team !== this.playerTeam,
+      });
+      this.spawnImpact(isoWallHit.point, 0xa855f7);
       return;
     }
 
@@ -13984,44 +16465,188 @@ export class TacticalGameEngine {
       const p = this.projectiles[i];
       p.life -= dt;
 
-      // Crosshair-guided steering (Jett C, Phoenix Q, Skye E, Hush Q/E/X)
-      if (p.guided && p.ownerIsLocal && this.playerAlive) {
-        _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
-        _dir.set(0, 0, -1).applyEuler(_euler).normalize();
+      // Sticky Raze Blast Pack sits motionless on wall/floor until Q recast or 5s auto-detonate
+      if (p.stickySatchel && p.stuckToSurface) {
+        if (p.life <= 0) {
+          this.detonateRazeBlastPack(p.pos, p.ownerTeam, p.ownerName, p.spec, Boolean(p.ownerIsLocal));
+          this.disposeObj(p.mesh);
+          this.projectiles.splice(i, 1);
+        }
+        continue;
+      }
+
+      // Crosshair-guided steering:
+      // - holdKeyToGuide (Jett C holds 'ability1', Phoenix C holds 'fire'): steer ONLY while key/button held
+      // - recastGuided (Hush Q/E after recast): steer continuously toward crosshair
+      // - guided (Hush X Suspension / Skye E): steer continuously toward crosshair
+      const holdSteerActive =
+        p.holdKeyToGuide === 'fire'
+          ? this.mouseDownLeft
+          : p.holdKeyToGuide === 'ability1'
+          ? this.isActionHeld('ability1')
+          : false;
+      if ((p.guided || p.recastGuided || holdSteerActive) && p.ownerIsLocal && this.playerAlive) {
+        const steerDir = this.getPlayerLookDir();
         const spd = Math.max(8, p.vel.length());
-        p.vel.lerp(_dir.multiplyScalar(spd), Math.min(1, dt * 4.2));
+        p.vel.lerp(steerDir.multiplyScalar(spd), Math.min(1, dt * 5.2));
+      }
+
+      // Phoenix Curveball (E) lateral curve
+      if (p.curveLateral) {
+        const yawDelta = p.curveLateral * 3.1 * dt;
+        const cos = Math.cos(yawDelta);
+        const sin = Math.sin(yawDelta);
+        const vx = p.vel.x * cos - p.vel.z * sin;
+        const vz = p.vel.x * sin + p.vel.z * cos;
+        p.vel.x = vx;
+        p.vel.z = vz;
+      }
+
+      // Phoenix Hot Hands (Q) & Waylay Saturate (C): plunge straight down after air-time limit
+      if (p.maxAirTimeBeforeDrop && !p.droppedStraight) {
+        p.airTime = (p.airTime ?? 0) + dt;
+        if (p.airTime >= p.maxAirTimeBeforeDrop) {
+          p.droppedStraight = true;
+          p.vel.set(0, -24.0, 0);
+        }
       }
 
       p.vel.y -= p.gravity * dt;
-      p.pos.addScaledVector(p.vel, dt);
+      const stepVec = p.vel.clone().multiplyScalar(dt);
+      const stepLen = stepVec.length();
+      p.traveledDist = (p.traveledDist ?? 0) + stepLen;
+
+      // Map surface raycast for realistic bounces & impacts (skipped for wall-piercing projectiles)
+      let hitMapSurface = false;
+      let hitNormal: THREE.Vector3 | null = null;
+      if (!p.piercesWalls && stepLen > 0.001) {
+        const stepDir = stepVec.clone().divideScalar(stepLen);
+        if (this.driveArena) {
+          const hit = this.driveArena.physics.raycast(p.pos, stepDir, stepLen + 0.14);
+          if (hit) {
+            hitMapSurface = true;
+            hitNormal = hit.normal.clone();
+          }
+        } else {
+          _raycaster.set(p.pos, stepDir);
+          _raycaster.far = stepLen + 0.14;
+          const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+          if (hits.length > 0) {
+            hitMapSurface = true;
+            if (hits[0].face) {
+              hitNormal = hits[0].face.normal.clone().transformDirection(hits[0].object.matrixWorld).normalize();
+            }
+          }
+        }
+      }
+
+      p.pos.add(stepVec);
       p.mesh.position.copy(p.pos);
 
-      const hitFloor = p.pos.y <= 0.15;
+      // Phoenix Blaze (C): wall-piercing flame builder spawns continuous flame wall segments
+      if (p.isBlazeWallBuilder) {
+        p.blazeSegAccum = (p.blazeSegAccum ?? 0) + dt;
+        if (p.blazeSegAccum >= 0.09) {
+          p.blazeSegAccum = 0;
+          const segYaw = Math.atan2(-p.vel.x, -p.vel.z);
+          this.spawnBlazeWallSegment(p.pos, segYaw, p.ownerTeam, p.ownerName, Boolean(p.ownerIsLocal));
+          p.blazeSegmentsLeft = (p.blazeSegmentsLeft ?? 1) - 1;
+        }
+        if ((p.blazeSegmentsLeft ?? 0) <= 0 || p.life <= 0) {
+          this.disposeObj(p.mesh);
+          this.projectiles.splice(i, 1);
+        }
+        continue;
+      }
+
+      // Reyna Leer (C): wall-piercing orb deploys floating destructible Eye at target range
+      if (p.isReynaLeer) {
+        if ((p.traveledDist ?? 0) >= (p.maxRange ?? 14.0) || p.life <= 0) {
+          this.spawnReynaLeerEye(p.pos.clone(), p.ownerTeam);
+          this.disposeObj(p.mesh);
+          this.projectiles.splice(i, 1);
+        }
+        continue;
+      }
+
+      const groundY = this.getSupportHeight(p.pos.x, p.pos.z, p.pos.y + 0.6, 0.12);
+      const hitFloor = !p.piercesWalls && p.pos.y <= groundY + 0.14;
       const hitWallX = p.pos.x <= MAP_BOUNDS.minX + 0.5 || p.pos.x >= MAP_BOUNDS.maxX - 0.5;
       const hitWallZ = p.pos.z <= MAP_BOUNDS.minZ + 0.5 || p.pos.z >= MAP_BOUNDS.maxZ - 0.5;
-      const hitWall = hitWallX || hitWallZ;
+      const hitWall = (!p.piercesWalls && (hitWallX || hitWallZ || hitMapSurface)) || (p.piercesWalls && (hitWallX || hitWallZ));
 
-      // Bouncing projectiles (Sova Q/E, Yoru Q, Neon Q, KAY/O Q, Brimstone Q)
+      // Sticky Raze Blast Pack sticks to first surface hit
+      if (p.stickySatchel && (hitFloor || hitWall)) {
+        p.stuckToSurface = true;
+        if (hitFloor) p.pos.y = groundY + 0.14;
+        p.vel.set(0, 0, 0);
+        p.gravity = 0;
+        p.mesh.position.copy(p.pos);
+        audioEngine.playUiClick(true);
+        continue;
+      }
+
+      // Bouncing projectiles (Phoenix Q, Raze E, Yoru Q, Neon Q, Hush Q/E, Sova, KAY/O, Brimstone)
       if ((hitFloor || hitWall) && (p.bouncesLeft ?? 0) > 0 && p.life > 0.08) {
         p.bouncesLeft = (p.bouncesLeft ?? 1) - 1;
+        p.bouncedCount = (p.bouncedCount ?? 0) + 1;
         if (hitFloor) {
-          p.pos.y = 0.18;
+          p.pos.y = groundY + 0.18;
           p.vel.y = Math.abs(p.vel.y) * 0.62;
+        } else if (hitNormal) {
+          const dot = p.vel.dot(hitNormal);
+          if (dot < 0) p.vel.addScaledVector(hitNormal, -2 * dot * 0.78);
+        } else {
+          if (hitWallX) p.vel.x *= -0.82;
+          if (hitWallZ) p.vel.z *= -0.82;
         }
-        if (hitWallX) p.vel.x *= -0.82;
-        if (hitWallZ) p.vel.z *= -0.82;
-        if (p.spec.bounceDetonate) {
+        if (p.isNeonRelay) {
+          // Neon Q Relay Bolt: 1st stun zone at bounce point (1.1s delay, 0 dmg, 2.5s wall-piercing stun)
+          this.scheduleDelayedExplosion(
+            DUELIST_CONSTANTS.neon.relayBoltFuseSec,
+            p.pos.clone(),
+            'neon_stun',
+            p.ownerTeam,
+            p.ownerName,
+            p.spec,
+            'neon'
+          );
+        } else if (p.spec.bounceDetonate) {
           this.detonateShock(p.pos.clone(), p.ownerTeam, p.ownerName, p.spec.damage || 20, p.spec.radius || 4.6, p.spec.color, p.spec);
         }
-        if (p.kind === 'flash') {
-          // Yoru Blindside flashes shortly after bouncing
+        if (p.requireBounceToFlash) {
+          // Yoru Blindside (Q): activates 0.6s after bouncing
+          p.life = Math.min(p.life, p.postBounceFuseSec ?? DUELIST_CONSTANTS.yoru.blindsidePostBounceFuseSec);
+        } else if (p.kind === 'flash' && p.abilityId !== 'hush_q') {
           p.life = Math.min(p.life, 0.35);
         }
         continue;
       }
 
-      if (p.kind === 'flash' && p.life <= 0) {
-        this.detonateFlash(p.pos, p.spec.color, p.spec.applyBlind || 2.3, p.spec.applyRecon, p.casterAgentId);
+      // Hush Suspension (X) direct enemy hit check or max 50m range check
+      let hushUltDirectHit = false;
+      if (p.kind === 'levitate_orb') {
+        if ((p.traveledDist ?? 0) >= (p.maxRange ?? DUELIST_CONSTANTS.hush.suspensionMaxRange)) {
+          hushUltDirectHit = true;
+        } else {
+          for (const b of this.actors) {
+            if (b.alive && b.pos.distanceTo(p.pos) < 1.35) {
+              hushUltDirectHit = true;
+              break;
+            }
+          }
+        }
+      }
+
+      // Flash detonation (Phoenix E stops on wall too; Yoru Q only flashes if bounced; Hush Q flashes on timeout/final impact)
+      if (
+        p.kind === 'flash' &&
+        (p.life <= 0 || (p.abilityId === 'phoenix_e' && (hitWall || hitFloor)) || (p.abilityId === 'hush_q' && (hitWall || hitFloor)))
+      ) {
+        const shouldFlash = !p.requireBounceToFlash || (p.bouncedCount ?? 0) > 0;
+        if (shouldFlash) {
+          this.detonateFlash(p.pos, p.spec.color, p.spec.applyBlind || 1.75, p.spec.applyRecon, p.casterAgentId);
+        }
         if (p.spec.recoverableOrb && p.ownerIsLocal && p.sourceAbilityKey) {
           this.spawnGekkoRecoveryOrb(p.pos, p.sourceAbilityKey);
         }
@@ -14062,9 +16687,9 @@ export class TacticalGameEngine {
           this.disposeObj(p.mesh);
           this.projectiles.splice(i, 1);
         }
-      } else if (hitFloor || hitWall || p.life <= 0) {
+      } else if (hitFloor || hitWall || p.life <= 0 || hushUltDirectHit) {
         const land = p.pos.clone();
-        land.y = Math.max(0.1, land.y);
+        land.y = Math.max(groundY + 0.1, land.y);
         if (p.kind === 'smoke') {
           const spawnedId = this.spawnSmokeSphere(
             land,
@@ -14080,6 +16705,30 @@ export class TacticalGameEngine {
           if (p.spec.applyDecay) {
             this.spawnDotPool(land, p.spec.radius || 3.8, p.spec.duration || 10.0, 14, p.ownerTeam, p.ownerName, p.spec.color, false, p.spec, p.ownerIsLocal);
           }
+        } else if (p.isWaylaySaturate) {
+          // Waylay Saturate (C): 0.45s ground delay -> 3.0s Hinder (0 damage)
+          this.scheduleDelayedExplosion(
+            DUELIST_CONSTANTS.waylay.saturateLandFuseSec,
+            land,
+            'waylay_saturate',
+            p.ownerTeam,
+            p.ownerName,
+            p.spec,
+            'waylay'
+          );
+        } else if (p.isNeonRelay) {
+          // Neon Relay Bolt (Q): 2nd stun zone at landing point (1.1s delay, 0 dmg, 2.5s wall-piercing stun)
+          this.scheduleDelayedExplosion(
+            DUELIST_CONSTANTS.neon.relayBoltFuseSec,
+            land,
+            'neon_stun',
+            p.ownerTeam,
+            p.ownerName,
+            p.spec,
+            'neon'
+          );
+        } else if (p.isHushDisplacement) {
+          this.detonateHushDisplacement(land, p.spec);
         } else if (p.kind === 'slow_orb') {
           this.spawnSlowField(land, p.spec.radius || 4.8, p.spec.duration || 7.0, p.spec.slowFactor || 0.42, p.spec.color, p.ownerTeam, p.spec);
           if (p.spec.applyDecay || p.spec.applyStun || p.spec.applyVulnerable || p.spec.applyNearsight) {
@@ -14092,11 +16741,7 @@ export class TacticalGameEngine {
             this.detonateShock(land, p.ownerTeam, p.ownerName, p.spec.damage, p.spec.radius || 5.4, p.spec.color, p.spec);
           }
         } else if (p.kind === 'levitate_orb') {
-          this.spawnImpact(land, p.spec.color);
-          if (p.spec.damage && p.spec.damage > 0) {
-            this.spawnDotPool(land, p.spec.radius || 7.5, p.spec.duration || 4.0, p.spec.damage, p.ownerTeam, p.ownerName, p.spec.color, false, p.spec, p.ownerIsLocal);
-          }
-          this.applyStatusEffectsInRadius(land, p.spec.radius || 7.5, p.ownerTeam, p.spec, p.casterAgentId);
+          this.detonateHushSuspension(land, Boolean(p.ownerIsLocal), p.ownerName, p.spec);
         } else if (p.kind === 'molotov') {
           this.spawnDotPool(land, p.spec.radius || 4.2, p.spec.duration || 5.0, p.spec.damage || 32, p.ownerTeam, p.ownerName, p.spec.color, false, p.spec, p.ownerIsLocal);
         } else if (p.kind === 'rocket') {
@@ -14104,10 +16749,27 @@ export class TacticalGameEngine {
         } else if (p.kind === 'cluster') {
           this.detonateShock(land, p.ownerTeam, p.ownerName, p.spec.damage || 55, p.spec.radius || 4.5, p.spec.color, p.spec);
           const subCount = p.spec.subBursts || 4;
-          for (let sub = 0; sub < subCount; sub++) {
-            const ang = (sub / subCount) * Math.PI * 2;
-            const subPos = land.clone().add(new THREE.Vector3(Math.cos(ang) * 2.6, 0.2, Math.sin(ang) * 2.6));
-            this.detonateShock(subPos, p.ownerTeam, p.ownerName, 36, 3.2, p.spec.color);
+          if (p.delayedSubCluster) {
+            // Raze Paint Shells (E): 4 sub-munitions scatter and explode 0.8s later
+            for (let sub = 0; sub < subCount; sub++) {
+              const ang = (sub / subCount) * Math.PI * 2 + 0.35;
+              const subPos = land.clone().add(new THREE.Vector3(Math.cos(ang) * 2.6, 0.2, Math.sin(ang) * 2.6));
+              this.scheduleDelayedExplosion(
+                DUELIST_CONSTANTS.raze.paintShellsSubFuseSec,
+                subPos,
+                'raze_sub',
+                p.ownerTeam,
+                p.ownerName,
+                p.spec,
+                'raze'
+              );
+            }
+          } else {
+            for (let sub = 0; sub < subCount; sub++) {
+              const ang = (sub / subCount) * Math.PI * 2;
+              const subPos = land.clone().add(new THREE.Vector3(Math.cos(ang) * 2.6, 0.2, Math.sin(ang) * 2.6));
+              this.detonateShock(subPos, p.ownerTeam, p.ownerName, 36, 3.2, p.spec.color);
+            }
           }
         } else if (p.kind === 'recon_dart' || p.kind === 'suppress') {
           this.spawnReconWave(land, p.ownerTeam, p.spec.color, p.spec.applyRecon || 5.0);
@@ -14139,7 +16801,7 @@ export class TacticalGameEngine {
         if (this.playerAlive && Math.hypot(this.playerPos.x - dp.pos.x, this.playerPos.z - dp.pos.z) <= dp.radius) {
           if (dp.healsOwner && dp.ownerIsLocal) {
             // Phoenix Passive (Heating Up): standing in own fire heals HP!
-            this.hp = Math.min(100, this.hp + 6);
+            this.hp = Math.min(100, this.hp + Math.round(DUELIST_CONSTANTS.phoenix.hotHandsHealPerSec * 0.4));
             this.healFlash = Math.max(this.healFlash, 0.3);
           } else if (this.playerTeam !== dp.ownerTeam) {
             if (dp.applyVulnerable && this.playerAbilityImmuneTimer <= 0) {
@@ -14165,18 +16827,29 @@ export class TacticalGameEngine {
         cw.mesh.position.x = cw.pos.x;
         cw.mesh.position.z = cw.pos.z;
       }
+      // Neon Fast Lane (C): fade opacity smoothly over final 2.0s
+      if (cw.fadeDuration && cw.life < cw.fadeDuration) {
+        const fadeRatio = Math.max(0, cw.life / cw.fadeDuration);
+        const mat = cw.mesh.material as THREE.MeshStandardMaterial;
+        mat.opacity = 0.92 * fadeRatio;
+      }
       if (cw.dps > 0 || cw.healsOwner) {
         cw.tickAccum += dt;
-        if (cw.tickAccum >= 0.5) {
+        if (cw.tickAccum >= 0.4) {
           cw.tickAccum = 0;
-          if (cw.healsOwner && cw.ownerIsLocal && this.playerAlive && this.playerPos.distanceTo(cw.pos) < 3.6) {
-            this.hp = Math.min(100, this.hp + 6);
-            this.healFlash = Math.max(this.healFlash, 0.25);
+          if (cw.healsOwner && cw.ownerIsLocal && this.playerAlive && this.playerPos.distanceTo(cw.pos) < 3.2) {
+            if (cw.residualHealOwner) {
+              // Phoenix Blaze (C): touching wall refreshes residual heal timer even after stepping away!
+              this.phoenixResidualHealTimer = DUELIST_CONSTANTS.phoenix.blazeResidualHealSec;
+            } else {
+              this.hp = Math.min(100, this.hp + 6);
+              this.healFlash = Math.max(this.healFlash, 0.25);
+            }
           }
-          if (cw.dps > 0) {
+          if (cw.dps > 0 && (!cw.fadeDuration || cw.life >= cw.fadeDuration)) {
             this.actors.forEach((b) => {
-              if (b.alive && b.team !== cw.ownerTeam && b.pos.distanceTo(cw.pos) < 3.2) {
-                this.applyDamageToActor(b, Math.round(cw.dps * 0.5), false, cw.ownerName, cw.ownerTeam, 'ability');
+              if (b.alive && b.team !== cw.ownerTeam && b.pos.distanceTo(cw.pos) < 2.8) {
+                this.applyDamageToActor(b, Math.round(cw.dps * 0.4), false, cw.ownerName, cw.ownerTeam, 'ability');
               }
             });
           }
@@ -14268,10 +16941,126 @@ export class TacticalGameEngine {
       }
     }
 
-    // Update Autonomous Seekers / BoomBot / Wingman / Prowler / Thrash / Stealth Drone
+    // Update Autonomous Seekers / Raze BoomBot / Yoru Fakeout Decoy / Wingman / Prowler / Thrash
     for (let i = this.seekers.length - 1; i >= 0; i--) {
       const sk = this.seekers[i];
       sk.life -= dt;
+
+      // Yoru Fakeout (C): dormant waits for F key; active walks straight ahead without homing!
+      if (sk.isYoruDecoy) {
+        if (!sk.dormant) {
+          const stepLen = sk.vel.length() * dt;
+          if (stepLen > 0.001) {
+            const dir = sk.vel.clone().normalize();
+            let hitW = false;
+            if (this.driveArena) {
+              const hit = this.driveArena.physics.raycast(
+                new THREE.Vector3(sk.pos.x, sk.pos.y + 0.9, sk.pos.z),
+                dir,
+                stepLen + 0.45
+              );
+              if (hit) hitW = true;
+            } else {
+              _raycaster.set(new THREE.Vector3(sk.pos.x, sk.pos.y + 0.9, sk.pos.z), dir);
+              _raycaster.far = stepLen + 0.45;
+              if (_raycaster.intersectObjects(this.map.raycastMeshes, false).length > 0) hitW = true;
+            }
+            if (!hitW) {
+              sk.pos.addScaledVector(sk.vel, dt);
+              sk.pos.y = this.getSupportHeight(sk.pos.x, sk.pos.z, sk.pos.y + 1.2, 0.35);
+            }
+          }
+          sk.mesh.position.copy(sk.pos);
+        }
+        if (sk.life <= 0) {
+          // Expires cleanly with NO flash (Fakeout flashes only when destroyed!)
+          this.disposeObj(sk.mesh);
+          this.seekers.splice(i, 1);
+        }
+        continue;
+      }
+
+      // Raze Boom Bot (C): bounces off walls, locks onto enemies in front cone with LoS, warns briefly, explodes for 80 dmg
+      if (sk.isBoomBot) {
+        let locked: ActorEntity | null = sk.lockedTargetId
+          ? this.actors.find((a) => a.id === sk.lockedTargetId && a.alive) ?? null
+          : null;
+        if (!locked) {
+          const fwd = sk.vel.clone().setY(0).normalize();
+          let bestD: number = DUELIST_CONSTANTS.raze.boomBotDetectRange;
+          for (const b of this.actors) {
+            if (!b.alive || b.team === sk.ownerTeam) continue;
+            const d = b.pos.distanceTo(sk.pos);
+            if (d < bestD && this.hasLineOfSight(sk.pos, b.pos)) {
+              const toB = b.pos.clone().sub(sk.pos).setY(0).normalize();
+              if (fwd.dot(toB) > 0.42) {
+                bestD = d;
+                locked = b;
+              }
+            }
+          }
+          if (locked) {
+            sk.lockedTargetId = locked.id;
+            audioEngine.playUiClick(true);
+          }
+        }
+        if (locked) {
+          const chase = locked.pos.clone().sub(sk.pos).setY(0).normalize();
+          sk.vel.copy(chase).multiplyScalar(DUELIST_CONSTANTS.raze.boomBotLockSpeed);
+          if (locked.pos.distanceTo(sk.pos) < 2.3) {
+            sk.warnTimer = (sk.warnTimer ?? DUELIST_CONSTANTS.raze.boomBotWarnSec) - dt;
+            if (sk.warnTimer <= 0) {
+              this.detonateShock(sk.pos, sk.ownerTeam, sk.ownerName, sk.damage, sk.radius, 0xf97316);
+              audioEngine.playAbility('shock');
+              this.disposeObj(sk.mesh);
+              this.seekers.splice(i, 1);
+              continue;
+            }
+          }
+        }
+        const stepLen = sk.vel.length() * dt;
+        if (stepLen > 0.001) {
+          const dir = sk.vel.clone().normalize();
+          let reflected = false;
+          if (this.driveArena) {
+            const hit = this.driveArena.physics.raycast(
+              new THREE.Vector3(sk.pos.x, sk.pos.y + 0.45, sk.pos.z),
+              dir,
+              stepLen + 0.4
+            );
+            if (hit) {
+              const n = hit.normal.clone().setY(0).normalize();
+              const dot = sk.vel.dot(n);
+              if (dot < 0) sk.vel.addScaledVector(n, -2 * dot);
+              reflected = true;
+            }
+          } else {
+            _raycaster.set(new THREE.Vector3(sk.pos.x, sk.pos.y + 0.45, sk.pos.z), dir);
+            _raycaster.far = stepLen + 0.4;
+            const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+            if (hits.length > 0 && hits[0].face) {
+              const n = hits[0].face.normal.clone().transformDirection(hits[0].object.matrixWorld).setY(0).normalize();
+              const dot = sk.vel.dot(n);
+              if (dot < 0) sk.vel.addScaledVector(n, -2 * dot);
+              reflected = true;
+            }
+          }
+          if (!reflected) {
+            sk.pos.addScaledVector(sk.vel, dt);
+          }
+        }
+        if (sk.pos.x <= MAP_BOUNDS.minX + 1 || sk.pos.x >= MAP_BOUNDS.maxX - 1) sk.vel.x *= -1;
+        if (sk.pos.z <= MAP_BOUNDS.minZ + 1 || sk.pos.z >= MAP_BOUNDS.maxZ - 1) sk.vel.z *= -1;
+        sk.pos.y = this.getSupportHeight(sk.pos.x, sk.pos.z, sk.pos.y + 1.0, 0.35);
+        sk.mesh.position.copy(sk.pos);
+        sk.mesh.rotation.y = Math.atan2(-sk.vel.x, -sk.vel.z);
+        if (sk.life <= 0) {
+          this.disposeObj(sk.mesh);
+          this.seekers.splice(i, 1);
+        }
+        continue;
+      }
+
       let target: ActorEntity | null = null;
       let bestD = 26;
       for (const b of this.actors) {
@@ -15035,6 +17824,66 @@ export class TacticalGameEngine {
       levitateActive: this.playerLevitateTimer > 0,
       abilityImmuneActive: this.playerAbilityImmuneTimer > 0,
       hushTelekinesisCd: Math.ceil(this.hushTelekinesisCd),
+      hushTelekinesisTargetLabel: this.hushTelekinesisTargetLabel,
+      armedAbility: this.armedAbility
+        ? {
+            key: this.armedAbility.key,
+            abilityId: this.armedAbility.abilityId,
+            nameJa: this.armedAbility.nameJa,
+            hintJa: this.armedAbility.hintJa,
+            remainingSec: this.armedAbility.expireTimer,
+          }
+        : null,
+      duelistHudState: isDuelistAgent(this.playerAgent)
+        ? {
+            statusHintJa: (() => {
+              if (this.jettKnivesEquipped) return getDuelistControlConfig('jett_x')?.hintJa ?? null;
+              if (this.razeRocketEquipped) return getDuelistControlConfig('raze_x')?.hintJa ?? null;
+              if (this.neonOverdriveTimer > 0) return getDuelistControlConfig('neon_x')?.hintJa ?? null;
+              if (this.neonHighGearActive) return getDuelistControlConfig('neon_e')?.activeHintJa ?? null;
+              if (this.jettTailwindWindowTimer > 0) return getDuelistControlConfig('jett_e')?.activeHintJa ?? null;
+              if (this.yoruDriftTimer > 0) return getDuelistControlConfig('yoru_x')?.activeHintJa ?? null;
+              if (this.yoruGatecrashOrb) return getDuelistControlConfig('yoru_e')?.activeHintJa ?? null;
+              if (this.projectiles.some((pr) => pr.stickySatchel && pr.ownerIsLocal)) {
+                return getDuelistControlConfig('raze_q')?.activeHintJa ?? null;
+              }
+              if (this.playerAgent === 'waylay' && this.anchorBeacons.has('waylay_e')) {
+                return getDuelistControlConfig('waylay_e')?.activeHintJa ?? null;
+              }
+              if (this.projectiles.some((pr) => pr.kind === 'levitate_orb' && pr.ownerIsLocal)) {
+                return getDuelistControlConfig('hush_x')?.activeHintJa ?? null;
+              }
+              if (this.hushStandbyOrbs.Q || this.projectiles.some((pr) => pr.abilityId === 'hush_q' && pr.ownerIsLocal)) {
+                return getDuelistControlConfig('hush_q')?.activeHintJa ?? null;
+              }
+              if (this.hushStandbyOrbs.E || this.projectiles.some((pr) => pr.abilityId === 'hush_e' && pr.ownerIsLocal)) {
+                return getDuelistControlConfig('hush_e')?.activeHintJa ?? null;
+              }
+              return null;
+            })(),
+            jettTailwindRemainingSec: this.jettTailwindWindowTimer > 0 ? Number(this.jettTailwindWindowTimer.toFixed(1)) : undefined,
+            jettKnivesRemaining: this.jettKnivesRemaining > 0 ? this.jettKnivesRemaining : undefined,
+            jettKnivesEquipped: this.jettKnivesEquipped || undefined,
+            razeRocketRemainingSec: this.razeRocketTimer > 0 ? Number(this.razeRocketTimer.toFixed(1)) : undefined,
+            phoenixUltRemainingSec: this.phoenixReturnAnchor ? Number(this.phoenixReturnAnchor.timer.toFixed(1)) : undefined,
+            reynaSoulOrbAvailable: this.playerAgent === 'reyna' ? this.findVisibleReynaSoulOrb(false) >= 0 : undefined,
+            reynaEmpressRemainingSec: this.reynaEmpressTimer > 0 ? Number(this.reynaEmpressTimer.toFixed(1)) : undefined,
+            yoruDriftRemainingSec: this.yoruDriftTimer > 0 ? Number(this.yoruDriftTimer.toFixed(1)) : undefined,
+            neonBatteryPct: this.playerAgent === 'neon' ? Math.round(this.neonBattery) : undefined,
+            neonHighGearActive: this.neonHighGearActive || undefined,
+            neonSlideCharges: this.playerAgent === 'neon' ? this.neonSlideCharges : undefined,
+            neonOverdriveRemainingSec: this.neonOverdriveTimer > 0 ? Number(this.neonOverdriveTimer.toFixed(1)) : undefined,
+            isoFocusRemainingSec: this.isoFocusTimer > 0 ? Number(this.isoFocusTimer.toFixed(1)) : undefined,
+            isoFlowRemainingSec: this.isoFlowTimer > 0 ? Number(this.isoFlowTimer.toFixed(1)) : undefined,
+            isoShieldActive: this.isoDoubleTapShield || undefined,
+            waylayRefractRemainingSec:
+              this.playerAgent === 'waylay' && this.anchorBeacons.has('waylay_e')
+                ? Number((this.anchorBeacons.get('waylay_e')?.timer ?? 0).toFixed(1))
+                : undefined,
+            hushFlashStandbySec: this.hushStandbyOrbs.Q ? Number(this.hushStandbyOrbs.Q.timer.toFixed(1)) : undefined,
+            hushPullStandbySec: this.hushStandbyOrbs.E ? Number(this.hushStandbyOrbs.E.timer.toFixed(1)) : undefined,
+          }
+        : null,
       harborCoveShieldReady: Boolean(
         this.playerAgent === 'harbor' && this.harborCoveSmokeId && !this.harborCoveShieldActive
       ),

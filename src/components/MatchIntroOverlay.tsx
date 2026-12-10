@@ -9,7 +9,7 @@ import {
   PLAYER_TITLES,
 } from '../game/progressionStore';
 import { AgentId, HudSnapshot } from '../game/types';
-import { OfficialAgentImg, ValorantMark } from './ValorantArt';
+import { OfficialAgentImg, shouldFlipAgentIconTowardCenter, ValorantMark } from './ValorantArt';
 
 /** Minimum time (seconds) the match loading screen must remain visible even if all players are ready sooner */
 export const MIN_MATCH_LOADING_SEC = 10;
@@ -222,13 +222,14 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
     agentId: AgentId,
     isPlayer: boolean,
     slotIdx: number,
-    isEmpty: boolean
+    isEmpty: boolean,
+    side: 'left' | 'right'
   ) => {
     const ag = AGENTS[agentId] || AGENTS.jett;
     const theme = BANNER_THEMES[slotIdx % BANNER_THEMES.length];
     return (
       <div
-        className="relative flex-1 overflow-hidden"
+        className="relative min-h-0 flex-1 overflow-hidden"
         style={{
           background: isPlayer
             ? `linear-gradient(125deg, ${equippedCard.accentFrom}, ${equippedCard.accentTo})`
@@ -241,7 +242,8 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
             agentId={ag.id}
             variant="display"
             alt={ag.codename}
-            className="pointer-events-none absolute inset-0 h-full w-full scale-[1.24] object-cover object-[50%_18%] opacity-25 mix-blend-luminosity"
+            flipX={shouldFlipAgentIconTowardCenter(ag.id, side)}
+            className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[50%_20%] opacity-25 mix-blend-luminosity"
           />
         )}
         <div
@@ -252,8 +254,12 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
           }}
         />
         {!isEmpty && (
-          <div className="pointer-events-none relative z-10 flex h-full items-center justify-end px-4 opacity-85">
-            <span className="font-valorant text-lg font-bold tracking-[0.14em] text-white/35 uppercase sm:text-xl">
+          <div
+            className={`pointer-events-none relative z-10 flex h-full items-center px-3 opacity-85 sm:px-4 ${
+              side === 'left' ? 'justify-end' : 'justify-start'
+            }`}
+          >
+            <span className="truncate font-valorant text-base font-bold tracking-[0.14em] text-white/35 uppercase sm:text-xl">
               {ag.codename}
             </span>
           </div>
@@ -304,12 +310,12 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
       </header>
 
       {/* =====================================================================
-          CENTER SYMMETRICAL 5v5 FACE-OFF ROSTER (Face-Only Portraits, No Per-Player Bars)
+          CENTER SYMMETRICAL 5v5 FACE-OFF ROSTER (Full Agent Icons Facing Center)
          ===================================================================== */}
-      <div className="relative z-10 mx-auto my-auto grid w-full max-w-[1440px] grid-cols-1 items-center gap-3 lg:grid-cols-[minmax(0,1fr)_124px_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_164px_minmax(0,1fr)]">
-        {/* LEFT COLUMN: DEFENDING (Mint Teal) */}
-        <section className="flex flex-col">
-          <div className="mb-2 border-b border-white/25 pb-1 text-center text-[11px] font-bold tracking-[0.34em] text-[#5ce8c9] sm:text-xs">
+      <div className="relative z-10 mx-auto my-auto grid min-h-0 w-full max-w-[1440px] grid-cols-[minmax(0,1fr)_52px_minmax(0,1fr)] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_76px_minmax(0,1fr)] sm:gap-3 lg:grid-cols-[minmax(0,1fr)_116px_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_156px_minmax(0,1fr)]">
+        {/* LEFT COLUMN: DEFENDING (Mint Teal — Agent Faces Point Right Toward Center) */}
+        <section className="flex min-w-0 flex-col">
+          <div className="mb-1.5 border-b border-white/25 pb-1 text-center text-[11px] font-bold tracking-[0.34em] text-[#5ce8c9] sm:mb-2 sm:text-xs">
             DEFENDING
           </div>
           <div className="space-y-1.5 xl:space-y-2">
@@ -322,28 +328,29 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
               return (
                 <div
                   key={p.id}
-                  className={`relative flex h-[80px] items-stretch shadow-[0_8px_24px_rgba(0,0,0,0.45)] sm:h-[92px] xl:h-[106px] ${
+                  className={`relative flex h-[clamp(64px,11.2vh,104px)] items-stretch shadow-[0_8px_24px_rgba(0,0,0,0.45)] ${
                     isEmpty ? 'opacity-35' : ''
                   }`}
                 >
                   {/* Outer-Left Mint Team Bar */}
                   <div className="w-[4px] shrink-0 bg-[#48e6c4]" />
 
-                  {/* Face-Only Agent Portrait + Nameplate */}
-                  <div className="flex w-[112px] shrink-0 flex-col overflow-hidden bg-[#12303c] sm:w-[132px] xl:w-[152px]">
-                    <div className="relative flex-1 overflow-hidden bg-gradient-to-b from-[#2b7a73]/60 to-[#0d1c27]">
+                  {/* Full Uncropped Agent Icon + Nameplate */}
+                  <div className="flex w-[clamp(74px,11.4vh,112px)] shrink-0 flex-col overflow-hidden bg-[#12303c]">
+                    <div className="relative min-h-0 flex-1 overflow-hidden bg-gradient-to-b from-[#2b7a73]/60 to-[#0d1c27]">
                       {!isEmpty && (
                         <OfficialAgentImg
                           agentId={ag.id}
                           variant="display"
                           alt={ag.nameJa}
-                          className="h-full w-full scale-[1.28] object-cover object-[50%_18%]"
+                          flipX={shouldFlipAgentIconTowardCenter(ag.id, 'left')}
+                          className="h-full w-full object-contain object-bottom"
                         />
                       )}
                     </div>
-                    <div className="flex h-[21px] items-center justify-center bg-[#121a22] px-1.5">
+                    <div className="flex h-[20px] shrink-0 items-center justify-center bg-[#121a22] px-1.5">
                       <span
-                        className={`truncate font-valorant text-[12px] font-bold tracking-wider uppercase ${
+                        className={`truncate font-valorant text-[11px] font-bold tracking-wider uppercase sm:text-[12px] ${
                           p.isPlayer ? 'text-[#f6e891]' : 'text-white'
                         }`}
                       >
@@ -354,8 +361,8 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
 
                   {/* Wide Player Card Banner */}
                   <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden border-y border-r border-white/12 bg-[#0d1621]">
-                    {renderBannerArt(p.agentId, Boolean(p.isPlayer), idx, isEmpty)}
-                    <div className="relative flex h-[21px] items-center justify-start border-t border-white/10 bg-[#151f2b]/95 px-2.5">
+                    {renderBannerArt(p.agentId, Boolean(p.isPlayer), idx, isEmpty, 'left')}
+                    <div className="relative flex h-[20px] shrink-0 items-center justify-start border-t border-white/10 bg-[#151f2b]/95 px-2.5">
                       <span className="truncate font-mono text-[9px] font-semibold tracking-[0.16em] text-[#9eb0c2] uppercase">
                         {isEmpty ? 'STANDBY' : titleText}
                       </span>
@@ -368,19 +375,19 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
         </section>
 
         {/* CENTER HOLLOW DOUBLE-DIAMOND VS EMBLEM */}
-        <div className="hidden flex-col items-center justify-center lg:flex">
-          <div className="relative flex h-[112px] w-[112px] items-center justify-center xl:h-[138px] xl:w-[138px]">
-            <div className="absolute inset-2 rotate-45 border border-white/30 bg-white/[0.03]" />
-            <div className="absolute inset-5 rotate-45 border border-white/18" />
-            <span className="font-valorant relative z-10 text-4xl font-bold tracking-[0.06em] text-[#ece8e1] drop-shadow-[0_4px_18px_rgba(0,0,0,0.7)] xl:text-5xl">
+        <div className="flex flex-col items-center justify-center">
+          <div className="relative flex h-[48px] w-[48px] items-center justify-center sm:h-[72px] sm:w-[72px] lg:h-[108px] lg:w-[108px] xl:h-[136px] xl:w-[136px]">
+            <div className="absolute inset-1.5 rotate-45 border border-white/30 bg-white/[0.03] sm:inset-2" />
+            <div className="absolute inset-3 rotate-45 border border-white/18 sm:inset-4 lg:inset-5" />
+            <span className="font-valorant relative z-10 text-xl font-bold tracking-[0.06em] text-[#ece8e1] drop-shadow-[0_4px_18px_rgba(0,0,0,0.7)] sm:text-2xl lg:text-4xl xl:text-5xl">
               VS
             </span>
           </div>
         </div>
 
-        {/* RIGHT COLUMN: ATTACKING (Coral Red, Mirrored) */}
-        <section className="flex flex-col">
-          <div className="mb-2 border-b border-white/25 pb-1 text-center text-[11px] font-bold tracking-[0.34em] text-[#ff4655] sm:text-xs">
+        {/* RIGHT COLUMN: ATTACKING (Coral Red, Mirrored — Agent Faces Point Left Toward Center) */}
+        <section className="flex min-w-0 flex-col">
+          <div className="mb-1.5 border-b border-white/25 pb-1 text-center text-[11px] font-bold tracking-[0.34em] text-[#ff4655] sm:mb-2 sm:text-xs">
             ATTACKING
           </div>
           <div className="space-y-1.5 xl:space-y-2">
@@ -393,35 +400,36 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
               return (
                 <div
                   key={p.id}
-                  className={`relative flex h-[80px] items-stretch shadow-[0_8px_24px_rgba(0,0,0,0.45)] sm:h-[92px] xl:h-[106px] ${
+                  className={`relative flex h-[clamp(64px,11.2vh,104px)] items-stretch shadow-[0_8px_24px_rgba(0,0,0,0.45)] ${
                     isEmpty ? 'opacity-35' : ''
                   }`}
                 >
                   {/* Wide Player Card Banner */}
                   <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden border-y border-l border-white/12 bg-[#0d1621]">
-                    {renderBannerArt(p.agentId, Boolean(p.isPlayer), idx, isEmpty)}
-                    <div className="relative flex h-[21px] items-center justify-end border-t border-white/10 bg-[#151f2b]/95 px-2.5">
+                    {renderBannerArt(p.agentId, Boolean(p.isPlayer), idx, isEmpty, 'right')}
+                    <div className="relative flex h-[20px] shrink-0 items-center justify-end border-t border-white/10 bg-[#151f2b]/95 px-2.5">
                       <span className="truncate font-mono text-[9px] font-semibold tracking-[0.16em] text-[#9eb0c2] uppercase">
                         {isEmpty ? 'STANDBY' : titleText}
                       </span>
                     </div>
                   </div>
 
-                  {/* Face-Only Agent Portrait + Nameplate */}
-                  <div className="flex w-[112px] shrink-0 flex-col overflow-hidden bg-[#3b151f] sm:w-[132px] xl:w-[152px]">
-                    <div className="relative flex-1 overflow-hidden bg-gradient-to-b from-[#a82d3e]/60 to-[#180d14]">
+                  {/* Full Uncropped Agent Icon + Nameplate */}
+                  <div className="flex w-[clamp(74px,11.4vh,112px)] shrink-0 flex-col overflow-hidden bg-[#3b151f]">
+                    <div className="relative min-h-0 flex-1 overflow-hidden bg-gradient-to-b from-[#a82d3e]/60 to-[#180d14]">
                       {!isEmpty && (
                         <OfficialAgentImg
                           agentId={ag.id}
                           variant="display"
                           alt={ag.nameJa}
-                          className="h-full w-full scale-[1.28] object-cover object-[50%_18%]"
+                          flipX={shouldFlipAgentIconTowardCenter(ag.id, 'right')}
+                          className="h-full w-full object-contain object-bottom"
                         />
                       )}
                     </div>
-                    <div className="flex h-[21px] items-center justify-center bg-[#121a22] px-1.5">
+                    <div className="flex h-[20px] shrink-0 items-center justify-center bg-[#121a22] px-1.5">
                       <span
-                        className={`truncate font-valorant text-[12px] font-bold tracking-wider uppercase ${
+                        className={`truncate font-valorant text-[11px] font-bold tracking-wider uppercase sm:text-[12px] ${
                           p.isPlayer ? 'text-[#f6e891]' : 'text-white'
                         }`}
                       >

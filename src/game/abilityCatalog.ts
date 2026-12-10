@@ -117,58 +117,58 @@ export const ABILITY_SPECS: Record<string, AbilitySpec> = {
   // 1. DUELISTS (9) — Patch 13.11
   // =========================================================================
   // 1. JETT (パッシブ: ドリフト)
-  jett_c: { mechanic: 'smoke', color: 0xe0f2fe, secondaryColor: 0x38bdf8, radius: 4.0, duration: 4.5, guided: true },
+  jett_c: { mechanic: 'smoke', color: 0xf8fafc, secondaryColor: 0xe2e8f0, radius: 4.0, duration: 4.5, guided: true },
   jett_q: { mechanic: 'updraft', color: 0x7dd3fc, range: 5.0 },
-  jett_e: { mechanic: 'dash', color: 0x38bdf8, speed: 24, duration: 0.25, range: 10.0 },
-  jett_x: { mechanic: 'kunai_barrage', color: 0x38bdf8, damage: 50, range: 65, multiShots: 5 },
+  jett_e: { mechanic: 'dash', color: 0x38bdf8, speed: 24.5, duration: 0.26, range: 10.0 },
+  jett_x: { mechanic: 'kunai_barrage', color: 0x38bdf8, damage: 50, range: 70, multiShots: 5 },
 
   // 2. RAZE
   raze_c: { mechanic: 'seeker', color: 0xf97316, radius: 4.0, duration: 5.0, damage: 80, bounces: 3, destructibleHp: 60 },
-  raze_q: { mechanic: 'blast_pack', color: 0xf97316, damage: 50, radius: 4.5, duration: 5.0, applyKnockback: 11 },
-  raze_e: { mechanic: 'cluster_grenade', color: 0xf97316, damage: 55, radius: 4.5, speed: 24, subBursts: 4 },
-  raze_x: { mechanic: 'rocket', color: 0xef4444, damage: 150, radius: 6.0, duration: 10.0, speed: 34, applyKnockback: 8 },
+  raze_q: { mechanic: 'blast_pack', color: 0xf97316, damage: 50, radius: 4.8, duration: 5.0, applyKnockback: 11 },
+  raze_e: { mechanic: 'cluster_grenade', color: 0xf97316, damage: 55, radius: 4.6, speed: 24, subBursts: 4, bounces: 2 },
+  raze_x: { mechanic: 'rocket', color: 0xef4444, damage: 150, radius: 6.2, duration: 10.0, speed: 36, applyKnockback: 8 },
 
-  // 3. PHOENIX (Patch 13.11: C=Blaze, Q=Hot Hands 3.25s, E=Curveball signature 0.6s->1.5s, X=Run it Back 7pt)
-  phoenix_c: { mechanic: 'curtain_wall', color: 0xf97316, secondaryColor: 0xef4444, wallWidth: 10.5, wallHeight: 3.0, duration: 8.0, damage: 30, guided: true, healsOwner: true },
-  phoenix_q: { mechanic: 'molotov', color: 0xf97316, radius: 4.5, duration: 3.25, damage: 60, bounces: 1, healsOwner: true },
-  phoenix_e: { mechanic: 'flash', color: 0xef4444, radius: 24, speed: 24, duration: 0.6, applyBlind: 1.5, guided: true },
+  // 3. PHOENIX (Patch 13.11: C=Blaze 8s, Q=Hot Hands 3.25s 60DPS, E=Curveball 0.6s->1.5s, X=Run it Back 10s 7pt)
+  phoenix_c: { mechanic: 'curtain_wall', color: 0xef4444, secondaryColor: 0xf97316, wallWidth: 14.0, wallHeight: 3.1, duration: 8.0, damage: 30, guided: true, healsOwner: true, piercesWalls: true },
+  phoenix_q: { mechanic: 'molotov', color: 0xef4444, radius: 4.5, duration: 3.25, damage: 60, bounces: 1, healsOwner: true },
+  phoenix_e: { mechanic: 'flash', color: 0xef4444, radius: 24, speed: 24, duration: 0.6, applyBlind: 1.5, guided: false },
   phoenix_x: { mechanic: 'return_ult', color: 0xf97316, duration: 10.0, returnMarkerDuration: 10.0 },
 
   // 4. REYNA (パッシブ: ソウルハーベスト / Q・Eチャージ共有)
-  reyna_c: { mechanic: 'flash', color: 0xa855f7, radius: 28, speed: 14, duration: 2.0, piercesWalls: true, applyNearsight: 2.0, applyBlind: 1.2, destructibleHp: 80 },
+  reyna_c: { mechanic: 'flash', color: 0xa855f7, radius: 28, speed: 14, duration: 2.0, piercesWalls: true, applyNearsight: 2.0, destructibleHp: 80 },
   reyna_q: { mechanic: 'overheal', color: 0xc084fc, damage: 100, duration: 2.0, overheal: true },
   reyna_e: { mechanic: 'dash', color: 0xa855f7, speed: 18, duration: 2.0, invulnDuration: 2.0 },
   reyna_x: { mechanic: 'overclock', color: 0xc026d3, duration: 30.0 },
 
   // 5. YORU (Patch 13.11: C=Fakeout 200, Q=Blindside 1 charge 1.75s, E=Gatecrash 20s, X=Dimensional Drift 10s 8pt)
-  yoru_c: { mechanic: 'seeker', color: 0x6366f1, radius: 4.2, duration: 10.0, damage: 0, applyBlind: 1.75, destructibleHp: 50 },
+  yoru_c: { mechanic: 'seeker', color: 0x6366f1, radius: 4.5, duration: 10.0, damage: 0, applyBlind: 1.75, destructibleHp: 120 },
   yoru_q: { mechanic: 'flash', color: 0x3b82f6, radius: 26, speed: 26, duration: 0.6, bounces: 1, applyBlind: 1.75 },
-  yoru_e: { mechanic: 'anchor_teleport', color: 0x3b82f6, range: 22, duration: 20.0, destructibleHp: 60 },
-  yoru_x: { mechanic: 'overclock', color: 0x4f46e5, duration: 10.0, invulnDuration: 10.0, applyRecon: 4.0 },
+  yoru_e: { mechanic: 'anchor_teleport', color: 0x3b82f6, range: 26, duration: 20.0, destructibleHp: 60 },
+  yoru_x: { mechanic: 'overclock', color: 0x4f46e5, duration: 10.0, invulnDuration: 10.0 },
 
   // 6. NEON (Patch 13.11: C=Fast Lane 4s+2s, Q=Relay Bolt 1.1s->2.5s stun, E=High Gear 16s gauge, X=Overdrive 10s 8pt)
-  neon_c: { mechanic: 'curtain_wall', color: 0x38bdf8, secondaryColor: 0x0284c7, wallWidth: 20.0, wallHeight: 4.0, duration: 6.0, damage: 15, twinWall: true },
-  neon_q: { mechanic: 'shock_bolt', color: 0x60a5fa, damage: 0, radius: 4.0, duration: 1.1, speed: 34, bounces: 1, bounceDetonate: true, applyStun: 2.5 },
+  neon_c: { mechanic: 'curtain_wall', color: 0x38bdf8, secondaryColor: 0x0284c7, wallWidth: 20.0, wallHeight: 4.0, duration: 6.0, damage: 30, twinWall: true },
+  neon_q: { mechanic: 'shock_bolt', color: 0x60a5fa, damage: 0, radius: 4.8, duration: 1.1, speed: 34, bounces: 1, bounceDetonate: true, applyStun: 2.5 },
   neon_e: { mechanic: 'sprint', color: 0x38bdf8, speed: 12, duration: 16.0 },
-  neon_x: { mechanic: 'lightning_beam', color: 0x38bdf8, damage: 54, range: 40, duration: 10.0 },
+  neon_x: { mechanic: 'lightning_beam', color: 0x38bdf8, damage: 18, range: 45, duration: 10.0 },
 
   // 7. ISO (Patch 13.11: C=Double Tap 200, Q=Contingency, E=Undercut 1 charge 2-kill, X=Kill Contract 15s 7pt)
-  iso_c: { mechanic: 'shield_buff', color: 0xa5b4fc, shieldAmount: 50, duration: 12.0, hitsNullifyShield: true },
-  iso_q: { mechanic: 'moving_wall', color: 0x818cf8, secondaryColor: 0x3730a3, wallWidth: 5.0, wallHeight: 3.1, duration: 5.0, speed: 4.8, blocksBullets: true },
-  iso_e: { mechanic: 'wave_blind', color: 0x818cf8, radius: 3.8, speed: 24, duration: 1.6, piercesWalls: true, applyVulnerable: 4.0 },
-  iso_x: { mechanic: 'overclock', color: 0x6366f1, duration: 15.0, shieldAmount: 50, hitsNullifyShield: true, applyRecon: 4.0, isoDuelContract: true },
+  iso_c: { mechanic: 'shield_buff', color: 0xa5b4fc, shieldAmount: 0, duration: 12.0, hitsNullifyShield: true },
+  iso_q: { mechanic: 'moving_wall', color: 0x818cf8, secondaryColor: 0x3730a3, wallWidth: 5.4, wallHeight: 3.1, duration: 5.5, speed: 5.8, blocksBullets: true },
+  iso_e: { mechanic: 'wave_blind', color: 0x818cf8, radius: 3.8, speed: 26, duration: 1.6, piercesWalls: true, applyVulnerable: 4.0 },
+  iso_x: { mechanic: 'overclock', color: 0x6366f1, duration: 15.0, isoDuelContract: true },
 
   // 8. WAYLAY (Patch 13.11: C=Saturate 3s Hinder, Q=Lightspeed 1 charge double dash, E=Refract 9s, X=Convergent Paths 6s Hinder + 10% speed)
-  waylay_c: { mechanic: 'shock_bolt', color: 0x38bdf8, damage: 0, radius: 5.0, duration: 3.0, speed: 28, bounces: 1, applyHinder: 3.0 },
-  waylay_q: { mechanic: 'double_dash', color: 0x67e8f9, speed: 24, duration: 0.72 },
-  waylay_e: { mechanic: 'anchor_teleport', color: 0x22d3ee, range: 18, duration: 9.0, invulnDuration: 0.9 },
-  waylay_x: { mechanic: 'barrage', color: 0x06b6d4, damage: 0, radius: 6.75, range: 26, applyHinder: 6.0, duration: 6.0 },
+  waylay_c: { mechanic: 'shock_bolt', color: 0x38bdf8, damage: 0, radius: 5.2, duration: 3.0, speed: 26, bounces: 1, applyHinder: 3.0 },
+  waylay_q: { mechanic: 'double_dash', color: 0x67e8f9, speed: 22, duration: 0.22 },
+  waylay_e: { mechanic: 'anchor_teleport', color: 0x22d3ee, range: 0, duration: 9.0, invulnDuration: 0.55 },
+  waylay_x: { mechanic: 'barrage', color: 0x06b6d4, damage: 0, radius: 6.75, range: 36, applyHinder: 6.0, duration: 6.0 },
 
-  // 9. HUSH (Patch 13.11: Passive Telekinesis 30s CD, C=Flow anchor leap, Q=Flashbulb 2.5s flight 1.5s pink flash, E=Displacement 0dmg pull+collision stun, X=Suspension 6s orb -> 4s 0dmg Levitate/Suspend)
-  hush_c: { mechanic: 'anchor_teleport', color: 0xf472b6, range: 15, duration: 1.2 },
-  hush_q: { mechanic: 'flash', color: 0xec4899, radius: 26, speed: 20, duration: 2.5, bounces: 1, guided: true, applyBlind: 1.5 },
-  hush_e: { mechanic: 'vortex_pull', color: 0xec4899, radius: 5.2, duration: 2.5, speed: 22, bounces: 1, guided: true, applyPull: true, applyStun: 2.5, damage: 0 },
-  hush_x: { mechanic: 'levitate_vortex', color: 0xf472b6, radius: 7.5, duration: 6.0, speed: 15, guided: true, damage: 0, applyLevitate: 4.0, applyDetain: 4.0, applyRecon: 4.0 },
+  // 9. HUSH (Patch 13.11: Passive Telekinesis 30s CD, C=Flow anchor leap, Q=Flashbulb 2.5s flight 1.5s pink flash, E=Displacement 0dmg pull+collision stun, X=Suspension 6s/50m orb -> 4s 0dmg Levitate/Suspend)
+  hush_c: { mechanic: 'anchor_teleport', color: 0xf472b6, range: 16, duration: 0.36 },
+  hush_q: { mechanic: 'flash', color: 0xec4899, radius: 26, speed: 21, duration: 2.5, bounces: 1, guided: true, applyBlind: 1.5 },
+  hush_e: { mechanic: 'vortex_pull', color: 0xec4899, radius: 5.8, duration: 2.5, speed: 21, bounces: 1, guided: true, applyPull: true, applyStun: 2.5, damage: 0 },
+  hush_x: { mechanic: 'levitate_vortex', color: 0xf472b6, radius: 7.5, duration: 6.0, speed: 14, guided: true, damage: 0, applyLevitate: 4.0, applyDetain: 4.0 },
 
   // =========================================================================
   // 2. INITIATORS (7) — Patch 13.11

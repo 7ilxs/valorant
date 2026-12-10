@@ -323,6 +323,25 @@ export const OfficialWeaponIcon: React.FC<{
 });
 
 /**
+ * Natural horizontal facing direction of each agent's display icon (`displayicon.png` / local `*_icon.png`).
+ * Almost all VALORANT agent icons face right ('right'); Cypher's official icon faces left ('left').
+ */
+export const LEFT_FACING_AGENT_ICONS = new Set<AgentId>(['cypher']);
+
+/**
+ * Returns true when an agent icon placed on `side` ('left' or 'right' of center)
+ * should be horizontally mirrored so the character's face points toward the center of the screen.
+ */
+export function shouldFlipAgentIconTowardCenter(
+  agentId: AgentId,
+  side: 'left' | 'right'
+): boolean {
+  const naturalFacing: 'left' | 'right' = LEFT_FACING_AGENT_ICONS.has(agentId) ? 'left' : 'right';
+  const desiredFacing: 'left' | 'right' = side === 'left' ? 'right' : 'left';
+  return naturalFacing !== desiredFacing;
+}
+
+/**
  * Official VALORANT API agent portrait (preserves local custom transparent portraits for oishi/ube/ito/hush/miks).
  */
 export const OfficialAgentImg: React.FC<{
@@ -330,7 +349,8 @@ export const OfficialAgentImg: React.FC<{
   variant?: 'display' | 'killfeed' | 'bust';
   className?: string;
   alt?: string;
-}> = ({ agentId, variant = 'display', className = 'h-10 w-10 object-cover', alt }) => {
+  flipX?: boolean;
+}> = ({ agentId, variant = 'display', className = 'h-10 w-10 object-cover', alt, flipX = false }) => {
   useValorantAssets();
   const ag = AGENTS[agentId] || AGENTS.jett;
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -342,13 +362,15 @@ export const OfficialAgentImg: React.FC<{
       src={src}
       alt={alt || ag.nameJa}
       referrerPolicy="no-referrer"
+      loading="eager"
+      decoding="async"
       draggable={false}
       onError={() => {
         if (officialUrl && failedUrl !== officialUrl) {
           setFailedUrl(officialUrl);
         }
       }}
-      className={className}
+      className={`${className}${flipX ? ' -scale-x-100' : ''}`}
     />
   );
 };
