@@ -6226,7 +6226,7 @@ export function buildAgentModel(
       : agent.role === 'Controller'
       ? 'CTR'
       : 'SEN';
-  let badgeTex = createAgentBadgeTexture(agent.codename, roleShort, !isEnemy);
+  let badgeTex = createAgentBadgeTexture(agent.nameJa, roleShort, !isEnemy);
   const badgeMat = new THREE.SpriteMaterial({
     map: badgeTex,
     transparent: true,
@@ -7912,7 +7912,7 @@ export function buildAgentModel(
     reconOutlineMat.color.setHex(team === 'attackers' ? 0x38bdf8 : 0xff4655);
     if (isBlueTeam !== prevBlue) {
       badgeTex?.dispose();
-      badgeTex = createAgentBadgeTexture(agent.codename, roleShort, isBlueTeam);
+      badgeTex = createAgentBadgeTexture(agent.nameJa, roleShort, isBlueTeam);
       badgeMat.map = badgeTex ?? null;
       badgeMat.needsUpdate = true;
     }

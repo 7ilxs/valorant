@@ -1,6 +1,12 @@
 import React, { useMemo } from 'react';
 import { AGENTS } from '../game/constants';
 import { MAP_BOUNDS, MAPS_DATA } from '../game/mapsData';
+import {
+  officialUVToWorld,
+  worldRadiusToOfficialUV,
+  worldToOfficialUV,
+  worldYawToOfficialMinimapDeg,
+} from '../game/officialMinimap';
 import { globalMapMarkerRegistry } from '../game/systems/mapMarkers';
 import { HudSnapshot, PingType, TacticalPing } from '../game/types';
 
@@ -65,30 +71,48 @@ const MinimapInner: React.FC<MinimapProps> = ({
 }) => {
   const mapDef = MAPS_DATA[hud.mapId] || MAPS_DATA.ascent;
   const realMap = hud.realMinimap ?? null;
+  const officialTransform = realMap?.officialTransform ?? null;
+  const svgW = officialTransform ? 240 : SVG_W;
+  const svgH = officialTransform ? 240 : SVG_H;
   const activeBounds = realMap?.bounds ?? MAP_BOUNDS;
   const mapW = Math.max(10, activeBounds.maxX - activeBounds.minX);
   const mapH = Math.max(10, activeBounds.maxZ - activeBounds.minZ);
 
-  const toSvgX = (x: number) => ((x - activeBounds.minX) / mapW) * SVG_W;
-  const toSvgY = (z: number) => ((z - activeBounds.minZ) / mapH) * SVG_H;
-  const toSvgW = (w: number) => (w / mapW) * SVG_W;
-  const toSvgH = (d: number) => (d / mapH) * SVG_H;
+  const toSvgPos = (x: number, z: number): { x: number; y: number } => {
+    if (officialTransform) {
+      const { u, v } = worldToOfficialUV(x, z, officialTransform);
+      return { x: u * svgW, y: v * svgH };
+    }
+    return {
+      x: ((x - activeBounds.minX) / mapW) * svgW,
+      y: ((z - activeBounds.minZ) / mapH) * svgH,
+    };
+  };
+  const toSvgX = (x: number, z = 0) => toSvgPos(x, z).x;
+  const toSvgY = (z: number, x = 0) => toSvgPos(x, z).y;
+  const toSvgW = (w: number) =>
+    officialTransform ? worldRadiusToOfficialUV(w, officialTransform) * svgW : (w / mapW) * svgW;
+  const toSvgH = (d: number) =>
+    officialTransform ? worldRadiusToOfficialUV(d, officialTransform) * svgH : (d / mapH) * svgH;
+  const toYawDeg = (yaw: number) =>
+    officialTransform ? worldYawToOfficialMinimapDeg(yaw, officialTransform) : (-yaw * 180) / Math.PI;
 
   const ringToSvgPath = (pts: Array<{ x: number; z: number }>) =>
     pts
-      .map(
-        (pt, idx) =>
-          `${idx === 0 ? 'M' : 'L'} ${toSvgX(pt.x).toFixed(1)} ${toSvgY(pt.z).toFixed(1)}`
-      )
+      .map((pt, idx) => {
+        const p = toSvgPos(pt.x, pt.z);
+        return `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+      })
       .join(' ') + ' Z';
 
-  const px = toSvgX(hud.playerPos.x);
-  const py = toSvgY(hud.playerPos.z);
-  const yawDeg = (-hud.playerPos.yaw * 180) / Math.PI;
+  const playerSvg = toSvgPos(hud.playerPos.x, hud.playerPos.z);
+  const px = playerSvg.x;
+  const py = playerSvg.y;
+  const yawDeg = toYawDeg(hud.playerPos.yaw);
   const activePings = pings ?? hud.pings ?? [];
   const tacticalMarkers = globalMapMarkerRegistry.getMarkers(hud.mapId);
-  const renderW = Math.round(SVG_W * scale);
-  const renderH = Math.round(SVG_H * scale);
+  const renderW = Math.round(svgW * scale);
+  const renderH = Math.round(svgH * scale);
 
   const handleSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (!interactive || !onMapClick) return;
@@ -96,48 +120,76 @@ const MinimapInner: React.FC<MinimapProps> = ({
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const nz = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    if (officialTransform) {
+      const world = officialUVToWorld(nx, nz, officialTransform);
+      onMapClick(world.x, world.z);
+      return;
+    }
     const worldX = activeBounds.minX + nx * mapW;
     const worldZ = activeBounds.minZ + nz * mapH;
     onMapClick(worldX, worldZ);
   };
 
   const { floorSvgPath, staticMapLayers } = useMemo(() => {
-    // When the real 3D GLB/ValTrainer arena is loaded, render its baked top-down architectural radar & true 3D sites!
+    // When the real 3D GLB map is loaded, render the exact official VALORANT minimap PNG + exact official site zones!
     if (realMap) {
       const realLayers = (
         <>
-          <rect x="0" y="0" width={SVG_W} height={SVG_H} fill="url(#valMapGrid)" />
+          <rect x="0" y="0" width={svgW} height={svgH} fill="url(#valMapGrid)" />
           <image
-            href={realMap.dataUrl}
+            href={officialTransform ? officialTransform.imageUrl : realMap.dataUrl}
             x="0"
             y="0"
-            width={SVG_W}
-            height={SVG_H}
+            width={svgW}
+            height={svgH}
             preserveAspectRatio="none"
             style={{ imageRendering: 'auto' }}
           />
           {realMap.sites.map((site) => {
             const pal = SITE_PALETTE[site.id] || SITE_PALETTE.A;
+            const center = toSvgPos(site.x, site.z);
+            const outlinePts =
+              site.plantOutline && site.plantOutline.length >= 3
+                ? site.plantOutline
+                    .map(([ox, oz]) => {
+                      const p = toSvgPos(ox, oz);
+                      return `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+                    })
+                    .join(' ')
+                : null;
             const sw = toSvgW(site.radius * 2);
             const sh = toSvgH(site.radius * 2);
             return (
               <g key={site.id}>
-                <rect
-                  x={toSvgX(site.x) - sw / 2}
-                  y={toSvgY(site.z) - sh / 2}
-                  width={sw}
-                  height={sh}
-                  fill={pal.fill}
-                  stroke={pal.stroke}
-                  strokeWidth="1.1"
-                  strokeDasharray="3.5 2"
-                />
+                {outlinePts ? (
+                  <polygon
+                    points={outlinePts}
+                    fill={officialTransform ? 'rgba(236, 232, 225, 0.04)' : pal.fill}
+                    stroke={officialTransform ? 'rgba(236, 232, 225, 0.52)' : pal.stroke}
+                    strokeWidth={officialTransform ? '0.85' : '1.1'}
+                    strokeDasharray="3 2"
+                  />
+                ) : !officialTransform ? (
+                  <rect
+                    x={center.x - sw / 2}
+                    y={center.y - sh / 2}
+                    width={sw}
+                    height={sh}
+                    fill={pal.fill}
+                    stroke={pal.stroke}
+                    strokeWidth="1.1"
+                    strokeDasharray="3.5 2"
+                  />
+                ) : null}
                 <text
-                  x={toSvgX(site.x)}
-                  y={toSvgY(site.z) + 4.5}
+                  x={center.x}
+                  y={center.y + 4.5}
                   textAnchor="middle"
-                  fill={pal.text}
-                  fontSize="13.5"
+                  fill={officialTransform ? '#ffffff' : pal.text}
+                  stroke={officialTransform ? 'rgba(9, 14, 21, 0.85)' : 'none'}
+                  strokeWidth={officialTransform ? '2.2' : '0'}
+                  paintOrder="stroke"
+                  fontSize="13"
                   fontWeight="800"
                   fontFamily="Teko, Chakra Petch, sans-serif"
                 >
@@ -385,14 +437,14 @@ const MinimapInner: React.FC<MinimapProps> = ({
     );
 
     return { floorSvgPath: floorPath, staticMapLayers: layers };
-  }, [mapDef, realMap, activeBounds.minX, activeBounds.minZ, mapW, mapH, showCallouts]);
+  }, [mapDef, realMap, officialTransform, svgW, svgH, activeBounds.minX, activeBounds.minZ, mapW, mapH, showCallouts]);
 
   // Frameless circular radar for in-game HUD
   if (!interactive) {
     const circleSize = Math.round((sizePx ?? 212) * scale);
     const clampedZoom = Math.max(0.8, Math.min(1.5, zoom));
-    const cx = SVG_W / 2;
-    const cy = SVG_H / 2;
+    const cx = svgW / 2;
+    const cy = svgH / 2;
     const pivotX = keepCentered && hud.playerAlive && hud.myRole === 'player' ? px : cx;
     const pivotY = keepCentered && hud.playerAlive && hud.myRole === 'player' ? py : cy;
     const radarGroupTransform = `translate(${cx.toFixed(1)} ${cy.toFixed(1)}) scale(${clampedZoom.toFixed(2)})${
@@ -416,7 +468,7 @@ const MinimapInner: React.FC<MinimapProps> = ({
           <svg
             width={circleSize}
             height={circleSize}
-            viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+            viewBox={`0 0 ${svgW} ${svgH}`}
             preserveAspectRatio="xMidYMid meet"
             className="block h-full w-full"
           >
@@ -448,13 +500,14 @@ const MinimapInner: React.FC<MinimapProps> = ({
             <g transform={radarGroupTransform}>
               <g opacity="0.82">{staticMapLayers}</g>
 
-            {/* Buy Phase Barrier Lines */}
-            {hud.phase === 'buy' &&
+            {/* Buy Phase Barrier Lines (procedural fallback maps only) */}
+            {!realMap &&
+              hud.phase === 'buy' &&
               mapDef.barriers.map((b) => (
                 <rect
                   key={b.id}
-                  x={toSvgX(b.x - b.w / 2)}
-                  y={toSvgY(b.z - b.d / 2)}
+                  x={toSvgX(b.x - b.w / 2, b.z - b.d / 2)}
+                  y={toSvgY(b.z - b.d / 2, b.x - b.w / 2)}
                   width={Math.max(1.5, toSvgW(b.w))}
                   height={Math.max(1.5, toSvgH(b.d))}
                   fill="rgba(24, 230, 184, 0.55)"
@@ -465,12 +518,11 @@ const MinimapInner: React.FC<MinimapProps> = ({
 
             {/* Active 3D Smoke Spheres */}
             {(hud.minimapSmokes || []).map((smoke) => {
-              const sx = toSvgX(smoke.x);
-              const sy = toSvgY(smoke.z);
+              const sp = toSvgPos(smoke.x, smoke.z);
               const sr = Math.max(4.5, toSvgW(smoke.radius));
               const hex = `#${smoke.colorHex.toString(16).padStart(6, '0')}`;
               return (
-                <g key={smoke.id} transform={`translate(${sx}, ${sy})`}>
+                <g key={smoke.id} transform={`translate(${sp.x}, ${sp.y})`}>
                   <circle r={sr} fill={hex} fillOpacity="0.38" />
                   <circle
                     r={sr}
@@ -487,12 +539,11 @@ const MinimapInner: React.FC<MinimapProps> = ({
 
             {/* Active Ability Zones (Molotov / Slow Fields) */}
             {(hud.minimapAbilityZones || []).map((zone) => {
-              const zx = toSvgX(zone.x);
-              const zy = toSvgY(zone.z);
+              const zp = toSvgPos(zone.x, zone.z);
               const zr = Math.max(4, toSvgW(zone.radius));
               const color = zone.kind === 'molly' ? '#f97316' : '#38bdf8';
               return (
-                <g key={zone.id} transform={`translate(${zx}, ${zy})`}>
+                <g key={zone.id} transform={`translate(${zp.x}, ${zp.y})`}>
                   <circle r={zr} fill={color} fillOpacity="0.24" />
                   <circle
                     r={zr}
@@ -507,37 +558,39 @@ const MinimapInner: React.FC<MinimapProps> = ({
             })}
 
             {/* Spike Marker */}
-            {hud.spikePosition && (
-              <g transform={`translate(${toSvgX(hud.spikePosition.x)}, ${toSvgY(hud.spikePosition.z)})`}>
-                {hud.spikeState === 'planted' && (
-                  <circle r={8} fill="rgba(255, 70, 85, 0.22)" stroke="#FF4655" strokeWidth="1.2" />
-                )}
-                <polygon
-                  points="0,-5.5 5.2,4.2 -5.2,4.2"
-                  fill={hud.spikeState === 'planted' ? '#FF4655' : '#F5C84C'}
-                  stroke="#ffffff"
-                  strokeWidth="1"
-                />
-              </g>
-            )}
+            {hud.spikePosition && (() => {
+              const sk = toSvgPos(hud.spikePosition.x, hud.spikePosition.z);
+              return (
+                <g transform={`translate(${sk.x}, ${sk.y})`}>
+                  {hud.spikeState === 'planted' && (
+                    <circle r={8} fill="rgba(255, 70, 85, 0.22)" stroke="#FF4655" strokeWidth="1.2" />
+                  )}
+                  <polygon
+                    points="0,-5.5 5.2,4.2 -5.2,4.2"
+                    fill={hud.spikeState === 'planted' ? '#FF4655' : '#F5C84C'}
+                    stroke="#ffffff"
+                    strokeWidth="1"
+                  />
+                </g>
+              );
+            })()}
 
             {/* Allies & Rule-Detected Enemies */}
             {hud.minimapEntities
               .filter((e) => e.visible && !e.isPlayer)
               .map((e) => {
-                const ex = toSvgX(e.x);
-                const ey = toSvgY(e.z);
-                const eYaw = (-(e.yaw ?? 0) * 180) / Math.PI;
+                const ep = toSvgPos(e.x, e.z);
+                const eYaw = toYawDeg(e.yaw ?? 0);
                 const isTeal =
                   hud.myRole === 'spectator'
                     ? e.team === 'attackers'
                     : e.team === hud.playerTeam;
                 const isSpecFocused = hud.spectating && hud.spectateTargetId === e.id;
                 const agInitial = e.agentId
-                  ? (AGENTS[e.agentId]?.codename || e.agentId).slice(0, 2).toUpperCase()
+                  ? (AGENTS[e.agentId]?.nameJa || e.agentId).slice(0, 2)
                   : '';
                 return (
-                  <g key={e.id} transform={`translate(${ex}, ${ey})`}>
+                  <g key={e.id} transform={`translate(${ep.x}, ${ep.y})`}>
                     {isSpecFocused && (
                       <circle r={8.5} fill="none" stroke="#ffffff" strokeWidth="1.5" />
                     )}
@@ -574,10 +627,9 @@ const MinimapInner: React.FC<MinimapProps> = ({
             {/* Tactical Pings */}
             {activePings.map((ping) => {
               const pStyle = PING_STYLE[ping.type] || PING_STYLE.move;
-              const gx = toSvgX(ping.x);
-              const gy = toSvgY(ping.z);
+              const gp = toSvgPos(ping.x, ping.z);
               return (
-                <g key={ping.id} transform={`translate(${gx}, ${gy})`}>
+                <g key={ping.id} transform={`translate(${gp.x}, ${gp.y})`}>
                   <circle r={7.2} fill="none" stroke={pStyle.color} strokeWidth="1.1" opacity="0.75" />
                   <polygon
                     points="0,-5 4.8,0 0,5 -4.8,0"
@@ -653,7 +705,7 @@ const MinimapInner: React.FC<MinimapProps> = ({
         <svg
           width={renderW}
           height={renderH}
-          viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+          viewBox={`0 0 ${svgW} ${svgH}`}
           onClick={handleSvgClick}
           className="block bg-[#090e15] cursor-crosshair"
         >
@@ -684,12 +736,13 @@ const MinimapInner: React.FC<MinimapProps> = ({
 
           {staticMapLayers}
 
-          {hud.phase === 'buy' &&
+          {!realMap &&
+            hud.phase === 'buy' &&
             mapDef.barriers.map((b) => (
               <rect
                 key={b.id}
-                x={toSvgX(b.x - b.w / 2)}
-                y={toSvgY(b.z - b.d / 2)}
+                x={toSvgX(b.x - b.w / 2, b.z - b.d / 2)}
+                y={toSvgY(b.z - b.d / 2, b.x - b.w / 2)}
                 width={Math.max(1.5, toSvgW(b.w))}
                 height={Math.max(1.5, toSvgH(b.d))}
                 fill="rgba(24, 230, 184, 0.48)"
@@ -700,12 +753,11 @@ const MinimapInner: React.FC<MinimapProps> = ({
 
           {/* Active 3D Smoke Spheres */}
           {(hud.minimapSmokes || []).map((smoke) => {
-            const sx = toSvgX(smoke.x);
-            const sy = toSvgY(smoke.z);
+            const sp = toSvgPos(smoke.x, smoke.z);
             const sr = Math.max(4.5, toSvgW(smoke.radius));
             const hex = `#${smoke.colorHex.toString(16).padStart(6, '0')}`;
             return (
-              <g key={smoke.id} transform={`translate(${sx}, ${sy})`}>
+              <g key={smoke.id} transform={`translate(${sp.x}, ${sp.y})`}>
                 <circle r={sr} fill={hex} fillOpacity="0.38" />
                 <circle
                   r={sr}
@@ -722,12 +774,11 @@ const MinimapInner: React.FC<MinimapProps> = ({
 
           {/* Active Ability Zones (Molotov / Slow Fields) */}
           {(hud.minimapAbilityZones || []).map((zone) => {
-            const zx = toSvgX(zone.x);
-            const zy = toSvgY(zone.z);
+            const zp = toSvgPos(zone.x, zone.z);
             const zr = Math.max(4, toSvgW(zone.radius));
             const color = zone.kind === 'molly' ? '#f97316' : '#38bdf8';
             return (
-              <g key={zone.id} transform={`translate(${zx}, ${zy})`}>
+              <g key={zone.id} transform={`translate(${zp.x}, ${zp.y})`}>
                 <circle r={zr} fill={color} fillOpacity="0.24" />
                 <circle
                   r={zr}
@@ -741,24 +792,26 @@ const MinimapInner: React.FC<MinimapProps> = ({
             );
           })}
 
-          {hud.spikePosition && (
-            <g transform={`translate(${toSvgX(hud.spikePosition.x)}, ${toSvgY(hud.spikePosition.z)})`}>
-              {hud.spikeState === 'planted' && (
-                <circle r={8} fill="rgba(255, 70, 85, 0.16)" stroke="#FF4655" strokeWidth="1.2" />
-              )}
-              <polygon
-                points="0,-5.5 5.2,4.2 -5.2,4.2"
-                fill={hud.spikeState === 'planted' ? '#FF4655' : '#F5C84C'}
-                stroke="#ffffff"
-                strokeWidth="1"
-              />
-            </g>
-          )}
+          {hud.spikePosition && (() => {
+            const sk = toSvgPos(hud.spikePosition.x, hud.spikePosition.z);
+            return (
+              <g transform={`translate(${sk.x}, ${sk.y})`}>
+                {hud.spikeState === 'planted' && (
+                  <circle r={8} fill="rgba(255, 70, 85, 0.16)" stroke="#FF4655" strokeWidth="1.2" />
+                )}
+                <polygon
+                  points="0,-5.5 5.2,4.2 -5.2,4.2"
+                  fill={hud.spikeState === 'planted' ? '#FF4655' : '#F5C84C'}
+                  stroke="#ffffff"
+                  strokeWidth="1"
+                />
+              </g>
+            );
+          })()}
 
           {/* Task 4: Tactical Map Markers (Cover / Smoke / Route / Plant) */}
           {tacticalMarkers.map((m) => {
-            const mx = toSvgX(m.pos.x);
-            const my = toSvgY(m.pos.z);
+            const mp = toSvgPos(m.pos.x, m.pos.z);
             const color =
               m.type === 'cover'
                 ? '#38bdf8'
@@ -768,7 +821,7 @@ const MinimapInner: React.FC<MinimapProps> = ({
                 ? '#22c55e'
                 : '#ff4655';
             return (
-              <g key={m.id} transform={`translate(${mx}, ${my})`} opacity="0.72">
+              <g key={m.id} transform={`translate(${mp.x}, ${mp.y})`} opacity="0.72">
                 <circle r={2.3} fill={color} stroke="#090d14" strokeWidth="0.6" />
               </g>
             );
@@ -777,19 +830,18 @@ const MinimapInner: React.FC<MinimapProps> = ({
           {hud.minimapEntities
             .filter((e) => e.visible && !e.isPlayer)
             .map((e) => {
-              const ex = toSvgX(e.x);
-              const ey = toSvgY(e.z);
-              const eYaw = (-(e.yaw ?? 0) * 180) / Math.PI;
+              const ep = toSvgPos(e.x, e.z);
+              const eYaw = toYawDeg(e.yaw ?? 0);
               const isTeal =
                 hud.myRole === 'spectator'
                   ? e.team === 'attackers'
                   : e.team === hud.playerTeam;
               const isSpecFocused = hud.spectating && hud.spectateTargetId === e.id;
               const agInitial = e.agentId
-                ? (AGENTS[e.agentId]?.codename || e.agentId).slice(0, 2).toUpperCase()
+                ? (AGENTS[e.agentId]?.nameJa || e.agentId).slice(0, 2)
                 : '';
               return (
-                <g key={e.id} transform={`translate(${ex}, ${ey})`}>
+                <g key={e.id} transform={`translate(${ep.x}, ${ep.y})`}>
                   {isSpecFocused && (
                     <circle r={8.5} fill="none" stroke="#ffffff" strokeWidth="1.5" />
                   )}
@@ -825,10 +877,9 @@ const MinimapInner: React.FC<MinimapProps> = ({
 
           {activePings.map((ping) => {
             const pStyle = PING_STYLE[ping.type] || PING_STYLE.move;
-            const gx = toSvgX(ping.x);
-            const gy = toSvgY(ping.z);
+            const gp = toSvgPos(ping.x, ping.z);
             return (
-              <g key={ping.id} transform={`translate(${gx}, ${gy})`}>
+              <g key={ping.id} transform={`translate(${gp.x}, ${gp.y})`}>
                 <circle r={7.5} fill="none" stroke={pStyle.color} strokeWidth="1.2" opacity="0.72" />
                 <polygon
                   points="0,-5.5 5,0 0,5.5 -5,0"

@@ -50,7 +50,7 @@ export const PlayerBannerCardArt: React.FC<{
     >
       <img
         src={ag.portraitUrl}
-        alt={ag.codename}
+        alt={ag.nameJa}
         referrerPolicy="no-referrer"
         className="h-full w-full object-cover object-top opacity-45 mix-blend-lighten"
       />

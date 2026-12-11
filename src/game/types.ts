@@ -760,6 +760,8 @@ export interface HudSnapshot {
   lowHpWarning?: boolean;
   emptyMagWarning?: boolean;
   nearbyDroppedWeapon?: NearbyDroppedWeaponInfo | null;
+  interactPrompt?: string | null;
+  onRope?: boolean;
   blindFlash: number;
   blindFlashAgentId?: AgentId | null;
   healFlash: number;
@@ -811,7 +813,24 @@ export interface HudSnapshot {
   realMinimap?: {
     dataUrl: string;
     bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
-    sites: Array<{ id: 'A' | 'B' | 'C'; x: number; z: number; radius: number }>;
+    officialTransform?: {
+      imageUrl: string;
+      fallbackUrl?: string;
+      xMul: number;
+      yMul: number;
+      xAdd: number;
+      yAdd: number;
+      centerTx: number;
+      centerTz: number;
+    };
+    sites: Array<{
+      id: 'A' | 'B' | 'C';
+      x: number;
+      z: number;
+      radius: number;
+      plantRects?: Array<[number, number, number, number]>;
+      plantOutline?: Array<[number, number]>;
+    }>;
   } | null;
   practiceStats?: PracticeStats;
   practiceConfig?: PracticeConfig;

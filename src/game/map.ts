@@ -23,6 +23,12 @@ import {
   buildTacticalVisualGuides3D,
   createAtmosphericSkyDome,
 } from './mapVisualUpgrade';
+import {
+  MapRopeDef,
+  MapTraversalVisuals,
+  buildMapTraversalVisuals,
+  getProceduralMapRopes,
+} from './mapTraversal';
 
 export { MAP_BOUNDS };
 
@@ -58,6 +64,8 @@ export interface MapBuildResult {
   sites: SiteZone[];
   waypoints: WaypointNode[];
   teleporters: TeleporterDef[];
+  ropes: MapRopeDef[];
+  traversalVisuals?: MapTraversalVisuals;
   chasmZones: ChasmZoneDef[];
   attackerSpawns: THREE.Vector3[];
   defenderSpawns: THREE.Vector3[];
@@ -891,6 +899,11 @@ export function buildTacticalMap(
     }
   });
 
+  // Mount interactive yellow ropes, Fracture ziplines & teleporter portals AFTER static freeze so doors/portals animate
+  const ropes = getProceduralMapRopes(def.id);
+  const traversalVisuals = buildMapTraversalVisuals(ropes, teleporters, isSoftwareGl);
+  group.add(traversalVisuals.group);
+
   return {
     mapId: def.id,
     definition: def,
@@ -901,6 +914,8 @@ export function buildTacticalMap(
     sites: def.sites,
     waypoints: def.waypoints,
     teleporters,
+    ropes,
+    traversalVisuals,
     chasmZones: chasms,
     attackerSpawns,
     defenderSpawns,
@@ -910,6 +925,7 @@ export function buildTacticalMap(
       tacticalGuides.setVisibility(headLevelGuideLines, groundGridOverlay);
     },
     dispose: () => {
+      traversalVisuals.dispose();
       tacticalGuides.dispose();
       blockEdges?.dispose();
       biomeMats.dispose();

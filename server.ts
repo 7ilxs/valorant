@@ -44,6 +44,7 @@ import {
   sanitizeGameSettings,
 } from './src/game/settingsSanitizer.ts';
 import { MAP_IDS, MAPS_DATA, pickRandomMapId } from './src/game/mapsData.ts';
+import { AGENTS_DATA } from './src/game/agentsData.ts';
 import {
   SKETCHFAB_AGENTS,
   SKETCHFAB_AUTHOR,
@@ -993,6 +994,7 @@ function assignUniqueTeamAgents(room: RoomState, lockAll: boolean) {
     for (const p of teamPlayers) {
       if (p.isBot) {
         p.agentId = pickUnusedAgentForTeam(used, p.agentId);
+        p.name = AGENTS_DATA[p.agentId]?.nameJa || p.name;
         if (lockAll) p.agentLocked = true;
       }
     }
@@ -1017,12 +1019,13 @@ function syncBotBackfill(room: RoomState) {
     for (let i = 0; i < needed; i++) {
       const id = `bot_dm_${i}`;
       const sp = mapDef.deathmatchSpawns[(i + 1) % mapDef.deathmatchSpawns.length];
+      const botAgent = ALL_AGENTS[i % ALL_AGENTS.length];
       room.players.set(id, {
         id,
-        name: `BOT-0${i + 1}`,
+        name: AGENTS_DATA[botAgent]?.nameJa || 'エージェント',
         role: 'player',
         team: i % 2 === 0 ? 'defenders' : 'attackers',
-        agentId: ALL_AGENTS[i % ALL_AGENTS.length],
+        agentId: botAgent,
         agentLocked: false,
         isBot: true,
         alive: true,
@@ -1067,12 +1070,13 @@ function syncBotBackfill(room: RoomState) {
       botBudget--;
       const id = `bot_att_${i}`;
       const sp = mapDef.attackerSpawns[i % mapDef.attackerSpawns.length];
+      const botAgent = ALL_AGENTS[i % ALL_AGENTS.length];
       room.players.set(id, {
         id,
-        name: `ALLY-BOT-${i + 1}`,
+        name: AGENTS_DATA[botAgent]?.nameJa || 'エージェント',
         role: 'player',
         team: 'attackers',
-        agentId: ALL_AGENTS[i % ALL_AGENTS.length],
+        agentId: botAgent,
         agentLocked: false,
         isBot: true,
         alive: true,
@@ -1102,12 +1106,13 @@ function syncBotBackfill(room: RoomState) {
       botBudget--;
       const id = `bot_def_${i}`;
       const sp = mapDef.defenderSpawns[i % mapDef.defenderSpawns.length];
+      const botAgent = ALL_AGENTS[(i + 1) % ALL_AGENTS.length];
       room.players.set(id, {
         id,
-        name: `DEF-BOT-${i + 1}`,
+        name: AGENTS_DATA[botAgent]?.nameJa || 'エージェント',
         role: 'player',
         team: 'defenders',
-        agentId: ALL_AGENTS[(i + 1) % ALL_AGENTS.length],
+        agentId: botAgent,
         agentLocked: false,
         isBot: true,
         alive: true,

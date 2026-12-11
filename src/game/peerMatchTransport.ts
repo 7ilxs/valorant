@@ -1,4 +1,5 @@
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
+import { findPlantSiteAt } from './officialMinimap';
 import {
   BOT_RUN_SPEED,
   BOT_SHIFT_WALK_SPEED,
@@ -98,7 +99,14 @@ export interface HostArenaAdapter {
   attackerSpawns: Array<{ x: number; y: number; z: number }>;
   defenderSpawns: Array<{ x: number; y: number; z: number }>;
   deathmatchSpawns: Array<{ x: number; y: number; z: number }>;
-  sites: Array<{ id: SiteId; x: number; y: number; z: number; radius: number }>;
+  sites: Array<{
+    id: SiteId;
+    x: number;
+    y: number;
+    z: number;
+    radius: number;
+    plantRects?: Array<[number, number, number, number]>;
+  }>;
   waypoints: Array<{ id: string; x: number; y: number; z: number; neighbors: string[] }>;
   resolveSafeSpawn: (
     candidate: { x: number; y: number; z: number },
@@ -244,10 +252,6 @@ interface RoomPresencePayload {
   name: string;
   isHost: boolean;
 }
-
-const BOT_NAMES = [
-  'KAZE', 'REN', 'SORA', 'YUKI', 'HARU', 'TAKU', 'MINA', 'KAI', 'REI', 'SHIN',
-];
 
 const MAX_SPECTATOR_SLOTS = 2;
 
@@ -1579,7 +1583,7 @@ export class PeerMatchTransport {
 
     const bot: NetPlayerState = {
       id,
-      name: `${BOT_NAMES[nameIdx % BOT_NAMES.length]} [BOT]`,
+      name: AGENTS[agentId]?.nameJa || 'エージェント',
       role: 'player',
       team,
       slotIndex,
@@ -1699,6 +1703,9 @@ export class PeerMatchTransport {
         const replacement = AGENT_IDS.find((id) => !usedByTeam[p.team].has(id)) || 'jett';
         p.agentId = replacement;
       }
+      if (p.isBot) {
+        p.name = AGENTS[p.agentId]?.nameJa || p.name;
+      }
       usedByTeam[p.team].add(p.agentId);
     }
   }
@@ -1742,6 +1749,7 @@ export class PeerMatchTransport {
         AGENT_IDS.find((id) => !usedByTeam[p.team].has(id)) ||
         'sova';
       p.agentId = picked;
+      p.name = AGENTS[picked]?.nameJa || p.name;
       p.agentLocked = true;
       usedByTeam[p.team].add(picked);
     });
@@ -3593,7 +3601,7 @@ export class PeerMatchTransport {
         if (brain.plantingProgress >= 1) {
           brain.plantingProgress = 0;
           bot.crouching = false;
-          const nearSite = sites.find((s) => Math.hypot(bot.x - s.x, bot.z - s.z) <= s.radius);
+          const nearSite = findPlantSiteAt(bot.x, bot.z, sites);
           r.spikeState = 'planted';
           r.spikeCarrierId = null;
           r.spikePos = {

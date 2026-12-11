@@ -1742,9 +1742,9 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                   {[0, 1, 2].map((row) => (
                     <div
                       key={row}
-                      className="font-valorant text-[150px] font-bold leading-[0.82] tracking-[0.06em] text-[#35568a] sm:text-[210px]"
+                      className="font-valorant text-[120px] font-bold leading-[0.9] tracking-[0.06em] text-[#35568a] sm:text-[170px]"
                     >
-                      {focusedAgent.codename}
+                      {focusedAgent.nameJa}
                     </div>
                   ))}
                 </div>
@@ -1868,7 +1868,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                           <ModelPreview3D
                             mode="agent"
                             agentId={focusedAgent.id as AgentId}
-                            title={`${focusedAgent.nameJa} (${focusedAgent.codename})`}
+                            title={focusedAgent.nameJa}
                             subtitle={`${focusedAgent.roleJa} // FULL-POLYGON .VMESH 3D RIG`}
                             polyCountLabel={
                               sketchfabSkin
@@ -1945,13 +1945,13 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                         </div>
                         <div className="min-w-0">
                           <h2
-                            className="truncate font-valorant text-4xl font-bold leading-none tracking-[0.06em]"
+                            className="truncate font-valorant text-3xl font-bold leading-none tracking-[0.04em]"
                             style={{ color: focusedAgent.accentHex || '#a875ff' }}
                           >
-                            {focusedAgent.codename}
+                            {focusedAgent.nameJa}
                           </h2>
-                          <div className="mt-0.5 text-[11px] font-semibold text-[#9fb2c5]">
-                            {focusedAgent.nameJa} · {focusedAgent.roleJa}
+                          <div className="mt-1 text-[11px] font-semibold text-[#9fb2c5]">
+                            {focusedAgent.roleJa}
                           </div>
                         </div>
                       </div>
@@ -2023,7 +2023,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                             {focusedAgent.passive && (
                               <div className="border-t border-white/10 pt-2">
                                 <div className="font-bold text-[#18e6b8]">
-                                  PASSIVE · {focusedAgent.passive.nameJa}
+                                  パッシブ · {focusedAgent.passive.nameJa}
                                 </div>
                                 <p className="mt-0.5 text-[11px] text-[#9fb2c5]">
                                   {focusedAgent.passive.description}
@@ -2128,7 +2128,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                             AGENT MASTERY &amp; 3D ASSETS · TIER {contractInfo.currentTier}/10
                           </div>
                           <h3 className="font-valorant text-3xl font-bold text-white">
-                            {focusedAgent.codename} ({focusedAgent.nameJa}) マスタリー
+                            {focusedAgent.nameJa} マスタリー
                           </h3>
                         </div>
                         <button

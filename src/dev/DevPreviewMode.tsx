@@ -358,7 +358,7 @@ export const DevPreviewMode: React.FC<DevPreviewModeProps> = ({
             currentSec: 21.5,
             durationSec: 49.0,
             events: [
-              { id: 'e1', t: 12, kind: 'kill', label: '7ilxs HS BOT Killjoy', team: 'attackers' },
+              { id: 'e1', t: 12, kind: 'kill', label: '7ilxs HS キルジョイ', team: 'attackers' },
               { id: 'e2', t: 28, kind: 'kill', label: '7ilxs HS Nero', team: 'attackers' },
               { id: 'e3', t: 49, kind: 'roundEnd', label: 'ACE WIN', team: 'attackers' },
             ],

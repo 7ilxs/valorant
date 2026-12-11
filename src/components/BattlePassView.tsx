@@ -380,7 +380,7 @@ export const BattlePassView: React.FC<BattlePassViewProps> = ({ onProgressionCha
               <div className="flex flex-1 min-w-[260px] items-center justify-between border border-white/15 bg-[#0e1722]/85 p-3.5">
                 <div>
                   <div className="text-xs font-bold text-white">
-                    契約中のエージェント: {activeAgent.codename} ({activeAgent.nameJa})
+                    契約中のエージェント: {activeAgent.nameJa}
                   </div>
                   <div className="mt-0.5 font-mono text-[11px] text-[#18e6b8]">
                     TIER {contractInfo.currentTier} / {contractInfo.maxTier} ·{' '}
@@ -473,7 +473,7 @@ export const BattlePassView: React.FC<BattlePassViewProps> = ({ onProgressionCha
 
         <div className="mt-4 border-t border-white/10 pt-3">
           <div className="mb-2 text-[11px] font-bold text-[#cbd5e1]">
-            {activeAgent.codename} ({activeAgent.nameJa}) 契約ティア 1–10
+            {activeAgent.nameJa} 契約ティア 1–10
           </div>
           <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5 lg:grid-cols-10">
             {AGENT_CONTRACT_TIERS.map((ct) => {

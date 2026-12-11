@@ -9,14 +9,18 @@ const SORT_SCRATCH = new Float64Array(RING_CAPACITY);
 const QUALITY_STORAGE_KEY = 'rp_graphics_settings_v2';
 const LEGACY_QUALITY_STORAGE_KEY = 'rp_graphics_settings_v1';
 
-/** Target 60 FPS moving-average & hysteresis tuning */
-const MOVING_AVG_WINDOW_MS = 1500; //直近1.5秒間の移動平均FPSを算出
-const OUTLIER_FRAME_MAX_MS = 100;  // タブ非アクティブ復帰など100ms以上の極端なDeltaTimeは除外
-const DOWNGRADE_FPS_THRESHOLD = 55; // 平均55FPS未満が継続でダウングレード
-const UPGRADE_FPS_THRESHOLD = 59;   // 平均59FPS以上が継続でアップグレード
-const DOWNGRADE_HOLD_SEC = 2.5;     // 品質低下判定時間（約2〜3秒）
-const UPGRADE_HOLD_SEC = 6.5;       // 品質上昇判定時間（約5〜8秒、ピンポン防止で長め）
-const QUALITY_CHANGE_COOLDOWN_MS = 2800;
+/** Target 60 FPS moving-average & asymmetric hysteresis tuning */
+const MOVING_AVG_WINDOW_MS = 1000;       // 直近1.0秒間の移動平均FPSを算出（応答性向上）
+const OUTLIER_FRAME_MAX_MS = 160;        // タブ非アクティブ復帰など極端なDeltaTimeのみ除外（重い実フレームは計測対象）
+const DOWNGRADE_FPS_THRESHOLD = 57.5;    // 60FPS目標: 平均57.5FPS未満でダウングレード
+const SEVERE_DROP_FPS_THRESHOLD = 46;    // 46FPS未満の深刻な低下時は即応・2段階ダウン
+const UPGRADE_FPS_THRESHOLD = 59.5;      // 安定した60FPS維持でのみアップグレード
+const DOWNGRADE_HOLD_SEC = 1.1;          // 品質低下判定時間（約1.1秒で素早く60FPS復帰）
+const SEVERE_DOWNGRADE_HOLD_SEC = 0.5;   // 深刻な低下時は0.5秒で即応ダウン
+const UPGRADE_HOLD_SEC = 7.5;            // 品質上昇判定時間（ピンポン防止で長め）
+const DOWNGRADE_COOLDOWN_MS = 950;
+const UPGRADE_COOLDOWN_MS = 4500;
+const DYNAMIC_RES_STEPS = [1.0, 0.86, 0.74, 0.64, 0.56] as const;
 
 export interface SavedGraphicsPrefs {
   graphicsQuality: GraphicsQuality;
@@ -77,9 +81,10 @@ export function saveGraphicsPrefs(prefs: Partial<SavedGraphicsPrefs>): void {
 }
 
 /**
- * 60FPS-target dynamic quality controller with 1.5s sliding-window moving average FPS,
- * outlier filtering (>=100ms tab switches ignored), and asymmetric hysteresis to prevent
- * quality ping-ponging across 5 discrete levels (Level 0: Very Low .. Level 4: Ultra).
+ * 60FPS-target dynamic quality controller with 1.0s sliding-window moving average FPS,
+ * rapid multi-step downgrade on severe drops, asymmetric hysteresis, and continuous
+ * dynamic resolution scaling below Level 0 (Very Low) so the renderer aggressively
+ * drops GPU load until 60 FPS is stabilized.
  */
 export class PerformanceAndAutoQualityController {
   private readonly samples = new Float64Array(RING_CAPACITY);
@@ -96,10 +101,12 @@ export class PerformanceAndAutoQualityController {
     'ultra',
   ];
 
-  // Auto mode is enabled by default on fresh launch (starts at Level 3: High and adapts smoothly)
+  // Auto mode is enabled by default on fresh launch (starts at Level 3: High and adapts rapidly)
   private userQuality: GraphicsQuality = 'auto';
   private effectiveQuality: ResolvedGraphicsQuality = 'high';
+  private dynamicResStepIdx = 0; // 0 = 1.0x .. 4 = 0.56x extra resolution drop on very_low
   private lastQualityChangeMs = 0;
+  private lastChangeWasDowngrade = false;
   private lowPerfStreakSec = 0;
   private highPerfStreakSec = 0;
 
@@ -107,11 +114,12 @@ export class PerformanceAndAutoQualityController {
     this.userQuality = q;
     this.lowPerfStreakSec = 0;
     this.highPerfStreakSec = 0;
+    this.dynamicResStepIdx = 0;
     this.lastQualityChangeMs = performance.now();
+    this.lastChangeWasDowngrade = false;
     if (q !== 'auto') {
       this.effectiveQuality = q;
     } else {
-      // When switching to AUTO, start at 'high' (Level 3) unless already on a valid tier
       if (!this.levels.includes(this.effectiveQuality)) {
         this.effectiveQuality = 'high';
       }
@@ -121,6 +129,10 @@ export class PerformanceAndAutoQualityController {
 
   public getEffectiveQuality(): ResolvedGraphicsQuality {
     return this.effectiveQuality;
+  }
+
+  public getDynamicResolutionMultiplier(): number {
+    return this.userQuality === 'auto' ? DYNAMIC_RES_STEPS[this.dynamicResStepIdx] : 1.0;
   }
 
   public getEffectiveLevelIndex(): number {
@@ -136,7 +148,7 @@ export class PerformanceAndAutoQualityController {
   }
 
   /**
-   * Computes exact moving average frame time (ms) across the most recent ~1.5s window.
+   * Computes exact moving average frame time (ms) across the most recent ~1.0s window.
    */
   private computeWindowAverageMs(): { avgMs: number; windowMs: number; count: number } {
     const n = this.sampleCount;
@@ -158,15 +170,15 @@ export class PerformanceAndAutoQualityController {
   }
 
   /**
-   * Record frame delta in milliseconds and return a new ResolvedGraphicsQuality
-   * if AUTO mode triggered a hysteresis-qualified step up or down.
+   * Record frame delta in milliseconds and return a ResolvedGraphicsQuality whenever
+   * AUTO mode triggers a tier change OR dynamic resolution step change.
    */
   public recordFrame(
     dtMs: number,
     isSoftwareGl: boolean,
     nowMs: number = performance.now()
   ): ResolvedGraphicsQuality | null {
-    // Exclude invalid or tab-inactive / GC-pause extreme outliers (>= 100ms)
+    // Exclude invalid or tab-inactive extreme outliers (>= 160ms)
     if (!Number.isFinite(dtMs) || dtMs <= 0 || dtMs >= OUTLIER_FRAME_MAX_MS) {
       return null;
     }
@@ -182,43 +194,68 @@ export class PerformanceAndAutoQualityController {
     // Manual preset selected: keep measuring telemetry, but halt dynamic auto-adjustment
     if (this.userQuality !== 'auto') return null;
 
-    // Wait until at least 1.0s of recent samples are collected & post-change settle cooldown passed
-    if (win.windowMs < 1000) return null;
-    if (nowMs - this.lastQualityChangeMs < QUALITY_CHANGE_COOLDOWN_MS) return null;
+    // Wait until at least 0.65s of recent samples are collected
+    if (win.windowMs < 650) return null;
 
     const avgFps = 1000 / Math.max(1, this.movingAvgMs);
     const dtSec = safeDtMs / 1000;
     const curIdx = this.levels.indexOf(this.effectiveQuality);
+    const maxDrsIdx = DYNAMIC_RES_STEPS.length - 1;
 
-    // Hardware WebGL targets exact 60 FPS (downgrade < 55 FPS, upgrade >= 59 FPS).
-    // Software WebGL fallback uses lower practical thresholds so it still steps down to Very Low cleanly.
-    const downgradeFps = isSoftwareGl ? 24 : DOWNGRADE_FPS_THRESHOLD;
-    const upgradeFps = isSoftwareGl ? 40 : UPGRADE_FPS_THRESHOLD;
+    // Hardware WebGL strictly targets 60 FPS (downgrade < 57.5 FPS, upgrade >= 59.5 FPS).
+    const downgradeFps = isSoftwareGl ? 28 : DOWNGRADE_FPS_THRESHOLD;
+    const severeFps = isSoftwareGl ? 18 : SEVERE_DROP_FPS_THRESHOLD;
+    const upgradeFps = isSoftwareGl ? 42 : UPGRADE_FPS_THRESHOLD;
 
-    if (avgFps < downgradeFps && curIdx > 0) {
-      this.lowPerfStreakSec += dtSec;
+    const canDowngrade = curIdx > 0 || this.dynamicResStepIdx < maxDrsIdx;
+    const canUpgrade = this.dynamicResStepIdx > 0 || curIdx < this.levels.length - 1;
+
+    if (avgFps < downgradeFps && canDowngrade) {
+      if (nowMs - this.lastQualityChangeMs < DOWNGRADE_COOLDOWN_MS) return null;
+      const isSevere = avgFps < severeFps;
+      this.lowPerfStreakSec += dtSec * (isSevere ? 1.6 : 1.0);
       this.highPerfStreakSec = 0;
-      if (this.lowPerfStreakSec >= DOWNGRADE_HOLD_SEC) {
-        this.effectiveQuality = this.levels[curIdx - 1];
+      const requiredHold = isSevere ? SEVERE_DOWNGRADE_HOLD_SEC : DOWNGRADE_HOLD_SEC;
+      if (this.lowPerfStreakSec >= requiredHold) {
+        if (curIdx > 0) {
+          // Drop 2 tiers at once on severe FPS drops so heavy scenes reach 60 FPS immediately
+          const stepDown = isSevere && curIdx >= 2 ? 2 : 1;
+          this.effectiveQuality = this.levels[Math.max(0, curIdx - stepDown)];
+        } else if (this.dynamicResStepIdx < maxDrsIdx) {
+          this.dynamicResStepIdx = Math.min(maxDrsIdx, this.dynamicResStepIdx + 1);
+        }
         this.lastQualityChangeMs = nowMs;
+        this.lastChangeWasDowngrade = true;
         this.lowPerfStreakSec = 0;
         this.highPerfStreakSec = 0;
+        // Clear old high-latency samples so the next window reflects the new quality immediately
+        this.sampleCount = 0;
+        this.writeIdx = 0;
         return this.effectiveQuality;
       }
-    } else if (avgFps >= upgradeFps && curIdx < this.levels.length - 1) {
+    } else if (avgFps >= upgradeFps && canUpgrade) {
+      const cooldown = this.lastChangeWasDowngrade ? UPGRADE_COOLDOWN_MS : DOWNGRADE_COOLDOWN_MS;
+      if (nowMs - this.lastQualityChangeMs < cooldown) return null;
       this.highPerfStreakSec += dtSec;
       this.lowPerfStreakSec = 0;
       if (this.highPerfStreakSec >= UPGRADE_HOLD_SEC) {
-        this.effectiveQuality = this.levels[curIdx + 1];
+        if (this.dynamicResStepIdx > 0) {
+          this.dynamicResStepIdx--;
+        } else if (curIdx < this.levels.length - 1) {
+          this.effectiveQuality = this.levels[curIdx + 1];
+        }
         this.lastQualityChangeMs = nowMs;
+        this.lastChangeWasDowngrade = false;
         this.lowPerfStreakSec = 0;
         this.highPerfStreakSec = 0;
+        this.sampleCount = 0;
+        this.writeIdx = 0;
         return this.effectiveQuality;
       }
     } else {
-      // Inside 55..59 FPS stability deadband: decay both streaks smoothly without switching
-      this.lowPerfStreakSec = Math.max(0, this.lowPerfStreakSec - dtSec * 0.6);
-      this.highPerfStreakSec = Math.max(0, this.highPerfStreakSec - dtSec * 0.6);
+      // Inside stability deadband: decay both streaks smoothly
+      this.lowPerfStreakSec = Math.max(0, this.lowPerfStreakSec - dtSec * 0.5);
+      this.highPerfStreakSec = Math.max(0, this.highPerfStreakSec - dtSec * 0.5);
     }
 
     return null;

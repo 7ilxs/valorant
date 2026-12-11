@@ -8,6 +8,7 @@ import {
 } from '../game/keybinds';
 import { MAPS_DATA } from '../game/mapsData';
 import { ChatMessage } from '../game/netTypes';
+import { officialUVToWorld } from '../game/officialMinimap';
 import {
   CrosshairSettings,
   GameSettings,
@@ -886,6 +887,18 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             </div>
           )}
 
+          {!hud.actionLabel && hud.interactPrompt && hud.playerAlive && (
+            <div
+              className="flex items-center gap-2 border border-[#facc15]/85 px-4 py-1.5 text-xs font-bold text-[#fef08a]"
+              style={{ backgroundColor: 'rgba(13, 21, 31, 0.92)' }}
+            >
+              <span className="border border-[#facc15] bg-[#facc15]/20 px-1.5 py-0.5 font-mono text-[10px] font-black text-[#fde047]">
+                {formatKeyCode(kb.interact, true)}
+              </span>
+              <span>{hud.interactPrompt}</span>
+            </div>
+          )}
+
           {!hud.actionLabel && hud.nearbyDroppedWeapon && hud.playerAlive && (
             <div
               key={hud.nearbyDroppedWeapon.id}
@@ -1023,7 +1036,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               className="border border-violet-400 px-3 py-1 text-xs font-bold text-violet-200"
               style={{ backgroundColor: 'rgba(24, 12, 38, 0.92)' }}
             >
-              完全変異 (EVOLUTION) — 敵スキル無効 / 戦闘刺激 / 自動回復
+              エヴォリューション — 敵スキル無効 / 戦闘刺激 / 自動回復
             </div>
           )}
 
@@ -1075,7 +1088,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               className="border border-violet-400 px-4 py-1 text-xs font-bold text-violet-200"
               style={{ backgroundColor: 'rgba(28, 14, 48, 0.94)' }}
             >
-              KILL CONTRACT — 1対1 異空間決闘中
+              キルコントラクト — 1対1 異空間決闘中
             </div>
           )}
 
@@ -1130,22 +1143,22 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             <div className="flex flex-wrap items-center justify-center gap-1.5">
               {hud.duelistHudState.phoenixUltRemainingSec !== undefined && (
                 <div className="border border-orange-400 bg-[#2a120a]/92 px-2.5 py-1 font-mono text-[11px] font-bold text-orange-200 tabular-nums">
-                  RUN IT BACK {hud.duelistHudState.phoenixUltRemainingSec.toFixed(1)}s
+                  ラン・イット・バック {hud.duelistHudState.phoenixUltRemainingSec.toFixed(1)}s
                 </div>
               )}
               {hud.duelistHudState.jettTailwindRemainingSec !== undefined && (
                 <div className="border border-sky-400 bg-[#0b1c2c]/92 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-200 tabular-nums">
-                  TAILWIND {hud.duelistHudState.jettTailwindRemainingSec.toFixed(1)}s [E]
+                  テイルウィンド {hud.duelistHudState.jettTailwindRemainingSec.toFixed(1)}s [E]
                 </div>
               )}
               {hud.duelistHudState.jettKnivesRemaining !== undefined && (
                 <div className="border border-cyan-300 bg-[#0a1d2b]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-cyan-200 tabular-nums">
-                  BLADE STORM {hud.duelistHudState.jettKnivesRemaining}/5
+                  ブレードストーム {hud.duelistHudState.jettKnivesRemaining}/5
                 </div>
               )}
               {hud.duelistHudState.razeRocketRemainingSec !== undefined && (
                 <div className="border border-orange-400 bg-[#291308]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-orange-200 tabular-nums">
-                  SHOWSTOPPER {hud.duelistHudState.razeRocketRemainingSec.toFixed(1)}s
+                  ショーストッパー {hud.duelistHudState.razeRocketRemainingSec.toFixed(1)}s
                 </div>
               )}
               {hud.duelistHudState.reynaSoulOrbAvailable && (
@@ -1155,12 +1168,12 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               )}
               {hud.duelistHudState.reynaEmpressRemainingSec !== undefined && (
                 <div className="border border-purple-400 bg-[#260b30]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-purple-200 tabular-nums">
-                  EMPRESS {hud.duelistHudState.reynaEmpressRemainingSec.toFixed(1)}s
+                  エンプレス {hud.duelistHudState.reynaEmpressRemainingSec.toFixed(1)}s
                 </div>
               )}
               {hud.duelistHudState.yoruDriftRemainingSec !== undefined && (
                 <div className="border border-blue-400 bg-[#0b1633]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-blue-200 tabular-nums">
-                  DIMENSIONAL DRIFT {hud.duelistHudState.yoruDriftRemainingSec.toFixed(1)}s
+                  ディメンショナルドリフト {hud.duelistHudState.yoruDriftRemainingSec.toFixed(1)}s
                 </div>
               )}
               {hud.duelistHudState.neonBatteryPct !== undefined && (
@@ -1168,13 +1181,13 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   <div className="flex items-center justify-between font-mono text-[10px] font-bold text-sky-300 tabular-nums">
                     <span>
                       {hud.duelistHudState.neonOverdriveRemainingSec !== undefined
-                        ? `OVERDRIVE ${hud.duelistHudState.neonOverdriveRemainingSec.toFixed(1)}s`
+                        ? `オーバードライブ ${hud.duelistHudState.neonOverdriveRemainingSec.toFixed(1)}s`
                         : hud.duelistHudState.neonHighGearActive
-                        ? 'HIGH GEAR ON'
-                        : 'ENERGY'}
+                        ? 'ハイギア起動中'
+                        : 'バッテリー'}
                     </span>
                     <span>
-                      {hud.duelistHudState.neonBatteryPct}% · SLIDE {hud.duelistHudState.neonSlideCharges ?? 0}
+                      {hud.duelistHudState.neonBatteryPct}% · スライド {hud.duelistHudState.neonSlideCharges ?? 0}
                     </span>
                   </div>
                   <div className="mt-1 h-1.5 w-full bg-black/50">
@@ -1191,32 +1204,32 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               )}
               {hud.duelistHudState.isoFocusRemainingSec !== undefined && (
                 <div className="border border-violet-300 bg-[#1e1033]/92 px-2.5 py-1 font-mono text-[11px] font-bold text-violet-200 tabular-nums">
-                  FOCUS {hud.duelistHudState.isoFocusRemainingSec.toFixed(1)}s
+                  ダブルタップ集中 {hud.duelistHudState.isoFocusRemainingSec.toFixed(1)}s
                 </div>
               )}
               {hud.duelistHudState.isoFlowRemainingSec !== undefined && (
                 <div className="border border-purple-400 bg-[#201038]/92 px-2.5 py-1 font-mono text-[11px] font-bold text-purple-200 tabular-nums">
-                  DOUBLE TAP {hud.duelistHudState.isoFlowRemainingSec.toFixed(1)}s
+                  ダブルタップ {hud.duelistHudState.isoFlowRemainingSec.toFixed(1)}s
                 </div>
               )}
               {hud.duelistHudState.isoShieldActive && (
                 <div className="border border-fuchsia-300 bg-[#2a1242]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-fuchsia-200">
-                  SHIELD ACTIVE
+                  シールド展開中
                 </div>
               )}
               {hud.duelistHudState.waylayRefractRemainingSec !== undefined && (
                 <div className="border border-cyan-400 bg-[#0b202c]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-cyan-200 tabular-nums">
-                  REFRACT {hud.duelistHudState.waylayRefractRemainingSec.toFixed(1)}s [E]
+                  リフラクト {hud.duelistHudState.waylayRefractRemainingSec.toFixed(1)}s [E]
                 </div>
               )}
               {hud.duelistHudState.hushFlashStandbySec !== undefined && (
                 <div className="border border-pink-400 bg-[#2a0f22]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-pink-200 tabular-nums">
-                  FLASH STANDBY {hud.duelistHudState.hushFlashStandbySec.toFixed(1)}s [Q]
+                  フラッシュバルブ待機 {hud.duelistHudState.hushFlashStandbySec.toFixed(1)}s [Q]
                 </div>
               )}
               {hud.duelistHudState.hushPullStandbySec !== undefined && (
                 <div className="border border-pink-400 bg-[#2a0f22]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-pink-200 tabular-nums">
-                  PULL STANDBY {hud.duelistHudState.hushPullStandbySec.toFixed(1)}s [E]
+                  ディスプレイスメント待機 {hud.duelistHudState.hushPullStandbySec.toFixed(1)}s [E]
                 </div>
               )}
             </div>
@@ -1257,7 +1270,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               )}
               {hud.initiatorHudState.sovaFuryRemainingSec !== undefined && (
                 <div className="border border-cyan-300 bg-[#081c2e]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-cyan-200 tabular-nums">
-                  HUNTER&apos;S FURY {hud.initiatorHudState.sovaFuryRemainingSec.toFixed(1)}s · 残弾 {hud.initiatorHudState.sovaFuryShotsLeft ?? 0}/3
+                  ハンターズフューリー {hud.initiatorHudState.sovaFuryRemainingSec.toFixed(1)}s · 残弾 {hud.initiatorHudState.sovaFuryShotsLeft ?? 0}/3
                 </div>
               )}
               {hud.initiatorHudState.skyeHealPool !== undefined && (
@@ -1276,7 +1289,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               )}
               {hud.initiatorHudState.kayoCmdRemainingSec !== undefined && (
                 <div className="border border-sky-400 bg-[#081b2e]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-200 tabular-nums">
-                  NULL/CMD {hud.initiatorHudState.kayoCmdRemainingSec.toFixed(1)}s
+                  ヌル/コマンド {hud.initiatorHudState.kayoCmdRemainingSec.toFixed(1)}s
                 </div>
               )}
               {hud.initiatorHudState.kayoDownedRemainingSec !== undefined && (
@@ -1319,12 +1332,12 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               {hud.controllerHudState.stimRemainingSec !== undefined && (
                 <div className="border border-amber-400 bg-[#221506]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-amber-200 tabular-nums">
                   {hud.playerAgent === 'miks'
-                    ? `HARMONIZE ${hud.controllerHudState.stimRemainingSec.toFixed(1)}s${
+                    ? `ハーモナイズ ${hud.controllerHudState.stimRemainingSec.toFixed(1)}s${
                         hud.controllerHudState.harmonizeSharedAllyName
                           ? ` (共有: ${hud.controllerHudState.harmonizeSharedAllyName})`
                           : ' (自分のみ)'
                       }`
-                    : `STIM BEACON ${hud.controllerHudState.stimRemainingSec.toFixed(1)}s`}
+                    : `スティムビーコン ${hud.controllerHudState.stimRemainingSec.toFixed(1)}s`}
                 </div>
               )}
               {hud.controllerHudState.smoke3dPlacement && (
@@ -1413,7 +1426,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               )}
               {hud.controllerHudState.cloveOverhealRemainingSec !== undefined && (
                 <div className="border border-fuchsia-400 bg-[#290d28]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-fuchsia-200 tabular-nums">
-                  PICK-ME-UP +50HP &amp; 加速 {hud.controllerHudState.cloveOverhealRemainingSec.toFixed(1)}s
+                  ピック・ミー・アップ +50HP &amp; 加速 {hud.controllerHudState.cloveOverhealRemainingSec.toFixed(1)}s
                 </div>
               )}
               {hud.controllerHudState.cloveReviveRemainingSec !== undefined && (
@@ -1463,7 +1476,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               )}
               {hud.sentinelHudState.cypherSpycamActive && (
                 <div className="border-2 border-cyan-400 bg-[#061826]/95 px-3.5 py-1 font-mono text-xs font-bold text-cyan-200 shadow-lg">
-                  SPYCAM 視点操作中 — [左クリック] マーキングダーツ発射 / [E] 視点終了
+                  スパイカメラ視点操作中 — [左クリック] マーキングダーツ発射 / [E] 視点終了
                 </div>
               )}
               {hud.sentinelHudState.cypherTaggedByDart && (
@@ -1481,14 +1494,14 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               )}
               {hud.sentinelHudState.killjoyLockdownTimerSec !== undefined && (
                 <div className="border border-yellow-400 bg-[#261e06]/95 px-3 py-1 font-mono text-[11px] font-bold text-yellow-200 tabular-nums">
-                  LOCKDOWN 起動まで {hud.sentinelHudState.killjoyLockdownTimerSec.toFixed(1)}s (HP {hud.sentinelHudState.killjoyLockdownHp ?? 200})
+                  ロックダウン起動まで {hud.sentinelHudState.killjoyLockdownTimerSec.toFixed(1)}s (HP {hud.sentinelHudState.killjoyLockdownHp ?? 200})
                 </div>
               )}
               {hud.sentinelHudState.chamberWeaponEquipped && (
                 <div className="border border-amber-400 bg-[#241806]/95 px-3 py-1 font-mono text-[11px] font-bold text-amber-200 tabular-nums">
                   {hud.sentinelHudState.chamberWeaponEquipped === 'headhunter'
-                    ? `HEADHUNTER 装備中 — 残弾 ${hud.sentinelHudState.chamberHeadhunterBullets ?? 0}/8 [右クリック ADS]`
-                    : `TOUR DE FORCE 装備中 — 残弾 ${hud.sentinelHudState.chamberTourDeForceBullets ?? 0}/5 [右クリック 2段階スコープ]`}
+                    ? `ヘッドハンター装備中 — 残弾 ${hud.sentinelHudState.chamberHeadhunterBullets ?? 0}/8 [右クリック ADS]`
+                    : `ツール・ド・フォース装備中 — 残弾 ${hud.sentinelHudState.chamberTourDeForceBullets ?? 0}/5 [右クリック 2段階スコープ]`}
                 </div>
               )}
               {hud.sentinelHudState.chamberRendezvousInRange && (
@@ -1511,27 +1524,27 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               )}
               {hud.sentinelHudState.deadlockCocoonPullSec !== undefined && (
                 <div className="border border-sky-400 bg-[#071d30]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-200 tabular-nums">
-                  ANNIHILATION コクーン牽引中 {hud.sentinelHudState.deadlockCocoonPullSec.toFixed(1)}s
+                  アナイアレーション コクーン牽引中 {hud.sentinelHudState.deadlockCocoonPullSec.toFixed(1)}s
                 </div>
               )}
               {hud.sentinelHudState.vyseSteelGardenTimerSec !== undefined && (
                 <div className="border border-purple-400 bg-[#210b33]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-purple-200 tabular-nums">
-                  STEEL GARDEN チャージ {hud.sentinelHudState.vyseSteelGardenTimerSec.toFixed(1)}s
+                  スチールガーデン チャージ {hud.sentinelHudState.vyseSteelGardenTimerSec.toFixed(1)}s
                 </div>
               )}
               {hud.sentinelHudState.primaryWeaponJammedSec !== undefined && (
                 <div className="border border-rose-500 bg-[#2d0a14]/95 px-3 py-1 font-mono text-xs font-bold text-rose-200 tabular-nums">
-                  メイン武器ジャム (STEEL GARDEN) — 残り {hud.sentinelHudState.primaryWeaponJammedSec.toFixed(1)}s
+                  メイン武器ジャム (スチールガーデン) — 残り {hud.sentinelHudState.primaryWeaponJammedSec.toFixed(1)}s
                 </div>
               )}
               {hud.sentinelHudState.vetoInterceptorActiveSec !== undefined && (
                 <div className="border border-cyan-300 bg-[#07202b]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-cyan-200 tabular-nums">
-                  INTERCEPTOR 迎撃稼働中 {hud.sentinelHudState.vetoInterceptorActiveSec.toFixed(1)}s
+                  インタセプター迎撃稼働中 {hud.sentinelHudState.vetoInterceptorActiveSec.toFixed(1)}s
                 </div>
               )}
               {hud.sentinelHudState.vetoEvolutionActive && (
                 <div className="border border-violet-400 bg-[#1e0b36]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-violet-200">
-                  EVOLUTION 完全変異中 — 射速+15% / 非戦闘回復 / デバフ完全無効
+                  エヴォリューション発動中 — 射速+15% / 非戦闘回復 / デバフ完全無効
                 </div>
               )}
             </div>
@@ -1575,7 +1588,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
       {hud.controllerHudState?.astraAstralForm && (
         <div className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-between border-4 border-purple-400/50 py-14">
           <div className="flex items-center gap-4 border border-purple-400/85 bg-[#19092b]/94 px-5 py-1.5 font-mono text-xs font-bold text-purple-200 shadow-xl tabular-nums">
-            <span className="text-fuchsia-300">ASTRAL FORM (幽体離脱視点)</span>
+            <span className="text-fuchsia-300">アストラルフォーム (幽体離脱視点)</span>
             <span>所持スター: {hud.controllerHudState.astraStarsRemaining ?? 0}</span>
             <span>配置済: {hud.controllerHudState.astraPlacedStars ?? 0}/4</span>
             <span className={hud.controllerHudState.astraDivideMode ? 'text-amber-300' : 'text-purple-200'}>
@@ -1646,7 +1659,22 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 <span className="text-[10px] text-slate-300">射程 {tm.rangeMeters}m</span>
               </div>
               <svg width={size} height={size} className="border border-amber-400/40 bg-[#060d17]">
-                <circle cx={half} cy={half} r={half - 18} fill="rgba(245,158,11,0.06)" stroke="rgba(245,158,11,0.45)" strokeWidth="1.5" strokeDasharray="4 4" />
+                {hud.realMinimap?.officialTransform && (() => {
+                  const ot = hud.realMinimap.officialTransform;
+                  const o0 = officialUVToWorld(0, 0, ot);
+                  const oU = officialUVToWorld(1, 0, ot);
+                  const oV = officialUVToWorld(0, 1, ot);
+                  const p0 = toMap(o0.x, o0.z);
+                  const pU = toMap(oU.x, oU.z);
+                  const pV = toMap(oV.x, oV.z);
+                  const mat = `matrix(${(pU.x - p0.x).toFixed(2)} ${(pU.y - p0.y).toFixed(2)} ${(pV.x - p0.x).toFixed(2)} ${(pV.y - p0.y).toFixed(2)} ${p0.x.toFixed(2)} ${p0.y.toFixed(2)})`;
+                  return (
+                    <g transform={mat} opacity="0.62">
+                      <image href={ot.imageUrl} x="0" y="0" width="1" height="1" preserveAspectRatio="none" />
+                    </g>
+                  );
+                })()}
+                <circle cx={half} cy={half} r={half - 18} fill="rgba(245,158,11,0.05)" stroke="rgba(245,158,11,0.45)" strokeWidth="1.5" strokeDasharray="4 4" />
                 <circle cx={half} cy={half} r={(half - 18) * 0.5} fill="none" stroke="rgba(245,158,11,0.2)" strokeWidth="1" />
                 <line x1={half} y1={14} x2={half} y2={size - 14} stroke="rgba(148,163,184,0.18)" strokeWidth="1" />
                 <line x1={14} y1={half} x2={size - 14} y2={half} stroke="rgba(148,163,184,0.18)" strokeWidth="1" />
@@ -1654,13 +1682,27 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 {/* Map Sites */}
                 {hud.realMinimap?.sites?.map((s) => {
                   const p = toMap(s.x, s.z);
-                  if (p.x < 8 || p.x > size - 8 || p.y < 8 || p.y > size - 8) return null;
+                  const polyPts =
+                    s.plantOutline && s.plantOutline.length >= 3
+                      ? s.plantOutline
+                          .map(([ox, oz]) => {
+                            const mp = toMap(ox, oz);
+                            return `${mp.x.toFixed(1)},${mp.y.toFixed(1)}`;
+                          })
+                          .join(' ')
+                      : null;
                   return (
                     <g key={s.id}>
-                      <circle cx={p.x} cy={p.y} r={Math.max(8, s.radius * scale)} fill="rgba(250,204,21,0.10)" stroke="rgba(250,204,21,0.5)" strokeWidth="1" />
-                      <text x={p.x} y={p.y + 4} textAnchor="middle" fill="#fde047" fontSize="11" fontWeight="bold">
-                        {s.id}
-                      </text>
+                      {polyPts ? (
+                        <polygon points={polyPts} fill="rgba(250,204,21,0.12)" stroke="rgba(250,204,21,0.65)" strokeWidth="1.1" />
+                      ) : (
+                        <circle cx={p.x} cy={p.y} r={Math.max(8, s.radius * scale)} fill="rgba(250,204,21,0.10)" stroke="rgba(250,204,21,0.5)" strokeWidth="1" />
+                      )}
+                      {p.x >= 8 && p.x <= size - 8 && p.y >= 8 && p.y <= size - 8 && (
+                        <text x={p.x} y={p.y + 4} textAnchor="middle" fill="#fde047" fontSize="11" fontWeight="bold">
+                          {s.id}
+                        </text>
+                      )}
                     </g>
                   );
                 })}
@@ -1789,6 +1831,21 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 </span>
               </div>
               <svg width={size} height={size} className="border border-white/25 bg-[#050b14]">
+                {hud.realMinimap?.officialTransform && (() => {
+                  const ot = hud.realMinimap.officialTransform;
+                  const o0 = officialUVToWorld(0, 0, ot);
+                  const oU = officialUVToWorld(1, 0, ot);
+                  const oV = officialUVToWorld(0, 1, ot);
+                  const p0 = toMap(o0.x, o0.z);
+                  const pU = toMap(oU.x, oU.z);
+                  const pV = toMap(oV.x, oV.z);
+                  const mat = `matrix(${(pU.x - p0.x).toFixed(2)} ${(pU.y - p0.y).toFixed(2)} ${(pV.x - p0.x).toFixed(2)} ${(pV.y - p0.y).toFixed(2)} ${p0.x.toFixed(2)} ${p0.y.toFixed(2)})`;
+                  return (
+                    <g transform={mat} opacity="0.68">
+                      <image href={ot.imageUrl} x="0" y="0" width="1" height="1" preserveAspectRatio="none" />
+                    </g>
+                  );
+                })()}
                 <circle
                   cx={half}
                   cy={half}
@@ -1804,13 +1861,27 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 {/* Map Sites */}
                 {hud.realMinimap?.sites?.map((s) => {
                   const p = toMap(s.x, s.z);
-                  if (p.x < 8 || p.x > size - 8 || p.y < 8 || p.y > size - 8) return null;
+                  const polyPts =
+                    s.plantOutline && s.plantOutline.length >= 3
+                      ? s.plantOutline
+                          .map(([ox, oz]) => {
+                            const mp = toMap(ox, oz);
+                            return `${mp.x.toFixed(1)},${mp.y.toFixed(1)}`;
+                          })
+                          .join(' ')
+                      : null;
                   return (
                     <g key={s.id}>
-                      <circle cx={p.x} cy={p.y} r={Math.max(8, s.radius * scale)} fill="rgba(250,204,21,0.10)" stroke="rgba(250,204,21,0.5)" strokeWidth="1" />
-                      <text x={p.x} y={p.y + 4} textAnchor="middle" fill="#fde047" fontSize="11" fontWeight="bold">
-                        {s.id}
-                      </text>
+                      {polyPts ? (
+                        <polygon points={polyPts} fill="rgba(250,204,21,0.12)" stroke="rgba(250,204,21,0.65)" strokeWidth="1.1" />
+                      ) : (
+                        <circle cx={p.x} cy={p.y} r={Math.max(8, s.radius * scale)} fill="rgba(250,204,21,0.10)" stroke="rgba(250,204,21,0.5)" strokeWidth="1" />
+                      )}
+                      {p.x >= 8 && p.x <= size - 8 && p.y >= 8 && p.y <= size - 8 && (
+                        <text x={p.x} y={p.y + 4} textAnchor="middle" fill="#fde047" fontSize="11" fontWeight="bold">
+                          {s.id}
+                        </text>
+                      )}
                     </g>
                   );
                 })}
@@ -2028,8 +2099,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                       <div className="font-sans text-[13px] font-bold tracking-wide text-white">
                         {killerEntry.opponentName}
                       </div>
-                      <div className="mt-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.18em] text-white/75">
-                        {killerAg.codename}
+                      <div className="mt-0.5 font-mono text-[9px] font-semibold tracking-[0.12em] text-white/75">
+                        {killerAg.nameJa}
                       </div>
                     </div>
                   </div>

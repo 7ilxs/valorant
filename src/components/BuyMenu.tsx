@@ -137,13 +137,13 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
     setInspect({ kind: 'ability', ability: ab });
     if (ab.key === 'X' || !canBuy) return;
     const res = onBuyAbility?.(ab.key);
-    reportActionResult(res, `[${ab.key}] ${ab.name} チャージを購入しました`);
+    reportActionResult(res, `[${ab.key}] ${ab.nameJa} チャージを購入しました`);
   };
 
   const handleRefundAbilityClick = (ab: AbilityDef) => {
     if (!isBuyPhaseRefundable) return;
     const res = onRefundAbility?.(ab.key);
-    reportActionResult(res, `[${ab.key}] ${ab.name} チャージを売却しました`);
+    reportActionResult(res, `[${ab.key}] ${ab.nameJa} チャージを売却しました`);
   };
 
   const handleRequestWeaponClick = (wId: WeaponId) => {
@@ -316,7 +316,7 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
             <div className="flex items-center gap-2.5">
               <OfficialAgentImg
                 agentId={hud.playerAgent}
-                alt={agentCfg.codename}
+                alt={agentCfg.nameJa}
                 className="h-10 w-10 border border-white/20 object-contain object-bottom"
               />
               <div>
@@ -734,13 +734,13 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
                           <div className="my-1 flex justify-center">
                             <img
                               src={ab.iconUrl}
-                              alt={ab.name}
+                              alt={ab.nameJa}
                               className="h-8 w-8 object-contain brightness-0 invert"
                             />
                           </div>
                           <div className="leading-none">
-                            <div className="font-valorant text-[10px] font-bold uppercase text-white truncate">
-                              {ab.name}
+                            <div className="font-valorant text-[10px] font-bold text-white truncate">
+                              {ab.nameJa}
                             </div>
                             <div
                               className={`font-mono text-[9px] mt-0.5 tabular-nums ${
@@ -790,14 +790,14 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
               <div className="flex flex-col items-center text-center my-auto">
                 <img
                   src={inspect.ability.iconUrl}
-                  alt={inspect.ability.name}
+                  alt={inspect.ability.nameJa}
                   className="h-24 w-24 object-contain brightness-125 drop-shadow-[0_4px_16px_rgba(126,234,209,0.28)]"
                 />
-                <h3 className="mt-4 font-valorant text-2xl font-bold uppercase tracking-[0.12em] text-[#ece8e1]">
-                  {inspect.ability.name}
+                <h3 className="mt-4 font-valorant text-2xl font-bold tracking-[0.08em] text-[#ece8e1]">
+                  {inspect.ability.nameJa}
                 </h3>
                 <div className="font-mono text-[11px] font-bold text-[#7eead1]">
-                  [{inspect.ability.key}] {inspect.ability.nameJa}
+                  [{inspect.ability.key}] {inspect.ability.key === 'X' ? 'アルティメット' : inspect.ability.isSignature ? '固有アビリティ' : 'アビリティ'}
                 </div>
                 <div className="mt-1 font-mono text-[10px] text-[#ece8a1] tabular-nums">
                   {(() => {

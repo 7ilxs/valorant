@@ -724,8 +724,8 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                         </div>
                       )}
 
-                      <div className="font-mono text-[9px] font-semibold tracking-[0.2em] text-white/65 uppercase sm:text-[10px]">
-                        {ag.codename}
+                      <div className="font-mono text-[9px] font-semibold tracking-[0.2em] text-white/65 sm:text-[10px]">
+                        {ag.nameJa}
                       </div>
                       <div
                         className={`mt-0.5 max-w-full truncate font-valorant text-lg font-bold leading-tight tracking-wider uppercase sm:text-2xl xl:text-[26px] ${
@@ -785,11 +785,10 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                     />
                     <div>
                       <div className="font-mono text-[10px] font-bold tracking-[0.22em] text-[#18e6b8]">
-                        PLAYED AGENT · {(AGENTS[playerAgent] || AGENTS.jett).role.toUpperCase()}
+                        使用エージェント · {(AGENTS[playerAgent] || AGENTS.jett).roleJa}
                       </div>
                       <div className="font-valorant text-2xl font-bold text-white">
-                        {(AGENTS[playerAgent] || AGENTS.jett).codename} (
-                        {(AGENTS[playerAgent] || AGENTS.jett).nameJa})
+                        {(AGENTS[playerAgent] || AGENTS.jett).nameJa}
                       </div>
                     </div>
                   </div>
@@ -1622,7 +1621,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                   <div className="border border-white/10 bg-[#09111a] p-3">
                     <div className="flex justify-between text-xs">
                       <span className="font-bold text-white">
-                        {(AGENTS[contractAgentId] || AGENTS.jett).codename} 契約
+                        {(AGENTS[contractAgentId] || AGENTS.jett).nameJa} 契約
                       </span>
                       <span className="text-[#18e6b8]">
                         TIER {contractInfo.currentTier} / {contractInfo.maxTier}
@@ -1710,7 +1709,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                 <ModelPreview3D
                   mode="agent"
                   agentId={matchMvp.agentId}
-                  title={`${matchMvp.name} // ${(AGENTS[matchMvp.agentId] || AGENTS.jett).codename}`}
+                  title={`${matchMvp.name} // ${(AGENTS[matchMvp.agentId] || AGENTS.jett).nameJa}`}
                   subtitle="MATCH MVP 3D SHOWCASE · ドラッグで回転"
                 />
               </Suspense>

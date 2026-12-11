@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import type { Team } from './types';
+import {
+  animateAbilityObject,
+  buildAbilityWallModel,
+  buildDeployableModel,
+  orientAbilityProjectileAlongVelocity,
+} from './abilityModels';
 
 /**
  * Centralized tunable configuration for the 3 custom playable agents:
@@ -72,7 +78,7 @@ interface BugTrapNode {
 interface BarrierWallNode {
   kind: 'firewall' | 'wide_block';
   ownerTeam: Team;
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
   center: THREE.Vector3;
   yaw: number;
   halfW: number;
@@ -112,7 +118,7 @@ interface TposeDomeNode {
   ownerTeam: Team;
   pos: THREE.Vector3;
   radius: number;
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
   life: number;
 }
 
@@ -132,7 +138,7 @@ interface CustomProjectileNode {
   ownerTeam: Team;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
   life: number;
 }
 
@@ -173,28 +179,12 @@ export class CustomAbilityManager {
   }
 
   public spawnBugTrap(pos: THREE.Vector3, ownerTeam: Team): void {
-    const g = new THREE.Group();
-    const base = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.24, 0.3, 0.14, 12),
-      new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.7, roughness: 0.3 })
-    );
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.32, 0.48, 18),
-      new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        transparent: true,
-        opacity: 0.75,
-        side: THREE.DoubleSide,
-      })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.05;
-    g.add(base, ring);
-    g.position.set(pos.x, 0.07, pos.z);
+    const g = buildDeployableModel('custom_bug_trap', 0x38bdf8);
+    g.position.set(pos.x, Math.max(0, pos.y), pos.z);
     this.scene.add(g);
     this.bugTraps.push({
       ownerTeam,
-      pos: new THREE.Vector3(pos.x, 0, pos.z),
+      pos: new THREE.Vector3(pos.x, pos.y, pos.z),
       mesh: g,
       life: CUSTOM_ABILITY_CONFIG.oishi.bugTrap.duration,
       triggered: false,
@@ -212,18 +202,15 @@ export class CustomAbilityManager {
         ? CUSTOM_ABILITY_CONFIG.oishi.firewall
         : CUSTOM_ABILITY_CONFIG.ube.wideBlock;
 
-    const geo = new THREE.BoxGeometry(cfg.width, cfg.height, cfg.thickness);
-    const mat = new THREE.MeshStandardMaterial({
-      color: kind === 'firewall' ? 0x22d3ee : 0x38bdf8,
-      emissive: kind === 'firewall' ? 0x0891b2 : 0x1d4ed8,
-      emissiveIntensity: 0.55,
-      transparent: true,
-      opacity: kind === 'firewall' ? 0.52 : 0.76,
-      roughness: 0.25,
-      metalness: 0.35,
-    });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(pos.x, cfg.height / 2, pos.z);
+    const mesh = buildAbilityWallModel(
+      kind === 'firewall' ? 'custom_firewall' : 'custom_wide_block',
+      cfg.width,
+      cfg.height,
+      cfg.thickness,
+      kind === 'firewall' ? 0x22d3ee : 0x38bdf8,
+      kind === 'firewall' ? 0x0891b2 : 0x1d4ed8
+    );
+    mesh.position.set(pos.x, pos.y + cfg.height / 2, pos.z);
     mesh.rotation.y = yaw;
     mesh.userData.customBarrierKind = kind;
     this.scene.add(mesh);
@@ -232,7 +219,7 @@ export class CustomAbilityManager {
       kind,
       ownerTeam,
       mesh,
-      center: new THREE.Vector3(pos.x, cfg.height / 2, pos.z),
+      center: new THREE.Vector3(pos.x, pos.y + cfg.height / 2, pos.z),
       yaw,
       halfW: cfg.width / 2,
       halfD: cfg.thickness / 2,
@@ -244,35 +231,13 @@ export class CustomAbilityManager {
 
   public spawnHappyCampus(pos: THREE.Vector3, ownerTeam: Team): void {
     const r = CUSTOM_ABILITY_CONFIG.oishi.happyCampus.radius;
-    const g = new THREE.Group();
-    const disc = new THREE.Mesh(
-      new THREE.CylinderGeometry(r, r, 0.06, 28),
-      new THREE.MeshBasicMaterial({
-        color: 0x34d399,
-        transparent: true,
-        opacity: 0.22,
-        depthWrite: false,
-      })
-    );
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(r - 0.28, r, 32),
-      new THREE.MeshBasicMaterial({
-        color: 0x6ee7b7,
-        transparent: true,
-        opacity: 0.85,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.08;
-    g.add(disc, ring);
-    g.position.set(pos.x, 0.05, pos.z);
+    const g = buildDeployableModel('custom_happy_campus', 0x34d399, 0x6ee7b7, undefined, { radius: r });
+    g.position.set(pos.x, Math.max(0, pos.y), pos.z);
     this.scene.add(g);
 
     this.supportFields.push({
       ownerTeam,
-      pos: new THREE.Vector3(pos.x, 0, pos.z),
+      pos: new THREE.Vector3(pos.x, pos.y, pos.z),
       radius: r,
       mesh: g,
       life: CUSTOM_ABILITY_CONFIG.oishi.happyCampus.duration,
@@ -290,24 +255,48 @@ export class CustomAbilityManager {
         ? CUSTOM_ABILITY_CONFIG.ito.solutionPitch.speed
         : CUSTOM_ABILITY_CONFIG.ube.intimidatingSmile.speed;
 
-    const geo =
-      kind === 'solution_pitch'
-        ? new THREE.BoxGeometry(0.42, 0.28, 0.05)
-        : new THREE.SphereGeometry(0.24, 12, 10);
-    const mat = new THREE.MeshBasicMaterial({
-      color: kind === 'solution_pitch' ? 0xfef08a : 0xf472b6,
-      transparent: true,
-      opacity: 0.9,
-    });
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Group();
+    if (kind === 'solution_pitch') {
+      // Holographic glowing presentation deck / tablet projectile
+      const frame = new THREE.Mesh(
+        new THREE.BoxGeometry(0.46, 0.3, 0.04),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.72, roughness: 0.35 })
+      );
+      const screen = new THREE.Mesh(
+        new THREE.BoxGeometry(0.4, 0.24, 0.052),
+        new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfacc15, emissiveIntensity: 1.15 })
+      );
+      const halo = new THREE.Mesh(
+        new THREE.TorusGeometry(0.32, 0.02, 8, 18),
+        new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x38bdf8, emissiveIntensity: 1.0 })
+      );
+      halo.userData.animSpinZ = 9.0;
+      mesh.add(frame, screen, halo);
+    } else {
+      // Radiant intimidating aura emblem with orbiting crystal ring
+      const core = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.22, 0),
+        new THREE.MeshStandardMaterial({ color: 0xf472b6, emissive: 0xdb2777, emissiveIntensity: 1.15 })
+      );
+      core.userData.animSpinY = 8.0;
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.32, 0.028, 8, 18),
+        new THREE.MeshStandardMaterial({ color: 0xf9a8d4, emissive: 0xf472b6, emissiveIntensity: 1.0 })
+      );
+      ring.userData.animSpinX = 10.0;
+      mesh.add(core, ring);
+    }
     mesh.position.copy(origin);
     this.scene.add(mesh);
+
+    const vel = dir.clone().normalize().multiplyScalar(speed);
+    orientAbilityProjectileAlongVelocity(mesh, origin, vel);
 
     this.projectiles.push({
       kind,
       ownerTeam,
       pos: origin.clone(),
-      vel: dir.clone().normalize().multiplyScalar(speed),
+      vel,
       mesh,
       life: 1.8,
     });
@@ -350,25 +339,17 @@ export class CustomAbilityManager {
     if (flatDir.lengthSq() < 0.0001) flatDir.set(0, 0, -1);
     flatDir.normalize();
 
-    const g = new THREE.Group();
-    const lane = new THREE.Mesh(
-      new THREE.BoxGeometry(cfg.width, 0.14, cfg.length),
-      new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        transparent: true,
-        opacity: 0.34,
-        depthWrite: false,
-      })
-    );
-    lane.position.set(0, 0.08, -cfg.length / 2);
-    g.add(lane);
-    g.position.set(origin.x, 0, origin.z);
+    const g = buildDeployableModel('custom_tailwind_cheer', 0x38bdf8, 0x7dd3fc, undefined, {
+      width: cfg.width,
+      length: cfg.length,
+    });
+    g.position.set(origin.x, Math.max(0, origin.y), origin.z);
     g.rotation.y = Math.atan2(-flatDir.x, -flatDir.z);
     this.scene.add(g);
 
     this.windTunnels.push({
       ownerTeam,
-      origin: new THREE.Vector3(origin.x, 0, origin.z),
+      origin: new THREE.Vector3(origin.x, origin.y, origin.z),
       dir: flatDir,
       length: cfg.length,
       halfWidth: cfg.width / 2,
@@ -379,37 +360,13 @@ export class CustomAbilityManager {
 
   public spawnLiveBroadcast(pos: THREE.Vector3, ownerTeam: Team): void {
     const r = CUSTOM_ABILITY_CONFIG.ito.liveBroadcast.radius;
-    const g = new THREE.Group();
-    const cyl = new THREE.Mesh(
-      new THREE.CylinderGeometry(r, r, 3.6, 28, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: 0xf43f5e,
-        transparent: true,
-        opacity: 0.2,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
-    cyl.position.y = 1.8;
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(r - 0.3, r, 32),
-      new THREE.MeshBasicMaterial({
-        color: 0xfb7185,
-        transparent: true,
-        opacity: 0.85,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.08;
-    g.add(cyl, ring);
-    g.position.set(pos.x, 0, pos.z);
+    const g = buildDeployableModel('custom_live_broadcast', 0xf43f5e, 0xfb7185, undefined, { radius: r });
+    g.position.set(pos.x, Math.max(0, pos.y), pos.z);
     this.scene.add(g);
 
     this.broadcastZones.push({
       ownerTeam,
-      pos: new THREE.Vector3(pos.x, 0, pos.z),
+      pos: new THREE.Vector3(pos.x, pos.y, pos.z),
       radius: r,
       mesh: g,
       life: CUSTOM_ABILITY_CONFIG.ito.liveBroadcast.duration,
@@ -418,24 +375,13 @@ export class CustomAbilityManager {
 
   public spawnAbsoluteTpose(pos: THREE.Vector3, ownerTeam: Team): void {
     const r = CUSTOM_ABILITY_CONFIG.ube.absoluteTpose.radius;
-    const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(r, 24, 16),
-      new THREE.MeshStandardMaterial({
-        color: 0x312e81,
-        emissive: 0x4f46e5,
-        emissiveIntensity: 0.4,
-        transparent: true,
-        opacity: 0.62,
-        side: THREE.DoubleSide,
-        roughness: 0.35,
-      })
-    );
-    mesh.position.set(pos.x, 1.4, pos.z);
+    const mesh = buildDeployableModel('custom_tpose_dome', 0x4f46e5, 0x818cf8, undefined, { radius: r });
+    mesh.position.set(pos.x, Math.max(0, pos.y) + 1.4, pos.z);
     this.scene.add(mesh);
 
     this.tposeDomes.push({
       ownerTeam,
-      pos: new THREE.Vector3(pos.x, 0, pos.z),
+      pos: new THREE.Vector3(pos.x, pos.y, pos.z),
       radius: r,
       mesh,
       life: CUSTOM_ABILITY_CONFIG.ube.absoluteTpose.duration,
@@ -708,11 +654,13 @@ export class CustomAbilityManager {
       }
     }
 
+    const elapsedSec = performance.now() * 0.001;
     // Happy Campus fields
     for (let i = this.supportFields.length - 1; i >= 0; i--) {
       const f = this.supportFields[i];
       f.life -= dt;
       f.mesh.rotation.y += dt * 0.6;
+      animateAbilityObject(f.mesh, dt, elapsedSec);
       if (f.life <= 0) {
         disposeGroupClean(this.scene, f.mesh);
         this.supportFields.splice(i, 1);

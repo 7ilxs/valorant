@@ -7,14 +7,22 @@ export interface QualityPresetConfig {
   level: 0 | 1 | 2 | 3 | 4;
   label: string;
   labelJa: string;
-  /** Target pixel ratio multiplier (1.0 / 0.85 / 0.70 / 0.58) */
+  /** Target pixel ratio multiplier (1.0 / 0.90 / 0.72 / 0.56 / 0.44) */
   pixelRatioScale: number;
   maxPixelRatio: number;
   shadowsEnabled: boolean;
   shadowMapSize: number;
   shadowType: THREE.ShadowMapType;
+  /** Render shadow map every N frames (0 = shadows off, 1 = every frame, 2 = alternate frames) */
+  shadowUpdateInterval: number;
   anisotropyCap: number;
   envIntensityMultiplier: number;
+  /** Disable secondary fill / dynamic muzzle lights on lower tiers */
+  disableFillLights: boolean;
+  /** Disable PMREM environment cubemap sampling on lowest tier (with ambient compensation) */
+  disableEnvironmentMap: boolean;
+  /** Camera far plane cap for frustum culling */
+  cameraFar: number;
   maxTracers: number;
   maxImpacts: number;
   enableDecorEffects: boolean;
@@ -43,15 +51,19 @@ export function getQualityConfig(
         level: 0,
         label: 'VERY LOW',
         labelJa: '最低品質',
-        pixelRatioScale: 0.58,
-        maxPixelRatio: 0.58,
+        pixelRatioScale: 0.44,
+        maxPixelRatio: 0.44,
         shadowsEnabled: false,
         shadowMapSize: 256,
         shadowType: THREE.BasicShadowMap,
+        shadowUpdateInterval: 0,
         anisotropyCap: 1,
         envIntensityMultiplier: 0.75,
-        maxTracers: 8,
-        maxImpacts: 4,
+        disableFillLights: true,
+        disableEnvironmentMap: true,
+        cameraFar: 135,
+        maxTracers: 6,
+        maxImpacts: 3,
         enableDecorEffects: false,
         antialiasPreferred: false,
       };
@@ -61,15 +73,19 @@ export function getQualityConfig(
         level: 1,
         label: 'LOW',
         labelJa: '低品質',
-        pixelRatioScale: 0.7,
-        maxPixelRatio: 0.7,
+        pixelRatioScale: 0.56,
+        maxPixelRatio: 0.56,
         shadowsEnabled: false,
-        shadowMapSize: 512,
+        shadowMapSize: 256,
         shadowType: THREE.BasicShadowMap,
+        shadowUpdateInterval: 0,
         anisotropyCap: 1,
         envIntensityMultiplier: 0.82,
-        maxTracers: 12,
-        maxImpacts: 8,
+        disableFillLights: true,
+        disableEnvironmentMap: false,
+        cameraFar: 170,
+        maxTracers: 10,
+        maxImpacts: 6,
         enableDecorEffects: false,
         antialiasPreferred: false,
       };
@@ -79,15 +95,19 @@ export function getQualityConfig(
         level: 2,
         label: 'MEDIUM',
         labelJa: '中品質',
-        pixelRatioScale: 0.85,
-        maxPixelRatio: 0.85,
-        shadowsEnabled: !isSoftwareGl,
+        pixelRatioScale: 0.72,
+        maxPixelRatio: 0.72,
+        shadowsEnabled: false,
         shadowMapSize: 512,
         shadowType: THREE.BasicShadowMap,
+        shadowUpdateInterval: 0,
         anisotropyCap: 2,
         envIntensityMultiplier: 0.9,
-        maxTracers: 18,
-        maxImpacts: 14,
+        disableFillLights: false,
+        disableEnvironmentMap: false,
+        cameraFar: 210,
+        maxTracers: 16,
+        maxImpacts: 10,
         enableDecorEffects: true,
         antialiasPreferred: false,
       };
@@ -100,12 +120,16 @@ export function getQualityConfig(
         pixelRatioScale: 1.0,
         maxPixelRatio: isSoftwareGl ? 1.0 : 1.5,
         shadowsEnabled: !isSoftwareGl,
-        shadowMapSize: 2048,
+        shadowMapSize: 1024,
         shadowType: THREE.PCFSoftShadowMap,
+        shadowUpdateInterval: 1,
         anisotropyCap: 8,
         envIntensityMultiplier: 1.0,
-        maxTracers: 36,
-        maxImpacts: 28,
+        disableFillLights: false,
+        disableEnvironmentMap: false,
+        cameraFar: 320,
+        maxTracers: 32,
+        maxImpacts: 24,
         enableDecorEffects: true,
         antialiasPreferred: !isSoftwareGl,
       };
@@ -116,15 +140,19 @@ export function getQualityConfig(
         level: 3,
         label: 'HIGH',
         labelJa: '高品質',
-        pixelRatioScale: 1.0,
+        pixelRatioScale: 0.9,
         maxPixelRatio: 1.0,
         shadowsEnabled: !isSoftwareGl,
-        shadowMapSize: 1024,
+        shadowMapSize: 512,
         shadowType: THREE.PCFShadowMap,
+        shadowUpdateInterval: 2,
         anisotropyCap: 4,
         envIntensityMultiplier: 0.96,
-        maxTracers: 26,
-        maxImpacts: 20,
+        disableFillLights: false,
+        disableEnvironmentMap: false,
+        cameraFar: 260,
+        maxTracers: 22,
+        maxImpacts: 16,
         enableDecorEffects: true,
         antialiasPreferred: !isSoftwareGl,
       };

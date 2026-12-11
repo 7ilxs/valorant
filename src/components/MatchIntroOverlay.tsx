@@ -241,7 +241,7 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
           <OfficialAgentImg
             agentId={ag.id}
             variant="display"
-            alt={ag.codename}
+            alt={ag.nameJa}
             flipX={shouldFlipAgentIconTowardCenter(ag.id, side)}
             className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[50%_20%] opacity-25 mix-blend-luminosity"
           />
@@ -259,8 +259,8 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
               side === 'left' ? 'justify-end' : 'justify-start'
             }`}
           >
-            <span className="truncate font-valorant text-base font-bold tracking-[0.14em] text-white/35 uppercase sm:text-xl">
-              {ag.codename}
+            <span className="truncate font-valorant text-base font-bold tracking-[0.1em] text-white/35 sm:text-xl">
+              {ag.nameJa}
             </span>
           </div>
         )}

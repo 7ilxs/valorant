@@ -890,15 +890,15 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
                     : '無料'}
                 </span>
               </div>
-              <div className="mt-0.5 font-mono text-[11px] uppercase tracking-wider text-white/75">
-                [{selectedAbility.key}] {selectedAbility.name}
+              <div className="mt-0.5 font-mono text-[11px] tracking-wider text-white/75">
+                [{selectedAbility.key}] {selectedAbility.nameJa}
                 {selectedAbility.key !== 'X'
-                  ? ` · MAX ${selectedAbility.maxCharges}${
+                  ? ` · 最大${selectedAbility.maxCharges}回${
                       selectedAbility.rechargeType === 'kills'
-                        ? ` · ${selectedAbility.killsToRecharge ?? 2}KILL RECHARGE`
+                        ? ` · ${selectedAbility.killsToRecharge ?? 2}キル再チャージ`
                         : selectedAbility.rechargeType === 'cooldown' &&
                           selectedAbility.cooldown > 0
-                        ? ` · CD ${selectedAbility.cooldown}S`
+                        ? ` · CD ${selectedAbility.cooldown}秒`
                         : ''
                     }`
                   : ''}

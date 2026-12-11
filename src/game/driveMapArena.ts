@@ -21,6 +21,20 @@ import {
 } from './mapVisualUpgrade';
 
 import { PLAYABLE_3D_GLB_MAP_IDS, resolveAimProMapId } from './aimProMaps';
+import {
+  OFFICIAL_MINIMAP_TRANSFORMS,
+  OfficialMinimapTransform,
+  officialUVToWorld,
+  worldToOfficialUV,
+} from './officialMinimap';
+import { TeleporterDef } from './mapsData';
+import {
+  MapRopeDef,
+  MapTraversalVisuals,
+  buildMapTraversalVisuals,
+  getDriveMapRopes,
+  getDriveMapTeleporters,
+} from './mapTraversal';
 
 /** Maps that ship pre-compiled .glb + .meta.json files under public/models/maps/ */
 export const DRIVE_GLB_MAP_IDS: ReadonlySet<string> = new Set([
@@ -219,7 +233,16 @@ export interface DriveMapMeta {
   attackerSpawns: Array<{ x: number; y: number; z: number }>;
   defenderSpawns: Array<{ x: number; y: number; z: number }>;
   deathmatchSpawns: Array<{ x: number; y: number; z: number }>;
-  sites: Array<{ id: 'A' | 'B' | 'C'; label: string; x: number; y: number; z: number; radius: number }>;
+  sites: Array<{
+    id: 'A' | 'B' | 'C';
+    label: string;
+    x: number;
+    y: number;
+    z: number;
+    radius: number;
+    plantRects?: Array<[number, number, number, number]>;
+    plantOutline?: Array<[number, number]>;
+  }>;
   waypoints: Array<{ id: string; x: number; y: number; z: number; neighbors: string[] }>;
 }
 
@@ -665,28 +688,24 @@ export class DriveMapPhysics {
       return false;
     }
 
-    if (this.mapId === 'ascent') {
-      if (y < -3.8) return false;
-      // Allow Ascent A-Heaven ramp/deck (up to ~6.3m) and A-Site stacked crates (up to ~6.5m) while excluding rooftops
-      if (checkFloorElevation && y > 7.6) return false;
-      // West of B Site: deep Venice canal water/seabed below the B Boathouse walkway is out-of-bounds
-      if (x < -53.2 && y < -1.55) {
-        return false;
-      }
-      // Rear Attacker Spawn floating-island cliff terrace perimeter (z > 59.0):
-      // Keeps players safely on the rear cliff-side terrace without dropping off the open cliff into the sky void.
-      if (z > 59.0) {
-        if (z > 74.2) return false;
-        if (x < -17.8) return false;
-        const maxTerraceX = z > 69.2 ? -10.5 : -3.8;
-        if (x > maxTerraceX) return false;
-      }
-    } else if (this.officialMask && this.officialMaskGrid) {
+    if (this.officialMask && this.officialMaskGrid) {
       if (!this.isWithinOfficialMinimapMask(x, z, !checkFloorElevation)) {
         return false;
       }
       if (y < this.officialMask.minFloorY - 2.6) return false;
       if (checkFloorElevation && y > this.officialMask.maxFloorY + 3.6) return false;
+      // Ascent extra safety guard: keep players out of deep Venice canal water beneath B Boathouse
+      if (this.mapId === 'ascent' && x < -53.2 && y < -1.55) {
+        return false;
+      }
+    } else if (this.mapId === 'ascent') {
+      if (y < -3.8) return false;
+      if (checkFloorElevation && y > 7.6) return false;
+      if (x < -53.2 && y < -1.55) {
+        return false;
+      }
+      if (z > 74.5) return false;
+      if (z > 64.5 && (x < -19.2 || x > -7.2)) return false;
     } else if (this.mapId === 'bind') {
       if (y < -3.6) return false;
       if (checkFloorElevation && y > 7.6) return false;
@@ -981,6 +1000,12 @@ export class DriveMapPhysics {
     if (!this.isWithinOfficialMapFootprint(x, y, z, checkFloorElevation)) {
       return false;
     }
+    // When the exact official VALORANT minimap mask is loaded (all 11 official maps),
+    // treat the official mask as the single authoritative playable silhouette so official corridors,
+    // elevation drops, and ziplines are never erroneously cut off by flood-fill heuristics.
+    if (this.officialMask && this.officialMaskGrid) {
+      return true;
+    }
     if (this.playableGrid && this.playableGridW > 0 && this.playableGridH > 0) {
       const gx = Math.floor(((x - this.playableMinX) / this.playableWorldW) * this.playableGridW);
       const gz = Math.floor(((z - this.playableMinZ) / this.playableWorldH) * this.playableGridH);
@@ -1089,8 +1114,46 @@ export class DriveMapPhysics {
       return { clamped: true, normalX: -dx / len, normalZ: -dz / len };
     }
 
-    // Emergency recovery if previous position also ended up outside (search nearest valid minimap cell within 10 cells)
-    if (this.playableGrid && this.playableGridW > 0 && this.playableGridH > 0) {
+    // Emergency recovery if previous position also ended up outside:
+    // First search the exact official minimap mask when loaded, otherwise fall back to playableGrid.
+    if (this.officialMask && this.officialMaskGrid) {
+      const m = this.officialMask;
+      const W = m.width;
+      const H = m.height;
+      const { u, v } = worldToOfficialUV(pos.x, pos.z, m);
+      const cgx = THREE.MathUtils.clamp(Math.floor(u * W), 0, W - 1);
+      const cgy = THREE.MathUtils.clamp(Math.floor(v * H), 0, H - 1);
+      for (let r = 1; r <= 14; r++) {
+        let bestD2 = Infinity;
+        let bestX = pos.x;
+        let bestZ = pos.z;
+        for (let dy = -r; dy <= r; dy++) {
+          const ny = cgy + dy;
+          if (ny < 0 || ny >= H) continue;
+          for (let dx = -r; dx <= r; dx++) {
+            if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+            const nx = cgx + dx;
+            if (nx < 0 || nx >= W) continue;
+            if (!this.officialMaskGrid[ny * W + nx]) continue;
+            const wPt = officialUVToWorld((nx + 0.5) / W, (ny + 0.5) / H, m);
+            const d2 = (wPt.x - pos.x) * (wPt.x - pos.x) + (wPt.z - pos.z) * (wPt.z - pos.z);
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              bestX = wPt.x;
+              bestZ = wPt.z;
+            }
+          }
+        }
+        if (bestD2 < Infinity) {
+          const dx = bestX - pos.x;
+          const dz = bestZ - pos.z;
+          const len = Math.hypot(dx, dz) || 1;
+          pos.x = bestX;
+          pos.z = bestZ;
+          return { clamped: true, normalX: dx / len, normalZ: dz / len };
+        }
+      }
+    } else if (this.playableGrid && this.playableGridW > 0 && this.playableGridH > 0) {
       const W = this.playableGridW;
       const H = this.playableGridH;
       const cgx = THREE.MathUtils.clamp(
@@ -2398,8 +2461,61 @@ export class DriveMapPhysics {
   public bakeTopDownRadarMap(meta: DriveMapMeta): {
     dataUrl: string;
     bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
-    sites: Array<{ id: 'A' | 'B' | 'C'; x: number; z: number; radius: number }>;
+    officialTransform?: OfficialMinimapTransform;
+    sites: Array<{
+      id: 'A' | 'B' | 'C';
+      x: number;
+      z: number;
+      radius: number;
+      plantRects?: Array<[number, number, number, number]>;
+      plantOutline?: Array<[number, number]>;
+    }>;
   } | null {
+    // Build exact official VALORANT minimap transform when available (all 11 official maps!)
+    const knownCfg = OFFICIAL_MINIMAP_TRANSFORMS[meta.mapId as MapId];
+    const mask = meta.officialPlayableMask ?? this.officialMask;
+    const officialTransform: OfficialMinimapTransform | undefined = mask
+      ? {
+          imageUrl: withBaseUrl(knownCfg?.imageUrl || `/maps/official/${meta.mapId}.png`),
+          fallbackUrl: knownCfg?.fallbackUrl,
+          xMul: mask.xMul,
+          yMul: mask.yMul,
+          xAdd: mask.xAdd,
+          yAdd: mask.yAdd,
+          centerTx: mask.centerTx,
+          centerTz: mask.centerTz,
+        }
+      : knownCfg
+      ? {
+          ...knownCfg,
+          imageUrl: withBaseUrl(knownCfg.imageUrl),
+        }
+      : undefined;
+
+    const sitesPayload = meta.sites.map((s) => ({
+      id: s.id,
+      x: s.x,
+      z: s.z,
+      radius: s.radius,
+      plantRects: s.plantRects,
+      plantOutline: s.plantOutline,
+    }));
+
+    // When official VALORANT minimap transform is available, return immediately with zero canvas baking overhead!
+    if (officialTransform) {
+      return {
+        dataUrl: officialTransform.imageUrl,
+        bounds: {
+          minX: meta.bounds.minX,
+          maxX: meta.bounds.maxX,
+          minZ: meta.bounds.minZ,
+          maxZ: meta.bounds.maxZ,
+        },
+        officialTransform,
+        sites: sitesPayload,
+      };
+    }
+
     if (typeof document === 'undefined' || this.triCount === 0) return null;
 
     if (!this.cachedRadarLayout) {
@@ -2432,7 +2548,6 @@ export class DriveMapPhysics {
 
         if (playable[idx]) {
           if (wallMask[idx] === 1) {
-            // Waist-high cover crate on site / corridor
             data[pOff] = 74;
             data[pOff + 1] = 95;
             data[pOff + 2] = 118;
@@ -2446,7 +2561,6 @@ export class DriveMapPhysics {
             data[pOff + 3] = 238;
           }
         } else {
-          // Check if this pixel is a structural wall or perimeter boundary of playable floor
           let touchesPlayable = false;
           for (let dz = -1; dz <= 1 && !touchesPlayable; dz++) {
             for (let dx = -1; dx <= 1; dx++) {
@@ -2468,7 +2582,6 @@ export class DriveMapPhysics {
       }
     }
 
-    // Also highlight interior structural walls (wallMask === 2) inside playable rooms
     for (let gz = 1; gz < H - 1; gz++) {
       for (let gx = 1; gx < W - 1; gx++) {
         const idx = gz * W + gx;
@@ -2497,12 +2610,7 @@ export class DriveMapPhysics {
     return {
       dataUrl: canvas.toDataURL('image/png'),
       bounds: { minX, maxX, minZ, maxZ },
-      sites: meta.sites.map((s) => ({
-        id: s.id,
-        x: s.x,
-        z: s.z,
-        radius: s.radius,
-      })),
+      sites: sitesPayload,
     };
   }
 
@@ -3078,11 +3186,22 @@ export interface DriveMapArena {
   group: THREE.Group;
   physics: DriveMapPhysics;
   buyBarriersGroup?: THREE.Group;
+  ropes?: MapRopeDef[];
+  teleporters?: TeleporterDef[];
+  traversalVisuals?: MapTraversalVisuals;
   setVisualGuides?: (headLevelGuideLines: boolean, groundGridOverlay: boolean) => void;
   radarMap?: {
     dataUrl: string;
     bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
-    sites: Array<{ id: 'A' | 'B' | 'C'; x: number; z: number; radius: number }>;
+    officialTransform?: OfficialMinimapTransform;
+    sites: Array<{
+      id: 'A' | 'B' | 'C';
+      x: number;
+      z: number;
+      radius: number;
+      plantRects?: Array<[number, number, number, number]>;
+      plantOutline?: Array<[number, number]>;
+    }>;
   } | null;
   dispose: () => void;
 }
@@ -4242,6 +4361,13 @@ function calibrateGlbScaleToPlayer(
         y: s.y * scaleFactor,
         z: s.z * scaleFactor,
         radius: s.radius * scaleFactor,
+        plantRects: s.plantRects?.map(([x0, z0, x1, z1]) => [
+          x0 * scaleFactor,
+          z0 * scaleFactor,
+          x1 * scaleFactor,
+          z1 * scaleFactor,
+        ]),
+        plantOutline: s.plantOutline?.map(([ox, oz]) => [ox * scaleFactor, oz * scaleFactor]),
       })),
       waypoints: meta.waypoints.map((w) => ({
         ...w,
@@ -4364,59 +4490,142 @@ function addSiteMarkersToGroup(
     const accentHex = site.id === 'A' ? 0x00f5d4 : site.id === 'B' ? 0xff4655 : 0xfacc15;
     const r = Math.max(3.2, site.radius);
 
-    // 1. Crisp VALORANT white plant-zone outer boundary frame (12-segment chamfered perimeter)
-    const outerWhiteGeo = new THREE.RingGeometry(r - 0.14, r, 12);
-    outerWhiteGeo.rotateX(-Math.PI / 2);
-    outerWhiteGeo.rotateY(Math.PI / 12);
-    const outerWhiteMat = new THREE.MeshBasicMaterial({
-      color: 0xece8e1,
-      transparent: true,
-      opacity: 0.92,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    const outerWhite = new THREE.Mesh(outerWhiteGeo, outerWhiteMat);
-    outerWhite.position.set(site.x, floorY + 0.045, site.z);
-    outerWhite.userData.__isCollidable = false;
-    group.add(outerWhite);
+    if (site.plantOutline && site.plantOutline.length >= 3) {
+      // Trace the EXACT official VALORANT plant-zone outer boundary perimeter onto the real 3D floor!
+      const whitePositions: number[] = [];
+      const accentPositions: number[] = [];
+      const outline = site.plantOutline;
+      const bandW = 0.16;
+      const accentW = 0.08;
+      const sampleEdgeY = (wx: number, wz: number): number => {
+        const y = physics?.getGroundHeight(wx, wz, floorY + 2.4, 2.8, floorY - 3.0);
+        if (y !== null && y !== undefined && Math.abs(y - floorY) <= 4.2) return y;
+        return floorY;
+      };
+      const pushRibbonSeg = (
+        arr: number[],
+        x0: number,
+        y0: number,
+        z0: number,
+        x1: number,
+        y1: number,
+        z1: number,
+        halfW: number
+      ) => {
+        const dx = x1 - x0;
+        const dz = z1 - z0;
+        const len = Math.hypot(dx, dz);
+        if (len < 1e-4) return;
+        const nx = (-dz / len) * halfW;
+        const nz = (dx / len) * halfW;
+        // 2 triangles forming a flat floor ribbon conforming to real terrain slope
+        arr.push(
+          x0 - nx, y0, z0 - nz,
+          x0 + nx, y0, z0 + nz,
+          x1 + nx, y1, z1 + nz,
+          x0 - nx, y0, z0 - nz,
+          x1 + nx, y1, z1 + nz,
+          x1 - nx, y1, z1 - nz
+        );
+      };
 
-    // 2. Inner tactical dashed accent border + subtle plant-zone tint
-    const innerRingGeo = new THREE.RingGeometry(r - 0.36, r - 0.24, 36);
-    innerRingGeo.rotateX(-Math.PI / 2);
-    const innerRingMat = new THREE.MeshBasicMaterial({
-      color: accentHex,
-      transparent: true,
-      opacity: 0.42,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    const innerRing = new THREE.Mesh(innerRingGeo, innerRingMat);
-    innerRing.position.set(site.x, floorY + 0.04, site.z);
-    innerRing.userData.__isCollidable = false;
-    group.add(innerRing);
+      for (let i = 0; i < outline.length; i++) {
+        const [ax, az] = outline[i];
+        const [bx, bz] = outline[(i + 1) % outline.length];
+        const segLen = Math.hypot(bx - ax, bz - az);
+        const steps = Math.max(1, Math.min(16, Math.ceil(segLen / 1.4)));
+        let prevX = ax;
+        let prevZ = az;
+        let prevY = sampleEdgeY(ax, az);
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps;
+          const cx = ax + (bx - ax) * t;
+          const cz = az + (bz - az) * t;
+          const cy = sampleEdgeY(cx, cz);
+          pushRibbonSeg(whitePositions, prevX, prevY + 0.05, prevZ, cx, cy + 0.05, cz, bandW * 0.5);
+          pushRibbonSeg(accentPositions, prevX, prevY + 0.042, prevZ, cx, cy + 0.042, cz, bandW * 0.5 + accentW);
+          prevX = cx;
+          prevZ = cz;
+          prevY = cy;
+        }
+      }
 
-    const discGeo = new THREE.CircleGeometry(r - 0.16, 12);
-    discGeo.rotateX(-Math.PI / 2);
-    discGeo.rotateY(Math.PI / 12);
-    const discMat = new THREE.MeshBasicMaterial({
-      color: 0xece8e1,
-      transparent: true,
-      opacity: 0.07,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const disc = new THREE.Mesh(discGeo, discMat);
-    disc.position.set(site.x, floorY + 0.035, site.z);
-    disc.userData.__isCollidable = false;
-    group.add(disc);
+      if (whitePositions.length > 0) {
+        const whiteGeo = new THREE.BufferGeometry();
+        whiteGeo.setAttribute('position', new THREE.Float32BufferAttribute(whitePositions, 3));
+        whiteGeo.computeVertexNormals();
+        const whiteMat = new THREE.MeshBasicMaterial({
+          color: 0xece8e1,
+          transparent: true,
+          opacity: 0.92,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        });
+        const whiteMesh = new THREE.Mesh(whiteGeo, whiteMat);
+        whiteMesh.userData.__isCollidable = false;
+        group.add(whiteMesh);
+      }
 
-    // 3. Painted VALORANT floor stencil ("A" / "B" / "C") at site center
+      if (accentPositions.length > 0) {
+        const accentGeo = new THREE.BufferGeometry();
+        accentGeo.setAttribute('position', new THREE.Float32BufferAttribute(accentPositions, 3));
+        accentGeo.computeVertexNormals();
+        const accentMat = new THREE.MeshBasicMaterial({
+          color: accentHex,
+          transparent: true,
+          opacity: 0.36,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        });
+        const accentMesh = new THREE.Mesh(accentGeo, accentMat);
+        accentMesh.userData.__isCollidable = false;
+        group.add(accentMesh);
+      }
+    } else {
+      // Fallback chamfered ring when no official outline is attached
+      const outerWhiteGeo = new THREE.RingGeometry(r - 0.14, r, 12);
+      outerWhiteGeo.rotateX(-Math.PI / 2);
+      outerWhiteGeo.rotateY(Math.PI / 12);
+      const outerWhiteMat = new THREE.MeshBasicMaterial({
+        color: 0xece8e1,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const outerWhite = new THREE.Mesh(outerWhiteGeo, outerWhiteMat);
+      outerWhite.position.set(site.x, floorY + 0.045, site.z);
+      outerWhite.userData.__isCollidable = false;
+      group.add(outerWhite);
+
+      const innerRingGeo = new THREE.RingGeometry(r - 0.36, r - 0.24, 36);
+      innerRingGeo.rotateX(-Math.PI / 2);
+      const innerRingMat = new THREE.MeshBasicMaterial({
+        color: accentHex,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      const innerRing = new THREE.Mesh(innerRingGeo, innerRingMat);
+      innerRing.position.set(site.x, floorY + 0.04, site.z);
+      innerRing.userData.__isCollidable = false;
+      group.add(innerRing);
+    }
+
+    // Painted VALORANT floor stencil ("A" / "B" / "C") at site center
     const stencilTex = createSiteStencilTexture(site.id);
     if (stencilTex) {
       const stencilGeo = new THREE.PlaneGeometry(2.3, 2.3);
@@ -4431,7 +4640,7 @@ function addSiteMarkersToGroup(
         polygonOffsetUnits: -3,
       });
       const stencilMesh = new THREE.Mesh(stencilGeo, stencilMat);
-      stencilMesh.position.set(site.x, floorY + 0.052, site.z);
+      stencilMesh.position.set(site.x, floorY + 0.055, site.z);
       stencilMesh.userData.__isCollidable = false;
       group.add(stencilMesh);
     }
@@ -4470,17 +4679,23 @@ function createDriveBuyBarriersGroup(
 
   const centerX = (meta.bounds.minX + meta.bounds.maxX) * 0.5;
   const centerZ = (meta.bounds.minZ + meta.bounds.maxZ) * 0.5;
-  const teams = [meta.attackerSpawns[0], meta.defenderSpawns[0]].filter(Boolean);
+  const teams: Array<{ sp: { x: number; y: number; z: number }; isCentralDefender: boolean }> = [];
+  if (meta.attackerSpawns[0]) {
+    teams.push({ sp: meta.attackerSpawns[0], isCentralDefender: false });
+  }
+  if (meta.defenderSpawns[0]) {
+    teams.push({ sp: meta.defenderSpawns[0], isCentralDefender: meta.mapId === 'fracture' });
+  }
 
-  for (const sp of teams) {
+  for (const { sp, isCentralDefender } of teams) {
     const sampledY = physics?.getGroundHeight(sp.x, sp.z, sp.y + 0.6, 1.4);
     const floorY = sampledY !== null && sampledY !== undefined ? sampledY : sp.y;
     const toCenterAngle = Math.atan2(centerX - sp.x, centerZ - sp.z);
     // Open curved glowing barrier cylinder matching the 14.5m buy-phase staging perimeter
     const radius = 14.4;
     const height = 4.2;
-    const arcLen = Math.PI * 1.15;
-    const thetaStart = toCenterAngle - arcLen * 0.5;
+    const arcLen = isCentralDefender ? Math.PI * 2 : Math.PI * 1.15;
+    const thetaStart = isCentralDefender ? 0 : toCenterAngle - arcLen * 0.5;
 
     const wallGeo = new THREE.CylinderGeometry(radius, radius, height, 36, 1, true, thetaStart, arcLen);
     const wallMesh = new THREE.Mesh(wallGeo, barrierMat);
@@ -4736,6 +4951,12 @@ export async function loadDriveMapArena(
     const visualGuides = physics.buildTacticalVisualGuides3D();
     instancedGroup.add(visualGuides.group);
 
+    // Interactive yellow ascender ropes, Fracture central chasm ziplines, & Bind one-way teleporters/doors
+    const driveRopes = getDriveMapRopes(mapId);
+    const driveTeleporters = getDriveMapTeleporters(mapId);
+    const traversalVisuals = buildMapTraversalVisuals(driveRopes, driveTeleporters, isSoftwareGl);
+    instancedGroup.add(traversalVisuals.group);
+
     // Vivid 3D Atmospheric Sky Dome (strictly non-collidable, centered over playable map bounds)
     const skyDome = createAtmosphericSkyDome(mapId, 215);
     if (skyDome) {
@@ -4764,6 +4985,7 @@ export async function loadDriveMapArena(
       if (typeof instancedGroup.userData.__cancelAsyncPbr === 'function') {
         instancedGroup.userData.__cancelAsyncPbr();
       }
+      traversalVisuals.dispose();
       visualGuides.dispose();
       disposeObject3D(instancedGroup, { disposeShared: false });
     };
@@ -4777,6 +4999,9 @@ export async function loadDriveMapArena(
         group: instancedGroup,
         physics,
         buyBarriersGroup,
+        ropes: driveRopes,
+        teleporters: driveTeleporters,
+        traversalVisuals,
         setVisualGuides: (headLevelGuideLines: boolean, groundGridOverlay: boolean) => {
           visualGuides.setVisibility(headLevelGuideLines, groundGridOverlay);
         },

@@ -228,7 +228,7 @@ export const MOCK_SCOREBOARD: ScoreboardEntry[] = [
   },
   {
     id: 'p_a4',
-    name: 'BOT Phoenix',
+    name: 'フェニックス',
     team: 'attackers',
     agentId: 'phoenix',
     agentLocked: true,
@@ -254,7 +254,7 @@ export const MOCK_SCOREBOARD: ScoreboardEntry[] = [
   },
   {
     id: 'p_a5',
-    name: 'BOT Sage',
+    name: 'セージ',
     team: 'attackers',
     agentId: 'sage',
     agentLocked: false,
@@ -330,7 +330,7 @@ export const MOCK_SCOREBOARD: ScoreboardEntry[] = [
   },
   {
     id: 'p_d3',
-    name: 'BOT Killjoy',
+    name: 'キルジョイ',
     team: 'defenders',
     agentId: 'killjoy',
     agentLocked: true,
@@ -356,7 +356,7 @@ export const MOCK_SCOREBOARD: ScoreboardEntry[] = [
   },
   {
     id: 'p_d4',
-    name: 'BOT Breach',
+    name: 'ブリーチ',
     team: 'defenders',
     agentId: 'breach',
     agentLocked: true,
@@ -382,7 +382,7 @@ export const MOCK_SCOREBOARD: ScoreboardEntry[] = [
   },
   {
     id: 'p_d5',
-    name: 'BOT Brimstone',
+    name: 'ブリムストーン',
     team: 'defenders',
     agentId: 'brimstone',
     agentLocked: true,
@@ -434,7 +434,7 @@ export const MOCK_COMBAT_REPORT: CombatReportEntry[] = [
     killedByOpponent: true,
   },
   {
-    opponentName: 'BOT Killjoy',
+    opponentName: 'キルジョイ',
     opponentAgent: 'killjoy',
     opponentTeam: 'defenders',
     dmgDealt: 152,
@@ -460,8 +460,8 @@ export const MOCK_ROUND_HISTORY: RoundHistoryEntry[] = [
     playerDamage: 310,
     isFlawless: true,
     events: [
-      { t: 18, kind: 'kill', description: '7ilxs [Classic HS] -> BOT Brimstone' },
-      { t: 29, kind: 'kill', description: '7ilxs [Classic] -> BOT Breach' },
+      { t: 18, kind: 'kill', description: '7ilxs [Classic HS] -> ブリムストーン' },
+      { t: 29, kind: 'kill', description: '7ilxs [Classic] -> ブリーチ' },
       { t: 44, kind: 'roundEnd', description: 'ATTACKERS WIN · FLAWLESS' },
     ],
   },
@@ -512,7 +512,7 @@ export const MOCK_ROUND_HISTORY: RoundHistoryEntry[] = [
     isAce: true,
     isClutch: true,
     events: [
-      { t: 12, kind: 'kill', description: '7ilxs [Vandal HS] -> BOT Killjoy (First Blood)' },
+      { t: 12, kind: 'kill', description: '7ilxs [Vandal HS] -> キルジョイ (First Blood)' },
       { t: 28, kind: 'kill', description: '7ilxs [Vandal HS] -> Nero' },
       { t: 49, kind: 'kill', description: '7ilxs [Vandal HS] -> Valkyrie (ACE / CLUTCH 1v2)' },
     ],
@@ -697,7 +697,7 @@ export function createMockHudSnapshot(
         killerName: '7ilxs',
         killerTeam: 'attackers',
         assisterName: 'Kuro',
-        victimName: 'BOT Killjoy',
+        victimName: 'キルジョイ',
         victimTeam: 'defenders',
         weaponId: 'vandal',
         headshot: true,
@@ -708,7 +708,7 @@ export function createMockHudSnapshot(
         id: nonce * 10 + 2,
         killerName: 'Nero',
         killerTeam: 'defenders',
-        victimName: 'BOT Phoenix',
+        victimName: 'フェニックス',
         victimTeam: 'attackers',
         weaponId: 'vandal',
         headshot: false,
@@ -779,7 +779,7 @@ export function createMockHudSnapshot(
       currentSec: 18.4,
       durationSec: 49.0,
       events: [
-        { id: 're1', t: 12, kind: 'kill', label: '7ilxs HS BOT Killjoy', team: 'attackers' },
+        { id: 're1', t: 12, kind: 'kill', label: '7ilxs HS キルジョイ', team: 'attackers' },
         { id: 're2', t: 28, kind: 'kill', label: '7ilxs HS Nero', team: 'attackers' },
         { id: 're3', t: 49, kind: 'roundEnd', label: 'ACE WIN', team: 'attackers' },
       ],

@@ -36,6 +36,8 @@ export interface SiteZoneDef {
   w: number;
   d: number;
   radius: number;
+  plantRects?: Array<[number, number, number, number]>;
+  plantOutline?: Array<[number, number]>;
 }
 
 export interface BarrierDef {
@@ -46,15 +48,30 @@ export interface BarrierDef {
   d: number;
 }
 
+export interface TeleporterExitDoorDef {
+  x: number;
+  y: number;
+  z: number;
+  width: number;
+  height: number;
+  thickness?: number;
+  insideNormalZ: 1 | -1;
+}
+
 export interface TeleporterDef {
   id: string;
   fromX: number;
+  fromY?: number;
   fromZ: number;
   toX: number;
+  toY?: number;
   toZ: number;
   toYaw: number;
   radius: number;
   label: string;
+  portalWidth?: number;
+  portalHeight?: number;
+  exitDoor?: TeleporterExitDoorDef;
 }
 
 export interface ChasmZoneDef {

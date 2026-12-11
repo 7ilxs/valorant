@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AbilitySpec, getAbilitySpec } from './abilityCatalog';
 import { assetManager, AssetPriority, isCustomGlbAgent } from './assetManager';
+import { findPlantSiteAt, isPointInSitePlantZone } from './officialMinimap';
 import {
   audioEngine,
   FootstepSurface,
@@ -68,6 +69,13 @@ import {
   MapBuildResult,
   WaypointNode,
 } from './map';
+import {
+  MapRopeDef,
+  findNearestGrabbableRope,
+  getDriveMapRopes,
+  getDriveMapTeleporters,
+  stepRopeTraversal,
+} from './mapTraversal';
 import {
   AIMPRO_HEAD_LEVEL_HEIGHT_M,
   getValorantLightingSpec,
@@ -219,6 +227,24 @@ import {
   getSentinelControlConfig,
   isSentinelAgent,
 } from './sentinelAbilities';
+import {
+  resolveSafeDroneSpawn,
+  stepControlledDronePhysics,
+  type DroneWorldAdapter,
+} from './dronePhysics';
+import {
+  animateAbilityObject,
+  buildAbilityProjectileModel,
+  buildAbilityWallModel,
+  buildAbilityZoneModel,
+  buildControlledDroneModel,
+  buildCypherTripwireModel,
+  buildDeployableModel,
+  buildSeekerModel,
+  orientAbilityProjectileAlongVelocity,
+  setAbilityObjectOpacity,
+  tagDeployableId,
+} from './abilityModels';
 
 interface ActiveTracer {
   mesh: THREE.Mesh;
@@ -277,7 +303,7 @@ interface ActiveProjectile {
     | 'wave_blind'
     | 'vortex_pull'
     | 'levitate_orb';
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   life: number;
@@ -348,7 +374,7 @@ interface ActiveProjectile {
 }
 
 interface ActiveSlowField {
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
   pos: THREE.Vector3;
   radius: number;
   life: number;
@@ -362,7 +388,7 @@ interface ActiveSlowField {
 }
 
 interface ActiveDotPool {
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
   pos: THREE.Vector3;
   radius: number;
   life: number;
@@ -436,7 +462,7 @@ interface ActiveSeeker {
 }
 
 interface ActiveCurtainWall {
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
   pos: THREE.Vector3;
   normalX: number;
   normalZ: number;
@@ -668,7 +694,7 @@ export class TacticalGameEngine {
   private seekers: ActiveSeeker[] = [];
   private curtainWalls: ActiveCurtainWall[] = [];
   private levitateTimers: Map<string, number> = new Map();
-  private reconWaveMesh: THREE.Mesh | null = null;
+  private reconWaveMesh: THREE.Object3D | null = null;
   private reconWaveTimer = 0;
 
   // Map & Lighting refs
@@ -679,6 +705,10 @@ export class TacticalGameEngine {
   private fillLight!: THREE.DirectionalLight;
   private viewModelAgentId: AgentId = 'jett';
   private teleporterCooldown = 0;
+  private activeRope: { rope: MapRopeDef; t: number } | null = null;
+  private ropeCooldown = 0;
+  private ropeSoundTimer = 0;
+  private readonly traversalActorScratch: Array<{ x: number; y: number; z: number }> = [];
 
   // Input state
   private keys: Record<string, boolean> = {};
@@ -935,6 +965,11 @@ export class TacticalGameEngine {
 
   // Integrated Upgrade Subsystems (Features 1..10)
   private perfController = new PerformanceAndAutoQualityController();
+  private pendingAutoQuality: ResolvedGraphicsQuality | null = null;
+  private shadowFrameCounter = 0;
+  private shadowUpdateInterval = 1;
+  private baseHemiIntensity = 0.92;
+  private baseVmHemiIntensity = 1.05;
   private ballisticFx: BallisticEffectsManager | null = null;
   private deathMarkers: DeathMarkerManager | null = null;
   private practicePeekCovers: THREE.Mesh[] = [];
@@ -1085,11 +1120,11 @@ export class TacticalGameEngine {
     yaw: number;
     timer: number;
     initialShield: number;
-    mesh: THREE.Mesh;
+    mesh: THREE.Object3D;
   } | null = null;
   private anchorBeacons = new Map<
     string,
-    { pos: THREE.Vector3; timer: number; mesh: THREE.Mesh; invulnDuration?: number }
+    { pos: THREE.Vector3; timer: number; mesh: THREE.Object3D; invulnDuration?: number }
   >();
   private harborCoveSmokeId: string | null = null;
   private harborCoveShieldActive = false;
@@ -1103,7 +1138,7 @@ export class TacticalGameEngine {
   private gekkoOrbs: Array<{
     abilityKey: AbilityKey;
     pos: THREE.Vector3;
-    mesh: THREE.Mesh;
+    mesh: THREE.Object3D;
     life: number;
   }> = [];
 
@@ -1121,7 +1156,7 @@ export class TacticalGameEngine {
   private jettKnivesEquipped = false;
   private razeRocketTimer = 0;
   private razeRocketEquipped = false;
-  private reynaSoulOrbs: Array<{ id: string; pos: THREE.Vector3; life: number; mesh: THREE.Mesh }> = [];
+  private reynaSoulOrbs: Array<{ id: string; pos: THREE.Vector3; life: number; mesh: THREE.Object3D }> = [];
   private reynaDevourTether: { orbPos: THREE.Vector3; timer: number; mesh: THREE.Mesh } | null = null;
   private reynaOverhealDecayDelay = 0;
   private reynaDismissTimer = 0;
@@ -1132,14 +1167,14 @@ export class TacticalGameEngine {
     life: number;
     hp: number;
     ownerTeam: Team;
-    mesh: THREE.Mesh;
+    mesh: THREE.Object3D;
   }> = [];
   private yoruGatecrashOrb: {
     pos: THREE.Vector3;
     vel: THREE.Vector3;
     moving: boolean;
     timer: number;
-    mesh: THREE.Mesh;
+    mesh: THREE.Object3D;
     hp: number;
     depId: string;
   } | null = null;
@@ -1154,14 +1189,14 @@ export class TacticalGameEngine {
   private neonOverdriveBeamCooldown = 0;
   private isoFocusTimer = 0;
   private isoFlowTimer = 0;
-  private isoEnergyOrbs: Array<{ id: string; pos: THREE.Vector3; life: number; mesh: THREE.Mesh }> = [];
+  private isoEnergyOrbs: Array<{ id: string; pos: THREE.Vector3; life: number; mesh: THREE.Object3D }> = [];
   private waylaySecondDashPending: { delay: number; speed: number; duration: number } | null = null;
   private waylaySpeedBoostTimer = 0;
   private hushFlowHover: { timer: number; anchorPos: THREE.Vector3 } | null = null;
   private hushFlowLeapTimer = 0;
   private hushStandbyOrbs: {
-    Q?: { timer: number; mesh: THREE.Mesh };
-    E?: { timer: number; mesh: THREE.Mesh };
+    Q?: { timer: number; mesh: THREE.Object3D };
+    E?: { timer: number; mesh: THREE.Object3D };
   } = {};
   private delayedExplosions: Array<{
     timer: number;
@@ -1284,13 +1319,13 @@ export class TacticalGameEngine {
     pos: THREE.Vector3;
     active: boolean;
     smokeId: string | null;
-    mesh: THREE.Mesh;
+    mesh: THREE.Object3D;
   } | null = null;
   private viperWallState: {
     origin: THREE.Vector3;
     yaw: number;
     active: boolean;
-    wallMeshes: THREE.Mesh[];
+    wallMeshes: THREE.Object3D[];
     emitterMesh: THREE.Group;
   } | null = null;
   private viperPitState: {
@@ -1308,7 +1343,7 @@ export class TacticalGameEngine {
     id: string;
     pos: THREE.Vector3;
     armTimer: number;
-    mesh: THREE.Mesh;
+    mesh: THREE.Object3D;
   }> = [];
   private clovePickMeUpWindowTimer = 0;
   private cloveOverhealTimer = 0;
@@ -1369,7 +1404,7 @@ export class TacticalGameEngine {
   // --- Patch 13.11 Sentinel Exact Gameplay State ---
   private sageWallHorizontal = true; // true =橫(perpendicular to player), false = 縦(parallel)
   private sageWallYawOffset = 0; // fine adjustment when holding C + moving mouse
-  private sageWallPreviewMesh: THREE.Mesh | null = null;
+  private sageWallPreviewMesh: THREE.Object3D | null = null;
   private sageActiveWalls: Array<{
     pos: THREE.Vector3;
     yaw: number;
@@ -1379,7 +1414,7 @@ export class TacticalGameEngine {
     hp: number;
     maxHp: number;
     colliderRef?: any;
-    mesh: THREE.Mesh;
+    mesh: THREE.Object3D;
   }> = [];
   private sageHealOverTimeTimer = 0;
   private sageHealOverTimeRate = 0;
@@ -1887,75 +1922,127 @@ export class TacticalGameEngine {
   }
 
   private applyGraphicsQuality(quality: GraphicsQuality) {
+    this.pendingAutoQuality = null;
     const resolved = this.perfController.setUserQuality(quality);
-    this.applyResolvedGraphicsQuality(resolved);
+    this.applyResolvedGraphicsQuality(resolved, false);
     this.emitHud();
   }
 
   private applyResolvedGraphicsQuality(resolved: ResolvedGraphicsQuality, isAutoAdjust = false) {
     if (!this.renderer) return;
     const cfg = getQualityConfig(resolved, this.isSoftwareGl);
-    const inActiveMatch =
-      this.running &&
-      !this.renderPaused &&
-      (this.phase === 'buy' || this.phase === 'combat' || this.phase === 'planted');
+    const isAuto = this.perfController.isAutoEnabled();
 
-    // Never resize the WebGL drawing buffer or recreate shadow maps mid-combat during auto-adjust,
-    // as resizing the canvas buffer clears the framebuffer to black and causes brief mid-game darkening flashes!
-    if (!isAutoAdjust || !inActiveMatch) {
-      const resScale = Math.max(0.7, Math.min(1.0, this.settings.resolutionScale ?? 1.0));
-      const basePixelRatio =
-        cfg.pixelRatioScale < 1.0
-          ? cfg.pixelRatioScale
-          : Math.min(window.devicePixelRatio || 1, cfg.maxPixelRatio);
-      const targetPixelRatio = Math.max(0.55, basePixelRatio * resScale);
-      const pixelRatioChanged = Math.abs(this.renderer.getPixelRatio() - targetPixelRatio) > 0.01;
-      if (pixelRatioChanged) {
-        this.renderer.setPixelRatio(targetPixelRatio);
-      }
+    // Always apply resolution & shadow scaling even mid-combat.
+    // Auto-adjust runs via pendingAutoQuality immediately BEFORE renderSceneWithViewModel(),
+    // so resizing the drawing buffer never presents a cleared black frame.
+    const resScale = Math.max(0.5, Math.min(1.0, this.settings.resolutionScale ?? 1.0));
+    const drsMult = this.perfController.getDynamicResolutionMultiplier();
+    const basePixelRatio =
+      cfg.pixelRatioScale < 1.0
+        ? cfg.pixelRatioScale
+        : Math.min(window.devicePixelRatio || 1, cfg.maxPixelRatio);
+    const targetPixelRatio = Math.max(0.28, basePixelRatio * resScale * drsMult);
+    const pixelRatioChanged = Math.abs(this.renderer.getPixelRatio() - targetPixelRatio) > 0.015;
+    if (pixelRatioChanged) {
+      this.renderer.setPixelRatio(targetPixelRatio);
+    }
 
-      const shadowSetting = this.settings.shadowQuality;
-      const effectiveShadowsEnabled =
-        shadowSetting === 'off' ? false : shadowSetting ? true : cfg.shadowsEnabled;
-      const targetShadowMapSize =
+    const shadowSetting = this.settings.shadowQuality;
+    let effectiveShadowsEnabled: boolean;
+    let targetShadowMapSize: number;
+    if (shadowSetting === 'off') {
+      effectiveShadowsEnabled = false;
+      targetShadowMapSize = 256;
+    } else if (isAuto) {
+      // In AUTO 60FPS mode, let the adaptive tier turn shadows off on medium/low/very_low
+      // instead of being forced ON by the default 'high' shadowQuality setting.
+      effectiveShadowsEnabled = cfg.shadowsEnabled;
+      const userCap =
+        shadowSetting === 'low' ? 512 : shadowSetting === 'medium' ? 1024 : 2048;
+      targetShadowMapSize = Math.min(cfg.shadowMapSize, userCap);
+    } else {
+      effectiveShadowsEnabled = shadowSetting ? true : cfg.shadowsEnabled;
+      targetShadowMapSize =
         shadowSetting === 'low'
           ? 512
           : shadowSetting === 'medium'
           ? 1024
           : shadowSetting === 'high'
           ? this.isSoftwareGl
-            ? 1024
-            : 2048
+            ? 512
+            : 1024
           : cfg.shadowMapSize;
+    }
 
-      const prevShadows = this.renderer.shadowMap.enabled;
-      this.renderer.shadowMap.enabled = effectiveShadowsEnabled;
-      this.renderer.shadowMap.type = cfg.shadowType;
+    const prevShadows = this.renderer.shadowMap.enabled;
+    this.renderer.shadowMap.enabled = effectiveShadowsEnabled;
+    this.renderer.shadowMap.type = cfg.shadowType;
+    this.shadowUpdateInterval = effectiveShadowsEnabled ? Math.max(1, cfg.shadowUpdateInterval) : 0;
+    this.renderer.shadowMap.autoUpdate = effectiveShadowsEnabled && this.shadowUpdateInterval <= 1;
 
-      if (this.sunLight) {
-        this.sunLight.castShadow = effectiveShadowsEnabled;
-        if (
-          effectiveShadowsEnabled &&
-          (this.sunLight.shadow.mapSize.width !== targetShadowMapSize ||
-            this.sunLight.shadow.mapSize.height !== targetShadowMapSize)
-        ) {
-          this.sunLight.shadow.map?.dispose();
-          this.sunLight.shadow.map = null;
-          this.sunLight.shadow.mapSize.set(targetShadowMapSize, targetShadowMapSize);
-        }
-        if (effectiveShadowsEnabled || prevShadows !== effectiveShadowsEnabled) {
-          this.renderer.shadowMap.needsUpdate = true;
-        }
+    if (this.sunLight) {
+      this.sunLight.castShadow = effectiveShadowsEnabled;
+      if (
+        effectiveShadowsEnabled &&
+        (this.sunLight.shadow.mapSize.width !== targetShadowMapSize ||
+          this.sunLight.shadow.mapSize.height !== targetShadowMapSize)
+      ) {
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+        this.sunLight.shadow.mapSize.set(targetShadowMapSize, targetShadowMapSize);
       }
-
-      // Immediately redraw after any buffer resize so no cleared black frame is ever presented
-      if (pixelRatioChanged && !this.renderPaused && this.scene && this.camera) {
-        this.renderSceneWithViewModel();
+      if (effectiveShadowsEnabled || prevShadows !== effectiveShadowsEnabled) {
+        this.renderer.shadowMap.needsUpdate = true;
       }
     }
 
+    // Secondary fill & 3P muzzle lights: disable on low / very_low to reduce per-fragment shader lighting cost
+    if (this.fillLight) {
+      this.fillLight.visible = !cfg.disableFillLights;
+    }
+    if (this.vmFillLight) {
+      this.vmFillLight.visible = !cfg.disableFillLights;
+    }
+    if (cfg.disableFillLights && this.tpMuzzleLights) {
+      for (const m of this.tpMuzzleLights) {
+        m.light.intensity = 0;
+        m.life = 0;
+      }
+    }
+
+    // Toggle PMREM cubemap IBL on lowest tier (compensate hemisphere light so scene never darkens)
+    if (this.scene) {
+      const targetEnv = cfg.disableEnvironmentMap ? null : this.studioEnv?.envMap ?? null;
+      if (this.scene.environment !== targetEnv) {
+        this.scene.environment = targetEnv;
+      }
+      if (this.viewModelScene && this.viewModelScene.environment !== targetEnv) {
+        this.viewModelScene.environment = targetEnv;
+      }
+      if (this.hemiLight) {
+        this.hemiLight.intensity = cfg.disableEnvironmentMap
+          ? this.baseHemiIntensity * 1.24
+          : this.baseHemiIntensity;
+      }
+      if (this.vmHemiLight) {
+        this.vmHemiLight.intensity = cfg.disableEnvironmentMap
+          ? this.baseVmHemiIntensity * 1.18
+          : this.baseVmHemiIntensity;
+      }
+    }
+
+    // If manually invoked outside the pre-render frame hook, immediately redraw so canvas is never blank
+    if (pixelRatioChanged && !isAutoAdjust && !this.renderPaused && this.scene && this.camera) {
+      this.renderSceneWithViewModel();
+    }
+
     const pQuality = this.settings.particleQuality;
-    if (pQuality === 'low') {
+    if (isAuto) {
+      this.maxActiveTracers = cfg.maxTracers;
+      this.maxActiveImpacts = cfg.maxImpacts;
+      this.ballisticFx?.applyQuality(cfg.id, this.maxActiveImpacts);
+    } else if (pQuality === 'low') {
       this.maxActiveTracers = Math.min(cfg.maxTracers, 16);
       this.maxActiveImpacts = Math.min(cfg.maxImpacts, 12);
       this.ballisticFx?.applyQuality('low', this.maxActiveImpacts);
@@ -1971,7 +2058,8 @@ export class TacticalGameEngine {
 
     if (this.camera) {
       const dd = this.settings.drawDistance;
-      const targetFar = dd === 'near' ? 165 : dd === 'medium' ? 245 : 340;
+      const userFar = dd === 'near' ? 165 : dd === 'medium' ? 245 : 340;
+      const targetFar = isAuto ? Math.min(userFar, cfg.cameraFar) : userFar;
       if (Math.abs(this.camera.far - targetFar) > 1) {
         this.camera.far = targetFar;
         this.camera.updateProjectionMatrix();
@@ -2172,6 +2260,12 @@ export class TacticalGameEngine {
     _vecB.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
     audioEngine.updateListener(this.camera.position, _forward, _vecB);
 
+    if (this.renderer.shadowMap.enabled && this.shadowUpdateInterval > 1) {
+      this.shadowFrameCounter = (this.shadowFrameCounter + 1) % this.shadowUpdateInterval;
+      if (this.shadowFrameCounter === 0) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
     this.renderer.autoClear = true;
     this.renderer.render(this.scene, this.camera);
 
@@ -2200,6 +2294,10 @@ export class TacticalGameEngine {
     const spec = getValorantLightingSpec(mapId);
     const aimProEntry = getAimProMapEntry(mapId);
     const useDriveGlbLighting = Boolean(this.driveArena) || DRIVE_GLB_MAP_IDS.has(mapId);
+    const envDisabled = getQualityConfig(
+      this.perfController.getEffectiveQuality(),
+      this.isSoftwareGl
+    ).disableEnvironmentMap;
 
     if (useDriveGlbLighting) {
       const glbCfg = getDriveGlbLightingConfig(mapId);
@@ -2209,10 +2307,13 @@ export class TacticalGameEngine {
         this.settings.bloomEnabled === false
           ? glbCfg.environmentIntensity * 0.9
           : glbCfg.environmentIntensity;
+      this.baseHemiIntensity = glbCfg.hemiIntensity;
       if (this.hemiLight) {
         this.hemiLight.color.setHex(glbCfg.hemiSkyHex);
         this.hemiLight.groundColor.setHex(glbCfg.hemiGroundHex);
-        this.hemiLight.intensity = glbCfg.hemiIntensity;
+        this.hemiLight.intensity = envDisabled
+          ? this.baseHemiIntensity * 1.24
+          : this.baseHemiIntensity;
       }
       if (this.sunLight) {
         this.sunLight.color.setHex(glbCfg.sunHex);
@@ -2226,10 +2327,13 @@ export class TacticalGameEngine {
         this.fillLight.color.setHex(glbCfg.fillHex);
         this.fillLight.intensity = glbCfg.fillIntensity;
       }
+      this.baseVmHemiIntensity = Math.max(1.05, glbCfg.hemiIntensity * 0.96);
       if (this.vmHemiLight) {
         this.vmHemiLight.color.setHex(glbCfg.hemiSkyHex);
         this.vmHemiLight.groundColor.setHex(glbCfg.hemiGroundHex);
-        this.vmHemiLight.intensity = Math.max(1.05, glbCfg.hemiIntensity * 0.96);
+        this.vmHemiLight.intensity = envDisabled
+          ? this.baseVmHemiIntensity * 1.18
+          : this.baseVmHemiIntensity;
       }
       if (this.vmSunLight) {
         this.vmSunLight.color.setHex(glbCfg.sunHex);
@@ -2249,10 +2353,13 @@ export class TacticalGameEngine {
 
     this.scene.background = new THREE.Color(spec.skyHex);
     this.scene.fog = new THREE.FogExp2(spec.fogHex, spec.fogDensity);
+    this.baseHemiIntensity = spec.hemiIntensity;
     if (this.hemiLight) {
       this.hemiLight.color.setHex(spec.hemiSkyHex);
       this.hemiLight.groundColor.setHex(spec.hemiGroundHex);
-      this.hemiLight.intensity = spec.hemiIntensity;
+      this.hemiLight.intensity = envDisabled
+        ? this.baseHemiIntensity * 1.24
+        : this.baseHemiIntensity;
     }
     if (this.sunLight) {
       this.sunLight.color.setHex(spec.sunHex);
@@ -2264,10 +2371,13 @@ export class TacticalGameEngine {
       this.fillLight.intensity = spec.fillIntensity;
     }
     // Keep 1P Viewmodel scene lights harmonized with current AimPro map biome
+    this.baseVmHemiIntensity = Math.max(0.95, spec.hemiIntensity * 1.08);
     if (this.vmHemiLight) {
       this.vmHemiLight.color.setHex(spec.hemiSkyHex);
       this.vmHemiLight.groundColor.setHex(spec.hemiGroundHex);
-      this.vmHemiLight.intensity = Math.max(0.95, spec.hemiIntensity * 1.08);
+      this.vmHemiLight.intensity = envDisabled
+        ? this.baseVmHemiIntensity * 1.18
+        : this.baseVmHemiIntensity;
     }
     if (this.vmSunLight) {
       this.vmSunLight.color.setHex(spec.sunHex);
@@ -2338,6 +2448,8 @@ export class TacticalGameEngine {
         w: s.radius * 2,
         d: s.radius * 2,
         radius: s.radius,
+        plantRects: s.plantRects,
+        plantOutline: s.plantOutline,
       }));
       this.map.waypoints = arena.meta.waypoints.map((w) => ({
         id: w.id,
@@ -2345,7 +2457,11 @@ export class TacticalGameEngine {
         z: w.z,
         neighbors: w.neighbors,
       }));
+      this.map.teleporters = arena.teleporters ?? getDriveMapTeleporters(this.currentMapId);
+      this.map.ropes = arena.ropes ?? getDriveMapRopes(this.currentMapId);
     }
+    this.activeRope = null;
+    this.ropeCooldown = 0;
     this.applyBiomeLightingForMap(this.currentMapId);
     this.syncVisualGuides();
     if (arena.buyBarriersGroup) {
@@ -2449,7 +2565,14 @@ export class TacticalGameEngine {
       attackerSpawns: meta.attackerSpawns.map((s) => ({ ...s })),
       defenderSpawns: meta.defenderSpawns.map((s) => ({ ...s })),
       deathmatchSpawns: meta.deathmatchSpawns.map((s) => ({ ...s })),
-      sites: meta.sites.map((s) => ({ id: s.id, x: s.x, y: s.y, z: s.z, radius: s.radius })),
+      sites: meta.sites.map((s) => ({
+        id: s.id,
+        x: s.x,
+        y: s.y,
+        z: s.z,
+        radius: s.radius,
+        plantRects: s.plantRects,
+      })),
       waypoints: meta.waypoints.map((w) => ({
         id: w.id,
         x: w.x,
@@ -4297,7 +4420,8 @@ export class TacticalGameEngine {
         });
         this.tintActorByPerspective(model, np.team);
         this.scene.add(model.root);
-        actor = this.makeActorEntity(np.id, np.name, np.team, np.agentId, np.isBot, model);
+        const resolvedName = np.isBot ? AGENTS[np.agentId]?.nameJa || np.name : np.name;
+        actor = this.makeActorEntity(np.id, resolvedName, np.team, np.agentId, np.isBot, model);
         actor.pos.set(np.x, np.y, np.z);
         actor.yaw = np.yaw;
         this.actors.push(actor);
@@ -4309,7 +4433,7 @@ export class TacticalGameEngine {
       const wasActorAlive = actor.alive;
       const prevHp = actor.hp;
       const prevShield = actor.shield;
-      actor.name = np.name;
+      actor.name = np.isBot ? AGENTS[np.agentId]?.nameJa || np.name : np.name;
       actor.agentLocked = np.agentLocked;
       actor.alive = np.alive;
       actor.hp = np.hp;
@@ -5124,6 +5248,7 @@ export class TacticalGameEngine {
           const next = AGENT_IDS.find((a) => !usedAllies.has(a)) || 'sova';
           usedAllies.add(next);
           bot.agentId = next;
+          if (bot.isBot) bot.name = AGENTS[next]?.nameJa || bot.name;
           this.scene.remove(bot.model.root);
           disposeObject3D(bot.model.root);
           bot.model = buildAgentModel(bot.team, next, this.textures, {
@@ -5137,6 +5262,7 @@ export class TacticalGameEngine {
           this.scene.add(bot.model.root);
         } else {
           usedAllies.add(bot.agentId);
+          if (bot.isBot) bot.name = AGENTS[bot.agentId]?.nameJa || bot.name;
         }
         bot.agentLocked = lockBots;
       }
@@ -5199,6 +5325,7 @@ export class TacticalGameEngine {
         this.tintActorByPerspective(bot.model, bot.team);
         this.scene.add(bot.model.root);
       }
+      bot.name = AGENTS[bot.agentId]?.nameJa || bot.name;
       bot.agentLocked = true;
     }
   }
@@ -5212,8 +5339,6 @@ export class TacticalGameEngine {
   }
 
   private createSoloBots(botPriority: AssetPriority = AssetPriority.HIGH) {
-    const allyNamePool = ['RYU', 'SORA', 'KAI', 'REN'];
-    const enemyNamePool = ['VIPER-AI', 'PHOENIX-AI', 'OMEN-AI', 'REYNA-AI', 'CYPHER-AI', 'RAZE-AI', 'SOVA-AI', 'JETT-AI', 'CHAMBER-AI'];
     const allyPool: AgentId[] = ['sova', 'sage', 'omen', 'clove', 'fade', 'killjoy'];
     const enemyPool: AgentId[] = ['reyna', 'phoenix', 'omen', 'viper', 'raze', 'cypher', 'chamber', 'jett', 'sova'];
     const enemyTeam: Team = this.playerTeam === 'attackers' ? 'defenders' : 'attackers';
@@ -5238,12 +5363,12 @@ export class TacticalGameEngine {
     const hlCfg = this.buildEnemyHighlightConfig();
     const usedAllyAgents = new Set<AgentId>([this.playerAgent]);
     for (let idx = 0; idx < allyCount; idx++) {
-      const name = allyNamePool[idx % allyNamePool.length];
       const ag =
         allyPool.find((candidate) => !usedAllyAgents.has(candidate)) ||
         AGENT_IDS.find((candidate) => !usedAllyAgents.has(candidate)) ||
         'sova';
       usedAllyAgents.add(ag);
+      const name = AGENTS[ag]?.nameJa || 'エージェント';
       const model = buildAgentModel(this.playerTeam, ag, this.textures, {
         textureScope: 'match',
         priority: botPriority,
@@ -5259,9 +5384,8 @@ export class TacticalGameEngine {
     }
 
     for (let idx = 0; idx < enemyCount; idx++) {
-      const name =
-        this.mode === 'deathmatch' ? `BOT-0${idx + 1}` : enemyNamePool[idx % enemyNamePool.length];
       const ag = enemyPool[idx % enemyPool.length];
+      const name = AGENTS[ag]?.nameJa || 'エージェント';
       const model = buildAgentModel(enemyTeam, ag, this.textures, {
         textureScope: 'match',
         priority: botPriority,
@@ -5410,6 +5534,8 @@ export class TacticalGameEngine {
     this.sprintTimer = 0;
     this.healMaxCap = 100;
     this.teleporterCooldown = 0;
+    this.activeRope = null;
+    this.ropeCooldown = 0;
     this.signatureKillProgress = 0;
     this.reynaSoulOrbTimer = 0;
     this.isoDoubleTapShield = false;
@@ -5577,6 +5703,10 @@ export class TacticalGameEngine {
     this.disposeSageWallPreview();
     this.sageActiveWalls.forEach((w) => {
       this.disposeObj(w.mesh);
+      if (this.map) {
+        const rIdx = this.map.raycastMeshes.indexOf(w.mesh as THREE.Mesh);
+        if (rIdx >= 0) this.map.raycastMeshes.splice(rIdx, 1);
+      }
     });
     this.sageActiveWalls = [];
     this.sageHealOverTimeTimer = 0;
@@ -6655,21 +6785,27 @@ export class TacticalGameEngine {
       }
     }
     if (this.matchesAction(code, 'ultimate')) this.triggerAbility('X');
-    if (this.matchesAction(code, 'jump') && this.playerGrounded && this.playerAlive) {
-      let inSlow = false;
-      for (const f of this.slowFields) {
-        if (Math.hypot(this.playerPos.x - f.pos.x, this.playerPos.z - f.pos.z) <= f.radius) {
-          inSlow = true;
-          break;
-        }
+    if (this.matchesAction(code, 'jump') && this.playerAlive) {
+      if (this.activeRope) {
+        this.detachFromRope(true);
+        return;
       }
-      // Task 1: Slow field reduces jump apex height by -70% (0.30x height -> sqrt(0.30) velocity)
-      const jumpMult =
-        inSlow && this.playerAbilityImmuneTimer <= 0
-          ? Math.sqrt(STATUS_CONSTANTS.SLOW_JUMP_HEIGHT_MULT)
-          : 1.0;
-      this.playerVel.y = JUMP_VELOCITY * jumpMult;
-      this.playerGrounded = false;
+      if (this.playerGrounded) {
+        let inSlow = false;
+        for (const f of this.slowFields) {
+          if (Math.hypot(this.playerPos.x - f.pos.x, this.playerPos.z - f.pos.z) <= f.radius) {
+            inSlow = true;
+            break;
+          }
+        }
+        // Task 1: Slow field reduces jump apex height by -70% (0.30x height -> sqrt(0.30) velocity)
+        const jumpMult =
+          inSlow && this.playerAbilityImmuneTimer <= 0
+            ? Math.sqrt(STATUS_CONSTANTS.SLOW_JUMP_HEIGHT_MULT)
+            : 1.0;
+        this.playerVel.y = JUMP_VELOCITY * jumpMult;
+        this.playerGrounded = false;
+      }
     }
   }
 
@@ -6749,7 +6885,12 @@ export class TacticalGameEngine {
         return;
       }
     }
-    if (e.code === 'KeyF') {
+    if (!alreadyDown && (e.code === 'KeyF' || this.matchesAction(e.code, 'interact'))) {
+      // Highest priority: pressing F while on a yellow rope/zipline releases cleanly
+      if (this.playerAlive && this.activeRope) {
+        this.detachFromRope(false);
+        return;
+      }
       // Yoru C (dormant Fakeout orb) & Yoru E (Gatecrash fake warp) F-key interactions
       if (this.playerAlive && this.playerAgent === 'yoru') {
         if (this.tryYoruInteractF()) {
@@ -6767,6 +6908,10 @@ export class TacticalGameEngine {
         if (this.trySentinelInteractF()) {
           return;
         }
+      }
+      // Grab nearby yellow ascender rope or Fracture/Icebox zipline with F
+      if (this.playerAlive && this.ropeCooldown <= 0 && this.tryGrabNearestRope()) {
+        return;
       }
       if (this.tryPickupNearbyWeapon()) {
         return;
@@ -6928,8 +7073,9 @@ export class TacticalGameEngine {
         m.cursorX = this.playerPos.x + (relX / dist) * m.rangeMeters;
         m.cursorZ = this.playerPos.z + (relZ / dist) * m.rangeMeters;
       }
-      m.cursorX = THREE.MathUtils.clamp(m.cursorX, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
-      m.cursorZ = THREE.MathUtils.clamp(m.cursorZ, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
+      const activeBounds = this.getActiveMapBounds();
+      m.cursorX = THREE.MathUtils.clamp(m.cursorX, activeBounds.minX + 1.5, activeBounds.maxX - 1.5);
+      m.cursorZ = THREE.MathUtils.clamp(m.cursorZ, activeBounds.minZ + 1.5, activeBounds.maxZ - 1.5);
       return;
     }
 
@@ -6956,8 +7102,9 @@ export class TacticalGameEngine {
           m.cursorZ = originZ + (relZ / dist) * m.rangeMeters;
         }
       }
-      m.cursorX = THREE.MathUtils.clamp(m.cursorX, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
-      m.cursorZ = THREE.MathUtils.clamp(m.cursorZ, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
+      const activeBounds = this.getActiveMapBounds();
+      m.cursorX = THREE.MathUtils.clamp(m.cursorX, activeBounds.minX + 1.5, activeBounds.maxX - 1.5);
+      m.cursorZ = THREE.MathUtils.clamp(m.cursorZ, activeBounds.minZ + 1.5, activeBounds.maxZ - 1.5);
       return;
     }
 
@@ -7189,20 +7336,11 @@ export class TacticalGameEngine {
       const coveSmoke = this.smokes.find((s) => s.id === this.harborCoveSmokeId && s.life > 0);
       if (coveSmoke) {
         this.harborCoveShieldActive = true;
-        const shieldMesh = new THREE.Mesh(
-          new THREE.SphereGeometry(coveSmoke.baseRadius * 1.03, 24, 18),
-          new THREE.MeshStandardMaterial({
-            color: 0x5eead4,
-            emissive: 0x0d9488,
-            emissiveIntensity: 0.55,
-            wireframe: true,
-            transparent: true,
-            opacity: 0.72,
-          })
-        );
-        shieldMesh.position.copy(coveSmoke.pos);
         const depId = `dep_harbor_cove_shield_${Date.now()}`;
-        shieldMesh.userData.deployableId = depId;
+        const shieldMesh = buildDeployableModel('harbor_cove_shield', 0x5eead4, 0x0d9488, depId, {
+          radius: coveSmoke.baseRadius * 1.03,
+        });
+        shieldMesh.position.copy(coveSmoke.pos);
         this.scene.add(shieldMesh);
         this.deployables.push({
           id: depId,
@@ -7533,11 +7671,8 @@ export class TacticalGameEngine {
       if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
       this.armedAbility = null;
       if (this.phoenixReturnAnchor) this.disposeObj(this.phoenixReturnAnchor.mesh);
-      const marker = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.65, 0.75, 0.25, 18),
-        new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.88 })
-      );
-      marker.position.set(this.playerPos.x, this.playerPos.y + 0.12, this.playerPos.z);
+      const marker = buildDeployableModel('phoenix_return', 0xf97316, 0xfef08a);
+      marker.position.set(this.playerPos.x, this.playerPos.y + 0.04, this.playerPos.z);
       this.scene.add(marker);
       this.phoenixReturnAnchor = {
         pos: this.playerPos.clone(),
@@ -7724,12 +7859,8 @@ export class TacticalGameEngine {
       if (!this.consumeAbilityCharge(key, def, state, infiniteAbil)) return;
       const prev = this.anchorBeacons.get('waylay_e');
       if (prev) this.disposeObj(prev.mesh);
-      const beaconMesh = new THREE.Mesh(
-        new THREE.TorusGeometry(0.5, 0.1, 10, 22),
-        new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.92 })
-      );
-      beaconMesh.rotation.x = Math.PI / 2;
-      beaconMesh.position.set(this.playerPos.x, this.playerPos.y + 0.14, this.playerPos.z);
+      const beaconMesh = buildDeployableModel('anchor_beacon', 0x22d3ee, 0x0284c7);
+      beaconMesh.position.set(this.playerPos.x, this.playerPos.y + 0.04, this.playerPos.z);
       this.scene.add(beaconMesh);
       this.anchorBeacons.set('waylay_e', {
         pos: this.playerPos.clone(),
@@ -8351,21 +8482,8 @@ export class TacticalGameEngine {
     spec: AbilitySpec,
     ownerIsLocal: boolean
   ) {
-    const root = new THREE.Group();
-    const chassis = new THREE.Mesh(
-      new THREE.BoxGeometry(0.55, 0.36, 0.65),
-      new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.45 })
-    );
-    chassis.position.y = 0.28;
-    const visor = new THREE.Mesh(
-      new THREE.BoxGeometry(0.42, 0.14, 0.12),
-      new THREE.MeshBasicMaterial({ color: 0xfef08a })
-    );
-    visor.position.set(0, 0.35, -0.34);
     const depId = `seeker_boombot_${Date.now()}_${Math.floor(Math.random() * 999)}`;
-    chassis.userData.deployableId = depId;
-    visor.userData.deployableId = depId;
-    root.add(chassis, visor);
+    const root = buildSeekerModel('raze_boombot', 0xf97316, depId);
     const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)).normalize();
     const start = originPos.clone().addScaledVector(fwd, 1.2);
     start.y = this.getSupportHeight(start.x, start.z, originPos.y + 1.5, 0.35);
@@ -8393,10 +8511,7 @@ export class TacticalGameEngine {
   }
 
   private spawnReynaSoulOrb(pos: THREE.Vector3) {
-    const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.44, 14, 12),
-      new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.88 })
-    );
+    const mesh = buildDeployableModel('reyna_soul_orb', 0xc084fc, 0x7e22ce);
     const orbPos = pos.clone().setY(pos.y + 1.45);
     mesh.position.copy(orbPos);
     this.scene.add(mesh);
@@ -8449,18 +8564,10 @@ export class TacticalGameEngine {
   }
 
   private spawnReynaLeerEye(pos: THREE.Vector3, ownerTeam: Team) {
-    const eyeMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.56, 1),
-      new THREE.MeshStandardMaterial({
-        color: 0xc084fc,
-        emissive: 0x9333ea,
-        emissiveIntensity: 0.85,
-        roughness: 0.2,
-      })
-    );
-    eyeMesh.position.copy(pos);
     const id = `leer_${Date.now()}_${Math.floor(Math.random() * 999)}`;
-    eyeMesh.userData.reynaLeerId = id;
+    const eyeMesh = buildDeployableModel('reyna_leer', 0xc084fc, 0x9333ea);
+    eyeMesh.position.copy(pos);
+    tagDeployableId(eyeMesh, 'reynaLeerId', id);
     this.scene.add(eyeMesh);
     this.reynaLeerEyes.push({
       id,
@@ -8507,20 +8614,11 @@ export class TacticalGameEngine {
       const coveSmoke = this.smokes.find((s) => s.id === this.harborCoveSmokeId && s.life > 0);
       if (coveSmoke) {
         this.harborCoveShieldActive = true;
-        const shieldMesh = new THREE.Mesh(
-          new THREE.SphereGeometry(coveSmoke.baseRadius * 1.03, 24, 18),
-          new THREE.MeshStandardMaterial({
-            color: 0x5eead4,
-            emissive: 0x0d9488,
-            emissiveIntensity: 0.55,
-            wireframe: true,
-            transparent: true,
-            opacity: 0.72,
-          })
-        );
-        shieldMesh.position.copy(coveSmoke.pos);
         const depId = `dep_harbor_cove_shield_${Date.now()}`;
-        shieldMesh.userData.deployableId = depId;
+        const shieldMesh = buildDeployableModel('harbor_cove_shield', 0x5eead4, 0x0d9488, depId, {
+          radius: coveSmoke.baseRadius * 1.03,
+        });
+        shieldMesh.position.copy(coveSmoke.pos);
         this.scene.add(shieldMesh);
         this.deployables.push({
           id: depId,
@@ -9160,8 +9258,9 @@ export class TacticalGameEngine {
     const look = this.getPlayerLookDir();
     const eye = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
     const rawTarget = eye.clone().addScaledVector(look, st.distance);
-    const tx = THREE.MathUtils.clamp(rawTarget.x, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
-    const tz = THREE.MathUtils.clamp(rawTarget.z, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
+    const activeBounds = this.getActiveMapBounds();
+    const tx = THREE.MathUtils.clamp(rawTarget.x, activeBounds.minX + 1.5, activeBounds.maxX - 1.5);
+    const tz = THREE.MathUtils.clamp(rawTarget.z, activeBounds.minZ + 1.5, activeBounds.maxZ - 1.5);
     // Omen E & Harbor E settle onto walkable floor/terrain below the target marker
     const gy = this.getSupportHeight(tx, tz, Math.max(this.playerPos.y + 3.5, rawTarget.y + 2.0), 0.35);
     st.markerMesh.position.set(tx, Math.max(0, gy) + 1.5, tz);
@@ -9239,8 +9338,9 @@ export class TacticalGameEngine {
     }
 
     // LMB inside Astral Form:
-    const targetX = THREE.MathUtils.clamp(this.astraCamPos.x, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
-    const targetZ = THREE.MathUtils.clamp(this.astraCamPos.z, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
+    const activeBounds = this.getActiveMapBounds();
+    const targetX = THREE.MathUtils.clamp(this.astraCamPos.x, activeBounds.minX + 1.5, activeBounds.maxX - 1.5);
+    const targetZ = THREE.MathUtils.clamp(this.astraCamPos.z, activeBounds.minZ + 1.5, activeBounds.maxZ - 1.5);
     const gy = this.getSupportHeight(targetX, targetZ, this.playerPos.y + 4.0, 0.35);
     const groundPos = new THREE.Vector3(targetX, Math.max(0, gy) + 0.18, targetZ);
 
@@ -9308,14 +9408,7 @@ export class TacticalGameEngine {
     if (!infiniteAbil) {
       this.astraStarsRemaining = Math.max(0, this.astraStarsRemaining - 1);
     }
-    const starMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.45, 1),
-      new THREE.MeshStandardMaterial({
-        color: 0xe879f9,
-        emissive: 0xa855f7,
-        emissiveIntensity: 0.9,
-      })
-    );
+    const starMesh = buildDeployableModel('astra_star', 0xe879f9, 0xa855f7);
     starMesh.position.copy(groundPos);
     this.scene.add(starMesh);
     this.astraPlacedStars.push({
@@ -9461,8 +9554,9 @@ export class TacticalGameEngine {
     if (abilityId === 'brimstone_c') {
       // Throw Stim Beacon onto floor in front (12s duration, 5m radius)
       const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
-      const bx = THREE.MathUtils.clamp(this.playerPos.x + fwd.x * 3.2, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
-      const bz = THREE.MathUtils.clamp(this.playerPos.z + fwd.z * 3.2, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
+      const activeBounds = this.getActiveMapBounds();
+      const bx = THREE.MathUtils.clamp(this.playerPos.x + fwd.x * 3.2, activeBounds.minX + 1.5, activeBounds.maxX - 1.5);
+      const bz = THREE.MathUtils.clamp(this.playerPos.z + fwd.z * 3.2, activeBounds.minZ + 1.5, activeBounds.maxZ - 1.5);
       const gy = this.getSupportHeight(bx, bz, this.playerPos.y + 2.0, 0.3);
       this.spawnControllerBeacon({
         kind: 'brimstone_stim',
@@ -9686,8 +9780,9 @@ export class TacticalGameEngine {
       if (hits.length > 0) dist = Math.max(1.2, hits[0].distance - 0.35);
     }
     const raw = eye.clone().addScaledVector(look, dist);
-    const tx = THREE.MathUtils.clamp(raw.x, MAP_BOUNDS.minX + 1.2, MAP_BOUNDS.maxX - 1.2);
-    const tz = THREE.MathUtils.clamp(raw.z, MAP_BOUNDS.minZ + 1.2, MAP_BOUNDS.maxZ - 1.2);
+    const activeBounds = this.getActiveMapBounds();
+    const tx = THREE.MathUtils.clamp(raw.x, activeBounds.minX + 1.2, activeBounds.maxX - 1.2);
+    const tz = THREE.MathUtils.clamp(raw.z, activeBounds.minZ + 1.2, activeBounds.maxZ - 1.2);
     const gy = this.getSupportHeight(tx, tz, Math.max(this.playerPos.y + 3.0, raw.y + 1.5), 0.35);
     return new THREE.Vector3(tx, Math.max(0, gy), tz);
   }
@@ -9697,21 +9792,24 @@ export class TacticalGameEngine {
       this.viperWallState.wallMeshes.forEach((wm) => this.disposeObj(wm));
       this.disposeObj(this.viperWallState.emitterMesh);
     }
+    const activeBounds = this.getActiveMapBounds();
     const emitterGroup = new THREE.Group();
     const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
     const len = CONTROLLER_CONSTANTS.viper.screenLength;
     for (let d = 2; d <= len; d += 4) {
       const ex = this.playerPos.x + fwd.x * d;
       const ez = this.playerPos.z + fwd.z * d;
-      if (ex < MAP_BOUNDS.minX + 0.8 || ex > MAP_BOUNDS.maxX - 0.8 || ez < MAP_BOUNDS.minZ + 0.8 || ez > MAP_BOUNDS.maxZ - 0.8) {
+      if (
+        ex < activeBounds.minX + 0.8 ||
+        ex > activeBounds.maxX - 0.8 ||
+        ez < activeBounds.minZ + 0.8 ||
+        ez > activeBounds.maxZ - 0.8
+      ) {
         break;
       }
       const gy = this.getSupportHeight(ex, ez, this.playerPos.y + 3.0, 0.25);
-      const node = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.14, 0.18, 0.16, 10),
-        new THREE.MeshStandardMaterial({ color: 0x16a34a, emissive: 0x22c55e, emissiveIntensity: 0.7 })
-      );
-      node.position.set(ex, Math.max(0, gy) + 0.08, ez);
+      const node = buildDeployableModel('viper_wall_node', 0x16a34a, 0x22c55e);
+      node.position.set(ex, Math.max(0, gy) + 0.02, ez);
       emitterGroup.add(node);
     }
     this.scene.add(emitterGroup);
@@ -9734,16 +9832,7 @@ export class TacticalGameEngine {
     const len = CONTROLLER_CONSTANTS.viper.screenLength;
     const h = CONTROLLER_CONSTANTS.viper.screenHeight;
     const center = this.viperWallState.origin.clone().addScaledVector(fwd, len * 0.5);
-    const wallMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(len, h, 0.38),
-      new THREE.MeshStandardMaterial({
-        color: 0x16a34a,
-        emissive: 0x15803d,
-        emissiveIntensity: 0.65,
-        transparent: true,
-        opacity: 0.94,
-      })
-    );
+    const wallMesh = buildAbilityWallModel('viper_toxic', len, h, 0.38, 0x16a34a, 0x15803d);
     wallMesh.position.set(center.x, this.viperWallState.origin.y + h * 0.5, center.z);
     wallMesh.rotation.y = this.viperWallState.yaw + Math.PI / 2;
     this.scene.add(wallMesh);
@@ -9844,37 +9933,19 @@ export class TacticalGameEngine {
     pulseMode?: 'stun' | 'heal';
     color: number;
   }) {
-    const group = new THREE.Group();
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(Math.max(0.3, opts.radius * 0.86), opts.radius, 32),
-      new THREE.MeshBasicMaterial({
-        color: opts.color,
-        transparent: true,
-        opacity: 0.65,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.08;
-    group.add(ring);
-
     let depId: string | undefined;
     if (opts.hp && opts.hp > 0) {
       depId = `dep_ctrl_${opts.kind}_${Date.now()}_${Math.floor(Math.random() * 999)}`;
-      const core = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.28, 0.34, 0.42, 12),
-        new THREE.MeshStandardMaterial({
-          color: opts.color,
-          emissive: opts.color,
-          emissiveIntensity: 0.75,
-        })
-      );
-      core.position.y = 0.22;
-      core.userData.deployableId = depId;
-      group.add(core);
     }
-
+    const beaconKind =
+      opts.kind === 'brimstone_stim'
+        ? 'brimstone_stim'
+        : opts.kind === 'miks_pulse'
+        ? 'miks_pulse'
+        : 'controller_beacon';
+    const group = buildDeployableModel(beaconKind, opts.color, opts.color, depId, {
+      ringRadius: opts.radius,
+    });
     group.position.copy(opts.pos);
     this.scene.add(group);
     this.controllerBeacons.push({
@@ -9909,16 +9980,7 @@ export class TacticalGameEngine {
     ownerIsLocal: boolean
   ) {
     const h = 3.5;
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(2.3, h, 0.44),
-      new THREE.MeshStandardMaterial({
-        color: 0x06b6d4,
-        emissive: 0x0e7490,
-        emissiveIntensity: 0.65,
-        transparent: true,
-        opacity: 0.92,
-      })
-    );
+    const mesh = buildAbilityWallModel('harbor_tide', 2.3, h, 0.44, 0x06b6d4, 0x0e7490);
     const groundY = this.getSupportHeight(segPos.x, segPos.z, segPos.y + 1.5, 0.25);
     mesh.position.set(segPos.x, Math.max(0, groundY) + h * 0.5, segPos.z);
     mesh.rotation.y = segYaw + Math.PI / 2;
@@ -9990,21 +10052,7 @@ export class TacticalGameEngine {
     let root: THREE.Group;
     let decoyModel: AgentModelBundle | undefined;
     if (dormant) {
-      root = new THREE.Group();
-      const orb = new THREE.Mesh(
-        new THREE.SphereGeometry(0.32, 12, 10),
-        new THREE.MeshStandardMaterial({
-          color: 0x3b82f6,
-          emissive: 0x1d4ed8,
-          emissiveIntensity: 0.6,
-          transparent: true,
-          opacity: 0.85,
-        })
-      );
-      orb.position.y = 0.35;
-      orb.userData.deployableId = depId;
-      root.userData.deployableId = depId;
-      root.add(orb);
+      root = buildSeekerModel('yoru_dormant', 0x3b82f6, depId);
     } else {
       decoyModel = this.buildYoruDecoyModel(ownerTeam, depId, weaponId);
       root = decoyModel.root;
@@ -10047,13 +10095,9 @@ export class TacticalGameEngine {
     const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
     const start = this.playerPos.clone().addScaledVector(fwd, moving ? 1.1 : 0.4);
     start.y = this.getSupportHeight(start.x, start.z, this.playerPos.y + 1.5, 0.3) + 0.35;
-    const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.32, 14, 12),
-      new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.9 })
-    );
-    mesh.position.copy(start);
     const depId = `yoru_gatecrash_${Date.now()}`;
-    mesh.userData.deployableId = depId;
+    const mesh = buildDeployableModel('yoru_gatecrash', 0x3b82f6, 0x60a5fa, depId);
+    mesh.position.copy(start);
     this.scene.add(mesh);
     this.yoruGatecrashOrb = {
       pos: start,
@@ -10143,16 +10187,7 @@ export class TacticalGameEngine {
         if (hits.length > 0) wallLen = Math.max(2.0, hits[0].distance - 0.3);
       }
       const center = startPos.clone().addScaledVector(fwdDir, wallLen * 0.5);
-      const mesh = new THREE.Mesh(
-        new THREE.BoxGeometry(wallLen, h, 0.35),
-        new THREE.MeshStandardMaterial({
-          color: 0x38bdf8,
-          emissive: 0x0284c7,
-          emissiveIntensity: 0.65,
-          transparent: true,
-          opacity: 0.92,
-        })
-      );
+      const mesh = buildAbilityWallModel('neon_lane', wallLen, h, 0.35, 0x38bdf8, 0x0284c7);
       mesh.position.set(center.x, originPos.y + h * 0.5, center.z);
       mesh.rotation.y = yaw + Math.PI / 2;
       this.scene.add(mesh);
@@ -10185,16 +10220,7 @@ export class TacticalGameEngine {
     ownerIsLocal: boolean
   ) {
     const h = 3.1;
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(2.2, h, 0.42),
-      new THREE.MeshStandardMaterial({
-        color: 0xdc2626,
-        emissive: 0xf97316,
-        emissiveIntensity: 0.72,
-        transparent: true,
-        opacity: 0.96,
-      })
-    );
+    const mesh = buildAbilityWallModel('phoenix_blaze', 2.2, h, 0.42, 0xdc2626, 0xf97316);
     const groundY = this.getSupportHeight(segPos.x, segPos.z, segPos.y + 1.5, 0.25);
     mesh.position.set(segPos.x, groundY + h * 0.5, segPos.z);
     mesh.rotation.y = segYaw + Math.PI / 2;
@@ -10220,13 +10246,10 @@ export class TacticalGameEngine {
 
   private spawnIsoEnergyOrb(pos: THREE.Vector3) {
     const orbPos = pos.clone().setY(pos.y + 2.15);
-    const mesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.42, 1),
-      new THREE.MeshBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.92 })
-    );
-    mesh.position.copy(orbPos);
     const id = `iso_orb_${Date.now()}_${Math.floor(Math.random() * 999)}`;
-    mesh.userData.isoOrbId = id;
+    const mesh = buildDeployableModel('iso_orb', 0xa855f7, 0x818cf8);
+    mesh.position.copy(orbPos);
+    tagDeployableId(mesh, 'isoOrbId', id);
     this.scene.add(mesh);
     this.isoEnergyOrbs.push({
       id,
@@ -10254,10 +10277,7 @@ export class TacticalGameEngine {
   private spawnHushStandbyOrb(slot: 'Q' | 'E') {
     const prev = this.hushStandbyOrbs[slot];
     if (prev) this.disposeObj(prev.mesh);
-    const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.22, 12, 10),
-      new THREE.MeshBasicMaterial({ color: slot === 'Q' ? 0xf472b6 : 0xec4899, transparent: true, opacity: 0.9 })
-    );
+    const mesh = buildDeployableModel('hush_standby', slot === 'Q' ? 0xf472b6 : 0xec4899, 0xa855f7);
     this.scene.add(mesh);
     this.hushStandbyOrbs[slot] = {
       timer:
@@ -10597,12 +10617,8 @@ export class TacticalGameEngine {
           }
           const prev = this.anchorBeacons.get(abilityId);
           if (prev) this.disposeObj(prev.mesh);
-          const beaconMesh = new THREE.Mesh(
-            new THREE.TorusGeometry(0.45, 0.09, 10, 20),
-            new THREE.MeshBasicMaterial({ color: spec.color, transparent: true, opacity: 0.88 })
-          );
-          beaconMesh.rotation.x = Math.PI / 2;
-          beaconMesh.position.set(anchorPos.x, anchorPos.y + 0.14, anchorPos.z);
+          const beaconMesh = buildDeployableModel('anchor_beacon', spec.color, spec.secondaryColor ?? spec.color);
+          beaconMesh.position.set(anchorPos.x, anchorPos.y + 0.04, anchorPos.z);
           this.scene.add(beaconMesh);
           this.anchorBeacons.set(abilityId, {
             pos: anchorPos.clone(),
@@ -10618,11 +10634,8 @@ export class TacticalGameEngine {
       // Phoenix Run It Back: drop glowing flame anchor; expire or fatal hit returns player with full HP & original shield!
       if (isLocal) {
         if (this.phoenixReturnAnchor) this.disposeObj(this.phoenixReturnAnchor.mesh);
-        const marker = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.65, 0.75, 0.25, 18),
-          new THREE.MeshBasicMaterial({ color: spec.color, transparent: true, opacity: 0.85 })
-        );
-        marker.position.set(pos.x, pos.y + 0.12, pos.z);
+        const marker = buildDeployableModel('phoenix_return', spec.color, 0xfef08a);
+        marker.position.set(pos.x, pos.y + 0.04, pos.z);
         this.scene.add(marker);
         this.phoenixReturnAnchor = {
           pos: pos.clone(),
@@ -10876,7 +10889,7 @@ export class TacticalGameEngine {
         for (let sIdx = 0; sIdx < count; sIdx++) {
           const spreadAngle = count > 1 ? (sIdx - (count - 1) / 2) * 0.35 : 0;
           const sDir = dir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), spreadAngle).normalize();
-          this.spawnSeeker(pos, sDir, casterTeam, casterName, spec, isLocal, spec.recoverableOrb ? sourceKey : undefined);
+          this.spawnSeeker(pos, sDir, casterTeam, casterName, spec, isLocal, spec.recoverableOrb ? sourceKey : undefined, abilityId);
         }
         audioEngine.playAbility('recon');
       }
@@ -10896,13 +10909,15 @@ export class TacticalGameEngine {
       this.spawnDotPool(pos.clone(), spec.radius || 8.5, spec.duration || 20.0, spec.damage || 22, casterTeam, casterName, spec.color, false, spec, isLocal);
       audioEngine.playAbility('smoke');
     } else if (mech === 'orbital_beam') {
+      const activeBounds = this.getActiveMapBounds();
       const targetPos = pos.clone().addScaledVector(new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), 12.0);
-      targetPos.x = THREE.MathUtils.clamp(targetPos.x, MAP_BOUNDS.minX + 3, MAP_BOUNDS.maxX - 3);
-      targetPos.z = THREE.MathUtils.clamp(targetPos.z, MAP_BOUNDS.minZ + 3, MAP_BOUNDS.maxZ - 3);
+      targetPos.x = THREE.MathUtils.clamp(targetPos.x, activeBounds.minX + 3, activeBounds.maxX - 3);
+      targetPos.z = THREE.MathUtils.clamp(targetPos.z, activeBounds.minZ + 3, activeBounds.maxZ - 3);
       targetPos.y = 0;
       this.spawnDotPool(targetPos, spec.radius || 5.8, spec.duration || 4.0, spec.damage || 75, casterTeam, casterName, spec.color, true, spec, isLocal);
       audioEngine.playAbility('shock');
     } else if (mech === 'barrage') {
+      const activeBounds = this.getActiveMapBounds();
       const forwardDir = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)).normalize();
       const count = spec.multiShots || 3;
       if (isLocal && abilityId === 'waylay_x') {
@@ -10911,8 +10926,8 @@ export class TacticalGameEngine {
       }
       for (let step = 1; step <= count; step++) {
         const hitPos = pos.clone().addScaledVector(forwardDir, step * 5.8);
-        hitPos.x = THREE.MathUtils.clamp(hitPos.x, MAP_BOUNDS.minX + 2, MAP_BOUNDS.maxX - 2);
-        hitPos.z = THREE.MathUtils.clamp(hitPos.z, MAP_BOUNDS.minZ + 2, MAP_BOUNDS.maxZ - 2);
+        hitPos.x = THREE.MathUtils.clamp(hitPos.x, activeBounds.minX + 2, activeBounds.maxX - 2);
+        hitPos.z = THREE.MathUtils.clamp(hitPos.z, activeBounds.minZ + 2, activeBounds.maxZ - 2);
         hitPos.y = 0.2;
         this.detonateShock(hitPos, casterTeam, casterName, spec.damage || 45, spec.radius || 5.8, spec.color, spec);
       }
@@ -11027,9 +11042,10 @@ export class TacticalGameEngine {
       const rightZ = -Math.sin(yaw);
       const baseX = pos.x + fwdX * 10.5;
       const baseZ = pos.z + fwdZ * 10.5;
+      const activeBounds = this.getActiveMapBounds();
       for (let i = -1; i <= 1; i++) {
-        const sx = THREE.MathUtils.clamp(baseX + rightX * (i * hCfg.spacing), MAP_BOUNDS.minX + 2, MAP_BOUNDS.maxX - 2);
-        const sz = THREE.MathUtils.clamp(baseZ + rightZ * (i * hCfg.spacing), MAP_BOUNDS.minZ + 2, MAP_BOUNDS.maxZ - 2);
+        const sx = THREE.MathUtils.clamp(baseX + rightX * (i * hCfg.spacing), activeBounds.minX + 2, activeBounds.maxX - 2);
+        const sz = THREE.MathUtils.clamp(baseZ + rightZ * (i * hCfg.spacing), activeBounds.minZ + 2, activeBounds.maxZ - 2);
         this.spawnSmokeSphere(new THREE.Vector3(sx, 1.5, sz), hCfg.radius, hCfg.duration, spec.color, spec.secondaryColor ?? 0x1e3a8a);
       }
       audioEngine.playAbility('smoke');
@@ -11040,35 +11056,32 @@ export class TacticalGameEngine {
 
     // Spawn destructible deployable entity when ability has destructibleHp (Task 2 & Task 3 Priority 2)
     if (spec.destructibleHp && spec.destructibleHp > 0) {
+      const activeBounds = this.getActiveMapBounds();
       const fwdX = -Math.sin(yaw);
       const fwdZ = -Math.cos(yaw);
       const depDist =
         mech === 'turret' || mech === 'interceptor' || mech === 'pulse_device' ? 2.2 : 3.4;
       const dx = THREE.MathUtils.clamp(
         pos.x + fwdX * depDist,
-        MAP_BOUNDS.minX + 1.5,
-        MAP_BOUNDS.maxX - 1.5
+        activeBounds.minX + 1.5,
+        activeBounds.maxX - 1.5
       );
       const dz = THREE.MathUtils.clamp(
         pos.z + fwdZ * depDist,
-        MAP_BOUNDS.minZ + 1.5,
-        MAP_BOUNDS.maxZ - 1.5
+        activeBounds.minZ + 1.5,
+        activeBounds.maxZ - 1.5
       );
-      const depY = abilityId === 'reyna_c' || abilityId === 'fade_e' ? 1.85 : 0.45;
-      const depMesh = new THREE.Mesh(
-        abilityId === 'reyna_c' || abilityId === 'fade_e'
-          ? new THREE.OctahedronGeometry(0.42, 1)
-          : new THREE.CylinderGeometry(0.32, 0.38, 0.55, 12),
-        new THREE.MeshStandardMaterial({
-          color: spec.color,
-          emissive: spec.secondaryColor || spec.color,
-          emissiveIntensity: 0.65,
-          roughness: 0.3,
-        })
+      const depY = abilityId === 'reyna_c' || abilityId === 'fade_e' ? 1.85 : 0.08;
+      const depId = `dep_${abilityId}_${Date.now()}_${Math.floor(Math.random() * 999)}`;
+      const depKind =
+        abilityId === 'reyna_c' || abilityId === 'fade_e' ? 'reyna_leer' : 'generic_deployable';
+      const depMesh = buildDeployableModel(
+        depKind,
+        spec.color,
+        spec.secondaryColor || spec.color,
+        depId
       );
       depMesh.position.set(dx, depY, dz);
-      const depId = `dep_${abilityId}_${Date.now()}_${Math.floor(Math.random() * 999)}`;
-      depMesh.userData.deployableId = depId;
       this.scene.add(depMesh);
       this.deployables.push({
         id: depId,
@@ -11160,9 +11173,9 @@ export class TacticalGameEngine {
 
     if (timedOut && this.playerAlive && targetBot && targetBot.alive) {
       // Exact Iso Kill Contract rule: if 15s timer expires with both alive, BOTH die!
-      this.applyDamageToActor(targetBot, 999, false, 'KILL CONTRACT', this.playerTeam, 'ability');
+      this.applyDamageToActor(targetBot, 999, false, 'キルコントラクト', this.playerTeam, 'ability');
       const enemyTeam: Team = this.playerTeam === 'attackers' ? 'defenders' : 'attackers';
-      this.applyDamageToPlayer(999, false, 'KILL CONTRACT', enemyTeam, 'ability');
+      this.applyDamageToPlayer(999, false, 'キルコントラクト', enemyTeam, 'ability');
     } else {
       if (this.isoDuelSavedPlayerPos && this.playerAlive) {
         this.playerPos.copy(this.isoDuelSavedPlayerPos);
@@ -11275,25 +11288,28 @@ export class TacticalGameEngine {
     sourceAbilityKey?: AbilityKey,
     casterAgentId?: AgentId
   ) {
-    const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(kind === 'rocket' || kind === 'levitate_orb' ? 0.28 : 0.17, 10, 10),
-      new THREE.MeshBasicMaterial({ color: spec.color })
-    );
+    const inferredAbilityId =
+      casterAgentId && sourceAbilityKey
+        ? `${casterAgentId}_${sourceAbilityKey.toLowerCase()}`
+        : '';
+    const mesh = buildAbilityProjectileModel(kind, inferredAbilityId, spec);
     const startPos = originPos
       .clone()
       .add(new THREE.Vector3(0, 1.45, 0))
       .addScaledVector(dir, 0.7);
+    const initVel = dir
+      .clone()
+      .multiplyScalar(speed)
+      .add(new THREE.Vector3(0, gravity > 4 ? 2.8 : 0.4, 0));
     mesh.position.copy(startPos);
+    orientAbilityProjectileAlongVelocity(mesh, startPos, initVel);
     this.scene.add(mesh);
 
     this.projectiles.push({
       kind,
       mesh,
       pos: startPos,
-      vel: dir
-        .clone()
-        .multiplyScalar(speed)
-        .add(new THREE.Vector3(0, gravity > 4 ? 2.8 : 0.4, 0)),
+      vel: initVel,
       life:
         kind === 'flash'
           ? spec.bounces
@@ -11406,16 +11422,7 @@ export class TacticalGameEngine {
 
   private spawnReconWave(originPos: THREE.Vector3, casterTeam: Team, colorHex = 0xf59e0b, duration = 4.5) {
     if (this.reconWaveMesh) this.disposeObj(this.reconWaveMesh);
-    this.reconWaveMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(1, 24, 16),
-      new THREE.MeshBasicMaterial({
-        color: colorHex,
-        wireframe: true,
-        transparent: true,
-        opacity: 0.48,
-        depthWrite: false,
-      })
-    );
+    this.reconWaveMesh = buildDeployableModel('recon_wave', colorHex, colorHex);
     this.reconWaveMesh.position.copy(originPos).setY(1.2);
     this.scene.add(this.reconWaveMesh);
     this.reconWaveTimer = 0.85;
@@ -11436,18 +11443,9 @@ export class TacticalGameEngine {
     ownerTeam?: Team,
     spec?: AbilitySpec
   ) {
-    const mesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius, radius, 0.08, 24),
-      new THREE.MeshStandardMaterial({
-        color: colorHex,
-        emissive: colorHex,
-        emissiveIntensity: 0.45,
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false,
-      })
-    );
-    mesh.position.set(center.x, 0.04, center.z);
+    const mesh = buildAbilityZoneModel('slow_field', radius, colorHex);
+    const groundY = this.getSupportHeight(center.x, center.z, center.y + 1.5, 0.25);
+    mesh.position.set(center.x, Math.max(0, groundY) + 0.04, center.z);
     this.scene.add(mesh);
     this.slowFields.push({
       mesh,
@@ -11476,20 +11474,9 @@ export class TacticalGameEngine {
     spec?: AbilitySpec,
     ownerIsLocal = false
   ) {
-    const h = isTallBeam ? 18.0 : 0.14;
-    const mesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius, radius, h, 24, 1, isTallBeam),
-      new THREE.MeshStandardMaterial({
-        color: colorHex,
-        emissive: colorHex,
-        emissiveIntensity: 0.65,
-        transparent: true,
-        opacity: isTallBeam ? 0.42 : 0.62,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
-    mesh.position.set(center.x, isTallBeam ? h / 2 : 0.07, center.z);
+    const mesh = buildAbilityZoneModel(isTallBeam ? 'orbital_beam' : 'dot_pool', radius, colorHex);
+    const groundY = this.getSupportHeight(center.x, center.z, center.y + 1.5, 0.25);
+    mesh.position.set(center.x, Math.max(0, groundY) + 0.04, center.z);
     this.scene.add(mesh);
     this.dotPools.push({
       mesh,
@@ -11523,29 +11510,18 @@ export class TacticalGameEngine {
       this.miksPulseHealMode = !this.miksPulseHealMode;
     }
 
-    const root = new THREE.Group();
-    const base = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.32, 0.42, isPulseDevice ? 0.35 : 0.9, 10),
-      new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.6, roughness: 0.4 })
-    );
-    base.position.y = isPulseDevice ? 0.18 : 0.45;
     const deviceColor = isPulseDevice && pulseHealMode ? 0x34d399 : spec.color;
-    const head = new THREE.Mesh(
-      isPulseDevice
-        ? new THREE.OctahedronGeometry(0.32, 0)
-        : new THREE.BoxGeometry(0.45, 0.28, 0.65),
-      new THREE.MeshStandardMaterial({
-        color: deviceColor,
-        emissive: deviceColor,
-        emissiveIntensity: 0.5,
-      })
+    const root = buildDeployableModel(
+      isPulseDevice ? 'miks_pulse' : isInterceptor ? 'veto_interceptor' : 'generic_turret',
+      deviceColor,
+      spec.secondaryColor || deviceColor
     );
-    head.position.y = isPulseDevice ? 0.55 : 1.05;
-    root.add(base, head);
+    const activeBounds = this.getActiveMapBounds();
     const placeDist = isPulseDevice ? 5.5 : 2.2;
-    const tx = THREE.MathUtils.clamp(originPos.x - Math.sin(yaw) * placeDist, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5);
-    const tz = THREE.MathUtils.clamp(originPos.z - Math.cos(yaw) * placeDist, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5);
-    root.position.set(tx, 0, tz);
+    const tx = THREE.MathUtils.clamp(originPos.x - Math.sin(yaw) * placeDist, activeBounds.minX + 1.5, activeBounds.maxX - 1.5);
+    const tz = THREE.MathUtils.clamp(originPos.z - Math.cos(yaw) * placeDist, activeBounds.minZ + 1.5, activeBounds.maxZ - 1.5);
+    const ty = this.getSupportHeight(tx, tz, originPos.y + 1.5, 0.35);
+    root.position.set(tx, Math.max(0, ty), tz);
     root.rotation.y = yaw;
     this.scene.add(root);
     this.turrets.push({
@@ -11571,23 +11547,26 @@ export class TacticalGameEngine {
     ownerName: string,
     spec: AbilitySpec,
     ownerIsLocal = false,
-    recoverableKey?: AbilityKey
+    recoverableKey?: AbilityKey,
+    abilityId?: string
   ) {
-    const root = new THREE.Group();
-    const body = new THREE.Mesh(
-      new THREE.SphereGeometry(0.34, 12, 10),
-      new THREE.MeshStandardMaterial({
-        color: spec.color,
-        emissive: spec.color,
-        emissiveIntensity: 0.5,
-      })
-    );
-    body.position.y = 0.45;
-    root.add(body);
-    const start = originPos.clone().add(new THREE.Vector3(0, 0, 0)).addScaledVector(new THREE.Vector3(dir.x, 0, dir.z).normalize(), 1.1);
-    root.position.copy(start);
-    this.scene.add(root);
+    const seekerKind =
+      abilityId === 'fade_c'
+        ? 'fade_prowler'
+        : abilityId === 'gekko_q'
+        ? 'gekko_wingman'
+        : abilityId === 'skye_x'
+        ? 'skye_seeker'
+        : abilityId === 'raze_c'
+        ? 'raze_boombot'
+        : 'generic';
+    const root = buildSeekerModel(seekerKind, spec.color);
     const horiz = new THREE.Vector3(dir.x, 0, dir.z).normalize();
+    const start = originPos.clone().addScaledVector(horiz, 1.1);
+    start.y = this.getSupportHeight(start.x, start.z, originPos.y + 1.5, 0.35);
+    root.position.copy(start);
+    root.rotation.y = Math.atan2(-horiz.x, -horiz.z);
+    this.scene.add(root);
     this.seekers.push({
       mesh: root,
       pos: start,
@@ -11604,14 +11583,12 @@ export class TacticalGameEngine {
       ownerIsLocal,
       recoverableKey,
       guided: spec.guided,
+      abilityId,
     });
   }
 
   private spawnGekkoRecoveryOrb(pos: THREE.Vector3, abilityKey: AbilityKey) {
-    const orbMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.32, 12, 10),
-      new THREE.MeshBasicMaterial({ color: 0xa3e635, transparent: true, opacity: 0.9 })
-    );
+    const orbMesh = buildDeployableModel('gekko_orb', 0xa3e635, 0x22d3ee);
     orbMesh.position.set(pos.x, Math.max(0.35, pos.y + 0.35), pos.z);
     this.scene.add(orbMesh);
     this.gekkoOrbs.push({
@@ -11631,24 +11608,16 @@ export class TacticalGameEngine {
     isMoving: boolean,
     ownerIsLocal = false
   ) {
+    const activeBounds = this.getActiveMapBounds();
     const forwardX = -Math.sin(yaw);
     const forwardZ = -Math.cos(yaw);
     const len = spec.wallWidth || 12.0;
     const h = spec.wallHeight || 3.2;
-    const wx = THREE.MathUtils.clamp(originPos.x + forwardX * (isMoving ? 2.5 : len * 0.52), MAP_BOUNDS.minX + 2, MAP_BOUNDS.maxX - 2);
-    const wz = THREE.MathUtils.clamp(originPos.z + forwardZ * (isMoving ? 2.5 : len * 0.52), MAP_BOUNDS.minZ + 2, MAP_BOUNDS.maxZ - 2);
+    const wx = THREE.MathUtils.clamp(originPos.x + forwardX * (isMoving ? 2.5 : len * 0.52), activeBounds.minX + 2, activeBounds.maxX - 2);
+    const wz = THREE.MathUtils.clamp(originPos.z + forwardZ * (isMoving ? 2.5 : len * 0.52), activeBounds.minZ + 2, activeBounds.maxZ - 2);
 
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(len, h, 0.45),
-      new THREE.MeshStandardMaterial({
-        color: spec.color,
-        emissive: spec.secondaryColor || spec.color,
-        emissiveIntensity: 0.45,
-        transparent: true,
-        opacity: 0.84,
-      })
-    );
-    mesh.position.set(wx, h / 2, wz);
+    const mesh = buildAbilityWallModel('generic_curtain', len, h, 0.45, spec.color, spec.secondaryColor || spec.color);
+    mesh.position.set(wx, originPos.y + h / 2, wz);
     // Perpendicular for moving shield wall; aligned with look direction for Viper/Phoenix curtain
     mesh.rotation.y = isMoving ? yaw : yaw + Math.PI / 2;
     this.scene.add(mesh);
@@ -11675,10 +11644,11 @@ export class TacticalGameEngine {
   }
 
   private spawnBarrierWall(originPos: THREE.Vector3, yaw: number, spec?: AbilitySpec) {
+    const activeBounds = this.getActiveMapBounds();
     const forwardX = -Math.sin(yaw);
     const forwardZ = -Math.cos(yaw);
-    const wx = THREE.MathUtils.clamp(originPos.x + forwardX * 3.2, MAP_BOUNDS.minX + 2, MAP_BOUNDS.maxX - 2);
-    const wz = THREE.MathUtils.clamp(originPos.z + forwardZ * 3.2, MAP_BOUNDS.minZ + 2, MAP_BOUNDS.maxZ - 2);
+    const wx = THREE.MathUtils.clamp(originPos.x + forwardX * 3.2, activeBounds.minX + 2, activeBounds.maxX - 2);
+    const wz = THREE.MathUtils.clamp(originPos.z + forwardZ * 3.2, activeBounds.minZ + 2, activeBounds.maxZ - 2);
 
     const alignX = Math.abs(forwardZ) >= Math.abs(forwardX);
     const len = spec?.wallWidth || 5.8;
@@ -11686,17 +11656,22 @@ export class TacticalGameEngine {
     const d = alignX ? 0.78 : len;
     const h = spec?.wallHeight || 3.0;
 
+    // Invisible raycast shell keeps map.raycastMeshes (recursive=false) exact while rendering segmented ice crystals
     const wallMesh = new THREE.Mesh(
       new THREE.BoxGeometry(w, h, d),
-      new THREE.MeshStandardMaterial({
-        color: spec?.color ?? 0x5eead4,
-        emissive: spec?.secondaryColor ?? 0x0f766e,
-        emissiveIntensity: 0.35,
-        roughness: 0.25,
-        metalness: 0.2,
-      })
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false })
     );
-    wallMesh.position.set(wx, h / 2, wz);
+    const visualWall = buildAbilityWallModel(
+      'sage_ice',
+      len,
+      h,
+      0.78,
+      spec?.color ?? 0x5eead4,
+      spec?.secondaryColor ?? 0x0f766e
+    );
+    if (!alignX) visualWall.rotation.y = Math.PI * 0.5;
+    wallMesh.add(visualWall);
+    wallMesh.position.set(wx, originPos.y + h / 2, wz);
     wallMesh.castShadow = !this.isSoftwareGl;
     wallMesh.receiveShadow = !this.isSoftwareGl;
     this.scene.add(wallMesh);
@@ -11706,8 +11681,8 @@ export class TacticalGameEngine {
       id: `sage_wall_${Date.now()}_${Math.random()}`,
       minX: wx - w / 2,
       maxX: wx + w / 2,
-      minY: 0,
-      maxY: h,
+      minY: originPos.y,
+      maxY: originPos.y + h,
       minZ: wz - d / 2,
       maxZ: wz + d / 2,
       isDynamicWall: true,
@@ -12501,13 +12476,23 @@ export class TacticalGameEngine {
             this.settings.bulletImpactScale ?? 1.0
           );
         }
-        const sageCol = this.map.staticColliders.find((c) => c.isDynamicWall && c.mesh === hit.object);
+        const sageCol = this.map.staticColliders.find((c) => {
+          if (!c.isDynamicWall || !c.mesh) return false;
+          let cur: THREE.Object3D | null = hit.object;
+          while (cur) {
+            if (cur === c.mesh) return true;
+            cur = cur.parent;
+          }
+          return false;
+        });
         if (sageCol && sageCol.hp !== undefined) {
           sageCol.hp -= cfg.damageBody;
           if (sageCol.hp <= 0) {
-            this.scene.remove(sageCol.mesh!);
-            const rmIdx = this.map.raycastMeshes.indexOf(sageCol.mesh!);
-            if (rmIdx >= 0) this.map.raycastMeshes.splice(rmIdx, 1);
+            if (sageCol.mesh) {
+              this.disposeObj(sageCol.mesh);
+              const rmIdx = this.map.raycastMeshes.indexOf(sageCol.mesh);
+              if (rmIdx >= 0) this.map.raycastMeshes.splice(rmIdx, 1);
+            }
             const colIdx = this.map.staticColliders.indexOf(sageCol);
             if (colIdx >= 0) this.map.staticColliders.splice(colIdx, 1);
           }
@@ -12669,7 +12654,8 @@ export class TacticalGameEngine {
 
   private triggerWorldMuzzleLight(worldPos: THREE.Vector3, weaponId: WeaponId) {
     if (this.tpMuzzleLights.length === 0) return;
-    if (this.perfController.getEffectiveQuality() === 'very_low') return;
+    const effQ = this.perfController.getEffectiveQuality();
+    if (effQ === 'very_low' || effQ === 'low') return;
     const prof = getWeaponMuzzleFlashProfile(weaponId);
     if (prof.lightIntensity <= 0 || prof.durationSec <= 0) return;
 
@@ -13952,8 +13938,8 @@ export class TacticalGameEngine {
       ? this.spikeCarrierId === this.myClientId
       : this.spikeCarrierId === 'player';
     if (!carrierIsMe) return false;
-    return this.map.sites.some(
-      (s) => Math.hypot(this.playerPos.x - s.x, this.playerPos.z - s.z) <= s.radius
+    return this.map.sites.some((s) =>
+      isPointInSitePlantZone(this.playerPos.x, this.playerPos.z, s)
     );
   }
 
@@ -14188,12 +14174,18 @@ export class TacticalGameEngine {
 
       this.update(dt);
       if (shouldRender && this.renderer && this.scene && this.camera) {
+        // Apply queued auto-quality changes immediately BEFORE drawing so setPixelRatio never flashes black
+        if (this.pendingAutoQuality) {
+          const nextQ = this.pendingAutoQuality;
+          this.pendingAutoQuality = null;
+          this.applyResolvedGraphicsQuality(nextQ, true);
+          this.emitHud();
+        }
         this.renderSceneWithViewModel();
         assetManager.reportFrameTime(rawMs);
         const autoNext = this.perfController.recordFrame(rawMs, this.isSoftwareGl, now);
         if (autoNext) {
-          this.applyResolvedGraphicsQuality(autoNext, true);
-          this.emitHud();
+          this.pendingAutoQuality = autoNext;
         }
       }
 
@@ -14572,7 +14564,7 @@ export class TacticalGameEngine {
       if (this.cloveReviveTimer <= 0) {
         this.cloveReviveTimer = 0;
         const enemyTeam: Team = this.playerTeam === 'attackers' ? 'defenders' : 'attackers';
-        this.applyDamageToPlayer(999, false, 'NOT DEAD YET', enemyTeam, 'ability');
+        this.applyDamageToPlayer(999, false, 'ノット・デッド・イェット', enemyTeam, 'ability');
       }
     }
 
@@ -14683,11 +14675,29 @@ export class TacticalGameEngine {
     }
 
     if (this.isSpectating()) {
+      this.activeRope = null;
       this.updateSpectatorCamera(dt);
     } else if (this.playerAlive && this.myRole === 'player') {
       this.updatePlayerMovement(dt);
       this.updatePlayerCombat(dt);
       this.updateSpikeInteraction(dt);
+    } else {
+      this.activeRope = null;
+    }
+
+    // Animate Bind teleporter energy curtains & one-way sliding exit blast doors (zero-GC scratch buffer)
+    const activeTraversal = this.driveArena?.traversalVisuals ?? this.map?.traversalVisuals;
+    if (activeTraversal) {
+      const scratch = this.traversalActorScratch;
+      scratch.length = 0;
+      if (this.playerAlive && this.myRole === 'player') {
+        scratch.push(this.playerPos);
+      }
+      for (let i = 0; i < this.actors.length; i++) {
+        const a = this.actors[i];
+        if (a.alive) scratch.push(a.pos);
+      }
+      activeTraversal.update(dt, scratch);
     }
 
     if (this.isMultiplayer) {
@@ -14754,7 +14764,7 @@ export class TacticalGameEngine {
     }
 
     this.hudAccum += dt;
-    if (this.hudAccum >= 0.033) {
+    if (this.hudAccum >= 0.05) {
       this.hudAccum = 0;
       this.emitHud();
     }
@@ -15615,12 +15625,13 @@ export class TacticalGameEngine {
         nameJa: def.nameJa,
         hintJa: ctrl?.hintJa ?? '',
       };
+      const activeBounds = this.getActiveMapBounds();
       this.tejoMapState = {
         mode: isSalvo ? 'salvo' : 'armageddon',
         key,
         rangeMeters: rangeM,
-        cursorX: THREE.MathUtils.clamp(this.playerPos.x + fwdX * 14, MAP_BOUNDS.minX + 1.5, MAP_BOUNDS.maxX - 1.5),
-        cursorZ: THREE.MathUtils.clamp(this.playerPos.z + fwdZ * 14, MAP_BOUNDS.minZ + 1.5, MAP_BOUNDS.maxZ - 1.5),
+        cursorX: THREE.MathUtils.clamp(this.playerPos.x + fwdX * 14, activeBounds.minX + 1.5, activeBounds.maxX - 1.5),
+        cursorZ: THREE.MathUtils.clamp(this.playerPos.z + fwdZ * 14, activeBounds.minZ + 1.5, activeBounds.maxZ - 1.5),
         targets: [],
         maxTargets: isSalvo
           ? Math.min(INITIATOR_CONSTANTS.tejo.salvoMaxTargets, infiniteAbil ? 2 : Math.max(1, state.charges))
@@ -15899,7 +15910,7 @@ export class TacticalGameEngine {
       for (let idx = 0; idx < INITIATOR_CONSTANTS.skye.seekersCount; idx++) {
         const angOffset = (idx - 1) * 0.28;
         const d = lookDir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), angOffset);
-        this.spawnSeeker(this.playerPos, d, this.playerTeam, 'YOU', spec, true);
+        this.spawnSeeker(this.playerPos, d, this.playerTeam, 'YOU', spec, true, undefined, 'skye_x');
         const sk = this.seekers[this.seekers.length - 1];
         if (sk) {
           sk.isSkyeSeeker = true;
@@ -15986,7 +15997,7 @@ export class TacticalGameEngine {
 
     // --- Fade C: Prowler (LMB tap straight / LMB hold mouse steer; locks onto enemies or 12s Fade trails -> 2.75s nearsight) ---
     if (abilityId === 'fade_c') {
-      this.spawnSeeker(this.playerPos, lookDir, this.playerTeam, 'YOU', spec, true);
+      this.spawnSeeker(this.playerPos, lookDir, this.playerTeam, 'YOU', spec, true, undefined, 'fade_c');
       const sk = this.seekers[this.seekers.length - 1];
       if (sk) {
         sk.isFadeProwler = true;
@@ -16052,7 +16063,7 @@ export class TacticalGameEngine {
         proj.gravity = 0;
         proj.vel.copy(horizDir).multiplyScalar(22.0);
         proj.life = INITIATOR_CONSTANTS.fade.nightfallLength / 22.0;
-        proj.mesh.scale.set(16, 4.5, 2.5);
+        proj.mesh.scale.set(2.8, 1.5, 1.3);
       }
       audioEngine.playAbility('recon');
       this.emitHud();
@@ -16081,7 +16092,7 @@ export class TacticalGameEngine {
 
     // --- Gekko Q: Wingman (LMB forward bounce+stun; RMB plant/defuse spike!) ---
     if (abilityId === 'gekko_q') {
-      this.spawnSeeker(this.playerPos, lookDir, this.playerTeam, 'YOU', spec, true, 'Q');
+      this.spawnSeeker(this.playerPos, lookDir, this.playerTeam, 'YOU', spec, true, 'Q', 'gekko_q');
       const sk = this.seekers[this.seekers.length - 1];
       if (sk) {
         sk.isGekkoWingman = true;
@@ -16294,6 +16305,99 @@ export class TacticalGameEngine {
     this.emitHud();
   }
 
+  private getActiveMapBounds() {
+    return this.driveArena ? this.driveArena.meta.bounds : MAP_BOUNDS;
+  }
+
+  private buildDroneWorldAdapter(): DroneWorldAdapter {
+    const bounds = this.getActiveMapBounds();
+    const isBuyLocked = this.mode === 'tactical' && this.phase === 'buy';
+    const spawnOrigin = isBuyLocked
+      ? this.playerTeam === 'attackers'
+        ? this.map.attackerSpawns[0]
+        : this.map.defenderSpawns[0]
+      : undefined;
+    const drivePhys = this.driveArena?.physics;
+    const floorBase = 'floorY' in bounds && typeof bounds.floorY === 'number' ? bounds.floorY : 0;
+    return {
+      bounds,
+      maxCeilingY: this.driveArena ? floorBase + 11.5 : 10.5,
+      raycast: (origin, dir, maxDist) => {
+        if (drivePhys) {
+          const hit = drivePhys.raycast(origin, dir, maxDist);
+          if (!hit) return null;
+          return {
+            point: hit.point.clone(),
+            normal: hit.normal ? hit.normal.clone().normalize() : dir.clone().negate(),
+            dist: hit.dist,
+          };
+        }
+        _raycaster.set(origin, dir);
+        _raycaster.far = maxDist;
+        const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+        if (hits.length === 0) return null;
+        const first = hits[0];
+        const normal = first.face
+          ? first.face.normal.clone().transformDirection(first.object.matrixWorld).normalize()
+          : dir.clone().negate();
+        return {
+          point: first.point.clone(),
+          normal,
+          dist: first.distance,
+        };
+      },
+      getSupportHeight: (x, z, referenceY, radius) =>
+        this.getSupportHeight(x, z, referenceY, radius),
+      moveAndSlide: (pos, dx, dz, radius, capsuleHeight, isGrounded) => {
+        this.moveAndSlide(pos, dx, dz, radius, undefined, capsuleHeight, isGrounded);
+      },
+      isPointInPlayableArea: (x, y, z) => {
+        if (drivePhys) {
+          return drivePhys.isPointInPlayableArea(x, y, z, false);
+        }
+        return isPointInPlayableProceduralMap(x, z, this.map.definition);
+      },
+      constrainToPlayableArea: (pos, prevX, prevZ, radius) => {
+        if (drivePhys) {
+          return drivePhys.constrainToPlayableArea(pos, prevX, prevZ, radius).clamped;
+        }
+        if (!isPointInPlayableProceduralMap(pos.x, pos.z, this.map.definition)) {
+          if (isPointInPlayableProceduralMap(pos.x, prevZ, this.map.definition)) {
+            pos.z = prevZ;
+          } else if (isPointInPlayableProceduralMap(prevX, pos.z, this.map.definition)) {
+            pos.x = prevX;
+          } else {
+            pos.x = prevX;
+            pos.z = prevZ;
+          }
+          return true;
+        }
+        return false;
+      },
+      buyPhaseOrigin: spawnOrigin,
+      buyPhaseMaxRadius: isBuyLocked ? 14.5 : undefined,
+    };
+  }
+
+  private computeSafeDroneLungeTarget(origin: THREE.Vector3, lookDir: THREE.Vector3, maxDist: number): THREE.Vector3 {
+    const horizDir = new THREE.Vector3(lookDir.x, 0, lookDir.z);
+    if (horizDir.lengthSq() < 1e-6) horizDir.set(0, 0, -1);
+    else horizDir.normalize();
+    let dist = maxDist;
+    const hit = this.raycastWorld(origin, horizDir, maxDist);
+    if (hit) {
+      dist = Math.max(0.2, hit.point.distanceTo(origin) - 0.45);
+    }
+    const target = origin.clone().addScaledVector(horizDir, dist);
+    const adapter = this.buildDroneWorldAdapter();
+    if (adapter.isPointInPlayableArea && !adapter.isPointInPlayableArea(target.x, target.y, target.z)) {
+      adapter.constrainToPlayableArea?.(target, origin.x, origin.z, 0.42);
+    }
+    target.x = THREE.MathUtils.clamp(target.x, adapter.bounds.minX + 0.8, adapter.bounds.maxX - 0.8);
+    target.z = THREE.MathUtils.clamp(target.z, adapter.bounds.minZ + 0.8, adapter.bounds.maxZ - 0.8);
+    return target;
+  }
+
   private spawnControlledDrone(kind: 'sova_c' | 'skye_q' | 'gekko_x' | 'tejo_c') {
     if (this.controlledDrone) this.exitControlledDrone(false);
     const ctrl = getInitiatorControlConfig(kind);
@@ -16328,27 +16432,16 @@ export class TacticalGameEngine {
       },
     }[kind];
 
-    const mesh = new THREE.Group();
-    const body = new THREE.Mesh(
-      new THREE.SphereGeometry(0.36, 14, 12),
-      new THREE.MeshStandardMaterial({
-        color: cfgMap.color,
-        emissive: cfgMap.color,
-        emissiveIntensity: 0.65,
-      })
-    );
-    mesh.add(body);
     const depId = `dep_drone_${kind}_${Date.now()}`;
-    body.userData.deployableId = depId;
-
-    const fwdX = -Math.sin(this.playerYaw);
-    const fwdZ = -Math.cos(this.playerYaw);
-    const startPos = new THREE.Vector3(
-      this.playerPos.x + fwdX * 1.4,
-      this.playerPos.y + cfgMap.yOff,
-      this.playerPos.z + fwdZ * 1.4
+    const mesh = buildControlledDroneModel(kind, depId);
+    const startPos = resolveSafeDroneSpawn(
+      this.playerPos,
+      this.playerYaw,
+      cfgMap.yOff,
+      this.buildDroneWorldAdapter()
     );
     mesh.position.copy(startPos);
+    mesh.rotation.y = this.playerYaw;
     this.scene.add(mesh);
 
     this.controlledDrone = {
@@ -16411,8 +16504,9 @@ export class TacticalGameEngine {
     }
 
     if (dr.kind === 'skye_q') {
-      // Skye Q Trailblazer: LMB lunges forward -> 30 direct dmg + 4s area stun!
-      const lungeTarget = dr.pos.clone().addScaledVector(new THREE.Vector3(lookDir.x, 0, lookDir.z).normalize(), 4.2);
+      // Skye Q Trailblazer: LMB lunges forward (wall-safe) -> 30 direct dmg + 4s area stun!
+      const lungeTarget = this.computeSafeDroneLungeTarget(dr.pos, lookDir, 4.2);
+      dr.pos.copy(lungeTarget);
       this.spawnImpact(lungeTarget, 0x22c55e);
       let directDone = false;
       this.actors.forEach((b) => {
@@ -16433,8 +16527,9 @@ export class TacticalGameEngine {
     }
 
     if (dr.kind === 'gekko_x') {
-      // Gekko X Thrash: LMB lunges & explodes -> 6s Detain in 5m radius, drops 15s orb (once per round)
-      const lungeTarget = dr.pos.clone().addScaledVector(new THREE.Vector3(lookDir.x, 0, lookDir.z).normalize(), 4.5);
+      // Gekko X Thrash: LMB lunges (wall-safe) & explodes -> 6s Detain in 5m radius, drops 15s orb (once per round)
+      const lungeTarget = this.computeSafeDroneLungeTarget(dr.pos, lookDir, 4.5);
+      dr.pos.copy(lungeTarget);
       this.spawnImpact(lungeTarget, 0xa3e635);
       let detainedCount = 0;
       this.actors.forEach((b) => {
@@ -16673,34 +16768,15 @@ export class TacticalGameEngine {
       opts.kind === 'tejo_salvo' ||
       opts.kind === 'tejo_armageddon' ||
       opts.kind === 'breach_aftershock';
-    const mesh = isRing
-      ? new THREE.Mesh(
-          new THREE.RingGeometry(Math.max(0.4, opts.radius * 0.72), opts.radius, 28),
-          new THREE.MeshBasicMaterial({
-            color: opts.color,
-            transparent: true,
-            opacity: 0.55,
-            side: THREE.DoubleSide,
-          })
-        )
-      : new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.28, 0),
-          new THREE.MeshStandardMaterial({
-            color: opts.color,
-            emissive: opts.color,
-            emissiveIntensity: 0.7,
-          })
-        );
-    if (isRing) {
-      mesh.rotation.x = -Math.PI / 2;
-    }
-    mesh.position.copy(opts.pos);
     const id = `init_bcn_${opts.kind}_${Date.now()}_${Math.floor(Math.random() * 999)}`;
     let depId: string | undefined;
     if (opts.hp && opts.hp > 0) {
       depId = `dep_${id}`;
-      mesh.userData.deployableId = depId;
     }
+    const mesh = buildDeployableModel('controller_beacon', opts.color, opts.color, depId, {
+      ringRadius: isRing ? opts.radius : 0,
+    });
+    mesh.position.copy(opts.pos);
     this.scene.add(mesh);
     this.initiatorBeacons.push({
       id,
@@ -16839,7 +16915,7 @@ export class TacticalGameEngine {
       if (this.kayoDownedTimer <= 0 && this.hp > 0) {
         this.kayoDownedTimer = 0;
         const enemyTeam: Team = this.playerTeam === 'attackers' ? 'defenders' : 'attackers';
-        this.applyDamageToPlayer(999, false, 'NULL/CMD BLEEDOUT', enemyTeam, 'ability');
+        this.applyDamageToPlayer(999, false, 'ヌル/コマンド', enemyTeam, 'ability');
       }
     }
 
@@ -17427,16 +17503,7 @@ export class TacticalGameEngine {
         const wallYaw = Math.atan2(-dir.x, -dir.z);
         const len = CONTROLLER_CONSTANTS.astra.divideLength;
         const h = CONTROLLER_CONSTANTS.astra.divideHeight;
-        const mesh = new THREE.Mesh(
-          new THREE.BoxGeometry(len, h, 0.45),
-          new THREE.MeshStandardMaterial({
-            color: 0x7e22ce,
-            emissive: 0xa855f7,
-            emissiveIntensity: 0.78,
-            transparent: true,
-            opacity: 0.94,
-          })
-        );
+        const mesh = buildAbilityWallModel('astra_divide', len, h, 0.45, 0x7e22ce, 0xa855f7);
         mesh.position.set(cb.pos.x, cb.pos.y + h * 0.5, cb.pos.z);
         mesh.rotation.y = wallYaw + Math.PI / 2;
         this.scene.add(mesh);
@@ -18270,15 +18337,9 @@ export class TacticalGameEngine {
           ? hit.point.clone().addScaledVector(lookDir, -0.25)
           : eye.clone().addScaledVector(lookDir, 4.5);
         camPos.y = Math.max(1.8, camPos.y);
-        const mesh = new THREE.Mesh(
-          new THREE.BoxGeometry(0.28, 0.22, 0.34),
-          new THREE.MeshStandardMaterial({
-            color: 0x38bdf8,
-            emissive: 0x0284c7,
-            emissiveIntensity: 0.7,
-          })
-        );
+        const mesh = buildDeployableModel('cypher_spycam', 0x38bdf8, 0x0284c7);
         mesh.position.copy(camPos);
+        mesh.rotation.y = this.playerYaw + Math.PI;
         this.scene.add(mesh);
         if (this.cypherSpycamState) {
           this.disposeObj(this.cypherSpycamState.mesh);
@@ -18325,17 +18386,8 @@ export class TacticalGameEngine {
         if (this.killjoyAlarmbotState) {
           this.disposeObj(this.killjoyAlarmbotState.mesh);
         }
-        const mesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.28, 0.32, 0.18, 16),
-          new THREE.MeshStandardMaterial({
-            color: 0xfacc15,
-            emissive: 0xca8a04,
-            emissiveIntensity: 0.5,
-            transparent: true,
-            opacity: 0.55,
-          })
-        );
-        mesh.position.copy(pos).setY(0.1);
+        const mesh = buildDeployableModel('killjoy_alarmbot', 0xfacc15, 0xca8a04);
+        mesh.position.copy(pos);
         this.scene.add(mesh);
         this.killjoyAlarmbotState = {
           pos,
@@ -18360,18 +18412,7 @@ export class TacticalGameEngine {
         if (this.killjoyTurretState) {
           this.disposeObj(this.killjoyTurretState.mesh);
         }
-        const group = new THREE.Group();
-        const base = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.35, 0.45, 0.55, 14),
-          new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 })
-        );
-        base.position.y = 0.28;
-        const barrel = new THREE.Mesh(
-          new THREE.BoxGeometry(0.18, 0.18, 0.55),
-          new THREE.MeshStandardMaterial({ color: 0x1e293b })
-        );
-        barrel.position.set(0, 0.55, -0.2);
-        group.add(base, barrel);
+        const group = buildDeployableModel('killjoy_turret', 0xfacc15, 0xeab308);
         group.position.copy(pos);
         const facingYaw =
           this.playerYaw + (this.killjoyTurretFlip180 ? Math.PI : 0);
@@ -18396,32 +18437,9 @@ export class TacticalGameEngine {
         if (this.killjoyLockdownState) {
           this.disposeObj(this.killjoyLockdownState.mesh);
         }
-        const group = new THREE.Group();
-        const core = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.45, 1),
-          new THREE.MeshStandardMaterial({
-            color: 0xfacc15,
-            emissive: 0xeab308,
-            emissiveIntensity: 0.9,
-          })
-        );
-        core.position.y = 0.65;
-        const dome = new THREE.Mesh(
-          new THREE.RingGeometry(
-            SENTINEL_CONSTANTS.killjoy.lockdownRadiusMeters - 0.25,
-            SENTINEL_CONSTANTS.killjoy.lockdownRadiusMeters,
-            48
-          ),
-          new THREE.MeshBasicMaterial({
-            color: 0xfacc15,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.55,
-          })
-        );
-        dome.rotation.x = -Math.PI * 0.5;
-        dome.position.y = 0.06;
-        group.add(core, dome);
+        const group = buildDeployableModel('killjoy_lockdown', 0xfacc15, 0xeab308, undefined, {
+          ringRadius: SENTINEL_CONSTANTS.killjoy.lockdownRadiusMeters,
+        });
         group.position.copy(pos);
         this.scene.add(group);
         this.killjoyLockdownState = {
@@ -18446,15 +18464,8 @@ export class TacticalGameEngine {
         if (this.chamberTrademarkState) {
           this.disposeObj(this.chamberTrademarkState.mesh);
         }
-        const mesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.32, 0.36, 0.16, 18),
-          new THREE.MeshStandardMaterial({
-            color: 0xf59e0b,
-            emissive: 0xd97706,
-            emissiveIntensity: 0.6,
-          })
-        );
-        mesh.position.copy(pos).setY(0.08);
+        const mesh = buildDeployableModel('chamber_trademark', 0xf59e0b, 0xd97706);
+        mesh.position.copy(pos);
         this.scene.add(mesh);
         this.chamberTrademarkState = {
           pos,
@@ -18474,32 +18485,9 @@ export class TacticalGameEngine {
         if (this.chamberRendezvousAnchor) {
           this.disposeObj(this.chamberRendezvousAnchor.mesh);
         }
-        const group = new THREE.Group();
-        const card = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.25, 0.25, 0.45, 12),
-          new THREE.MeshStandardMaterial({
-            color: 0xfacc15,
-            emissive: 0xf59e0b,
-            emissiveIntensity: 0.75,
-          })
-        );
-        card.position.y = 0.23;
-        const ring = new THREE.Mesh(
-          new THREE.RingGeometry(
-            SENTINEL_CONSTANTS.chamber.rendezvousRadiusMeters - 0.18,
-            SENTINEL_CONSTANTS.chamber.rendezvousRadiusMeters,
-            48
-          ),
-          new THREE.MeshBasicMaterial({
-            color: 0xfacc15,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.42,
-          })
-        );
-        ring.rotation.x = -Math.PI * 0.5;
-        ring.position.y = 0.05;
-        group.add(card, ring);
+        const group = buildDeployableModel('chamber_rendezvous', 0xfacc15, 0xf59e0b, undefined, {
+          ringRadius: SENTINEL_CONSTANTS.chamber.rendezvousRadiusMeters,
+        });
         group.position.copy(pos);
         this.scene.add(group);
         this.chamberRendezvousAnchor = {
@@ -18535,15 +18523,9 @@ export class TacticalGameEngine {
         if (mode === 'secondary') return;
         const hit = this.raycastWorld(eye, lookDir, 9.0);
         const pos = hit ? hit.point.clone() : this.computeSentinelFloorTarget(5.0);
-        const mesh = new THREE.Mesh(
-          new THREE.BoxGeometry(0.28, 0.28, 0.14),
-          new THREE.MeshStandardMaterial({
-            color: 0x38bdf8,
-            emissive: 0x0284c7,
-            emissiveIntensity: 0.55,
-          })
-        );
+        const mesh = buildDeployableModel('deadlock_sonic_sensor', 0x38bdf8, 0x0284c7);
         mesh.position.copy(pos);
+        mesh.rotation.y = this.playerYaw;
         this.scene.add(mesh);
         this.deadlockSonicSensors.push({
           pos,
@@ -18587,17 +18569,9 @@ export class TacticalGameEngine {
       case 'vyse_q': {
         if (mode === 'secondary') return;
         const pos = this.computeSentinelFloorTarget(7.5);
-        const mesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.32, 0.35, 0.08, 16),
-          new THREE.MeshStandardMaterial({
-            color: 0xa855f7,
-            emissive: 0x7e22ce,
-            emissiveIntensity: 0.45,
-            transparent: true,
-            opacity: 0.45,
-          })
-        );
-        mesh.position.copy(pos).setY(0.05);
+        const mesh = buildDeployableModel('vyse_shear', 0xa855f7, 0x7e22ce);
+        mesh.position.copy(pos);
+        mesh.rotation.y = this.playerYaw;
         this.scene.add(mesh);
         this.vyseShearTraps.push({
           pos,
@@ -18621,14 +18595,7 @@ export class TacticalGameEngine {
         if (this.vyseArcRoseState) {
           this.disposeObj(this.vyseArcRoseState.mesh);
         }
-        const mesh = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.24, 0),
-          new THREE.MeshStandardMaterial({
-            color: 0xe879f9,
-            emissive: 0xc026d3,
-            emissiveIntensity: 0.85,
-          })
-        );
+        const mesh = buildDeployableModel('vyse_arc_rose', 0xe879f9, 0xc026d3);
         mesh.position.copy(pos);
         this.scene.add(mesh);
         this.vyseArcRoseState = {
@@ -18647,21 +18614,10 @@ export class TacticalGameEngine {
         if (mode === 'secondary') return;
         this.vyseSteelGardenTimer = SENTINEL_CONSTANTS.vyse.steelGardenWindupSec;
         this.vyseSteelGardenOrigin.copy(this.playerPos);
-        const ring = new THREE.Mesh(
-          new THREE.RingGeometry(
-            SENTINEL_CONSTANTS.vyse.steelGardenRadiusMeters - 0.35,
-            SENTINEL_CONSTANTS.vyse.steelGardenRadiusMeters,
-            52
-          ),
-          new THREE.MeshBasicMaterial({
-            color: 0xc084fc,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.65,
-          })
-        );
-        ring.rotation.x = -Math.PI * 0.5;
-        ring.position.copy(this.playerPos).setY(0.08);
+        const ring = buildDeployableModel('vyse_steel_garden', 0xc084fc, 0x7e22ce, undefined, {
+          ringRadius: SENTINEL_CONSTANTS.vyse.steelGardenRadiusMeters,
+        });
+        ring.position.copy(this.playerPos).setY(this.playerPos.y + 0.04);
         this.scene.add(ring);
         this.deployables.push({
           id: `vyse_garden_${Date.now()}`,
@@ -18685,16 +18641,8 @@ export class TacticalGameEngine {
       case 'veto_c': {
         if (mode === 'secondary') return;
         const pos = this.computeSentinelFloorTarget(11.0);
-        const mesh = new THREE.Mesh(
-          new THREE.TorusGeometry(0.48, 0.1, 12, 24),
-          new THREE.MeshStandardMaterial({
-            color: 0x38bdf8,
-            emissive: 0x0284c7,
-            emissiveIntensity: 0.85,
-          })
-        );
-        mesh.rotation.x = Math.PI * 0.5;
-        mesh.position.copy(pos).setY(0.12);
+        const mesh = buildDeployableModel('veto_vortex', 0x38bdf8, 0x0284c7);
+        mesh.position.copy(pos).setY(pos.y + 0.04);
         this.scene.add(mesh);
         this.vetoCrosscutVortices.push({
           id: `vortex_${Date.now()}_${Math.random()}`,
@@ -18712,15 +18660,8 @@ export class TacticalGameEngine {
         // LMB overhand / RMB underhand Chokehold trap (deafen + 75 decay + snare)
         const dist = mode === 'secondary' ? 5.0 : 12.5;
         const pos = this.computeSentinelFloorTarget(dist);
-        const mesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.4, 0.45, 0.14, 16),
-          new THREE.MeshStandardMaterial({
-            color: 0x6366f1,
-            emissive: 0x4338ca,
-            emissiveIntensity: 0.7,
-          })
-        );
-        mesh.position.copy(pos).setY(0.08);
+        const mesh = buildDeployableModel('veto_chokehold', 0x6366f1, 0x4338ca);
+        mesh.position.copy(pos);
         this.scene.add(mesh);
         this.vetoChokeholdTraps.push({
           pos,
@@ -18738,15 +18679,8 @@ export class TacticalGameEngine {
         if (this.vetoInterceptorState) {
           this.disposeObj(this.vetoInterceptorState.mesh);
         }
-        const mesh = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.36, 1),
-          new THREE.MeshStandardMaterial({
-            color: 0x22d3ee,
-            emissive: 0x0891b2,
-            emissiveIntensity: 0.85,
-          })
-        );
-        mesh.position.copy(pos).setY(0.85);
+        const mesh = buildDeployableModel('veto_interceptor', 0x22d3ee, 0x0891b2);
+        mesh.position.copy(pos);
         this.scene.add(mesh);
         this.vetoInterceptorState = {
           pos,
@@ -18936,35 +18870,32 @@ export class TacticalGameEngine {
     if (hit) {
       return new THREE.Vector3(hit.point.x, 0, hit.point.z);
     }
+    const activeBounds = this.getActiveMapBounds();
     const horizDist = Math.min(maxDist, 5.5);
-    return new THREE.Vector3(
-      THREE.MathUtils.clamp(
-        this.playerPos.x - Math.sin(this.playerYaw) * horizDist,
-        MAP_BOUNDS.minX + 1.0,
-        MAP_BOUNDS.maxX - 1.0
-      ),
-      0,
-      THREE.MathUtils.clamp(
-        this.playerPos.z - Math.cos(this.playerYaw) * horizDist,
-        MAP_BOUNDS.minZ + 1.0,
-        MAP_BOUNDS.maxZ - 1.0
-      )
+    const tx = THREE.MathUtils.clamp(
+      this.playerPos.x - Math.sin(this.playerYaw) * horizDist,
+      activeBounds.minX + 1.0,
+      activeBounds.maxX - 1.0
     );
+    const tz = THREE.MathUtils.clamp(
+      this.playerPos.z - Math.cos(this.playerYaw) * horizDist,
+      activeBounds.minZ + 1.0,
+      activeBounds.maxZ - 1.0
+    );
+    const gy = this.getSupportHeight(tx, tz, this.playerPos.y + 2.0, 0.3);
+    return new THREE.Vector3(tx, Math.max(0, gy), tz);
   }
 
   private spawnSageBarrierWall(pos: THREE.Vector3, yaw: number) {
     const len = 7.2;
     const thick = 0.72;
     const height = 2.65;
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      emissive: 0x0284c7,
-      emissiveIntensity: 0.35,
-      roughness: 0.22,
-      metalness: 0.1,
-    });
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(len, height, thick), mat);
-    mesh.position.set(pos.x, height * 0.5, pos.z);
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(len, height, thick),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false })
+    );
+    mesh.add(buildAbilityWallModel('sage_ice', len, height, thick, 0x38bdf8, 0x0284c7));
+    mesh.position.set(pos.x, pos.y + height * 0.5, pos.z);
     mesh.rotation.y = yaw;
     this.scene.add(mesh);
 
@@ -18976,8 +18907,8 @@ export class TacticalGameEngine {
       colRef = {
         minX: pos.x - halfX,
         maxX: pos.x + halfX,
-        minY: 0,
-        maxY: height,
+        minY: pos.y,
+        maxY: pos.y + height,
         minZ: pos.z - halfZ,
         maxZ: pos.z + halfZ,
         isDynamicWall: true,
@@ -18985,6 +18916,7 @@ export class TacticalGameEngine {
         mesh,
       };
       this.map.staticColliders.push(colRef);
+      this.map.raycastMeshes.push(mesh);
     }
 
     this.sageActiveWalls.push({
@@ -19008,20 +18940,7 @@ export class TacticalGameEngine {
   ) {
     let mesh: THREE.Object3D;
     if (kind === 'cypher_tripwire' && posB) {
-      const mid = pos.clone().add(posB).multiplyScalar(0.5);
-      const len = pos.distanceTo(posB);
-      const beam = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.025, 0.025, len, 8),
-        new THREE.MeshBasicMaterial({
-          color: 0x38bdf8,
-          transparent: true,
-          opacity: 0.45,
-        })
-      );
-      beam.position.copy(mid);
-      beam.lookAt(posB);
-      beam.rotateX(Math.PI * 0.5);
-      mesh = beam;
+      mesh = buildCypherTripwireModel(pos, posB);
     } else {
       const color =
         kind === 'cypher_cage'
@@ -19029,17 +18948,15 @@ export class TacticalGameEngine {
           : kind === 'killjoy_nanoswarm'
           ? 0xfacc15
           : 0xc084fc;
-      mesh = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.26, 0.3, 0.12, 16),
-        new THREE.MeshStandardMaterial({
-          color,
-          emissive: color,
-          emissiveIntensity: 0.45,
-          transparent: true,
-          opacity: 0.55,
-        })
+      mesh = buildDeployableModel(
+        kind === 'cypher_cage'
+          ? 'cypher_cage'
+          : kind === 'killjoy_nanoswarm'
+          ? 'killjoy_nanoswarm'
+          : 'vyse_razorvine',
+        color
       );
-      mesh.position.copy(pos).setY(0.06);
+      mesh.position.copy(pos);
     }
     this.scene.add(mesh);
     this.sentinelRemoteDeployables.push({
@@ -19119,19 +19036,7 @@ export class TacticalGameEngine {
   }
 
   private spawnDeadlockBarrierMesh(pos: THREE.Vector3) {
-    const group = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      emissive: 0x0284c7,
-      emissiveIntensity: 0.4,
-      transparent: true,
-      opacity: 0.35,
-    });
-    const arm1 = new THREE.Mesh(new THREE.BoxGeometry(6.8, 2.2, 0.22), mat);
-    arm1.position.y = 1.1;
-    const arm2 = new THREE.Mesh(new THREE.BoxGeometry(0.22, 2.2, 6.8), mat);
-    arm2.position.y = 1.1;
-    group.add(arm1, arm2);
+    const group = buildDeployableModel('deadlock_barrier_mesh', 0x38bdf8, 0x0284c7);
     group.position.copy(pos);
     this.scene.add(group);
     this.deadlockBarrierMeshes.push({
@@ -19163,17 +19068,8 @@ export class TacticalGameEngine {
       }
     });
     if (hitId && hitActor) {
-      const mesh = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.48, 1.1, 8, 16),
-        new THREE.MeshStandardMaterial({
-          color: 0x38bdf8,
-          emissive: 0x0284c7,
-          emissiveIntensity: 0.7,
-          transparent: true,
-          opacity: 0.75,
-        })
-      );
-      mesh.position.copy(hitActor.pos).setY(1.0);
+      const mesh = buildDeployableModel('deadlock_cocoon', 0x38bdf8, 0x0284c7);
+      mesh.position.copy(hitActor.pos).setY(hitActor.pos.y + 1.0);
       this.scene.add(mesh);
       if (this.deadlockCocoonState) {
         this.disposeObj(this.deadlockCocoonState.mesh);
@@ -19274,21 +19170,13 @@ export class TacticalGameEngine {
     // 1. Sage C Barrier Orb preview mesh & active walls hardening (3.3s -> 400HP to 800HP)
     if (this.armedAbility?.abilityId === 'sage_c' && this.playerAlive) {
       if (!this.sageWallPreviewMesh) {
-        this.sageWallPreviewMesh = new THREE.Mesh(
-          new THREE.BoxGeometry(7.2, 2.65, 0.72),
-          new THREE.MeshBasicMaterial({
-            color: 0x38bdf8,
-            transparent: true,
-            opacity: 0.36,
-            wireframe: false,
-          })
-        );
+        this.sageWallPreviewMesh = buildAbilityWallModel('sage_ice', 7.2, 2.65, 0.72, 0x38bdf8, 0x0284c7, true);
         this.scene.add(this.sageWallPreviewMesh);
       }
       const placeDist = 4.5;
       this.sageWallPreviewMesh.position.set(
         this.playerPos.x - Math.sin(this.playerYaw) * placeDist,
-        1.325,
+        this.playerPos.y + 1.325,
         this.playerPos.z - Math.cos(this.playerYaw) * placeDist
       );
       this.sageWallPreviewMesh.rotation.y =
@@ -19315,9 +19203,13 @@ export class TacticalGameEngine {
       }
       if (w.life <= 0 || w.hp <= 0) {
         this.disposeObj(w.mesh);
-        if (w.colliderRef && this.map) {
-          const idx = this.map.staticColliders.indexOf(w.colliderRef);
-          if (idx >= 0) this.map.staticColliders.splice(idx, 1);
+        if (this.map) {
+          const rIdx = this.map.raycastMeshes.indexOf(w.mesh as THREE.Mesh);
+          if (rIdx >= 0) this.map.raycastMeshes.splice(rIdx, 1);
+          if (w.colliderRef) {
+            const idx = this.map.staticColliders.indexOf(w.colliderRef);
+            if (idx >= 0) this.map.staticColliders.splice(idx, 1);
+          }
         }
         this.sageActiveWalls.splice(i, 1);
       }
@@ -19587,17 +19479,8 @@ export class TacticalGameEngine {
             st.triggered = true;
             st.wallTimer = SENTINEL_CONSTANTS.vyse.shearWallDurationSec;
             this.disposeObj(st.mesh);
-            const wallMesh = new THREE.Mesh(
-              new THREE.BoxGeometry(5.5, 2.5, 0.55),
-              new THREE.MeshStandardMaterial({
-                color: 0x7e22ce,
-                emissive: 0x581c87,
-                emissiveIntensity: 0.5,
-                metalness: 0.75,
-                roughness: 0.25,
-              })
-            );
-            wallMesh.position.set(st.pos.x, 1.25, st.pos.z);
+            const wallMesh = buildAbilityWallModel('vyse_shear_wall', 5.5, 2.5, 0.55, 0x7e22ce, 0x581c87);
+            wallMesh.position.set(st.pos.x, st.pos.y + 1.25, st.pos.z);
             wallMesh.rotation.y = st.yaw;
             this.scene.add(wallMesh);
             st.mesh = wallMesh;
@@ -19771,15 +19654,16 @@ export class TacticalGameEngine {
       _vecA.set(0, 0, 0).addScaledVector(_forward, -moveZ).addScaledVector(_right, moveX);
       if (_vecA.lengthSq() > 0.001) {
         _vecA.normalize();
+        const activeBounds = this.getActiveMapBounds();
         this.astraCamPos.x = THREE.MathUtils.clamp(
           this.astraCamPos.x + _vecA.x * 24.0 * dt,
-          MAP_BOUNDS.minX + 1.5,
-          MAP_BOUNDS.maxX - 1.5
+          activeBounds.minX + 1.5,
+          activeBounds.maxX - 1.5
         );
         this.astraCamPos.z = THREE.MathUtils.clamp(
           this.astraCamPos.z + _vecA.z * 24.0 * dt,
-          MAP_BOUNDS.minZ + 1.5,
-          MAP_BOUNDS.maxZ - 1.5
+          activeBounds.minZ + 1.5,
+          activeBounds.maxZ - 1.5
         );
       }
       this.camera.position.set(this.astraCamPos.x, 19.5, this.astraCamPos.z);
@@ -19797,13 +19681,12 @@ export class TacticalGameEngine {
       return;
     }
 
-    // Controlled Initiator Drone / Creature POV movement (freezes player body & moves drone)
+    // Controlled Initiator Drone / Creature POV movement (freezes player body & moves drone safely in 3D bounds)
     if (this.controlledDrone && this.playerAlive) {
       const dr = this.controlledDrone;
-      const moveX = (this.isActionHeld('moveRight') ? 1 : 0) - (this.isActionHeld('moveLeft') ? 1 : 0);
-      const moveZ = (this.isActionHeld('moveBackward') ? 1 : 0) - (this.isActionHeld('moveForward') ? 1 : 0);
-      _forward.set(-Math.sin(dr.yaw), 0, -Math.cos(dr.yaw));
-      _right.set(Math.cos(dr.yaw), 0, -Math.sin(dr.yaw));
+      const moveRight = (this.isActionHeld('moveRight') ? 1 : 0) - (this.isActionHeld('moveLeft') ? 1 : 0);
+      const moveForward = (this.isActionHeld('moveForward') ? 1 : 0) - (this.isActionHeld('moveBackward') ? 1 : 0);
+      const climb = (this.isActionHeld('jump') ? 1 : 0) - (this.isActionHeld('crouch') ? 1 : 0);
 
       const spd =
         dr.kind === 'sova_c'
@@ -19814,34 +19697,22 @@ export class TacticalGameEngine {
           ? INITIATOR_CONSTANTS.gekko.thrashSpeed
           : INITIATOR_CONSTANTS.tejo.droneSpeed;
 
-      _vecA.set(0, 0, 0);
-      if (dr.kind === 'skye_q') {
-        // Skye Q Trailblazer moves forward primarily on W (or WASD) and steers with mouse
-        if (moveZ < 0) _vecA.addScaledVector(_forward, 1);
-        else if (moveZ > 0) _vecA.addScaledVector(_forward, -0.45);
-        if (moveX !== 0) _vecA.addScaledVector(_right, moveX * 0.55);
-      } else {
-        _vecA.addScaledVector(_forward, -moveZ).addScaledVector(_right, moveX);
-      }
-      if (_vecA.lengthSq() > 0.001) {
-        _vecA.normalize();
-        this.moveAndSlide(dr.pos, _vecA.x * spd * dt, _vecA.z * spd * dt, 0.42);
-      }
-
-      const groundY = this.getSupportHeight(dr.pos.x, dr.pos.z, dr.pos.y + 1.0, 0.35);
-      if (dr.kind === 'sova_c') {
-        // Sova Owl Drone: Space ascends, Ctrl descends (true 3D flight!)
-        const climb = (this.isActionHeld('jump') ? 1 : 0) - (this.isActionHeld('crouch') ? 1 : 0);
-        dr.pos.y = THREE.MathUtils.clamp(dr.pos.y + climb * 6.5 * dt, groundY + 0.65, groundY + 7.5);
-      } else if (dr.kind === 'tejo_c') {
-        dr.pos.y = groundY + 0.85;
-      } else {
-        dr.pos.y = groundY + 0.68;
-      }
-      dr.pos.x = THREE.MathUtils.clamp(dr.pos.x, MAP_BOUNDS.minX + 1.0, MAP_BOUNDS.maxX - 1.0);
-      dr.pos.z = THREE.MathUtils.clamp(dr.pos.z, MAP_BOUNDS.minZ + 1.0, MAP_BOUNDS.maxZ - 1.0);
+      stepControlledDronePhysics(
+        {
+          kind: dr.kind,
+          pos: dr.pos,
+          yaw: dr.yaw,
+          moveForward,
+          moveRight,
+          climb,
+          speed: spd,
+          dt,
+        },
+        this.buildDroneWorldAdapter()
+      );
       dr.mesh.position.copy(dr.pos);
       dr.mesh.rotation.y = dr.yaw;
+      animateAbilityObject(dr.mesh, dt, performance.now() * 0.001);
 
       // Override camera to drone POV
       this.camera.position.copy(dr.pos);
@@ -19897,6 +19768,76 @@ export class TacticalGameEngine {
 
     if (this.sprintTimer > 0) this.sprintTimer = Math.max(0, this.sprintTimer - dt);
     if (this.teleporterCooldown > 0) this.teleporterCooldown = Math.max(0, this.teleporterCooldown - dt);
+    if (this.ropeCooldown > 0) this.ropeCooldown = Math.max(0, this.ropeCooldown - dt);
+
+    // Active Yellow Ascender Rope / Zipline Traversal (bypasses gravity & chasm clamping so Fracture chasms cross smoothly)
+    if (this.activeRope) {
+      const stepRes = stepRopeTraversal(
+        this.activeRope.rope,
+        this.activeRope.t,
+        {
+          forward: this.isActionHeld('moveForward'),
+          back: this.isActionHeld('moveBackward'),
+          left: this.isActionHeld('moveLeft'),
+          right: this.isActionHeld('moveRight'),
+          shift: isWalking,
+          lookYaw: this.playerYaw,
+          lookPitch: this.playerPitch,
+        },
+        dt
+      );
+      this.activeRope.t = stepRes.t;
+      this.playerPos.set(stepRes.pos.x, stepRes.pos.y, stepRes.pos.z);
+      this.playerVel.set(0, 0, 0);
+      this.playerGrounded = false;
+
+      if (stepRes.speed > 0.5 && !isWalking) {
+        this.ropeSoundTimer -= dt;
+        if (this.ropeSoundTimer <= 0) {
+          audioEngine.playFootstep('metal', 0, 0, false);
+          this.ropeSoundTimer = this.activeRope.rope.kind === 'zipline' ? 0.22 : 0.34;
+        }
+      }
+
+      if (stepRes.dismounted) {
+        this.activeRope = null;
+        this.ropeCooldown = 0.3;
+        if (this.driveArena) {
+          const gy = this.driveArena.physics.getGroundHeight(
+            this.playerPos.x,
+            this.playerPos.z,
+            this.playerPos.y + 0.65,
+            0.85
+          );
+          if (gy !== null) {
+            this.playerPos.y = gy;
+            this.playerGrounded = true;
+          }
+        }
+        this.lastSafePlayerPos.copy(this.playerPos);
+        this.hasLastSafePlayerPos = true;
+        audioEngine.playUiClick(false);
+      }
+
+      this.camera.position.set(
+        this.playerPos.x,
+        this.playerPos.y + this.eyeHeight,
+        this.playerPos.z
+      );
+      _euler.set(
+        THREE.MathUtils.clamp(this.playerPitch + this.recoilPitchKick, -Math.PI * 0.48, Math.PI * 0.48),
+        this.playerYaw + this.recoilYawKick,
+        this.cameraRecoilRoll,
+        'YXZ'
+      );
+      this.camera.quaternion.setFromEuler(_euler);
+      if (this.viewModelCamera) {
+        this.viewModelCamera.position.copy(this.camera.position);
+        this.viewModelCamera.quaternion.copy(this.camera.quaternion);
+        this.viewModelCamera.updateMatrixWorld();
+      }
+      return;
+    }
 
     if (this.neonSlideTimer > 0) {
       this.playerVel.x = this.neonSlideDir.x * DUELIST_CONSTANTS.neon.slideSpeed;
@@ -20166,17 +20107,39 @@ export class TacticalGameEngine {
       }
     }
 
-    // Bind One-Way Teleporters
-    if (this.teleporterCooldown <= 0 && this.map.teleporters.length > 0 && this.phase !== 'buy') {
+    // Bind One-Way Teleporters (works in Combat, Planted, Deathmatch & Practice; respects 3D elevation)
+    if (
+      this.teleporterCooldown <= 0 &&
+      this.map.teleporters.length > 0 &&
+      (this.phase !== 'buy' || this.mode !== 'tactical')
+    ) {
       for (const tp of this.map.teleporters) {
-        if (Math.hypot(this.playerPos.x - tp.fromX, this.playerPos.z - tp.fromZ) <= tp.radius) {
-          this.playerPos.set(tp.toX, 0.05, tp.toZ);
+        const horizDist = Math.hypot(this.playerPos.x - tp.fromX, this.playerPos.z - tp.fromZ);
+        const vertOk = tp.fromY === undefined || Math.abs(this.playerPos.y - tp.fromY) <= 2.6;
+        if (horizDist <= tp.radius && vertOk) {
+          let destY = tp.toY ?? 0.06;
+          if (this.driveArena) {
+            const gY = this.driveArena.physics.getGroundHeight(tp.toX, tp.toZ, destY + 0.65, 0.85);
+            if (gY !== null) destY = gY + 0.02;
+          }
+          this.activeRope = null;
+          this.playerPos.set(tp.toX, destY, tp.toZ);
           this.lastSafePlayerPos.copy(this.playerPos);
           this.hasLastSafePlayerPos = true;
           this.playerYaw = tp.toYaw;
           this.playerVel.set(0, 0, 0);
-          this.teleporterCooldown = 1.4;
+          this.playerGrounded = true;
+          this.teleporterCooldown = 1.25;
           audioEngine.playAbility('dash');
+          audioEngine.playUiClick(true);
+          this.botSoundSystem.emit(
+            'ability',
+            'player',
+            this.playerTeam,
+            { x: tp.toX, y: destY, z: tp.toZ },
+            performance.now() * 0.001,
+            45.0
+          );
           break;
         }
       }
@@ -20276,6 +20239,76 @@ export class TacticalGameEngine {
       this.viewModelCamera.quaternion.copy(this.camera.quaternion);
       this.viewModelCamera.updateMatrixWorld();
     }
+  }
+
+  private tryGrabNearestRope(): boolean {
+    const ropes = this.map?.ropes;
+    if (!ropes || ropes.length === 0) return false;
+    const cand = findNearestGrabbableRope(this.playerPos, ropes);
+    if (!cand) return false;
+    this.activeRope = { rope: cand.rope, t: cand.t };
+    this.playerVel.set(0, 0, 0);
+    this.playerGrounded = false;
+    this.ropeSoundTimer = 0.1;
+    audioEngine.playUiClick(true);
+    this.emitHud();
+    return true;
+  }
+
+  private detachFromRope(withJump: boolean) {
+    if (!this.activeRope) return;
+    const { rope, t } = this.activeRope;
+    this.activeRope = null;
+    this.ropeCooldown = 0.28;
+    this.playerGrounded = false;
+
+    if (!withJump) {
+      if (t <= 0.08 && rope.startExit) {
+        this.playerPos.set(rope.startExit.x, rope.startExit.y, rope.startExit.z);
+      } else if (t >= 0.92 && rope.endExit) {
+        this.playerPos.set(rope.endExit.x, rope.endExit.y, rope.endExit.z);
+      }
+      this.playerVel.set(0, 0, 0);
+      if (this.driveArena) {
+        const gy = this.driveArena.physics.getGroundHeight(
+          this.playerPos.x,
+          this.playerPos.z,
+          this.playerPos.y + 0.55,
+          0.7
+        );
+        if (gy !== null && Math.abs(gy - this.playerPos.y) <= 0.65) {
+          this.playerPos.y = gy;
+          this.playerGrounded = true;
+          this.lastSafePlayerPos.copy(this.playerPos);
+          this.hasLastSafePlayerPos = true;
+        }
+      }
+    } else {
+      const fwdX = -Math.sin(this.playerYaw);
+      const fwdZ = -Math.cos(this.playerYaw);
+      this.playerVel.set(fwdX * 3.4, JUMP_VELOCITY * 0.88, fwdZ * 3.4);
+    }
+    audioEngine.playUiClick(false);
+    this.emitHud();
+  }
+
+  private computeInteractPrompt(): string | null {
+    if (this.myRole !== 'player' || !this.playerAlive) return null;
+    if (this.activeRope) {
+      return this.activeRope.rope.kind === 'zipline'
+        ? 'ジップラインを離す（W/S 移動 · Space ジャンプ）'
+        : 'ロープを離す（W 上昇 / S 下降 · Shift 静音）';
+    }
+    const ropes = this.map?.ropes;
+    if (ropes && ropes.length > 0) {
+      const cand = findNearestGrabbableRope(this.playerPos, ropes);
+      if (cand) {
+        return cand.rope.kind === 'zipline'
+          ? `${cand.rope.labelJa}につかまる（向こう岸へ渡る）`
+          : `${cand.rope.labelJa}につかまる（上り下り）`;
+      }
+    }
+    return null;
   }
 
   private constrainTeleportDestination(
@@ -20390,6 +20423,11 @@ export class TacticalGameEngine {
         }
       }
       this.customAbilities?.resolveWallCollision(pos, radius);
+      (this.driveArena?.traversalVisuals ?? this.map?.traversalVisuals)?.resolveDoorCollisions(
+        pos,
+        radius,
+        capsuleHeight
+      );
       return;
     }
 
@@ -21069,9 +21107,7 @@ export class TacticalGameEngine {
         );
       }
       if (this.actionProgress >= 1) {
-        const site = this.map.sites.find(
-          (s) => Math.hypot(this.playerPos.x - s.x, this.playerPos.z - s.z) <= s.radius
-        );
+        const site = findPlantSiteAt(this.playerPos.x, this.playerPos.z, this.map.sites);
         if (this.isMultiplayer) {
           const groundY = this.resolveSpikeGroundY(
             this.playerPos.x,
@@ -21165,7 +21201,7 @@ export class TacticalGameEngine {
   }
 
   private completeSoloSpikePlant(pos: THREE.Vector3, planterName = 'ATTACKER') {
-    const site = this.map.sites.find((s) => Math.hypot(pos.x - s.x, pos.z - s.z) <= s.radius);
+    const site = findPlantSiteAt(pos.x, pos.z, this.map.sites);
     this.spikeSite = site ? site.id : 'A';
     this.spikeState = 'planted';
     this.currentRoundSpikePlanted = true;
@@ -23551,13 +23587,13 @@ export class TacticalGameEngine {
       }
     }
 
+    const animNowSec = performance.now() * 0.001;
     for (let i = this.slowFields.length - 1; i >= 0; i--) {
       const f = this.slowFields[i];
       f.life -= dt;
+      animateAbilityObject(f.mesh, dt, animNowSec);
       if (f.life <= 0) {
-        this.scene.remove(f.mesh);
-        f.mesh.geometry.dispose();
-        (f.mesh.material as THREE.Material).dispose();
+        this.disposeObj(f.mesh);
         this.slowFields.splice(i, 1);
       }
     }
@@ -23566,10 +23602,9 @@ export class TacticalGameEngine {
       this.reconWaveTimer -= dt;
       const scale = 1 + (0.85 - Math.max(0, this.reconWaveTimer)) * 48;
       this.reconWaveMesh.scale.set(scale, scale, scale);
+      animateAbilityObject(this.reconWaveMesh, dt, animNowSec);
       if (this.reconWaveTimer <= 0) {
-        this.scene.remove(this.reconWaveMesh);
-        this.reconWaveMesh.geometry.dispose();
-        (this.reconWaveMesh.material as THREE.Material).dispose();
+        this.disposeObj(this.reconWaveMesh);
         this.reconWaveMesh = null;
       }
     }
@@ -23684,6 +23719,8 @@ export class TacticalGameEngine {
         p.pos.add(stepVec);
       }
       p.mesh.position.copy(p.pos);
+      orientAbilityProjectileAlongVelocity(p.mesh, p.pos, p.vel);
+      animateAbilityObject(p.mesh, dt, animNowSec);
 
       // Phoenix Blaze (C): wall-piercing flame builder spawns continuous flame wall segments
       if (p.isBlazeWallBuilder) {
@@ -23742,10 +23779,11 @@ export class TacticalGameEngine {
         continue;
       }
 
+      const activeBounds = this.getActiveMapBounds();
       const groundY = this.getSupportHeight(p.pos.x, p.pos.z, p.pos.y + 0.6, 0.12);
       const hitFloor = !p.piercesWalls && p.pos.y <= groundY + 0.14;
-      const hitWallX = p.pos.x <= MAP_BOUNDS.minX + 0.5 || p.pos.x >= MAP_BOUNDS.maxX - 0.5;
-      const hitWallZ = p.pos.z <= MAP_BOUNDS.minZ + 0.5 || p.pos.z >= MAP_BOUNDS.maxZ - 0.5;
+      const hitWallX = p.pos.x <= activeBounds.minX + 0.5 || p.pos.x >= activeBounds.maxX - 0.5;
+      const hitWallZ = p.pos.z <= activeBounds.minZ + 0.5 || p.pos.z >= activeBounds.maxZ - 0.5;
       const hitWall = (!p.piercesWalls && (hitWallX || hitWallZ || hitMapSurface)) || (p.piercesWalls && (hitWallX || hitWallZ));
 
       // Sticky Raze Blast Pack sticks to first surface hit
@@ -24087,10 +24125,7 @@ export class TacticalGameEngine {
           if (this.viperOrbState) {
             this.disposeObj(this.viperOrbState.mesh);
           }
-          const emitterMesh = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.24, 0.28, 0.18, 14),
-            new THREE.MeshStandardMaterial({ color: 0x16a34a, emissive: 0x22c55e, emissiveIntensity: 0.85 })
-          );
+          const emitterMesh = buildDeployableModel('viper_orb', 0x16a34a, 0x22c55e);
           emitterMesh.position.copy(land);
           this.scene.add(emitterMesh);
           this.viperOrbState = {
@@ -24299,8 +24334,7 @@ export class TacticalGameEngine {
       // Neon Fast Lane (C): fade opacity smoothly over final 2.0s
       if (cw.fadeDuration && cw.life < cw.fadeDuration) {
         const fadeRatio = Math.max(0, cw.life / cw.fadeDuration);
-        const mat = cw.mesh.material as THREE.MeshStandardMaterial;
-        mat.opacity = 0.92 * fadeRatio;
+        setAbilityObjectOpacity(cw.mesh, fadeRatio);
       }
       if (cw.dps > 0 || cw.healsOwner) {
         cw.tickAccum += dt;
@@ -24643,11 +24677,13 @@ export class TacticalGameEngine {
             sk.pos.addScaledVector(sk.vel, dt);
           }
         }
-        if (sk.pos.x <= MAP_BOUNDS.minX + 1 || sk.pos.x >= MAP_BOUNDS.maxX - 1) sk.vel.x *= -1;
-        if (sk.pos.z <= MAP_BOUNDS.minZ + 1 || sk.pos.z >= MAP_BOUNDS.maxZ - 1) sk.vel.z *= -1;
+        const activeBounds = this.getActiveMapBounds();
+        if (sk.pos.x <= activeBounds.minX + 1 || sk.pos.x >= activeBounds.maxX - 1) sk.vel.x *= -1;
+        if (sk.pos.z <= activeBounds.minZ + 1 || sk.pos.z >= activeBounds.maxZ - 1) sk.vel.z *= -1;
         sk.pos.y = this.getSupportHeight(sk.pos.x, sk.pos.z, sk.pos.y + 1.0, 0.35);
         sk.mesh.position.copy(sk.pos);
         sk.mesh.rotation.y = Math.atan2(-sk.vel.x, -sk.vel.z);
+        animateAbilityObject(sk.mesh, dt, animNowSec);
         if (sk.life <= 0) {
           this.disposeObj(sk.mesh);
           this.seekers.splice(i, 1);
@@ -24678,6 +24714,8 @@ export class TacticalGameEngine {
         sk.pos.addScaledVector(sk.vel, dt);
         sk.pos.y = this.getSupportHeight(sk.pos.x, sk.pos.z, sk.pos.y + 1.0, 0.35);
         sk.mesh.position.copy(sk.pos);
+        sk.mesh.rotation.y = Math.atan2(-sk.vel.x, -sk.vel.z);
+        animateAbilityObject(sk.mesh, dt, animNowSec);
         if (sk.life <= 0) {
           this.disposeObj(sk.mesh);
           this.seekers.splice(i, 1);
@@ -24720,6 +24758,8 @@ export class TacticalGameEngine {
         sk.pos.addScaledVector(sk.vel, dt);
         sk.pos.y = this.getSupportHeight(sk.pos.x, sk.pos.z, sk.pos.y + 1.0, 0.35);
         sk.mesh.position.copy(sk.pos);
+        sk.mesh.rotation.y = Math.atan2(-sk.vel.x, -sk.vel.z);
+        animateAbilityObject(sk.mesh, dt, animNowSec);
         if (sk.life <= 0) {
           this.disposeObj(sk.mesh);
           this.seekers.splice(i, 1);
@@ -24738,7 +24778,7 @@ export class TacticalGameEngine {
             sk.wingmanTaskTimer = (sk.wingmanTaskTimer ?? 3.5) - dt;
             if (sk.wingmanTaskTimer <= 0) {
               if (sk.wingmanTask === 'plant' && this.spikeState === 'carried') {
-                this.completeSoloSpikePlant(sk.wingmanTaskPos.clone(), 'WINGMAN');
+                this.completeSoloSpikePlant(sk.wingmanTaskPos.clone(), 'ウィングマン');
               } else if (sk.wingmanTask === 'defuse' && this.spikeState === 'planted') {
                 this.spikeState = 'defused';
                 this.matchSpikeDefuses += 1;
@@ -24753,6 +24793,8 @@ export class TacticalGameEngine {
           }
           sk.pos.y = this.getSupportHeight(sk.pos.x, sk.pos.z, sk.pos.y + 1.0, 0.35);
           sk.mesh.position.copy(sk.pos);
+          sk.mesh.rotation.y = Math.atan2(-sk.vel.x, -sk.vel.z);
+          animateAbilityObject(sk.mesh, dt, animNowSec);
           if (sk.life <= 0) {
             if (sk.ownerIsLocal) this.spawnGekkoRecoveryOrb(sk.pos.clone(), 'Q');
             this.disposeObj(sk.mesh);
@@ -24787,11 +24829,14 @@ export class TacticalGameEngine {
         if (target) {
           sk.vel.copy(target.pos.clone().sub(sk.pos).setY(0).normalize()).multiplyScalar(11.0);
         }
+        const activeBounds = this.getActiveMapBounds();
         sk.pos.addScaledVector(sk.vel, dt);
-        if (sk.pos.x <= MAP_BOUNDS.minX + 1 || sk.pos.x >= MAP_BOUNDS.maxX - 1) sk.vel.x *= -1;
-        if (sk.pos.z <= MAP_BOUNDS.minZ + 1 || sk.pos.z >= MAP_BOUNDS.maxZ - 1) sk.vel.z *= -1;
+        if (sk.pos.x <= activeBounds.minX + 1 || sk.pos.x >= activeBounds.maxX - 1) sk.vel.x *= -1;
+        if (sk.pos.z <= activeBounds.minZ + 1 || sk.pos.z >= activeBounds.maxZ - 1) sk.vel.z *= -1;
         sk.pos.y = this.getSupportHeight(sk.pos.x, sk.pos.z, sk.pos.y + 1.0, 0.35);
         sk.mesh.position.copy(sk.pos);
+        sk.mesh.rotation.y = Math.atan2(-sk.vel.x, -sk.vel.z);
+        animateAbilityObject(sk.mesh, dt, animNowSec);
         if (sk.life <= 0) {
           if (sk.ownerIsLocal) this.spawnGekkoRecoveryOrb(sk.pos.clone(), 'Q');
           this.disposeObj(sk.mesh);
@@ -24831,12 +24876,15 @@ export class TacticalGameEngine {
         this.seekers.splice(i, 1);
         continue;
       }
+      const activeBounds = this.getActiveMapBounds();
       sk.pos.addScaledVector(sk.vel, dt);
-      if (sk.pos.x <= MAP_BOUNDS.minX + 1 || sk.pos.x >= MAP_BOUNDS.maxX - 1) sk.vel.x *= -1;
-      if (sk.pos.z <= MAP_BOUNDS.minZ + 1 || sk.pos.z >= MAP_BOUNDS.maxZ - 1) sk.vel.z *= -1;
-      sk.pos.x = THREE.MathUtils.clamp(sk.pos.x, MAP_BOUNDS.minX + 1, MAP_BOUNDS.maxX - 1);
-      sk.pos.z = THREE.MathUtils.clamp(sk.pos.z, MAP_BOUNDS.minZ + 1, MAP_BOUNDS.maxZ - 1);
+      if (sk.pos.x <= activeBounds.minX + 1 || sk.pos.x >= activeBounds.maxX - 1) sk.vel.x *= -1;
+      if (sk.pos.z <= activeBounds.minZ + 1 || sk.pos.z >= activeBounds.maxZ - 1) sk.vel.z *= -1;
+      sk.pos.x = THREE.MathUtils.clamp(sk.pos.x, activeBounds.minX + 1, activeBounds.maxX - 1);
+      sk.pos.z = THREE.MathUtils.clamp(sk.pos.z, activeBounds.minZ + 1, activeBounds.maxZ - 1);
       sk.mesh.position.copy(sk.pos);
+      sk.mesh.rotation.y = Math.atan2(-sk.vel.x, -sk.vel.z);
+      animateAbilityObject(sk.mesh, dt, animNowSec);
       if (sk.life <= 0) {
         if (sk.damage > 0) this.detonateShock(sk.pos, sk.ownerTeam, sk.ownerName, sk.damage, sk.radius, 0xf97316);
         if (sk.recoverableKey && sk.ownerIsLocal) {
@@ -25413,7 +25461,7 @@ export class TacticalGameEngine {
             : 1;
           return {
             key: ab.key,
-            name: ab.name,
+            name: ab.nameJa,
             charges,
             maxCharges: Math.max(1, ab.maxCharges),
             ready: charges > 0,
@@ -25533,6 +25581,8 @@ export class TacticalGameEngine {
         this.magAmmo[wId] === 0 &&
         !this.isReloading,
       nearbyDroppedWeapon,
+      interactPrompt: this.computeInteractPrompt(),
+      onRope: Boolean(this.activeRope),
       blindFlash: this.blindFlash,
       blindFlashAgentId: this.blindFlashAgentId,
       healFlash: this.healFlash,
