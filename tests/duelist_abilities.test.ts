@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { AGENTS_DATA } from '../src/game/agentsData';
 import { getAbilitySpec } from '../src/game/abilityCatalog';
 import {
+  computePhoenixCurveballVelocity,
   DUELIST_AGENT_IDS,
   DUELIST_ABILITY_CONTROLS,
   DUELIST_CONSTANTS,
@@ -177,5 +178,43 @@ describe('Patch 13.11 Duelist Roster (9 Agents)', () => {
     assert.equal(getAbilitySpec('iso_q', 'smoke').blocksBullets, true);
     assert.equal(getAbilitySpec('iso_q', 'smoke').duration, 5.5);
     assert.equal(getAbilitySpec('hush_x', 'recon').mechanic, 'levitate_vortex');
+  });
+
+  it('curves Phoenix Curveball crisply left (LMB) and right (RMB) around corners', () => {
+    const simulate = (curveSign: -1 | 1, yawRad: number) => {
+      const fx = -Math.sin(yawRad);
+      const fz = -Math.cos(yawRad);
+      const rx = -fz;
+      const rz = fx;
+      let x = 0;
+      let z = 0;
+      const dt = 0.01;
+      const steps = Math.round(DUELIST_CONSTANTS.phoenix.curveballFuseSec / dt);
+      for (let i = 1; i <= steps; i++) {
+        const v = computePhoenixCurveballVelocity({
+          curveSign,
+          elapsedSec: i * dt,
+          baseForwardX: fx,
+          baseForwardZ: fz,
+          baseVelY: 2.5,
+        });
+        x += v.vx * dt;
+        z += v.vz * dt;
+      }
+      const forwardDisp = x * fx + z * fz;
+      const lateralDisp = x * rx + z * rz;
+      return { forwardDisp, lateralDisp };
+    };
+
+    for (const yaw of [0, Math.PI * 0.37, -Math.PI * 0.72]) {
+      const left = simulate(-1, yaw);
+      const right = simulate(1, yaw);
+      // Both clear a corner forward (~3.5-5.0m) and curve strongly (>4.5m) to their respective side
+      assert.ok(left.forwardDisp > 3.0 && left.forwardDisp < 5.5, `left forward=${left.forwardDisp}`);
+      assert.ok(left.lateralDisp < -4.5, `left lateral=${left.lateralDisp}`);
+      assert.ok(right.forwardDisp > 3.0 && right.forwardDisp < 5.5, `right forward=${right.forwardDisp}`);
+      assert.ok(right.lateralDisp > 4.5, `right lateral=${right.lateralDisp}`);
+      assert.ok(Math.abs(left.lateralDisp + right.lateralDisp) < 1e-6);
+    }
   });
 });

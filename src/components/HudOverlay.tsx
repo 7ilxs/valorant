@@ -270,28 +270,31 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
   const showCombatReport = settings?.showCombatReport !== false;
 
   return (
-    <div
-      className="pointer-events-none fixed inset-0 z-20 overflow-hidden"
-      style={{ opacity: Math.max(0.7, Math.min(1, hudOpacity)) }}
-    >
-      {/* Screen Flashes & Ability Fullscreen VFX */}
-      {showPlayerHud && hud.damageFlash > 0 && (
-        <div
-          className="fixed inset-0"
-          style={{
-            background: `radial-gradient(circle, transparent 46%, rgba(255, 50, 68, ${
-              hud.damageFlash * 0.56
-            }) 100%)`,
-          }}
-        />
-      )}
+    <>
       {showPlayerHud && hud.blindFlash > 0 && (
-        <ValorantFlashScreenOverlay
-          blindFlash={hud.blindFlash}
-          agentId={hud.blindFlashAgentId}
-          mode={settings?.flashScreenMode ?? 'full'}
-        />
+        <div className="pointer-events-none fixed inset-0 z-[21] overflow-hidden">
+          <ValorantFlashScreenOverlay
+            blindFlash={hud.blindFlash}
+            agentId={hud.blindFlashAgentId}
+            mode={settings?.flashScreenMode ?? 'full'}
+          />
+        </div>
       )}
+      <div
+        className="pointer-events-none fixed inset-0 z-20 overflow-hidden"
+        style={{ opacity: Math.max(0.7, Math.min(1, hudOpacity)) }}
+      >
+        {/* Screen Flashes & Ability Fullscreen VFX */}
+        {showPlayerHud && hud.damageFlash > 0 && (
+          <div
+            className="fixed inset-0"
+            style={{
+              background: `radial-gradient(circle, transparent 46%, rgba(255, 50, 68, ${
+                hud.damageFlash * 0.56
+              }) 100%)`,
+            }}
+          />
+        )}
       {/* Task 1: 視界悪化 (Nearsight) — darkens everything beyond a 5m radius around the player */}
       {showPlayerHud && hud.nearsightActive && (
         <div
@@ -3116,7 +3119,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           </div>
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 };
 

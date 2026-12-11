@@ -501,3 +501,57 @@ export function getNeonOverdriveDamage(hitZone: 'head' | 'body' | 'limb'): numbe
   if (hitZone === 'limb') return DUELIST_CONSTANTS.neon.overdriveLegDmg;
   return DUELIST_CONSTANTS.neon.overdriveBodyDmg;
 }
+
+export interface PhoenixCurveballVelocityInput {
+  /** -1 = left curve (LMB), +1 = right curve (RMB) */
+  curveSign: -1 | 1;
+  /** Seconds elapsed since launch (0 .. curveballFuseSec) */
+  elapsedSec: number;
+  /** Normalized horizontal forward direction on XZ plane */
+  baseForwardX: number;
+  baseForwardZ: number;
+  /** Initial vertical velocity component (m/s) */
+  baseVelY?: number;
+}
+
+/**
+ * Pure helper: computes authentic VALORANT Phoenix Curveball (E) 3D velocity.
+ * Short forward clearance (~0.11s / ~1.9m) followed by a crisp ~104° snap left (LMB)
+ * or right (RMB) in the horizontal plane regardless of vertical camera pitch.
+ */
+export function computePhoenixCurveballVelocity(
+  input: PhoenixCurveballVelocityInput
+): { vx: number; vy: number; vz: number; angleRad: number } {
+  const horizLen = Math.hypot(input.baseForwardX, input.baseForwardZ);
+  const fx = horizLen > 1e-5 ? input.baseForwardX / horizLen : 0;
+  const fz = horizLen > 1e-5 ? input.baseForwardZ / horizLen : -1;
+  // Right-handed Y-up basis: Right = Forward x Up = (-fz, 0, fx)
+  const rx = -fz;
+  const rz = fx;
+
+  const t = Math.max(0, input.elapsedSec);
+  const leadSec = 0.11;
+  const turnDurSec = 0.32;
+  const maxTurnRad = Math.PI * 0.58; // ~104.4 deg tight corner hook
+  const horizSpeed = 17.5;
+
+  const s = Math.max(0, Math.min(1, (t - leadSec) / turnDurSec));
+  const ease = s * s * (3 - 2 * s);
+  const angleRad = input.curveSign * maxTurnRad * ease;
+
+  const cosA = Math.cos(angleRad);
+  const sinA = Math.sin(angleRad);
+  const dirX = cosA * fx + sinA * rx;
+  const dirZ = cosA * fz + sinA * rz;
+
+  const baseVy = input.baseVelY ?? 0;
+  const vy = baseVy * (1 - 0.65 * ease);
+
+  return {
+    vx: dirX * horizSpeed,
+    vy,
+    vz: dirZ * horizSpeed,
+    angleRad,
+  };
+}
+

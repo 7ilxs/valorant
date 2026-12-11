@@ -69,6 +69,7 @@ export interface DamageCalculationResult {
 export const STATUS_CONSTANTS = {
   BLIND_FACING_DURATION_SEC: 2.0,
   BLIND_LOOK_AWAY_DURATION_SEC: 0.5,
+  BLIND_FADEOUT_DURATION_SEC: 0.5,
   BLIND_FACING_DOT_THRESHOLD: 0.25,
   NEARSIGHT_VISIBILITY_METERS: 5.0,
   NEARSIGHT_MAX_SIGHT_METERS: 5.0,
@@ -172,6 +173,87 @@ export function applyBlindStatus(
   if (durationSec <= 0) return;
   state.blindTimer = Math.max(state.blindTimer, durationSec);
   state.blindMaxDuration = Math.max(0.5, durationSec);
+}
+
+/**
+ * Local player fullscreen flashblind state:
+ * Holds vision completely blinded (`intensity === peakIntensity`) for the ENTIRE
+ * specified duration (`holdTimer`), and ONLY begins fading out over `fadeDuration`
+ * AFTER `holdTimer` reaches 0.
+ */
+export interface PlayerBlindFlashState {
+  holdTimer: number;
+  fadeTimer: number;
+  fadeDuration: number;
+  peakIntensity: number;
+  intensity: number;
+}
+
+export function createInitialBlindFlashState(): PlayerBlindFlashState {
+  return {
+    holdTimer: 0,
+    fadeTimer: 0,
+    fadeDuration: STATUS_CONSTANTS.BLIND_FADEOUT_DURATION_SEC,
+    peakIntensity: 0,
+    intensity: 0,
+  };
+}
+
+export function clearBlindFlashState(state: PlayerBlindFlashState): void {
+  state.holdTimer = 0;
+  state.fadeTimer = 0;
+  state.fadeDuration = STATUS_CONSTANTS.BLIND_FADEOUT_DURATION_SEC;
+  state.peakIntensity = 0;
+  state.intensity = 0;
+}
+
+export function triggerBlindFlashState(
+  state: PlayerBlindFlashState,
+  holdDurationSec: number,
+  peakIntensity = 1.0,
+  fadeDurationSec: number = STATUS_CONSTANTS.BLIND_FADEOUT_DURATION_SEC
+): void {
+  if (holdDurationSec <= 0) return;
+  const clampedPeak = Math.max(0, Math.min(1, peakIntensity));
+  const safeFade = Math.max(0.05, fadeDurationSec);
+  if (state.intensity <= 0 || clampedPeak >= state.peakIntensity) {
+    state.peakIntensity = clampedPeak;
+    state.holdTimer = Math.max(state.holdTimer, holdDurationSec);
+    state.fadeDuration = safeFade;
+    state.fadeTimer = safeFade;
+    state.intensity = state.peakIntensity;
+  } else {
+    // Already under a stronger full blind: extend hold time without lowering peak opacity
+    state.holdTimer = Math.max(state.holdTimer, holdDurationSec);
+    state.fadeTimer = Math.max(state.fadeTimer, state.fadeDuration);
+    state.intensity = state.peakIntensity;
+  }
+}
+
+export function stepBlindFlashState(state: PlayerBlindFlashState, dt: number): number {
+  if (dt <= 0) return state.intensity;
+  if (state.holdTimer > 0) {
+    state.holdTimer -= dt;
+    if (state.holdTimer >= 0) {
+      state.intensity = state.peakIntensity;
+      return state.intensity;
+    }
+    const overflow = -state.holdTimer;
+    state.holdTimer = 0;
+    state.fadeTimer = Math.max(0, state.fadeTimer - overflow);
+  } else if (state.fadeTimer > 0) {
+    state.fadeTimer = Math.max(0, state.fadeTimer - dt);
+  }
+
+  if (state.fadeTimer > 0 && state.fadeDuration > 0) {
+    state.intensity = state.peakIntensity * Math.max(0, Math.min(1, state.fadeTimer / state.fadeDuration));
+  } else {
+    state.holdTimer = 0;
+    state.fadeTimer = 0;
+    state.peakIntensity = 0;
+    state.intensity = 0;
+  }
+  return state.intensity;
 }
 
 /**

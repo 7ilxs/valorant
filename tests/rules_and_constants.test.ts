@@ -36,10 +36,14 @@ import {
   applySlowStatus,
   applySuppressStatus,
   applyVulnerableStatus,
+  clearBlindFlashState,
   computeDamageWithArmorSplit,
   computeFlashBlindDuration,
+  createInitialBlindFlashState,
   createInitialStatusState,
+  stepBlindFlashState,
   tickCharacterStatusState,
+  triggerBlindFlashState,
 } from '../src/game/systems/statusEffects.ts';
 
 function baseFlowInputs(overrides: Partial<ScreenFlowInputs> = {}): ScreenFlowInputs {
@@ -268,6 +272,31 @@ describe('Combat Damage Split & 7+2 Status Effects', () => {
     );
     assert.equal(turned.isFacing, false);
     assert.equal(turned.durationSec, STATUS_CONSTANTS.BLIND_LOOK_AWAY_DURATION_SEC);
+  });
+
+  it('holds full 1.0 flashblind opacity for the entire specified duration and fades out only after it ends', () => {
+    const flash = createInitialBlindFlashState();
+    triggerBlindFlashState(flash, 1.5, 1.0, 0.5);
+    assert.equal(flash.intensity, 1.0);
+
+    // Throughout the full 1.5s duration, intensity MUST remain strictly 1.0 (no premature fadeout)
+    assert.equal(stepBlindFlashState(flash, 0.5), 1.0);
+    assert.equal(stepBlindFlashState(flash, 0.5), 1.0);
+    assert.equal(stepBlindFlashState(flash, 0.49), 1.0);
+    assert.equal(stepBlindFlashState(flash, 0.01), 1.0);
+
+    // Only AFTER 1.5s finishes does fadeout begin over the 0.5s fade window
+    const midFade = stepBlindFlashState(flash, 0.25);
+    assert.ok(midFade > 0.45 && midFade < 0.55, `Expected ~0.5 mid-fade, got ${midFade}`);
+
+    const afterFade = stepBlindFlashState(flash, 0.25);
+    assert.equal(afterFade, 0);
+
+    // Reset works cleanly
+    triggerBlindFlashState(flash, 2.25, 1.0, 0.5);
+    clearBlindFlashState(flash);
+    assert.equal(flash.intensity, 0);
+    assert.equal(flash.holdTimer, 0);
   });
 
   it('applies decay floor at 1 HP and restores after timer, and enforces slow/concuss/suppress', () => {

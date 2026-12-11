@@ -178,12 +178,18 @@ import {
   updateScopedTextureAnisotropy,
 } from './webglUtils';
 import {
+  clearBlindFlashState,
   computeFlashBlindDuration,
+  createInitialBlindFlashState,
+  PlayerBlindFlashState,
   STATUS_CONSTANTS,
+  stepBlindFlashState,
+  triggerBlindFlashState,
 } from './systems/statusEffects';
 import { MATCH_RULE_CONSTANTS } from './systems/matchRules';
 import { globalMapMarkerRegistry } from './systems/mapMarkers';
 import {
+  computePhoenixCurveballVelocity,
   DUELIST_CONSTANTS,
   getDuelistControlConfig,
   getJettKnifeDamage,
@@ -285,6 +291,10 @@ interface ActiveProjectile {
   holdKeyToGuide?: 'ability1' | 'fire';
   recastGuided?: boolean;
   curveLateral?: number;
+  curveAge?: number;
+  curveBaseForwardX?: number;
+  curveBaseForwardZ?: number;
+  curveBaseVelY?: number;
   maxAirTimeBeforeDrop?: number;
   airTime?: number;
   droppedStraight?: boolean;
@@ -404,6 +414,13 @@ interface ActiveSeeker {
   warnTimer?: number;
   isYoruDecoy?: boolean;
   dormant?: boolean;
+  decoyModel?: AgentModelBundle;
+  decoyWeaponId?: WeaponId;
+  decoyYaw?: number;
+  decoyWalkPhase?: number;
+  decoyIdleOffset?: number;
+  decoyFlashWindup?: number;
+  decoyFlinchTimer?: number;
   hp?: number;
   maxHp?: number;
   deployableId?: string;
@@ -874,6 +891,7 @@ export class TacticalGameEngine {
   private hitmarkerTimer = 0;
   private damageFlash = 0;
   private blindFlash = 0;
+  private blindFlashState: PlayerBlindFlashState = createInitialBlindFlashState();
   private blindFlashAgentId: AgentId | null = null;
   private healFlash = 0;
   private killStreakBanner: HudSnapshot['killStreakBanner'] = null;
@@ -5787,8 +5805,7 @@ export class TacticalGameEngine {
     this.inspectTimer = 0;
     this.isAds = false;
     this.damageFlash = 0;
-    this.blindFlash = 0;
-    this.blindFlashAgentId = null;
+    this.clearPlayerBlindFlash();
     this.healFlash = 0;
     this.inSmokeIntensity = 0;
     this.dashSpeedEffect = 0;
@@ -7864,14 +7881,32 @@ export class TacticalGameEngine {
       audioEngine.playAbility('shock');
     } else if (abilityId === 'phoenix_e') {
       // LMB left curve / RMB right curve, wall non-piercing, 0.6s fuse -> 1.5s red flash
-      this.spawnProjectile('flash', this.playerPos, lookDir, 22.0, this.playerTeam, 'YOU', spec, 0.0, true, 'E', 'phoenix');
+      const curveSign: -1 | 1 = button === 'primary' ? -1 : 1;
+      const baseForwardX = -Math.sin(this.playerYaw);
+      const baseForwardZ = -Math.cos(this.playerYaw);
+      const baseVelY = THREE.MathUtils.clamp(lookDir.y, -0.42, 0.42) * 12.0;
+      const initCurve = computePhoenixCurveballVelocity({
+        curveSign,
+        elapsedSec: 0,
+        baseForwardX,
+        baseForwardZ,
+        baseVelY,
+      });
+      const horizDir = new THREE.Vector3(baseForwardX, 0, baseForwardZ).normalize();
+      this.spawnProjectile('flash', this.playerPos, horizDir, 17.5, this.playerTeam, 'YOU', spec, 0.0, true, 'E', 'phoenix');
       const proj = this.projectiles[this.projectiles.length - 1];
       if (proj) {
         proj.abilityId = 'phoenix_e';
-        proj.vel.copy(lookDir).multiplyScalar(22.0);
+        proj.pos.copy(this.camera.position).addScaledVector(horizDir, 0.55);
+        proj.mesh.position.copy(proj.pos);
+        proj.vel.set(initCurve.vx, initCurve.vy, initCurve.vz);
         proj.gravity = 0;
         proj.life = DUELIST_CONSTANTS.phoenix.curveballFuseSec;
-        proj.curveLateral = button === 'primary' ? -1 : 1;
+        proj.curveLateral = curveSign;
+        proj.curveAge = 0;
+        proj.curveBaseForwardX = baseForwardX;
+        proj.curveBaseForwardZ = baseForwardZ;
+        proj.curveBaseVelY = baseVelY;
         proj.bouncesLeft = 0;
         proj.guided = false;
       }
@@ -9906,6 +9941,36 @@ export class TacticalGameEngine {
     });
   }
 
+  private getYoruDecoyWeaponId(ownerIsLocal: boolean, overrideWeaponId?: WeaponId): WeaponId {
+    if (overrideWeaponId && overrideWeaponId !== 'knife') return overrideWeaponId;
+    if (ownerIsLocal) {
+      const cur = this.getCurrentWeaponId();
+      if (cur && cur !== 'knife') return cur;
+      return this.primaryWeapon ?? this.secondaryWeapon ?? 'vandal';
+    }
+    return 'vandal';
+  }
+
+  private buildYoruDecoyModel(
+    ownerTeam: Team,
+    depId: string,
+    weaponId: WeaponId
+  ): AgentModelBundle {
+    const model = buildAgentModel(ownerTeam, 'yoru', this.textures, {
+      textureScope: 'match',
+      priority: AssetPriority.HIGH,
+      enemyHighlightConfig: this.buildEnemyHighlightConfig(),
+      useTrainingBot: false,
+    });
+    this.tintActorByPerspective(model, ownerTeam);
+    model.setWeapon?.(weaponId);
+    model.root.userData.deployableId = depId;
+    model.root.traverse((obj) => {
+      obj.userData.deployableId = depId;
+    });
+    return model;
+  }
+
   private spawnYoruDecoy(
     originPos: THREE.Vector3,
     yaw: number,
@@ -9913,28 +9978,41 @@ export class TacticalGameEngine {
     ownerName: string,
     spec: AbilitySpec,
     dormant: boolean,
-    ownerIsLocal: boolean
+    ownerIsLocal: boolean,
+    weaponOverride?: WeaponId
   ) {
-    const root = new THREE.Group();
-    const body = new THREE.Mesh(
-      dormant ? new THREE.SphereGeometry(0.32, 12, 10) : new THREE.CapsuleGeometry(0.32, 1.05, 6, 10),
-      new THREE.MeshStandardMaterial({
-        color: 0x3b82f6,
-        emissive: 0x1d4ed8,
-        emissiveIntensity: 0.55,
-        transparent: true,
-        opacity: dormant ? 0.85 : 0.92,
-      })
-    );
-    body.position.y = dormant ? 0.35 : 0.95;
     const depId = `seeker_yoru_decoy_${Date.now()}_${Math.floor(Math.random() * 999)}`;
-    body.userData.deployableId = depId;
-    root.add(body);
+    const weaponId = this.getYoruDecoyWeaponId(ownerIsLocal, weaponOverride);
     const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)).normalize();
     const start = originPos.clone().addScaledVector(fwd, 1.25);
     start.y = this.getSupportHeight(start.x, start.z, originPos.y + 1.5, 0.35);
+
+    let root: THREE.Group;
+    let decoyModel: AgentModelBundle | undefined;
+    if (dormant) {
+      root = new THREE.Group();
+      const orb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.32, 12, 10),
+        new THREE.MeshStandardMaterial({
+          color: 0x3b82f6,
+          emissive: 0x1d4ed8,
+          emissiveIntensity: 0.6,
+          transparent: true,
+          opacity: 0.85,
+        })
+      );
+      orb.position.y = 0.35;
+      orb.userData.deployableId = depId;
+      root.userData.deployableId = depId;
+      root.add(orb);
+    } else {
+      decoyModel = this.buildYoruDecoyModel(ownerTeam, depId, weaponId);
+      root = decoyModel.root;
+    }
+
     root.position.copy(start);
     root.rotation.y = yaw;
+    root.scale.set(1, 1, 1);
     this.scene.add(root);
     this.seekers.push({
       mesh: root,
@@ -9950,6 +10028,11 @@ export class TacticalGameEngine {
       abilityId: 'yoru_c',
       isYoruDecoy: true,
       dormant,
+      decoyModel,
+      decoyWeaponId: weaponId,
+      decoyYaw: yaw,
+      decoyWalkPhase: 0,
+      decoyIdleOffset: Math.random() * 10,
       hp: DUELIST_CONSTANTS.yoru.fakeoutHp,
       maxHp: DUELIST_CONSTANTS.yoru.fakeoutHp,
       deployableId: depId,
@@ -9987,24 +10070,27 @@ export class TacticalGameEngine {
     const eye = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
     const look = this.getPlayerLookDir();
 
-    // 1. Activate dormant Fakeout decoy (RMB placement -> F starts 10s straight walk)
+    // 1. Activate dormant Fakeout decoy (RMB placement -> F starts 10s straight walk with full Yoru 3D model)
     const dormantDecoy = this.seekers.find((sk) => sk.isYoruDecoy && sk.dormant && sk.ownerIsLocal);
     if (dormantDecoy) {
       dormantDecoy.dormant = false;
       dormantDecoy.life = DUELIST_CONSTANTS.yoru.fakeoutDurationSec;
-      // Switch visual from orb to full humanoid decoy silhouette
       this.disposeObj(dormantDecoy.mesh);
-      const root = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.32, 1.05, 6, 10),
-        new THREE.MeshStandardMaterial({ color: 0x3b82f6, emissive: 0x1d4ed8, emissiveIntensity: 0.55 })
-      );
-      body.position.y = 0.95;
-      body.userData.deployableId = dormantDecoy.deployableId;
-      root.add(body);
-      root.position.copy(dormantDecoy.pos);
-      this.scene.add(root);
-      dormantDecoy.mesh = root;
+      const depId = dormantDecoy.deployableId || `seeker_yoru_decoy_${Date.now()}`;
+      dormantDecoy.deployableId = depId;
+      const weaponId = this.getYoruDecoyWeaponId(Boolean(dormantDecoy.ownerIsLocal), dormantDecoy.decoyWeaponId);
+      const model = this.buildYoruDecoyModel(dormantDecoy.ownerTeam, depId, weaponId);
+      const yaw = dormantDecoy.decoyYaw ?? Math.atan2(-dormantDecoy.vel.x, -dormantDecoy.vel.z);
+      dormantDecoy.decoyYaw = yaw;
+      dormantDecoy.decoyWeaponId = weaponId;
+      dormantDecoy.decoyModel = model;
+      dormantDecoy.decoyWalkPhase = 0;
+      dormantDecoy.decoyIdleOffset = Math.random() * 10;
+      model.root.position.copy(dormantDecoy.pos);
+      model.root.rotation.y = yaw;
+      model.root.scale.set(1, 1, 1);
+      this.scene.add(model.root);
+      dormantDecoy.mesh = model.root;
       audioEngine.playAbility('recon');
       this.emitHud();
       return true;
@@ -10726,8 +10812,7 @@ export class TacticalGameEngine {
         this.playerHinderTimer = 0;
         this.playerVulnerableTimer = 0;
         this.playerDisarmPrimaryTimer = 0;
-        this.blindFlash = 0;
-        this.blindFlashAgentId = null;
+        this.clearPlayerBlindFlash();
         this.healFlash = 0.9;
       }
       this.spawnImpact(pos.clone().setY(1.2), spec.color);
@@ -10782,13 +10867,19 @@ export class TacticalGameEngine {
       this.spawnTurret(pos, yaw, casterTeam, casterName, spec, isLocal);
       audioEngine.playAbility('recon');
     } else if (mech === 'seeker') {
-      const count = spec.seekerCount || 1;
-      for (let sIdx = 0; sIdx < count; sIdx++) {
-        const spreadAngle = count > 1 ? (sIdx - (count - 1) / 2) * 0.35 : 0;
-        const sDir = dir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), spreadAngle).normalize();
-        this.spawnSeeker(pos, sDir, casterTeam, casterName, spec, isLocal, spec.recoverableOrb ? sourceKey : undefined);
+      if (abilityId === 'yoru_c') {
+        const casterActor = this.actors.find((a) => a.name === casterName);
+        this.spawnYoruDecoy(pos, yaw, casterTeam, casterName, spec, false, isLocal, casterActor?.weaponId);
+        audioEngine.playAbility('recon');
+      } else {
+        const count = spec.seekerCount || 1;
+        for (let sIdx = 0; sIdx < count; sIdx++) {
+          const spreadAngle = count > 1 ? (sIdx - (count - 1) / 2) * 0.35 : 0;
+          const sDir = dir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), spreadAngle).normalize();
+          this.spawnSeeker(pos, sDir, casterTeam, casterName, spec, isLocal, spec.recoverableOrb ? sourceKey : undefined);
+        }
+        audioEngine.playAbility('recon');
       }
-      audioEngine.playAbility('recon');
     } else if (mech === 'trap_slow') {
       const forwardPos = pos.clone().addScaledVector(new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), 4.5);
       forwardPos.y = 0;
@@ -10897,8 +10988,7 @@ export class TacticalGameEngine {
     } else if (mech === 'happy_campus') {
       this.customAbilities?.spawnHappyCampus(pos, casterTeam);
       if (isLocal) {
-        this.blindFlash = 0;
-        this.blindFlashAgentId = null;
+        this.clearPlayerBlindFlash();
         this.healFlash = 0.7;
       }
       audioEngine.playAbility('heal');
@@ -11302,8 +11392,7 @@ export class TacticalGameEngine {
           this.playerVel.y = 0;
         }
         if (spec.applyBlind) {
-          this.blindFlash = Math.max(this.blindFlash, 0.9);
-          if (casterAgentId) this.blindFlashAgentId = casterAgentId;
+          this.applyPlayerBlindFlash(spec.applyBlind, 1.0, casterAgentId ?? null);
         }
         if (spec.applyDecay && this.hp > 1) {
           const drop = Math.min(this.hp - 1, spec.applyDecay);
@@ -12454,10 +12543,18 @@ export class TacticalGameEngine {
             }
           }
         }
-        const hitDepId = hit.object.userData?.deployableId as string | undefined;
+        const hitDepId = this.findDeployableIdFromObject(hit.object);
         if (hitDepId) {
-          this.damageDeployable(hitDepId, cfg.damageBody);
-          this.hitmarker = 'body';
+          const hitDecoy = this.seekers.find((s) => s.deployableId === hitDepId && s.isYoruDecoy && !s.dormant);
+          if (hitDecoy) {
+            impactMaterial = 'flesh';
+            const hitZoneDecoy = (hit.object.userData?.hitZone as 'head' | 'body' | 'limb') || 'body';
+            this.ballisticFx?.spawnHitEffect(endPoint, hitNormal, this.camera.position, hitZoneDecoy === 'head');
+            this.hitmarker = hitZoneDecoy === 'head' ? 'head' : 'body';
+          } else {
+            this.hitmarker = 'body';
+          }
+          this.damageDeployable(hitDepId, cfg.damageBody, this.playerPos, this.playerTeam);
           this.hitmarkerTimer = 0.14;
         }
       }
@@ -12523,6 +12620,18 @@ export class TacticalGameEngine {
       cur = cur.parent;
     }
     return null;
+  }
+
+  private findDeployableIdFromObject(obj: THREE.Object3D): string | undefined {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      const directId = cur.userData?.deployableId as string | undefined;
+      if (directId) return directId;
+      const seeker = this.seekers.find((s) => s.mesh === cur || s.decoyModel?.root === cur);
+      if (seeker?.deployableId) return seeker.deployableId;
+      cur = cur.parent;
+    }
+    return undefined;
   }
 
   private createCrossedTracerGeometry(halfWidth: number): THREE.BufferGeometry {
@@ -13898,26 +14007,61 @@ export class TacticalGameEngine {
     return sy > -4.0 ? sy : 0;
   }
 
-  private damageDeployable(deployableId: string, damage: number) {
+  private damageDeployable(
+    deployableId: string,
+    damage: number,
+    attackerPos?: THREE.Vector3,
+    attackerTeam?: Team
+  ) {
     // Also support destroying Boom Bot / Yoru Decoy seekers & Yoru Gatecrash orb
     const skIdx = this.seekers.findIndex((s) => s.deployableId === deployableId);
     if (skIdx >= 0) {
       const sk = this.seekers[skIdx];
+      if (sk.isYoruDecoy) {
+        // Already winding up its flash burst — ignore duplicate hits
+        if ((sk.decoyFlashWindup ?? 0) > 0) return;
+        if (sk.dormant) {
+          sk.hp = (sk.hp ?? DUELIST_CONSTANTS.yoru.fakeoutHp) - damage;
+          this.spawnImpact(sk.pos.clone().setY(sk.pos.y + 0.5), 0x38bdf8);
+          if (sk.hp <= 0) {
+            this.disposeObj(sk.mesh);
+            this.seekers.splice(skIdx, 1);
+          }
+          return;
+        }
+        // Active Yoru Fakeout: when shot by an enemy, immediately stop, turn toward the shooter,
+        // charge for fakeoutFlashDelaySec (0.5s), and detonate the configured flash!
+        if (!attackerTeam || attackerTeam !== sk.ownerTeam) {
+          sk.hp = 0;
+          sk.vel.set(0, 0, 0);
+          sk.decoyFlashWindup = DUELIST_CONSTANTS.yoru.fakeoutFlashDelaySec;
+          sk.decoyFlinchTimer = 0.28;
+          sk.decoyModel?.triggerHitFlash?.();
+          if (attackerPos) {
+            const dx = attackerPos.x - sk.pos.x;
+            const dz = attackerPos.z - sk.pos.z;
+            if (Math.hypot(dx, dz) > 0.05) {
+              sk.decoyYaw = Math.atan2(-dx, -dz);
+              sk.mesh.rotation.y = sk.decoyYaw;
+            }
+          }
+          // Attach visible blue flash-charge telegraph sphere at head height
+          const chargeOrb = new THREE.Mesh(
+            new THREE.SphereGeometry(0.26, 12, 10),
+            new THREE.MeshBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: 0.92 })
+          );
+          chargeOrb.position.set(0, 1.48, -0.22);
+          chargeOrb.name = 'yoru_decoy_flash_charge';
+          sk.mesh.add(chargeOrb);
+          this.spawnImpact(sk.pos.clone().setY(sk.pos.y + 1.4), 0x3b82f6, 1.3);
+          audioEngine.playUiClick(true);
+        }
+        return;
+      }
+
       sk.hp = (sk.hp ?? 60) - damage;
       this.spawnImpact(sk.pos.clone().setY(sk.pos.y + 0.6), 0x38bdf8);
       if (sk.hp <= 0) {
-        if (sk.isYoruDecoy) {
-          // Yoru C Fakeout: when destroyed by enemy, after 0.5s delay explodes into 1.75s blue flash!
-          this.scheduleDelayedExplosion(
-            DUELIST_CONSTANTS.yoru.fakeoutFlashDelaySec,
-            sk.pos.clone().setY(sk.pos.y + 1.2),
-            'yoru_decoy_flash',
-            sk.ownerTeam,
-            sk.ownerName,
-            getAbilitySpec('yoru_c', 'flash'),
-            'yoru'
-          );
-        }
         this.disposeObj(sk.mesh);
         this.seekers.splice(skIdx, 1);
       }
@@ -14108,8 +14252,8 @@ export class TacticalGameEngine {
       if (this.hitmarkerTimer <= 0) this.hitmarker = 'none';
     }
     if (this.damageFlash > 0) this.damageFlash = Math.max(0, this.damageFlash - dt * 2.2);
-    if (this.blindFlash > 0) {
-      this.blindFlash = Math.max(0, this.blindFlash - dt * 0.42);
+    if (this.blindFlash > 0 || this.blindFlashState.holdTimer > 0 || this.blindFlashState.fadeTimer > 0) {
+      this.blindFlash = stepBlindFlashState(this.blindFlashState, dt);
       if (this.blindFlash <= 0) this.blindFlashAgentId = null;
     }
     if (this.healFlash > 0) this.healFlash = Math.max(0, this.healFlash - dt * 1.4);
@@ -15059,8 +15203,9 @@ export class TacticalGameEngine {
       this.actors.forEach((b) => {
         if (!b.alive || b.team === eye.ownerTeam) return;
         const d = b.pos.distanceTo(eye.pos);
-        if (d < 34 && this.hasLineOfSight(b.pos, eye.pos)) {
-          const toEye = eye.pos.clone().sub(b.pos).setY(0).normalize();
+        const botEye = new THREE.Vector3(b.pos.x, b.pos.y + (b.crouching ? 1.05 : 1.55), b.pos.z);
+        if (d < 36 && this.hasPointLineOfSight(botEye, eye.pos, true)) {
+          const toEye = eye.pos.clone().sub(botEye).normalize();
           const bFwd = new THREE.Vector3(-Math.sin(b.yaw), 0, -Math.cos(b.yaw));
           if (bFwd.dot(toEye) > 0.25) {
             b.nearsightTimer = Math.max(b.nearsightTimer ?? 0, 0.28);
@@ -15068,8 +15213,8 @@ export class TacticalGameEngine {
         }
       });
       if (this.playerAlive && this.playerTeam !== eye.ownerTeam && this.playerAbilityImmuneTimer <= 0) {
-        const pd = this.playerPos.distanceTo(eye.pos);
-        if (pd < 34 && this.hasLineOfSight(this.playerPos, eye.pos)) {
+        const pd = this.camera.position.distanceTo(eye.pos);
+        if (pd < 36 && this.hasPointLineOfSight(this.camera.position, eye.pos, true)) {
           const toEye = eye.pos.clone().sub(this.camera.position).normalize();
           const camDir = this.getPlayerLookDir();
           if (camDir.dot(toEye) > 0.22) {
@@ -16472,7 +16617,9 @@ export class TacticalGameEngine {
     // Count blinded enemies before/after flash to play Skye's signature confirmation audio & HUD banner!
     let hitEnemies = 0;
     this.actors.forEach((b) => {
-      if (b.alive && b.team !== p.ownerTeam && b.pos.distanceTo(p.pos) < 26 && this.hasLineOfSight(b.pos, p.pos)) {
+      if (!b.alive || b.team === p.ownerTeam) return;
+      const botEye = new THREE.Vector3(b.pos.x, b.pos.y + (b.crouching ? 1.05 : 1.55), b.pos.z);
+      if (botEye.distanceTo(p.pos) < 55 && this.hasPointLineOfSight(botEye, p.pos, true)) {
         hitEnemies += 1;
       }
     });
@@ -17896,6 +18043,7 @@ export class TacticalGameEngine {
       this.playerDetainTimer = 0;
       this.playerDeafenTimer = 0;
       this.deadlockGravNetTrapped = false;
+      this.clearPlayerBlindFlash();
       audioEngine.playAbility('shock');
       this.emitHud();
       return;
@@ -19474,18 +19622,13 @@ export class TacticalGameEngine {
         ar.flashingTimer -= dt;
         if (ar.flashingTimer <= 0) {
           ar.rearmCd = SENTINEL_CONSTANTS.vyse.arcRoseCooldownSec;
-          this.forEachEnemyActor((_, a) => {
-            if (!a.alive) return;
-            if (
-              a.pos.distanceTo(ar.pos) <= 28.0 &&
-              this.hasLineOfSight(ar.pos, a.pos.clone().setY(1.2))
-            ) {
-              a.blindTimer = Math.max(
-                a.blindTimer ?? 0,
-                SENTINEL_CONSTANTS.vyse.arcRoseBlindSec
-              );
-            }
-          });
+          this.detonateFlash(
+            ar.pos,
+            0xa855f7,
+            SENTINEL_CONSTANTS.vyse.arcRoseBlindSec,
+            undefined,
+            'vyse'
+          );
           audioEngine.playAbility('flash');
         }
       }
@@ -21265,6 +21408,30 @@ export class TacticalGameEngine {
         });
       }
     }
+    // Active enemy Yoru Fakeout decoys look identical to a real Yoru player so bots spot them as enemies
+    for (const sk of this.seekers) {
+      if (
+        !sk.isYoruDecoy ||
+        sk.dormant ||
+        (sk.decoyFlashWindup ?? 0) > 0 ||
+        sk.ownerTeam === bot.team ||
+        !sk.deployableId
+      ) {
+        continue;
+      }
+      const dist = bot.pos.distanceTo(sk.pos);
+      if (
+        dist < Math.min(30, maxSight) &&
+        this.isTargetInBotPerception(bot, sk.pos, dist) &&
+        this.hasLineOfSight(bot.pos, sk.pos)
+      ) {
+        visible.push({
+          id: sk.deployableId,
+          pos: { x: sk.pos.x, y: sk.pos.y, z: sk.pos.z },
+          isSpikeCarrier: false,
+        });
+      }
+    }
     return visible;
   }
 
@@ -22056,12 +22223,21 @@ export class TacticalGameEngine {
 
   private findBestTargetForBot(
     bot: ActorEntity
-  ): { id: string; pos: THREE.Vector3; isPlayer: boolean; crouching: boolean } | null {
+  ): {
+    id: string;
+    pos: THREE.Vector3;
+    isPlayer: boolean;
+    crouching: boolean;
+    isDecoy?: boolean;
+    deployableId?: string;
+  } | null {
     let best: {
       id: string;
       pos: THREE.Vector3;
       isPlayer: boolean;
       crouching: boolean;
+      isDecoy?: boolean;
+      deployableId?: string;
       dist: number;
     } | null = null;
 
@@ -22099,6 +22275,36 @@ export class TacticalGameEngine {
         best = { id: other.id, pos: other.pos, isPlayer: false, crouching: other.crouching, dist };
       }
     }
+
+    // Active enemy Yoru Fakeout decoys are indistinguishable from real players and draw enemy bot fire
+    for (const sk of this.seekers) {
+      if (
+        !sk.isYoruDecoy ||
+        sk.dormant ||
+        (sk.decoyFlashWindup ?? 0) > 0 ||
+        sk.ownerTeam === bot.team ||
+        !sk.deployableId
+      ) {
+        continue;
+      }
+      const dist = bot.pos.distanceTo(sk.pos);
+      if (
+        dist < Math.min(30, maxSight) &&
+        (!best || dist < best.dist) &&
+        this.isTargetInBotPerception(bot, sk.pos, dist) &&
+        this.hasLineOfSight(bot.pos, sk.pos)
+      ) {
+        best = {
+          id: sk.deployableId,
+          pos: sk.pos,
+          isPlayer: false,
+          crouching: false,
+          isDecoy: true,
+          deployableId: sk.deployableId,
+          dist,
+        };
+      }
+    }
     return best;
   }
 
@@ -22108,43 +22314,110 @@ export class TacticalGameEngine {
     fromZ: number,
     toX: number,
     toY: number,
-    toZ: number
+    toZ: number,
+    smokeScale = 0.9,
+    endMargin = 0.14
   ): boolean {
     _vecA.set(fromX, fromY, fromZ);
     _vecB.set(toX, toY, toZ);
     _dir.subVectors(_vecB, _vecA);
     const dist = _dir.length();
-    if (dist < 0.2) return true;
+    if (dist < Math.max(0.25, endMargin + 0.08)) return true;
     _dir.divideScalar(dist);
 
-    for (const smoke of this.smokes) {
-      _vecC.subVectors(smoke.pos, _vecA);
-      const proj = THREE.MathUtils.clamp(_vecC.dot(_dir), 0, dist);
-      const cx = _vecA.x + _dir.x * proj;
-      const cy = _vecA.y + _dir.y * proj;
-      const cz = _vecA.z + _dir.z * proj;
-      if (Math.hypot(cx - smoke.pos.x, cy - smoke.pos.y, cz - smoke.pos.z) < smoke.radius * 0.9) {
-        return false;
+    if (smokeScale > 0) {
+      for (const smoke of this.smokes) {
+        _vecC.subVectors(smoke.pos, _vecA);
+        const proj = THREE.MathUtils.clamp(_vecC.dot(_dir), 0, dist);
+        const cx = _vecA.x + _dir.x * proj;
+        const cy = _vecA.y + _dir.y * proj;
+        const cz = _vecA.z + _dir.z * proj;
+        if (Math.hypot(cx - smoke.pos.x, cy - smoke.pos.y, cz - smoke.pos.z) < smoke.radius * smokeScale) {
+          return false;
+        }
       }
     }
 
+    const rayFar = Math.max(0.05, dist - endMargin);
     if (this.driveArena) {
-      const hit = this.driveArena.physics.raycast(_vecA, _dir, dist - 0.14);
+      const hit = this.driveArena.physics.raycast(_vecA, _dir, rayFar);
       if (hit) return false;
     } else {
       _raycaster.set(_vecA, _dir);
-      _raycaster.far = dist - 0.12;
+      _raycaster.far = rayFar;
       if (_raycaster.intersectObjects(this.map.raycastMeshes, false).length > 0) {
         return false;
       }
     }
     if (this.curtainWalls.length > 0) {
       _raycaster.set(_vecA, _dir);
-      _raycaster.far = dist;
+      _raycaster.far = rayFar;
       const cwMeshes = this.curtainWalls.map((w) => w.mesh);
       if (_raycaster.intersectObjects(cwMeshes, false).length > 0) return false;
     }
     return true;
+  }
+
+  /**
+   * Exact 3D point-to-point Line-of-Sight check (no automatic +1.55m Y offset on endpoints).
+   * Used for airborne flashes, Reyna Leer, Skye Hawk, Gekko Dizzy, etc. so elevated orbs
+   * never raycast into ceilings/doorframes and never self-occlude on nearby surfaces.
+   */
+  private hasPointLineOfSight(
+    eyePos: THREE.Vector3,
+    targetPoint: THREE.Vector3,
+    forFlash = false
+  ): boolean {
+    const smokeScale = forFlash ? 0.55 : 0.9;
+    const endMargin = forFlash ? 0.36 : 0.14;
+    if (
+      this.hasLineOfSightRay(
+        eyePos.x,
+        eyePos.y,
+        eyePos.z,
+        targetPoint.x,
+        targetPoint.y,
+        targetPoint.z,
+        smokeScale,
+        endMargin
+      )
+    ) {
+      return true;
+    }
+    if (!forFlash) return false;
+    // Small clearance fallback for flashes popping right beside a floor, curb, or corner lip
+    if (
+      this.hasLineOfSightRay(
+        eyePos.x,
+        eyePos.y,
+        eyePos.z,
+        targetPoint.x,
+        targetPoint.y + 0.22,
+        targetPoint.z,
+        smokeScale,
+        endMargin
+      )
+    ) {
+      return true;
+    }
+    const dx = eyePos.x - targetPoint.x;
+    const dy = eyePos.y - targetPoint.y;
+    const dz = eyePos.z - targetPoint.z;
+    const len = Math.hypot(dx, dy, dz);
+    if (len > 0.6) {
+      const pull = 0.35 / len;
+      return this.hasLineOfSightRay(
+        eyePos.x,
+        eyePos.y,
+        eyePos.z,
+        targetPoint.x + dx * pull,
+        targetPoint.y + dy * pull,
+        targetPoint.z + dz * pull,
+        smokeScale,
+        0.16
+      );
+    }
+    return false;
   }
 
   /**
@@ -22167,7 +22440,7 @@ export class TacticalGameEngine {
 
   private updateBotFiring(
     bot: ActorEntity,
-    target: { id: string; pos: THREE.Vector3; isPlayer: boolean },
+    target: { id: string; pos: THREE.Vector3; isPlayer: boolean; isDecoy?: boolean; deployableId?: string },
     dt: number,
     isBotMoving = false,
     movementSpread = 0
@@ -22342,6 +22615,9 @@ export class TacticalGameEngine {
     if ((botMods?.spreadMult ?? 1.0) > 1.05) {
       hitChance *= 0.68;
     }
+    if (target.isDecoy) {
+      hitChance = Math.max(hitChance, 0.62);
+    }
 
     if (Math.random() < hitChance) {
       const hsRate = target.isPlayer
@@ -22370,6 +22646,8 @@ export class TacticalGameEngine {
       const dmg = Math.max(6, Math.round(rawDmg));
       if (target.isPlayer) {
         this.applyDamageToPlayer(dmg, isHead, bot.name, bot.team, bot.weaponId);
+      } else if (target.isDecoy && target.deployableId) {
+        this.damageDeployable(target.deployableId, dmg, bot.pos, bot.team);
       } else {
         const other = this.actors.find((b) => b.id === target.id);
         if (other) this.applyDamageToActor(other, dmg, isHead, bot.name, bot.team, bot.weaponId);
@@ -23326,15 +23604,17 @@ export class TacticalGameEngine {
         p.vel.lerp(steerDir.multiplyScalar(spd), Math.min(1, dt * 5.2));
       }
 
-      // Phoenix Curveball (E) lateral curve
+      // Phoenix Curveball (E) crisp left (LMB) / right (RMB) horizontal curve
       if (p.curveLateral) {
-        const yawDelta = p.curveLateral * 3.1 * dt;
-        const cos = Math.cos(yawDelta);
-        const sin = Math.sin(yawDelta);
-        const vx = p.vel.x * cos - p.vel.z * sin;
-        const vz = p.vel.x * sin + p.vel.z * cos;
-        p.vel.x = vx;
-        p.vel.z = vz;
+        p.curveAge = (p.curveAge ?? 0) + dt;
+        const cv = computePhoenixCurveballVelocity({
+          curveSign: p.curveLateral < 0 ? -1 : 1,
+          elapsedSec: p.curveAge,
+          baseForwardX: p.curveBaseForwardX ?? p.vel.x,
+          baseForwardZ: p.curveBaseForwardZ ?? p.vel.z,
+          baseVelY: p.curveBaseVelY ?? 0,
+        });
+        p.vel.set(cv.vx, cv.vy, cv.vz);
       }
 
       // Phoenix Hot Hands (Q) & Waylay Saturate (C): plunge straight down after air-time limit
@@ -23354,13 +23634,16 @@ export class TacticalGameEngine {
       // Map surface raycast for realistic bounces & impacts (skipped for wall-piercing projectiles)
       let hitMapSurface = false;
       let hitNormal: THREE.Vector3 | null = null;
+      let hitPoint: THREE.Vector3 | null = null;
+      let stepDir: THREE.Vector3 | null = null;
       if (!p.piercesWalls && stepLen > 0.001) {
-        const stepDir = stepVec.clone().divideScalar(stepLen);
+        stepDir = stepVec.clone().divideScalar(stepLen);
         if (this.driveArena) {
           const hit = this.driveArena.physics.raycast(p.pos, stepDir, stepLen + 0.14);
           if (hit) {
             hitMapSurface = true;
             hitNormal = hit.normal.clone();
+            hitPoint = hit.point.clone();
           }
         } else {
           _raycaster.set(p.pos, stepDir);
@@ -23368,6 +23651,7 @@ export class TacticalGameEngine {
           const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
           if (hits.length > 0) {
             hitMapSurface = true;
+            hitPoint = hits[0].point.clone();
             if (hits[0].face) {
               hitNormal = hits[0].face.normal.clone().transformDirection(hits[0].object.matrixWorld).normalize();
             }
@@ -23375,7 +23659,30 @@ export class TacticalGameEngine {
         }
       }
 
-      p.pos.add(stepVec);
+      if (hitMapSurface && hitPoint && !p.piercesWalls) {
+        // Grazing a corner edge early during Phoenix Curveball slides cleanly off the doorframe instead of aborting the curve
+        if (
+          p.abilityId === 'phoenix_e' &&
+          hitNormal &&
+          stepDir &&
+          Math.abs(stepDir.dot(hitNormal)) < 0.45 &&
+          (p.curveAge ?? 0) < 0.34
+        ) {
+          p.pos.copy(hitPoint).addScaledVector(hitNormal, 0.28);
+          hitMapSurface = false;
+        } else if (hitNormal) {
+          // Keep impact position cleanly OUTSIDE the wall so flashes/bounces never embed inside geometry!
+          const pullDist = p.kind === 'flash' ? 0.36 : 0.16;
+          p.pos.copy(hitPoint).addScaledVector(hitNormal, pullDist);
+        } else if (stepDir) {
+          const pullDist = p.kind === 'flash' ? 0.36 : 0.16;
+          p.pos.copy(hitPoint).addScaledVector(stepDir, -pullDist);
+        } else {
+          p.pos.copy(hitPoint);
+        }
+      } else {
+        p.pos.add(stepVec);
+      }
       p.mesh.position.copy(p.pos);
 
       // Phoenix Blaze (C): wall-piercing flame builder spawns continuous flame wall segments
@@ -23514,11 +23821,11 @@ export class TacticalGameEngine {
             p.dizzyFired = true;
             let hitAny = false;
             this.actors.forEach((b) => {
+              if (!b.alive || b.team === p.ownerTeam) return;
+              const botEye = new THREE.Vector3(b.pos.x, b.pos.y + (b.crouching ? 1.05 : 1.55), b.pos.z);
               if (
-                b.alive &&
-                b.team !== p.ownerTeam &&
-                b.pos.distanceTo(p.pos) <= INITIATOR_CONSTANTS.gekko.dizzySightRange &&
-                this.hasLineOfSight(p.pos, b.pos)
+                botEye.distanceTo(p.pos) <= INITIATOR_CONSTANTS.gekko.dizzySightRange &&
+                this.hasPointLineOfSight(p.pos, botEye, true)
               ) {
                 b.blindTimer = Math.max(b.blindTimer, INITIATOR_CONSTANTS.gekko.dizzyBlindSec);
                 this.spawnTracer(p.pos.clone(), b.pos.clone().setY(b.pos.y + 1.4), 0x38bdf8, { isAbilityBeam: true });
@@ -23560,7 +23867,11 @@ export class TacticalGameEngine {
       ) {
         const shouldFlash = !p.requireBounceToFlash || (p.bouncedCount ?? 0) > 0;
         if (shouldFlash) {
-          this.detonateFlash(p.pos, p.spec.color, p.spec.applyBlind || 1.75, p.spec.applyRecon, p.casterAgentId);
+          const flashPos = p.pos.clone();
+          if (hitFloor) {
+            flashPos.y = Math.max(flashPos.y, groundY + 0.36);
+          }
+          this.detonateFlash(flashPos, p.spec.color, p.spec.applyBlind || 1.75, p.spec.applyRecon, p.casterAgentId);
         }
         if (p.spec.recoverableOrb && p.ownerIsLocal && p.sourceAbilityKey) {
           this.spawnGekkoRecoveryOrb(p.pos, p.sourceAbilityKey);
@@ -23609,8 +23920,7 @@ export class TacticalGameEngine {
           this.playerPos.distanceTo(p.pos) < (p.spec.radius || 4.5)
         ) {
           if (p.spec.applyBlind) {
-            this.blindFlash = Math.max(this.blindFlash, 0.92);
-            if (p.casterAgentId) this.blindFlashAgentId = p.casterAgentId;
+            this.applyPlayerBlindFlash(p.spec.applyBlind, 1.0, p.casterAgentId ?? null);
           }
           if (p.spec.applyNearsight) this.playerNearsightTimer = Math.max(this.playerNearsightTimer, p.spec.applyNearsight);
           if (p.spec.applyDeafen) this.playerDeafenTimer = Math.max(this.playerDeafenTimer, p.spec.applyDeafen);
@@ -24105,9 +24415,68 @@ export class TacticalGameEngine {
       const sk = this.seekers[i];
       sk.life -= dt;
 
-      // Yoru Fakeout (C): dormant waits for F key; active walks straight ahead without homing!
+      // Yoru Fakeout (C): dormant waits for F key; active walks straight ahead with full Yoru 3D model + locomotion;
+      // when shot by an enemy, stops, faces the shooter for 0.5s, and detonates the configured flash!
       if (sk.isYoruDecoy) {
+        const safeDt = Math.max(0.001, Math.min(dt, 0.05));
+        const idleTime = performance.now() * 0.001 + (sk.decoyIdleOffset ?? 0);
+
+        if ((sk.decoyFlashWindup ?? 0) > 0) {
+          sk.decoyFlashWindup = Math.max(0, (sk.decoyFlashWindup ?? 0) - dt);
+          if (sk.decoyFlinchTimer && sk.decoyFlinchTimer > 0) {
+            sk.decoyFlinchTimer = Math.max(0, sk.decoyFlinchTimer - safeDt);
+          }
+          const chargeOrb = sk.mesh.getObjectByName('yoru_decoy_flash_charge');
+          if (chargeOrb) {
+            const prog = 1 - (sk.decoyFlashWindup ?? 0) / Math.max(0.05, DUELIST_CONSTANTS.yoru.fakeoutFlashDelaySec);
+            const s = 0.75 + prog * 1.45;
+            chargeOrb.scale.set(s, s, s);
+          }
+          if (sk.decoyModel) {
+            sk.decoyModel.updateHitFlash?.(safeDt);
+            sk.decoyModel.updateLocomotion?.({
+              walkPhase: sk.decoyWalkPhase ?? 0,
+              speedRatio: 0,
+              localMoveX: 0,
+              localMoveZ: -1,
+              idleTime,
+              dt: safeDt,
+              isAirborne: false,
+              velY: 0,
+              isRunning: false,
+              isCrouching: false,
+              isAiming: false,
+              isCounterStrafe: false,
+              isDead: false,
+              aimPitch: 0,
+              weaponCategory: getWeaponAnimCategory(sk.decoyWeaponId ?? 'vandal'),
+              actionPulse: 0,
+              actionKind: 'ability',
+              damagePulse: sk.decoyFlinchTimer
+                ? Math.sin(THREE.MathUtils.clamp(sk.decoyFlinchTimer / 0.28, 0, 1) * Math.PI)
+                : 0,
+              damageDir: 1,
+            });
+          }
+          if ((sk.decoyFlashWindup ?? 0) <= 0) {
+            const flashOrigin = new THREE.Vector3(sk.pos.x, sk.pos.y + 1.48, sk.pos.z);
+            this.detonateFlash(
+              flashOrigin,
+              0x3b82f6,
+              sk.blind || DUELIST_CONSTANTS.yoru.fakeoutBlindSec,
+              undefined,
+              'yoru'
+            );
+            audioEngine.playAbility('flash');
+            this.disposeObj(sk.mesh);
+            this.seekers.splice(i, 1);
+          }
+          continue;
+        }
+
         if (!sk.dormant) {
+          const prevX = sk.pos.x;
+          const prevZ = sk.pos.z;
           const stepLen = sk.vel.length() * dt;
           if (stepLen > 0.001) {
             const dir = sk.vel.clone().normalize();
@@ -24129,10 +24498,76 @@ export class TacticalGameEngine {
               sk.pos.y = this.getSupportHeight(sk.pos.x, sk.pos.z, sk.pos.y + 1.2, 0.35);
             }
           }
+          const dx = sk.pos.x - prevX;
+          const dz = sk.pos.z - prevZ;
+          const moveDist = Math.hypot(dx, dz);
+          const moveSpeed = moveDist / safeDt;
+          const isMoving = moveDist > 0.003;
+
+          if (isMoving) {
+            const prevStride = Math.floor((sk.decoyWalkPhase ?? 0) / Math.PI);
+            sk.decoyWalkPhase = (sk.decoyWalkPhase ?? 0) + Math.min(0.65, moveDist * 2.25);
+            const nextStride = Math.floor(sk.decoyWalkPhase / Math.PI);
+            if (nextStride !== prevStride) {
+              const dist = this.camera.position.distanceTo(sk.pos);
+              if (dist < 28) {
+                audioEngine.playFootstep(
+                  this.getMapFootstepSurface(),
+                  dist,
+                  this.computeStereoPan(sk.pos),
+                  sk.ownerTeam !== this.playerTeam,
+                  { x: sk.pos.x, y: sk.pos.y + 0.12, z: sk.pos.z }
+                );
+              }
+              this.botSoundSystem.emit(
+                'footstep',
+                sk.deployableId ?? 'yoru_decoy',
+                sk.ownerTeam,
+                { x: sk.pos.x, y: sk.pos.y, z: sk.pos.z },
+                performance.now() * 0.001,
+                16.0
+              );
+            }
+          }
+
           sk.mesh.position.copy(sk.pos);
+          sk.mesh.rotation.y = sk.decoyYaw ?? Math.atan2(-sk.vel.x, -sk.vel.z);
+          sk.mesh.scale.set(1, 1, 1);
+
+          if (sk.decoyModel) {
+            const speedRatio = isMoving ? THREE.MathUtils.clamp(moveSpeed / 4.2, 0.15, 1.2) : 0;
+            sk.decoyModel.updateHitFlash?.(safeDt);
+            sk.decoyModel.updateMuzzleFlash?.(safeDt);
+            if (sk.decoyModel.updateLocomotion) {
+              sk.decoyModel.updateLocomotion({
+                walkPhase: sk.decoyWalkPhase ?? 0,
+                speedRatio,
+                localMoveX: 0,
+                localMoveZ: -1,
+                idleTime,
+                dt: safeDt,
+                isAirborne: false,
+                velY: 0,
+                isRunning: isMoving && moveSpeed > 3.55,
+                isCrouching: false,
+                isAiming: false,
+                isCounterStrafe: false,
+                isDead: false,
+                aimPitch: 0,
+                weaponCategory: getWeaponAnimCategory(sk.decoyWeaponId ?? 'vandal'),
+                actionPulse: 0,
+                actionKind: 'shoot',
+                damagePulse: 0,
+                damageDir: 1,
+              });
+            } else {
+              sk.decoyModel.leftLeg.rotation.x = isMoving ? Math.sin(sk.decoyWalkPhase ?? 0) * 0.45 : 0;
+              sk.decoyModel.rightLeg.rotation.x = isMoving ? -Math.sin(sk.decoyWalkPhase ?? 0) * 0.45 : 0;
+            }
+          }
         }
         if (sk.life <= 0) {
-          // Expires cleanly with NO flash (Fakeout flashes only when destroyed!)
+          // Expires cleanly with NO flash (Fakeout flashes only when shot by an enemy!)
           this.disposeObj(sk.mesh);
           this.seekers.splice(i, 1);
         }
@@ -24730,6 +25165,26 @@ export class TacticalGameEngine {
     });
   }
 
+  private applyPlayerBlindFlash(
+    durationSec: number,
+    peakIntensity: number,
+    casterAgentId: AgentId | null = null,
+    fadeDurationSec: number = STATUS_CONSTANTS.BLIND_FADEOUT_DURATION_SEC
+  ) {
+    if (durationSec <= 0 || this.playerAbilityImmuneTimer > 0) return;
+    triggerBlindFlashState(this.blindFlashState, durationSec, peakIntensity, fadeDurationSec);
+    this.blindFlash = this.blindFlashState.intensity;
+    if (casterAgentId !== null) {
+      this.blindFlashAgentId = casterAgentId;
+    }
+  }
+
+  private clearPlayerBlindFlash() {
+    clearBlindFlashState(this.blindFlashState);
+    this.blindFlash = 0;
+    this.blindFlashAgentId = null;
+  }
+
   private detonateFlash(
     pos: THREE.Vector3,
     colorHex = 0xfef08a,
@@ -24738,11 +25193,15 @@ export class TacticalGameEngine {
     casterAgentId?: AgentId
   ) {
     this.spawnImpact(pos, colorHex);
+    const maxFlashRange = 55;
     this.actors.forEach((b) => {
-      if (b.alive && b.pos.distanceTo(pos) < 26 && this.hasLineOfSight(b.pos, pos)) {
+      if (!b.alive) return;
+      const botEye = new THREE.Vector3(b.pos.x, b.pos.y + (b.crouching ? 1.05 : 1.55), b.pos.z);
+      const dist = botEye.distanceTo(pos);
+      if (dist < maxFlashRange && (dist < 0.85 || this.hasPointLineOfSight(botEye, pos, true))) {
         const lookDir = { x: -Math.sin(b.yaw), y: 0, z: -Math.cos(b.yaw) };
         const flashRes = computeFlashBlindDuration(
-          { x: b.pos.x, y: b.pos.y + 1.5, z: b.pos.z },
+          { x: botEye.x, y: botEye.y, z: botEye.z },
           lookDir,
           { x: pos.x, y: pos.y, z: pos.z },
           blindTime,
@@ -24752,9 +25211,9 @@ export class TacticalGameEngine {
         if (reconTime) b.reconTimer = Math.max(b.reconTimer, reconTime);
       }
     });
-    if (this.playerAlive) {
+    if (this.playerAlive && this.playerAbilityImmuneTimer <= 0) {
       const dist = this.camera.position.distanceTo(pos);
-      if (dist < 32 && this.hasLineOfSight(this.playerPos, pos)) {
+      if (dist < maxFlashRange && (dist < 0.85 || this.hasPointLineOfSight(this.camera.position, pos, true))) {
         const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
         const flashRes = computeFlashBlindDuration(
           { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
@@ -24764,13 +25223,21 @@ export class TacticalGameEngine {
           STATUS_CONSTANTS.BLIND_LOOK_AWAY_DURATION_SEC
         );
         if (flashRes.isFacing) {
-          this.blindFlash = 1.0;
-          this.blindFlashAgentId = casterAgentId ?? null;
+          this.applyPlayerBlindFlash(
+            flashRes.durationSec,
+            1.0,
+            casterAgentId ?? null,
+            STATUS_CONSTANTS.BLIND_FADEOUT_DURATION_SEC
+          );
           audioEngine.playFlashTinnitus(1.0);
         } else if (flashRes.durationSec > 0) {
-          // Looking away (>90 deg): brief 0.5s flash graze
-          this.blindFlash = Math.max(this.blindFlash, 0.42);
-          this.blindFlashAgentId = casterAgentId ?? null;
+          // Looking away (>90 deg): brief 0.5s flash graze held before fading
+          this.applyPlayerBlindFlash(
+            flashRes.durationSec,
+            0.45,
+            casterAgentId ?? null,
+            0.35
+          );
           audioEngine.playFlashTinnitus(0.35);
         }
       }

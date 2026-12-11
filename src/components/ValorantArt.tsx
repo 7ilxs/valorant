@@ -654,7 +654,7 @@ export function getFlashOverlayStyle(
     return {
       background:
         'radial-gradient(circle at 50% 43%, #525866 0%, #3d4350 58%, #242933 100%)',
-      opacity: Math.min(0.95, clamped * 0.96),
+      opacity: Math.min(1, clamped),
       rayOpacity: Math.min(0.22, clamped * 0.25),
       isGrayMode: true,
       palette,
@@ -663,7 +663,7 @@ export function getFlashOverlayStyle(
   if (mode === 'soft') {
     return {
       background: `radial-gradient(circle at 50% 43%, ${palette.softMid} 0%, ${palette.softOuter} 56%, ${palette.softEdge} 100%)`,
-      opacity: Math.min(0.84, clamped * 0.86),
+      opacity: Math.min(0.94, clamped * 0.94),
       rayOpacity: Math.min(0.56, clamped * 0.62),
       isGrayMode: false,
       palette,
@@ -671,7 +671,7 @@ export function getFlashOverlayStyle(
   }
   return {
     background: `radial-gradient(circle at 50% 43%, ${palette.veilMid} 0%, ${palette.veilOuter} 56%, ${palette.veilEdge} 100%)`,
-    opacity: Math.min(0.97, clamped * 0.99),
+    opacity: Math.min(1, clamped),
     rayOpacity: Math.min(1, clamped * 1.06),
     isGrayMode: false,
     palette,

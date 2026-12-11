@@ -317,7 +317,12 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
 
   // Lobby Popouts / Modals
   const [modeSelectorOpen, setModeSelectorOpen] = useState<boolean>(false);
-  const [selectedQueueLabelKey, setSelectedQueueLabelKey] = useState<LobbyQueueDisplayKey>('unrated');
+  const [selectedQueueLabelKey, setSelectedQueueLabelKey] = useState<LobbyQueueDisplayKey>(() => {
+    if (selectedMode === 'deathmatch') return 'deathmatch';
+    if (tacticalQueueType === 'competitive') return 'competitive';
+    if (tacticalQueueType === 'swiftplay') return 'swiftplay';
+    return 'unrated';
+  });
   const [partyCodeModalOpen, setPartyCodeModalOpen] = useState<boolean>(false);
   const [partyCodeJoinInput, setPartyCodeJoinInput] = useState<string>('');
   const [partyCodeCopied, setPartyCodeCopied] = useState<boolean>(false);
@@ -669,9 +674,6 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
   })();
 
   const activeModeCardInfo: { title: string; subtitle: string } = (() => {
-    if (playCategory === 'multiplayer' || selectedQueueLabelKey === 'custom') {
-      return { title: 'カスタムゲーム', subtitle: 'CUSTOM // 自由設定' };
-    }
     if (selectedMode === 'deathmatch') {
       return { title: 'デスマッチ', subtitle: '40キル先取 // FFA' };
     }
@@ -702,7 +704,6 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
   const handleOpenModeOption = (key: LobbyQueueDisplayKey) => {
     audioEngine.playUiClick(true);
     setModeSelectorOpen(false);
-    setSelectedQueueLabelKey(key);
     if (key === 'unrated') {
       selectTacticalQueue('unrated');
     } else if (key === 'competitive') {
@@ -730,8 +731,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
   const handleSearchMatchClick = () => {
     audioEngine.playUiConfirm();
     if (playCategory === 'multiplayer') {
-      setNavTab('custom');
-      return;
+      onSelectPlayCategory('solo');
     }
     if (onStartOnlineMatchmaking) {
       onStartOnlineMatchmaking();

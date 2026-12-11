@@ -362,6 +362,7 @@ export default function App() {
             setRoomConnectionError(message);
             if (!roomSnapshotRef.current) {
               engine.exitMatchToLobby();
+              setPlayCategory('solo');
               setHasStarted(false);
               setMenuOpen(true);
             }
@@ -375,6 +376,7 @@ export default function App() {
             setPauseMenuOpen(false);
             setBuyMenuOpen(false);
             engine.exitMatchToLobby();
+            setPlayCategory('solo');
             setHasStarted(false);
             setMenuOpen(true);
           }
@@ -1122,6 +1124,7 @@ export default function App() {
       void ensureEngine().then((engine) => {
         if (!engine) {
           setRoomConnectionError('ゲームエンジンの初期化に失敗しました。ページを再読み込みしてください。');
+          setPlayCategory('solo');
           setHasStarted(false);
           setMenuOpen(true);
           return;
@@ -1667,6 +1670,7 @@ export default function App() {
     setTacticalMapOpen(false);
     setPingWheelOpen(false);
     setShowScoreboard(false);
+    setPlayCategory('solo');
     setHasStarted(false);
     setMenuOpen(true);
   }, []);
