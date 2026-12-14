@@ -166,7 +166,7 @@ export const BootSplashOverlay: React.FC<BootSplashOverlayProps> = ({
         </div>
 
         <h1 className="mt-6 font-valorant text-6xl font-bold tracking-[0.18em] text-[#ece8e1] sm:text-7xl">
-          RADIANT POINT
+          ONORANT
         </h1>
         <p className="mt-1.5 text-xs font-medium tracking-[0.24em] text-[#9fb2c5]">
           5V5 TACTICAL SHOOTER
@@ -194,7 +194,7 @@ export const BootSplashOverlay: React.FC<BootSplashOverlayProps> = ({
 
       {/* Bottom Quiet Copyright / Platform Info */}
       <div className="relative z-10 flex items-center justify-between px-10 pb-10 text-[11px] text-[#7f93a8] sm:px-14 sm:pb-12">
-        <span>RADIANT POINT CLIENT</span>
+        <span>ONORANT CLIENT</span>
         <span className="font-mono tabular-nums">30 AGENTS · 13 MAPS · 19 WEAPONS</span>
       </div>
     </div>

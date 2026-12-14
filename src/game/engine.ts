@@ -206,6 +206,13 @@ import {
   stepNeonBattery,
 } from './duelistAbilities';
 import {
+  classifySurfaceHit,
+  evaluatePhoenixCurveballHit,
+  isGroundDeployingProjectile,
+  resolveGroundProjectileHit,
+  type SurfaceClass,
+} from './abilityProjectilePhysics';
+import {
   INITIATOR_CONSTANTS,
   computeBreachFaultLineRange,
   computeSovaBoltSpeed,
@@ -245,6 +252,11 @@ import {
   setAbilityObjectOpacity,
   tagDeployableId,
 } from './abilityModels';
+import {
+  SceneVisibilityCuller,
+  hasProceduralColliderOcclusion,
+  type OcclusionRayTestFn,
+} from './sceneVisibilityCuller';
 
 interface ActiveTracer {
   mesh: THREE.Mesh;
@@ -586,6 +598,25 @@ interface ActorEntity {
   lastDefuseSoundSec: number;
   tacticalGoalPos: Vec3Like | null;
   tacticalLookPos: Vec3Like | null;
+  // Render culling & throttled perception/ground-check caches
+  isRenderCulled?: boolean;
+  occludedFrames?: number;
+  locomotionDirty?: boolean;
+  lastGroundClearance?: number;
+  lastGroundCheckX?: number;
+  lastGroundCheckY?: number;
+  lastGroundCheckZ?: number;
+  lastPerceptionMs?: number;
+  cachedVisibleEnemies?: Array<{ id: string; pos: Vec3Like; isSpikeCarrier: boolean }>;
+  cachedBestTarget?: {
+    id: string;
+    pos: THREE.Vector3;
+    isPlayer: boolean;
+    crouching: boolean;
+    isDecoy?: boolean;
+    deployableId?: string;
+    dist: number;
+  } | null;
 }
 
 const _vecA = new THREE.Vector3();
@@ -722,6 +753,38 @@ export class TacticalGameEngine {
   private driveMapLoadingStatus: string | null = null;
   private driveMapLoadingProgress: number | null = null;
   private driveMapError: DriveMapErrorInfo | null = null;
+
+  // Frustum + conservative wall-occlusion culler & zero-GC LOS caches
+  private visibilityCuller = new SceneVisibilityCuller();
+  private sunBaseDirOffset = new THREE.Vector3(38, 62, 30);
+  private losPairCache = new Map<string, boolean>();
+  private curtainWallMeshScratch: THREE.Object3D[] = [];
+  private readonly occlusionRayCallback: OcclusionRayTestFn = (
+    ox,
+    oy,
+    oz,
+    dx,
+    dy,
+    dz,
+    maxDist
+  ) => {
+    if (this.driveArena) {
+      return this.driveArena.physics.hasOcclusionHit(ox, oy, oz, dx, dy, dz, maxDist);
+    }
+    if (this.map) {
+      return hasProceduralColliderOcclusion(
+        this.map.staticColliders,
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        maxDist
+      );
+    }
+    return false;
+  };
 
   // Settings
   private settings: GameSettings = {
@@ -1751,17 +1814,19 @@ export class TacticalGameEngine {
     sun.position.set(38, 62, 30);
     sun.castShadow = qualityCfg.shadowsEnabled;
     sun.shadow.mapSize.set(qualityCfg.shadowMapSize, qualityCfg.shadowMapSize);
-    sun.shadow.camera.left = -72;
-    sun.shadow.camera.right = 72;
-    sun.shadow.camera.top = 72;
-    sun.shadow.camera.bottom = -72;
-    sun.shadow.camera.near = 5;
-    sun.shadow.camera.far = 210;
+    // Tight camera-following shadow frustum (±38m) for 3.6x crisper shadows & far fewer shadow draw calls
+    sun.shadow.camera.left = -38;
+    sun.shadow.camera.right = 38;
+    sun.shadow.camera.top = 38;
+    sun.shadow.camera.bottom = -38;
+    sun.shadow.camera.near = 4;
+    sun.shadow.camera.far = 165;
     sun.shadow.bias = -0.00045;
     sun.shadow.normalBias = 0.03;
-    sun.shadow.radius = 3.2;
+    sun.shadow.radius = 2.6;
     this.sunLight = sun;
     this.scene.add(sun);
+    this.scene.add(sun.target);
 
     const fill = new THREE.DirectionalLight(0x8ec5fc, 0.45);
     fill.position.set(-32, 26, -28);
@@ -1800,6 +1865,9 @@ export class TacticalGameEngine {
     this.map = buildTacticalMap(this.currentMapId, this.textures, this.isSoftwareGl);
     this.map.group.visible = !DRIVE_GLB_MAP_IDS.has(this.currentMapId);
     this.scene.add(this.map.group);
+    if (this.map.group.visible) {
+      this.visibilityCuller.rebuildFromRoot(this.map.group);
+    }
     this.applyBiomeLightingForMap(this.currentMapId);
     this.syncVisualGuides();
 
@@ -2100,7 +2168,13 @@ export class TacticalGameEngine {
       bytesSentPerSec: netStats?.bytesSentPerSec ?? null,
       bytesRecvPerSec: netStats?.bytesRecvPerSec ?? null,
       activeBallisticFx: this.ballisticFx?.getActiveCount() ?? 0,
-      renderedObjects: this.scene ? this.scene.children.length : undefined,
+      renderedObjects:
+        this.visibilityCuller.getStats().totalTracked > 0
+          ? this.visibilityCuller.getStats().visibleMeshes +
+            this.visibilityCuller.getStats().visibleBots
+          : this.scene
+          ? this.scene.children.length
+          : undefined,
       horizontalSpeed: stopState.horizontalSpeed,
       maxMoveSpeed: stopState.maxRunSpeed,
       movementError: stopState.moveSpread,
@@ -2247,9 +2321,158 @@ export class TacticalGameEngine {
 
   private disposeDriveArena() {
     if (this.driveArena) {
+      if (this.visibilityCuller.getActiveRoot() === this.driveArena.group) {
+        this.visibilityCuller.clear();
+      }
       this.scene?.remove(this.driveArena.group);
       this.driveArena.dispose();
       this.driveArena = null;
+    }
+  }
+
+  private updateVisibilityCullingBeforeRender(shadowsUpdatingThisFrame: boolean) {
+    if (!this.camera) return;
+
+    // Ensure culler is indexed against the currently active map root
+    const targetMapRoot = this.driveArena
+      ? this.driveArena.group
+      : this.map && this.map.group.visible
+      ? this.map.group
+      : null;
+    if (targetMapRoot !== this.visibilityCuller.getActiveRoot()) {
+      this.visibilityCuller.rebuildFromRoot(targetMapRoot);
+    }
+
+    const frameCtx = this.visibilityCuller.beginFrame(this.camera);
+    const qualityLevel = getQualityConfig(
+      this.perfController.getEffectiveQuality(),
+      this.isSoftwareGl
+    ).level;
+
+    // 1. Cull static map meshes & spatial InstancedMesh chunks (frustum + distance + wall occlusion)
+    this.visibilityCuller.cullStaticMap({
+      camX: frameCtx.camX,
+      camY: frameCtx.camY,
+      camZ: frameCtx.camZ,
+      cameraMoved: frameCtx.cameraMoved,
+      qualityLevel,
+      shadowsUpdatingThisFrame,
+      hasOcclusionHit: this.occlusionRayCallback,
+    });
+
+    // 2. Cull bots / characters (frustum + generous 5-point peeking-safe wall occlusion)
+    const isCustomObserver = this.myRole === 'spectator';
+    const xrayAll = isCustomObserver && this.spectateXray;
+    const isSpectatingPov = this.isSpectating() && this.spectateCameraMode === 'pov';
+    const shadowsEnabled = Boolean(this.renderer?.shadowMap.enabled);
+
+    for (let i = 0; i < this.actors.length; i++) {
+      const a = this.actors[i];
+      // Leave dead-and-finished corpses or POV-spectated target hidden
+      const isActiveBody = a.alive || (a.deathAnimTimer ?? 0) > 0;
+      if (!isActiveBody || (isSpectatingPov && a.id === this.spectateTargetId)) {
+        a.isRenderCulled = false;
+        a.occludedFrames = 0;
+        continue;
+      }
+
+      const forceVisible = this.replayActive || xrayAll || a.reconTimer > 0;
+      const ev = this.visibilityCuller.evaluateBotVisibility({
+        camX: frameCtx.camX,
+        camY: frameCtx.camY,
+        camZ: frameCtx.camZ,
+        botX: a.pos.x,
+        botY: a.pos.y,
+        botZ: a.pos.z,
+        forceVisible,
+        hasOcclusionHit: this.occlusionRayCallback,
+      });
+
+      let shouldShow = true;
+      if (!ev.inFrustum) {
+        a.occludedFrames = 0;
+        shouldShow = false;
+      } else if (ev.occluded) {
+        // 2-frame hide hysteresis prevents any 1-frame flicker while peeking corners
+        a.occludedFrames = Math.min(3, (a.occludedFrames ?? 0) + 1);
+        shouldShow = a.occludedFrames < 2;
+      } else {
+        // 0-frame instant reveal the moment a peeking shoulder enters sight
+        a.occludedFrames = 0;
+        shouldShow = true;
+      }
+
+      a.isRenderCulled = !shouldShow;
+      if (a.model.root.visible !== shouldShow) {
+        a.model.root.visible = shouldShow;
+      }
+
+      // Snap locomotion immediately on the exact frame a culled bot re-enters view
+      if (shouldShow && a.locomotionDirty && a.alive) {
+        a.locomotionDirty = false;
+        this.applyActorLocomotion(a, 0, 0, 0.016, false);
+      }
+
+      // Trim shadow casting on distant/off-screen bots so GPU shadow pass skips distant skins
+      if (shadowsEnabled && shadowsUpdatingThisFrame) {
+        const allowBotShadow = shouldShow && ev.distSq < 676; // < 26m
+        if (a.model.root.userData.__lastCastShadow !== allowBotShadow) {
+          a.model.root.userData.__lastCastShadow = allowBotShadow;
+          a.model.root.traverse((ch) => {
+            if (ch instanceof THREE.Mesh && ch.parent !== a.model.reconShell) {
+              ch.castShadow = allowBotShadow;
+            }
+          });
+        }
+      }
+    }
+
+    // 3. Frustum-cull dynamic world objects (smokes, zones, deployables, dropped weapons, turrets, seekers)
+    for (let i = 0; i < this.smokes.length; i++) {
+      const s = this.smokes[i];
+      s.mesh.visible = this.visibilityCuller.isSphereInFrustum(
+        s.pos.x,
+        s.pos.y,
+        s.pos.z,
+        s.radius + 1.2
+      );
+    }
+    for (let i = 0; i < this.slowFields.length; i++) {
+      const sf = this.slowFields[i];
+      sf.mesh.visible = this.visibilityCuller.isSphereInFrustum(
+        sf.pos.x,
+        sf.pos.y,
+        sf.pos.z,
+        sf.radius + 1.0
+      );
+    }
+    for (let i = 0; i < this.dotPools.length; i++) {
+      const dp = this.dotPools[i];
+      dp.mesh.visible = this.visibilityCuller.isSphereInFrustum(
+        dp.pos.x,
+        dp.pos.y + (dp.isTallBeam ? 3.5 : 0.5),
+        dp.pos.z,
+        dp.radius + (dp.isTallBeam ? 5.0 : 1.0)
+      );
+    }
+    for (let i = 0; i < this.droppedWeapons.length; i++) {
+      const dw = this.droppedWeapons[i];
+      dw.mesh.visible = this.visibilityCuller.isSphereInFrustum(dw.pos.x, dw.pos.y, dw.pos.z, 1.3);
+    }
+    for (let i = 0; i < this.turrets.length; i++) {
+      const t = this.turrets[i];
+      t.mesh.visible = this.visibilityCuller.isSphereInFrustum(t.pos.x, t.pos.y + 0.6, t.pos.z, 1.4);
+    }
+    for (let i = 0; i < this.seekers.length; i++) {
+      const sk = this.seekers[i];
+      if (!sk.dormant) {
+        sk.mesh.visible = this.visibilityCuller.isSphereInFrustum(
+          sk.pos.x,
+          sk.pos.y + 0.9,
+          sk.pos.z,
+          1.6
+        );
+      }
     }
   }
 
@@ -2260,12 +2483,36 @@ export class TacticalGameEngine {
     _vecB.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
     audioEngine.updateListener(this.camera.position, _forward, _vecB);
 
-    if (this.renderer.shadowMap.enabled && this.shadowUpdateInterval > 1) {
-      this.shadowFrameCounter = (this.shadowFrameCounter + 1) % this.shadowUpdateInterval;
-      if (this.shadowFrameCounter === 0) {
-        this.renderer.shadowMap.needsUpdate = true;
+    let shadowsUpdatingThisFrame = false;
+    if (this.renderer.shadowMap.enabled) {
+      if (this.shadowUpdateInterval <= 1) {
+        shadowsUpdatingThisFrame = true;
+      } else {
+        this.shadowFrameCounter = (this.shadowFrameCounter + 1) % this.shadowUpdateInterval;
+        if (this.shadowFrameCounter === 0) {
+          this.renderer.shadowMap.needsUpdate = true;
+          shadowsUpdatingThisFrame = true;
+        }
+      }
+      // Keep tight ±38m shadow frustum texel-snapped around the camera for crisp shadows & low GPU cost
+      if (shadowsUpdatingThisFrame && this.sunLight) {
+        const snapStep = 2.0;
+        const tx = Math.round(this.camera.position.x / snapStep) * snapStep;
+        const ty = Math.round(this.camera.position.y / snapStep) * snapStep;
+        const tz = Math.round(this.camera.position.z / snapStep) * snapStep;
+        this.sunLight.target.position.set(tx, ty, tz);
+        this.sunLight.position.set(
+          tx + this.sunBaseDirOffset.x,
+          ty + this.sunBaseDirOffset.y,
+          tz + this.sunBaseDirOffset.z
+        );
+        this.sunLight.target.updateMatrixWorld();
       }
     }
+
+    // Frustum + conservative wall-occlusion culling right before drawing
+    this.updateVisibilityCullingBeforeRender(shadowsUpdatingThisFrame);
+
     this.renderer.autoClear = true;
     this.renderer.render(this.scene, this.camera);
 
@@ -2318,7 +2565,8 @@ export class TacticalGameEngine {
       if (this.sunLight) {
         this.sunLight.color.setHex(glbCfg.sunHex);
         this.sunLight.intensity = glbCfg.sunIntensity;
-        this.sunLight.position.set(glbCfg.sunPos[0], glbCfg.sunPos[1], glbCfg.sunPos[2]);
+        this.sunBaseDirOffset.set(glbCfg.sunPos[0], glbCfg.sunPos[1], glbCfg.sunPos[2]);
+        this.sunLight.position.copy(this.sunBaseDirOffset);
         this.sunLight.shadow.radius = glbCfg.shadowRadius;
         this.sunLight.shadow.bias = glbCfg.shadowBias;
         this.sunLight.shadow.normalBias = glbCfg.shadowNormalBias;
@@ -2364,7 +2612,8 @@ export class TacticalGameEngine {
     if (this.sunLight) {
       this.sunLight.color.setHex(spec.sunHex);
       this.sunLight.intensity = spec.sunIntensity;
-      this.sunLight.position.set(spec.sunPos[0], spec.sunPos[1], spec.sunPos[2]);
+      this.sunBaseDirOffset.set(spec.sunPos[0], spec.sunPos[1], spec.sunPos[2]);
+      this.sunLight.position.copy(this.sunBaseDirOffset);
     }
     if (this.fillLight) {
       this.fillLight.color.setHex(spec.fillHex);
@@ -2468,6 +2717,7 @@ export class TacticalGameEngine {
       arena.buyBarriersGroup.visible = this.mode === 'tactical' && this.phase === 'buy';
     }
     this.scene.add(arena.group);
+    this.visibilityCuller.rebuildFromRoot(arena.group);
     globalMapMarkerRegistry.syncWithRealArena(this.currentMapId, arena.meta);
     globalMapMarkerRegistry.attachScene(this.scene, this.currentMapId);
 
@@ -2954,6 +3204,11 @@ export class TacticalGameEngine {
     this.map = buildTacticalMap(resolved, this.textures, this.isSoftwareGl);
     this.map.group.visible = !DRIVE_GLB_MAP_IDS.has(resolved);
     this.scene.add(this.map.group);
+    if (this.map.group.visible) {
+      this.visibilityCuller.rebuildFromRoot(this.map.group);
+    } else {
+      this.visibilityCuller.clear();
+    }
 
     this.applyBiomeLightingForMap(resolved);
     this.syncVisualGuides();
@@ -6064,6 +6319,13 @@ export class TacticalGameEngine {
       bot.dashVelX = 0;
       bot.dashVelZ = 0;
       bot.spottedByPlayer = false;
+      bot.isRenderCulled = false;
+      bot.occludedFrames = 0;
+      bot.locomotionDirty = false;
+      bot.lastGroundCheckX = undefined;
+      bot.lastPerceptionMs = undefined;
+      bot.cachedVisibleEnemies = undefined;
+      bot.cachedBestTarget = null;
       bot.model.reconShell.visible = false;
       bot.model.root.visible = true;
       bot.plantingProgress = 0;
@@ -7997,7 +8259,7 @@ export class TacticalGameEngine {
       }
       audioEngine.playAbility('wall');
     } else if (abilityId === 'phoenix_q') {
-      // LMB lob / RMB underhand, wall bounce, straight midair drop after 1.15s -> 3.25s 60 DPS red fire pool + owner heal
+      // LMB lob / RMB underhand, wall bounce only (never bounces off floor), straight midair drop after 1.15s -> 3.25s 60 DPS red fire pool + owner heal
       const spd = button === 'primary' ? 25.0 : 12.5;
       this.spawnProjectile('molotov', this.playerPos, lookDir, spd, this.playerTeam, 'YOU', spec, 10.5, true, 'Q', 'phoenix');
       const proj = this.projectiles[this.projectiles.length - 1];
@@ -8007,7 +8269,7 @@ export class TacticalGameEngine {
         proj.bouncesLeft = 2;
         proj.maxAirTimeBeforeDrop = DUELIST_CONSTANTS.phoenix.hotHandsAirDropSec;
         proj.airTime = 0;
-        proj.life = 3.5;
+        proj.life = 4.5;
       }
       audioEngine.playAbility('shock');
     } else if (abilityId === 'phoenix_e') {
@@ -8015,7 +8277,7 @@ export class TacticalGameEngine {
       const curveSign: -1 | 1 = button === 'primary' ? -1 : 1;
       const baseForwardX = -Math.sin(this.playerYaw);
       const baseForwardZ = -Math.cos(this.playerYaw);
-      const baseVelY = THREE.MathUtils.clamp(lookDir.y, -0.42, 0.42) * 12.0;
+      const baseVelY = THREE.MathUtils.clamp(lookDir.y, -0.26, 0.36) * 9.0;
       const initCurve = computePhoenixCurveballVelocity({
         curveSign,
         elapsedSec: 0,
@@ -8027,8 +8289,19 @@ export class TacticalGameEngine {
       this.spawnProjectile('flash', this.playerPos, horizDir, 17.5, this.playerTeam, 'YOU', spec, 0.0, true, 'E', 'phoenix');
       const proj = this.projectiles[this.projectiles.length - 1];
       if (proj) {
+        // Raycast forward from camera so peeking tightly against a corner never spawns the flash inside a wall
+        let spawnDist = 0.52;
+        if (this.driveArena) {
+          const wallHit = this.driveArena.physics.raycast(this.camera.position, horizDir, 0.65);
+          if (wallHit) spawnDist = Math.max(0.14, wallHit.dist - 0.14);
+        } else if (this.map) {
+          _raycaster.set(this.camera.position, horizDir);
+          _raycaster.far = 0.65;
+          const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+          if (hits.length > 0) spawnDist = Math.max(0.14, hits[0].distance - 0.14);
+        }
         proj.abilityId = 'phoenix_e';
-        proj.pos.copy(this.camera.position).addScaledVector(horizDir, 0.55);
+        proj.pos.copy(this.camera.position).addScaledVector(horizDir, spawnDist);
         proj.mesh.position.copy(proj.pos);
         proj.vel.set(initCurve.vx, initCurve.vy, initCurve.vz);
         proj.gravity = 0;
@@ -9053,8 +9326,8 @@ export class TacticalGameEngine {
         state.charges = 0;
         this.ultPoints = 0;
       }
-      const gy = this.getSupportHeight(m.cursorX, m.cursorZ, this.playerPos.y + 4.0, 0.3);
-      const strikePos = new THREE.Vector3(m.cursorX, Math.max(0, gy) + 0.1, m.cursorZ);
+      const gy = this.resolveGroundDeployY(m.cursorX, this.playerPos.y + 4.0, m.cursorZ);
+      const strikePos = new THREE.Vector3(m.cursorX, gy + 0.1, m.cursorZ);
       this.spawnControllerBeacon({
         kind: 'brimstone_orbital',
         pos: strikePos,
@@ -9087,8 +9360,8 @@ export class TacticalGameEngine {
         state.charges = 0;
         this.ultPoints = 0;
       }
-      const gy = this.getSupportHeight(m.cursorX, m.cursorZ, this.playerPos.y + 4.0, 0.35);
-      const targetPos = new THREE.Vector3(m.cursorX, Math.max(0, gy), m.cursorZ);
+      const gy = this.resolveGroundDeployY(m.cursorX, this.playerPos.y + 4.0, m.cursorZ);
+      const targetPos = new THREE.Vector3(m.cursorX, gy, m.cursorZ);
       const returnPos = this.playerPos.clone();
       const shadeGroup = new THREE.Group();
       const bodyMesh = new THREE.Mesh(
@@ -9163,13 +9436,13 @@ export class TacticalGameEngine {
 
     for (const pt of toDeploy) {
       const refY = this.playerAlive ? this.playerPos.y : this.cloveDeathPos.y;
-      const gy = this.getSupportHeight(pt.x, pt.z, refY + 4.0, 0.3);
-      const smokePos = new THREE.Vector3(pt.x, Math.max(0, gy) + 1.5, pt.z);
+      const gy = this.resolveGroundDeployY(pt.x, refY + 4.0, pt.z);
+      const smokePos = new THREE.Vector3(pt.x, gy + 1.5, pt.z);
       if (m.mode === 'brimstone_smoke') {
         // 1.0s sky drop delay -> 19.25s dense dark-gray smoke
         this.spawnControllerBeacon({
           kind: 'brimstone_smoke_drop',
-          pos: new THREE.Vector3(pt.x, Math.max(0, gy) + 0.1, pt.z),
+          pos: new THREE.Vector3(pt.x, gy + 0.1, pt.z),
           ownerTeam: this.playerTeam,
           ownerName: 'YOU',
           ownerIsLocal: true,
@@ -9262,8 +9535,8 @@ export class TacticalGameEngine {
     const tx = THREE.MathUtils.clamp(rawTarget.x, activeBounds.minX + 1.5, activeBounds.maxX - 1.5);
     const tz = THREE.MathUtils.clamp(rawTarget.z, activeBounds.minZ + 1.5, activeBounds.maxZ - 1.5);
     // Omen E & Harbor E settle onto walkable floor/terrain below the target marker
-    const gy = this.getSupportHeight(tx, tz, Math.max(this.playerPos.y + 3.5, rawTarget.y + 2.0), 0.35);
-    st.markerMesh.position.set(tx, Math.max(0, gy) + 1.5, tz);
+    const gy = this.resolveGroundDeployY(tx, Math.max(this.playerPos.y + 3.5, rawTarget.y + 2.0), tz);
+    st.markerMesh.position.set(tx, gy + 1.5, tz);
   }
 
   private confirm3dSmokePlacement() {
@@ -9341,8 +9614,8 @@ export class TacticalGameEngine {
     const activeBounds = this.getActiveMapBounds();
     const targetX = THREE.MathUtils.clamp(this.astraCamPos.x, activeBounds.minX + 1.5, activeBounds.maxX - 1.5);
     const targetZ = THREE.MathUtils.clamp(this.astraCamPos.z, activeBounds.minZ + 1.5, activeBounds.maxZ - 1.5);
-    const gy = this.getSupportHeight(targetX, targetZ, this.playerPos.y + 4.0, 0.35);
-    const groundPos = new THREE.Vector3(targetX, Math.max(0, gy) + 0.18, targetZ);
+    const gy = this.resolveGroundDeployY(targetX, this.playerPos.y + 4.0, targetZ);
+    const groundPos = new THREE.Vector3(targetX, gy + 0.18, targetZ);
 
     if (this.astraDivideMode) {
       if (!this.astraDivideStart) {
@@ -9357,7 +9630,7 @@ export class TacticalGameEngine {
       const wallYaw = Math.hypot(dx, dz) > 0.2 ? Math.atan2(dx, dz) : this.playerYaw;
       const midX = (this.astraDivideStart.x + targetX) * 0.5;
       const midZ = (this.astraDivideStart.z + targetZ) * 0.5;
-      const midPos = new THREE.Vector3(midX, Math.max(0, gy), midZ);
+      const midPos = new THREE.Vector3(midX, gy, midZ);
       if (!infiniteAbil && xState) {
         xState.charges = 0;
         this.ultPoints = 0;
@@ -9557,10 +9830,10 @@ export class TacticalGameEngine {
       const activeBounds = this.getActiveMapBounds();
       const bx = THREE.MathUtils.clamp(this.playerPos.x + fwd.x * 3.2, activeBounds.minX + 1.5, activeBounds.maxX - 1.5);
       const bz = THREE.MathUtils.clamp(this.playerPos.z + fwd.z * 3.2, activeBounds.minZ + 1.5, activeBounds.maxZ - 1.5);
-      const gy = this.getSupportHeight(bx, bz, this.playerPos.y + 2.0, 0.3);
+      const gy = this.resolveGroundDeployY(bx, this.playerPos.y + 1.5, bz);
       this.spawnControllerBeacon({
         kind: 'brimstone_stim',
-        pos: new THREE.Vector3(bx, Math.max(0, gy) + 0.08, bz),
+        pos: new THREE.Vector3(bx, gy + 0.08, bz),
         ownerTeam: this.playerTeam,
         ownerName: 'YOU',
         ownerIsLocal: true,
@@ -9666,8 +9939,8 @@ export class TacticalGameEngine {
       // Reckoning: ground-hugging torrential water wave moving forward (recast X to stop in place)
       const horizDir = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
       const startPos = this.playerPos.clone().addScaledVector(horizDir, 1.8);
-      const gy = this.getSupportHeight(startPos.x, startPos.z, this.playerPos.y + 1.5, 0.3);
-      startPos.y = Math.max(0, gy) + 0.2;
+      const gy = this.resolveGroundDeployY(startPos.x, this.playerPos.y + 1.5, startPos.z);
+      startPos.y = gy + 0.2;
       this.spawnControllerBeacon({
         kind: 'harbor_reckoning',
         pos: startPos,
@@ -9783,8 +10056,8 @@ export class TacticalGameEngine {
     const activeBounds = this.getActiveMapBounds();
     const tx = THREE.MathUtils.clamp(raw.x, activeBounds.minX + 1.2, activeBounds.maxX - 1.2);
     const tz = THREE.MathUtils.clamp(raw.z, activeBounds.minZ + 1.2, activeBounds.maxZ - 1.2);
-    const gy = this.getSupportHeight(tx, tz, Math.max(this.playerPos.y + 3.0, raw.y + 1.5), 0.35);
-    return new THREE.Vector3(tx, Math.max(0, gy), tz);
+    const gy = this.resolveGroundDeployY(tx, Math.max(this.playerPos.y + 1.5, raw.y + 0.5), tz);
+    return new THREE.Vector3(tx, gy, tz);
   }
 
   private deployViperWallEmitterLine() {
@@ -9807,9 +10080,9 @@ export class TacticalGameEngine {
       ) {
         break;
       }
-      const gy = this.getSupportHeight(ex, ez, this.playerPos.y + 3.0, 0.25);
+      const gy = this.resolveGroundDeployY(ex, this.playerPos.y + 2.5, ez);
       const node = buildDeployableModel('viper_wall_node', 0x16a34a, 0x22c55e);
-      node.position.set(ex, Math.max(0, gy) + 0.02, ez);
+      node.position.set(ex, gy + 0.02, ez);
       emitterGroup.add(node);
     }
     this.scene.add(emitterGroup);
@@ -9981,8 +10254,8 @@ export class TacticalGameEngine {
   ) {
     const h = 3.5;
     const mesh = buildAbilityWallModel('harbor_tide', 2.3, h, 0.44, 0x06b6d4, 0x0e7490);
-    const groundY = this.getSupportHeight(segPos.x, segPos.z, segPos.y + 1.5, 0.25);
-    mesh.position.set(segPos.x, Math.max(0, groundY) + h * 0.5, segPos.z);
+    const groundY = this.resolveGroundDeployY(segPos.x, segPos.y + 1.0, segPos.z);
+    mesh.position.set(segPos.x, groundY + h * 0.5, segPos.z);
     mesh.rotation.y = segYaw + Math.PI / 2;
     this.scene.add(mesh);
     this.curtainWalls.push({
@@ -10221,7 +10494,7 @@ export class TacticalGameEngine {
   ) {
     const h = 3.1;
     const mesh = buildAbilityWallModel('phoenix_blaze', 2.2, h, 0.42, 0xdc2626, 0xf97316);
-    const groundY = this.getSupportHeight(segPos.x, segPos.z, segPos.y + 1.5, 0.25);
+    const groundY = this.resolveGroundDeployY(segPos.x, segPos.y + 1.0, segPos.z);
     mesh.position.set(segPos.x, groundY + h * 0.5, segPos.z);
     mesh.rotation.y = segYaw + Math.PI / 2;
     this.scene.add(mesh);
@@ -10451,8 +10724,8 @@ export class TacticalGameEngine {
       })
     );
     ringMesh.rotation.x = -Math.PI / 2;
-    const gy = this.getSupportHeight(pos.x, pos.z, pos.y + 3.0, 0.25);
-    const groundPos = new THREE.Vector3(pos.x, Math.max(0, gy) + 0.08, pos.z);
+    const gy = this.resolveGroundDeployY(pos.x, pos.y + 0.5, pos.z);
+    const groundPos = new THREE.Vector3(pos.x, gy + 0.08, pos.z);
     ringMesh.position.copy(groundPos);
     this.scene.add(ringMesh);
     this.delayedExplosions.push({
@@ -11444,12 +11717,13 @@ export class TacticalGameEngine {
     spec?: AbilitySpec
   ) {
     const mesh = buildAbilityZoneModel('slow_field', radius, colorHex);
-    const groundY = this.getSupportHeight(center.x, center.z, center.y + 1.5, 0.25);
-    mesh.position.set(center.x, Math.max(0, groundY) + 0.04, center.z);
+    const groundY = this.resolveGroundDeployY(center.x, center.y, center.z);
+    const groundedPos = new THREE.Vector3(center.x, groundY, center.z);
+    mesh.position.set(center.x, groundY + 0.04, center.z);
     this.scene.add(mesh);
     this.slowFields.push({
       mesh,
-      pos: center.clone(),
+      pos: groundedPos,
       radius,
       life: duration,
       slowFactor,
@@ -11475,12 +11749,13 @@ export class TacticalGameEngine {
     ownerIsLocal = false
   ) {
     const mesh = buildAbilityZoneModel(isTallBeam ? 'orbital_beam' : 'dot_pool', radius, colorHex);
-    const groundY = this.getSupportHeight(center.x, center.z, center.y + 1.5, 0.25);
-    mesh.position.set(center.x, Math.max(0, groundY) + 0.04, center.z);
+    const groundY = this.resolveGroundDeployY(center.x, center.y, center.z);
+    const groundedPos = new THREE.Vector3(center.x, groundY, center.z);
+    mesh.position.set(center.x, groundY + 0.04, center.z);
     this.scene.add(mesh);
     this.dotPools.push({
       mesh,
-      pos: center.clone(),
+      pos: groundedPos,
       radius,
       life: duration,
       dps,
@@ -14935,6 +15210,29 @@ export class TacticalGameEngine {
     // Strict unit scale (1, 1, 1) — crouching is purely articulated via hips drop + knee/thigh joints (never scale.y!)
     actor.model.root.scale.set(1, 1, 1);
 
+    // Decay action & damage timers regardless of visibility so combat state stays exact
+    let actionPulse = 0;
+    if (actor.actionAnimTimer && actor.actionAnimTimer > 0) {
+      actor.actionAnimTimer = Math.max(0, actor.actionAnimTimer - safeDt);
+      const maxDur = actor.actionAnimKind === 'ability' ? 0.48 : 0.24;
+      actionPulse = Math.sin(THREE.MathUtils.clamp(actor.actionAnimTimer / maxDur, 0, 1) * Math.PI);
+    }
+
+    let damagePulse = 0;
+    if (actor.flinchTimer && actor.flinchTimer > 0) {
+      actor.flinchTimer = Math.max(0, actor.flinchTimer - safeDt);
+      damagePulse = Math.sin(THREE.MathUtils.clamp(actor.flinchTimer / 0.28, 0, 1) * Math.PI);
+    }
+
+    // Off-screen or wall-occluded bots skip expensive skeletal IK, updateMatrixWorld(true),
+    // and physics ground-height probes; they snap cleanly the instant they enter view!
+    if (actor.isRenderCulled && !actor.model.root.visible) {
+      actor.prevPosY = actor.pos.y;
+      actor.locomotionDirty = true;
+      return;
+    }
+    actor.locomotionDirty = false;
+
     let localMoveX = 0;
     let localMoveZ = -1;
     if (moveDist > 0.001) {
@@ -14949,34 +15247,34 @@ export class TacticalGameEngine {
     const isRunning = isMoving && !actor.crouching && moveSpeed > 3.55;
     const idleTime = performance.now() * 0.001 + actor.idleOffset;
 
-    // Detect airborne Jump / Fall state from vertical velocity & ground clearance
+    // Detect airborne Jump / Fall state from vertical velocity & cached ground clearance
     const prevY = actor.prevPosY ?? actor.pos.y;
     const velY = (actor.pos.y - prevY) / safeDt;
     actor.prevPosY = actor.pos.y;
-    let groundClearance = 0;
+    let groundClearance = actor.lastGroundClearance ?? 0;
     if (this.driveArena) {
-      const gy = this.driveArena.physics.getGroundHeight(actor.pos.x, actor.pos.z, actor.pos.y + 0.25, 2.8);
-      if (gy !== null) {
-        groundClearance = Math.max(0, actor.pos.y - gy);
+      const movedSinceGroundCheck =
+        actor.lastGroundCheckX === undefined ||
+        Math.abs(actor.pos.x - actor.lastGroundCheckX) > 0.12 ||
+        Math.abs(actor.pos.z - actor.lastGroundCheckZ!) > 0.12 ||
+        Math.abs(actor.pos.y - actor.lastGroundCheckY!) > 0.04;
+      if (movedSinceGroundCheck) {
+        const gy = this.driveArena.physics.getGroundHeight(
+          actor.pos.x,
+          actor.pos.z,
+          actor.pos.y + 0.25,
+          2.8
+        );
+        groundClearance = gy !== null ? Math.max(0, actor.pos.y - gy) : 0;
+        actor.lastGroundClearance = groundClearance;
+        actor.lastGroundCheckX = actor.pos.x;
+        actor.lastGroundCheckY = actor.pos.y;
+        actor.lastGroundCheckZ = actor.pos.z;
       }
     } else {
       groundClearance = Math.max(0, actor.pos.y);
     }
     const isAirborne = groundClearance > 0.22 || Math.abs(velY) > 1.45;
-
-    // Smoothly decay action (shoot / ability) & damage (flinch) animation timers
-    let actionPulse = 0;
-    if (actor.actionAnimTimer && actor.actionAnimTimer > 0) {
-      actor.actionAnimTimer = Math.max(0, actor.actionAnimTimer - safeDt);
-      const maxDur = actor.actionAnimKind === 'ability' ? 0.48 : 0.24;
-      actionPulse = Math.sin(THREE.MathUtils.clamp(actor.actionAnimTimer / maxDur, 0, 1) * Math.PI);
-    }
-
-    let damagePulse = 0;
-    if (actor.flinchTimer && actor.flinchTimer > 0) {
-      actor.flinchTimer = Math.max(0, actor.flinchTimer - safeDt);
-      damagePulse = Math.sin(THREE.MathUtils.clamp(actor.flinchTimer / 0.28, 0, 1) * Math.PI);
-    }
 
     const isAiming =
       !isAirborne &&
@@ -17553,8 +17851,8 @@ export class TacticalGameEngine {
         cb.activeTimer -= dt;
         if (!cb.stopped && cb.dir) {
           cb.pos.addScaledVector(cb.dir, CONTROLLER_CONSTANTS.harbor.reckoningSpeed * dt);
-          const gy = this.getSupportHeight(cb.pos.x, cb.pos.z, cb.pos.y + 2.0, 0.3);
-          cb.pos.y = Math.max(0, gy) + 0.15;
+          const gy = this.resolveGroundDeployY(cb.pos.x, cb.pos.y + 1.5, cb.pos.z);
+          cb.pos.y = gy + 0.15;
           cb.mesh.position.copy(cb.pos);
         }
         this.actors.forEach((a) => {
@@ -18208,10 +18506,12 @@ export class TacticalGameEngine {
         }
         // LMB places solid opaque ice wall (400HP -> 800HP after 3.3s, 40s duration)
         const placeDist = 4.5;
+        const wx = this.playerPos.x - Math.sin(this.playerYaw) * placeDist;
+        const wz = this.playerPos.z - Math.cos(this.playerYaw) * placeDist;
         const wallPos = new THREE.Vector3(
-          this.playerPos.x - Math.sin(this.playerYaw) * placeDist,
-          0,
-          this.playerPos.z - Math.cos(this.playerYaw) * placeDist
+          wx,
+          this.resolveGroundDeployY(wx, this.playerPos.y + 1.2, wz),
+          wz
         );
         const wallYaw =
           this.playerYaw +
@@ -18239,6 +18539,12 @@ export class TacticalGameEngine {
           armed.key,
           this.playerAgent
         );
+        const proj = this.projectiles[this.projectiles.length - 1];
+        if (proj) {
+          proj.abilityId = 'sage_q';
+          proj.bouncesLeft = 2;
+          proj.life = 4.5;
+        }
         consumeAbility();
         return;
       }
@@ -18868,7 +19174,8 @@ export class TacticalGameEngine {
     const dir = new THREE.Vector3(0, 0, -1).applyEuler(_euler).normalize();
     const hit = this.raycastWorld(eye, dir, maxDist);
     if (hit) {
-      return new THREE.Vector3(hit.point.x, 0, hit.point.z);
+      const hitFloorY = this.resolveGroundDeployY(hit.point.x, hit.point.y + 0.4, hit.point.z);
+      return new THREE.Vector3(hit.point.x, hitFloorY, hit.point.z);
     }
     const activeBounds = this.getActiveMapBounds();
     const horizDist = Math.min(maxDist, 5.5);
@@ -18882,8 +19189,8 @@ export class TacticalGameEngine {
       activeBounds.minZ + 1.0,
       activeBounds.maxZ - 1.0
     );
-    const gy = this.getSupportHeight(tx, tz, this.playerPos.y + 2.0, 0.3);
-    return new THREE.Vector3(tx, Math.max(0, gy), tz);
+    const gy = this.resolveGroundDeployY(tx, this.playerPos.y + 1.5, tz);
+    return new THREE.Vector3(tx, gy, tz);
   }
 
   private spawnSageBarrierWall(pos: THREE.Vector3, yaw: number) {
@@ -20604,6 +20911,62 @@ export class TacticalGameEngine {
     return bestY;
   }
 
+  /**
+   * Exact downward floor probe for airborne projectiles.
+   * Unlike getSupportHeight (which holds player elevation over mesh seams), this returns `null`
+   * when no real floor exists directly below (x, refY + 0.35, z) so mid-air projectiles NEVER
+   * trigger false floor impacts over seams, voids, or high throws.
+   */
+  private getProjectileFloorHeight(x: number, refY: number, z: number): number | null {
+    if (this.driveArena) {
+      return this.driveArena.physics.findFloorBelow(x, refY, z, 36.0);
+    }
+    if (!this.map) return 0;
+    for (const cz of this.map.chasmZones) {
+      if (Math.abs(x - cz.x) < cz.w / 2 && Math.abs(z - cz.z) < cz.d / 2) {
+        return null;
+      }
+    }
+    let bestY = 0;
+    const maxY = refY + 0.35;
+    for (const c of this.map.staticColliders) {
+      if (c.maxY > maxY) continue;
+      if (c.rotY && c.cx !== undefined && c.cz !== undefined && c.halfW !== undefined && c.halfD !== undefined) {
+        const cos = Math.cos(c.rotY);
+        const sin = Math.sin(c.rotY);
+        const vx = x - c.cx;
+        const vz = z - c.cz;
+        const lx = vx * cos - vz * sin;
+        const lz = vx * sin + vz * cos;
+        if (Math.abs(lx) < c.halfW + 0.08 && Math.abs(lz) < c.halfD + 0.08) {
+          if (c.maxY > bestY) bestY = c.maxY;
+        }
+      } else if (x > c.minX - 0.08 && x < c.maxX + 0.08 && z > c.minZ - 0.08 && z < c.maxZ + 0.08) {
+        if (c.maxY > bestY) bestY = c.maxY;
+      }
+    }
+    return bestY;
+  }
+
+  /**
+   * Resolves the true floor surface Y directly beneath (x, refY, z) for ground-deployed zones
+   * (Hot Hands, Brimstone/Viper mollies, Sage Slow Orb, floor beacons, etc.).
+   * Supports negative-Y playable floors (e.g. Ascent Site B at y = -3.0m) without ever clamping
+   * up to y = 0 or floating at mid-air projectile elevation.
+   */
+  private resolveGroundDeployY(x: number, refY: number, z: number): number {
+    const direct = this.getProjectileFloorHeight(x, refY, z);
+    if (direct !== null) return direct;
+    if (this.driveArena) {
+      const raised = this.driveArena.physics.findFloorBelow(x, refY + 2.2, z, 42.0);
+      if (raised !== null) return raised;
+      const safe = this.driveArena.physics.findSafeGroundY(x, z, refY);
+      if (safe !== null) return safe - 0.1;
+      return this.driveArena.meta.bounds.floorY;
+    }
+    return 0;
+  }
+
   private getActiveColliders() {
     if (this.phase === 'buy') {
       return [...this.map.staticColliders, ...this.map.barrierColliders];
@@ -21409,43 +21772,111 @@ export class TacticalGameEngine {
     this.botSoundSystem.emit('ability', bot.id, bot.team, { x: aimPos.x, y: aimPos.y, z: aimPos.z }, nowSec);
   }
 
-  private collectVisibleEnemiesForBot(
-    bot: ActorEntity
-  ): Array<{ id: string; pos: Vec3Like; isSpikeCarrier: boolean }> {
-    const visible: Array<{ id: string; pos: Vec3Like; isSpikeCarrier: boolean }> = [];
+  /**
+   * Symmetric per-frame Line-of-Sight cache keyed by sorted entity ID pair.
+   * Ensures LOS(A, B) and LOS(B, A) never execute duplicate 3D map raycasts in the same tick.
+   */
+  private hasCachedPairLineOfSight(
+    idA: string,
+    posA: THREE.Vector3,
+    idB: string,
+    posB: THREE.Vector3
+  ): boolean {
+    const key = idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`;
+    const cached = this.losPairCache.get(key);
+    if (cached !== undefined) return cached;
+    const res = this.hasLineOfSight(posA, posB);
+    this.losPairCache.set(key, res);
+    return res;
+  }
+
+  /**
+   * Unified single-pass bot enemy perception: computes BOTH `visibleEnemies` (for tactical AI)
+   * AND `bestTarget` (for combat aiming) in ONE scan using the symmetric per-frame LOS cache,
+   * cutting enemy-base raycast counts by >10x!
+   */
+  private scanBotPerception(bot: ActorEntity): {
+    visibleEnemies: Array<{ id: string; pos: Vec3Like; isSpikeCarrier: boolean }>;
+    bestTarget: {
+      id: string;
+      pos: THREE.Vector3;
+      isPlayer: boolean;
+      crouching: boolean;
+      isDecoy?: boolean;
+      deployableId?: string;
+      dist: number;
+    } | null;
+  } {
+    const visibleEnemies: Array<{ id: string; pos: Vec3Like; isSpikeCarrier: boolean }> = [];
+    let bestTarget: {
+      id: string;
+      pos: THREE.Vector3;
+      isPlayer: boolean;
+      crouching: boolean;
+      isDecoy?: boolean;
+      deployableId?: string;
+      dist: number;
+    } | null = null;
+
     // Task 1: Nearsight restricts vision radius to 5m
     const maxSight = (bot.nearsightTimer ?? 0) > 0 ? STATUS_CONSTANTS.NEARSIGHT_MAX_SIGHT_METERS : 32;
+    const playerInvisible =
+      this.yoruDriftTimer > 0 || (this.reynaDismissTimer > 0 && this.reynaEmpressTimer > 0);
+
     if (this.playerAlive && bot.team !== this.playerTeam) {
       const dist = bot.pos.distanceTo(this.playerPos);
       if (
         dist < maxSight &&
         this.isTargetInBotPerception(bot, this.playerPos, dist) &&
-        this.hasLineOfSight(bot.pos, this.playerPos)
+        this.hasCachedPairLineOfSight(bot.id, bot.pos, 'player', this.playerPos)
       ) {
-        visible.push({
+        visibleEnemies.push({
           id: 'player',
           pos: { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
           isSpikeCarrier: this.spikeCarrierId === 'player' && this.spikeState === 'carried',
         });
+        if (!playerInvisible) {
+          bestTarget = {
+            id: 'player',
+            pos: this.playerPos,
+            isPlayer: true,
+            crouching: this.isActionHeld('crouch'),
+            dist,
+          };
+        }
       }
     }
-    for (const other of this.actors) {
+
+    const actorMaxSight = Math.min(30, maxSight);
+    for (let i = 0; i < this.actors.length; i++) {
+      const other = this.actors[i];
       if (!other.alive || other.team === bot.team) continue;
       const dist = bot.pos.distanceTo(other.pos);
       if (
-        dist < Math.min(30, maxSight) &&
+        dist < actorMaxSight &&
         this.isTargetInBotPerception(bot, other.pos, dist) &&
-        this.hasLineOfSight(bot.pos, other.pos)
+        this.hasCachedPairLineOfSight(bot.id, bot.pos, other.id, other.pos)
       ) {
-        visible.push({
+        visibleEnemies.push({
           id: other.id,
           pos: { x: other.pos.x, y: other.pos.y, z: other.pos.z },
           isSpikeCarrier: this.spikeCarrierId === other.id && this.spikeState === 'carried',
         });
+        if (!bestTarget || dist < bestTarget.dist) {
+          bestTarget = {
+            id: other.id,
+            pos: other.pos,
+            isPlayer: false,
+            crouching: other.crouching,
+            dist,
+          };
+        }
       }
     }
+
     // Active enemy Yoru Fakeout decoys look identical to a real Yoru player so bots spot them as enemies
-    for (const sk of this.seekers) {
+    for (let i = 0; i < this.seekers.length; i++) {
+      const sk = this.seekers[i];
       if (
         !sk.isYoruDecoy ||
         sk.dormant ||
@@ -21457,18 +21888,30 @@ export class TacticalGameEngine {
       }
       const dist = bot.pos.distanceTo(sk.pos);
       if (
-        dist < Math.min(30, maxSight) &&
+        dist < actorMaxSight &&
         this.isTargetInBotPerception(bot, sk.pos, dist) &&
-        this.hasLineOfSight(bot.pos, sk.pos)
+        this.hasCachedPairLineOfSight(bot.id, bot.pos, sk.deployableId, sk.pos)
       ) {
-        visible.push({
+        visibleEnemies.push({
           id: sk.deployableId,
           pos: { x: sk.pos.x, y: sk.pos.y, z: sk.pos.z },
           isSpikeCarrier: false,
         });
+        if (!bestTarget || dist < bestTarget.dist) {
+          bestTarget = {
+            id: sk.deployableId,
+            pos: sk.pos,
+            isPlayer: false,
+            crouching: false,
+            isDecoy: true,
+            deployableId: sk.deployableId,
+            dist,
+          };
+        }
       }
     }
-    return visible;
+
+    return { visibleEnemies, bestTarget };
   }
 
   private updateSoloBots(dt: number) {
@@ -21477,7 +21920,9 @@ export class TacticalGameEngine {
       return;
     }
 
-    const nowSec = performance.now() * 0.001;
+    const nowMs = performance.now();
+    const nowSec = nowMs * 0.001;
+    this.losPairCache.clear();
     this.botSoundSystem.prune(nowSec);
 
     // Precompute map mid coordinate for tactical staging & flanking calculations
@@ -21539,7 +21984,92 @@ export class TacticalGameEngine {
     const aliveAttackersCount = attackerAllies.filter((a) => a.alive).length;
     const aliveDefendersCount = defenderAllies.filter((a) => a.alive).length;
 
-    for (const bot of this.actors) {
+    // Precompute frame-shared tactical environment slices ONCE (instead of 9x inside the bot loop!)
+    const sharedIncomingFlashes = this.projectiles
+      .filter((p) => p.kind === 'flash' || p.kind === 'wave_blind')
+      .map((p) => ({
+        pos: { x: p.pos.x, y: p.pos.y, z: p.pos.z },
+        ownerTeam: p.ownerTeam,
+        detonateAtSec: nowSec + p.life,
+      }));
+    const sharedDotHazards = this.dotPools.map((p) => ({
+      pos: { x: p.pos.x, y: p.pos.y, z: p.pos.z },
+      radius: p.radius,
+      ownerTeam: p.ownerTeam,
+      dps: p.dps,
+    }));
+    const sharedSlowHazards = this.slowFields.map((s) => ({
+      pos: { x: s.pos.x, y: s.pos.y, z: s.pos.z },
+      radius: s.radius,
+      ownerTeam: s.ownerTeam,
+      dps: 12,
+    }));
+    const attackerEnemyDeployables = this.deployables
+      .filter((d) => d.hp > 0 && d.ownerTeam !== 'attackers')
+      .map((d) => ({
+        id: d.id,
+        pos: { x: d.pos.x, y: d.pos.y, z: d.pos.z },
+        ownerTeam: d.ownerTeam,
+        hp: d.hp,
+      }));
+    const defenderEnemyDeployables = this.deployables
+      .filter((d) => d.hp > 0 && d.ownerTeam !== 'defenders')
+      .map((d) => ({
+        id: d.id,
+        pos: { x: d.pos.x, y: d.pos.y, z: d.pos.z },
+        ownerTeam: d.ownerTeam,
+        hp: d.hp,
+      }));
+
+    // Precompute player-to-enemy visibility ONCE per frame (populates bot.spottedByPlayer,
+    // allyHumanLeader, allySpottedEnemies, AND primes losPairCache for enemy->player checks!)
+    let sharedAllyHumanLeader: BotWorldContext['allyHumanLeader'] = null;
+    let sharedAllySpottedEnemies: BotWorldContext['allySpottedEnemies'] = undefined;
+    if (this.playerAlive) {
+      const spottedForAllies: Array<{ id: string; pos: Vec3Like }> = [];
+      let playerCombatTarget: Vec3Like | null = null;
+      let closestEnemyToPlayer = 26.0;
+      for (let i = 0; i < this.actors.length; i++) {
+        const candidate = this.actors[i];
+        if (!candidate.alive || candidate.team === this.playerTeam) {
+          candidate.spottedByPlayer = false;
+          continue;
+        }
+        const dPlayer = candidate.pos.distanceTo(this.playerPos);
+        const canSee =
+          dPlayer < 45 &&
+          this.hasCachedPairLineOfSight('player', this.playerPos, candidate.id, candidate.pos);
+        candidate.spottedByPlayer = canSee;
+        if (this.mode === 'tactical' && canSee && dPlayer < 30) {
+          const p = { x: candidate.pos.x, y: candidate.pos.y, z: candidate.pos.z };
+          spottedForAllies.push({ id: candidate.id, pos: p });
+          if (dPlayer < closestEnemyToPlayer) {
+            closestEnemyToPlayer = dPlayer;
+            playerCombatTarget = p;
+          }
+        }
+      }
+      if (this.mode === 'tactical') {
+        sharedAllyHumanLeader = {
+          id: 'player',
+          pos: { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
+          yaw: this.playerYaw,
+          alive: true,
+          combatTargetPos: playerCombatTarget,
+          inCombat: Boolean(playerCombatTarget),
+        };
+        if (spottedForAllies.length > 0) {
+          sharedAllySpottedEnemies = spottedForAllies;
+        }
+      }
+    } else {
+      for (let i = 0; i < this.actors.length; i++) {
+        this.actors[i].spottedByPlayer = false;
+      }
+    }
+
+    for (let botIdx = 0; botIdx < this.actors.length; botIdx++) {
+      const bot = this.actors[botIdx];
       if (!bot.alive) {
         bot.model.updateHitFlash?.(dt);
         bot.model.updateMuzzleFlash?.(dt);
@@ -21667,7 +22197,51 @@ export class TacticalGameEngine {
       const prevY = bot.pos.y;
       const prevZ = bot.pos.z;
 
-      const visibleEnemies = this.collectVisibleEnemiesForBot(bot);
+      // Staggered single-pass perception (~28Hz in combat/close range, ~13Hz while patrolling)
+      // with symmetric LOS caching eliminates O(N^2) enemy-base CPU spikes!
+      const inCloseCombat =
+        Boolean(bot.cachedBestTarget) ||
+        bot.spottedByPlayer ||
+        bot.alertTimer > 0.5 ||
+        bot.pos.distanceToSquared(this.playerPos) < 196; // < 14m
+      const perceptionIntervalMs = inCloseCombat ? 34 : 78;
+      const staggerOffsetMs = (botIdx * 11) % perceptionIntervalMs;
+      const shouldRefreshPerception =
+        bot.lastPerceptionMs === undefined ||
+        nowMs - bot.lastPerceptionMs >= perceptionIntervalMs - (staggerOffsetMs * 0.25);
+
+      let visibleEnemies: Array<{ id: string; pos: Vec3Like; isSpikeCarrier: boolean }>;
+      let scannedBestTarget: ActorEntity['cachedBestTarget'];
+      if (shouldRefreshPerception) {
+        const scanned = this.scanBotPerception(bot);
+        visibleEnemies = scanned.visibleEnemies;
+        scannedBestTarget = scanned.bestTarget;
+        bot.cachedVisibleEnemies = visibleEnemies;
+        bot.cachedBestTarget = scannedBestTarget;
+        bot.lastPerceptionMs = nowMs;
+      } else {
+        visibleEnemies = bot.cachedVisibleEnemies ?? [];
+        // Keep cached combat target valid only if still alive
+        const prevT = bot.cachedBestTarget ?? null;
+        if (prevT) {
+          if (prevT.isPlayer) {
+            scannedBestTarget = this.playerAlive ? prevT : null;
+          } else if (prevT.isDecoy) {
+            scannedBestTarget = this.seekers.some(
+              (sk) => sk.deployableId === prevT.deployableId && !sk.dormant
+            )
+              ? prevT
+              : null;
+          } else {
+            const targetActor = this.actors.find((a) => a.id === prevT.id);
+            scannedBestTarget = targetActor && targetActor.alive ? prevT : null;
+          }
+        } else {
+          scannedBestTarget = null;
+        }
+        bot.cachedBestTarget = scannedBestTarget;
+      }
+
       // Task 1: Deafen blocks audio perception
       const heardEnemySounds =
         (bot.deafenTimer ?? 0) > 0
@@ -21698,68 +22272,26 @@ export class TacticalGameEngine {
         plantingProgress: bot.plantingProgress,
       };
 
-      const activeHazards = [
-        ...this.dotPools.map((p) => ({
-          pos: { x: p.pos.x, y: p.pos.y, z: p.pos.z },
-          radius: p.radius,
-          ownerTeam: p.ownerTeam,
-          dps: p.dps,
-        })),
-        ...this.slowFields.map((s) => ({
-          pos: { x: s.pos.x, y: s.pos.y, z: s.pos.z },
-          radius: s.radius,
-          ownerTeam: s.ownerTeam || bot.team,
-          dps: 12,
-        })),
-      ];
-      const incomingFlashes = this.projectiles
-        .filter((p) => p.kind === 'flash' || p.kind === 'wave_blind')
-        .map((p) => ({
-          pos: { x: p.pos.x, y: p.pos.y, z: p.pos.z },
-          ownerTeam: p.ownerTeam,
-          detonateAtSec: nowSec + p.life,
-        }));
-      const enemyDeployables = this.deployables
-        .filter((d) => d.hp > 0 && d.ownerTeam !== bot.team)
-        .map((d) => ({
-          id: d.id,
-          pos: { x: d.pos.x, y: d.pos.y, z: d.pos.z },
-          ownerTeam: d.ownerTeam,
-          hp: d.hp,
-        }));
+      const activeHazards =
+        sharedSlowHazards.length === 0
+          ? sharedDotHazards
+          : [
+              ...sharedDotHazards,
+              ...sharedSlowHazards.map((s) => ({
+                pos: s.pos,
+                radius: s.radius,
+                ownerTeam: s.ownerTeam || bot.team,
+                dps: s.dps,
+              })),
+            ];
+      const incomingFlashes = sharedIncomingFlashes;
+      const enemyDeployables =
+        bot.team === 'attackers' ? attackerEnemyDeployables : defenderEnemyDeployables;
 
-      // Compute human ally leadership & co-op spotted enemies so ally bots accompany the player
-      // and fight enemies together without copying the player's exact path/inputs!
-      let allyHumanLeader: BotWorldContext['allyHumanLeader'] = null;
-      let allySpottedEnemies: BotWorldContext['allySpottedEnemies'] = undefined;
-      if (this.mode === 'tactical' && bot.team === this.playerTeam && this.playerAlive) {
-        const spotted: Array<{ id: string; pos: Vec3Like }> = [];
-        let playerCombatTarget: Vec3Like | null = null;
-        let closestEnemyToPlayer = 26.0;
-        for (const candidate of this.actors) {
-          if (!candidate.alive || candidate.team === this.playerTeam) continue;
-          const dPlayer = candidate.pos.distanceTo(this.playerPos);
-          if (dPlayer < 30 && this.hasLineOfSight(this.playerPos, candidate.pos)) {
-            const p = { x: candidate.pos.x, y: candidate.pos.y, z: candidate.pos.z };
-            spotted.push({ id: candidate.id, pos: p });
-            if (dPlayer < closestEnemyToPlayer) {
-              closestEnemyToPlayer = dPlayer;
-              playerCombatTarget = p;
-            }
-          }
-        }
-        allyHumanLeader = {
-          id: 'player',
-          pos: { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
-          yaw: this.playerYaw,
-          alive: true,
-          combatTargetPos: playerCombatTarget,
-          inCombat: Boolean(playerCombatTarget),
-        };
-        if (spotted.length > 0) {
-          allySpottedEnemies = spotted;
-        }
-      }
+      const allyHumanLeader =
+        bot.team === this.playerTeam ? sharedAllyHumanLeader : null;
+      const allySpottedEnemies =
+        bot.team === this.playerTeam ? sharedAllySpottedEnemies : undefined;
 
       const worldCtx: BotWorldContext = {
         mode: this.mode,
@@ -21844,8 +22376,7 @@ export class TacticalGameEngine {
         this.spikeMesh.visible = false;
       }
 
-      const target = this.findBestTargetForBot(bot);
-      bot.spottedByPlayer = this.canPlayerSeeActor(bot);
+      const target = scannedBestTarget ?? null;
       const diff = this.customMatchConfig?.botDifficulty ?? this.settings.botDifficulty ?? 'normal';
 
       // Task 3 Priority 2: If no enemy player/bot is visible, shoot and destroy detected enemy deployables (eyes/recon darts/cameras/turrets)
@@ -22376,20 +22907,41 @@ export class TacticalGameEngine {
 
     const rayFar = Math.max(0.05, dist - endMargin);
     if (this.driveArena) {
-      const hit = this.driveArena.physics.raycast(_vecA, _dir, rayFar);
-      if (hit) return false;
-    } else {
-      _raycaster.set(_vecA, _dir);
-      _raycaster.far = rayFar;
-      if (_raycaster.intersectObjects(this.map.raycastMeshes, false).length > 0) {
+      if (
+        this.driveArena.physics.hasOcclusionHit(
+          _vecA.x,
+          _vecA.y,
+          _vecA.z,
+          _dir.x,
+          _dir.y,
+          _dir.z,
+          rayFar
+        )
+      ) {
         return false;
       }
+    } else if (
+      hasProceduralColliderOcclusion(
+        this.map.staticColliders,
+        _vecA.x,
+        _vecA.y,
+        _vecA.z,
+        _dir.x,
+        _dir.y,
+        _dir.z,
+        rayFar
+      )
+    ) {
+      return false;
     }
     if (this.curtainWalls.length > 0) {
       _raycaster.set(_vecA, _dir);
       _raycaster.far = rayFar;
-      const cwMeshes = this.curtainWalls.map((w) => w.mesh);
-      if (_raycaster.intersectObjects(cwMeshes, false).length > 0) return false;
+      this.curtainWallMeshScratch.length = 0;
+      for (let i = 0; i < this.curtainWalls.length; i++) {
+        this.curtainWallMeshScratch.push(this.curtainWalls[i].mesh);
+      }
+      if (_raycaster.intersectObjects(this.curtainWallMeshScratch, false).length > 0) return false;
     }
     return true;
   }
@@ -23658,6 +24210,7 @@ export class TacticalGameEngine {
         if (p.airTime >= p.maxAirTimeBeforeDrop) {
           p.droppedStraight = true;
           p.vel.set(0, -24.0, 0);
+          p.life = Math.max(p.life, 2.5);
         }
       }
 
@@ -23671,6 +24224,8 @@ export class TacticalGameEngine {
       let hitNormal: THREE.Vector3 | null = null;
       let hitPoint: THREE.Vector3 | null = null;
       let stepDir: THREE.Vector3 | null = null;
+      let hitSurfaceClass: SurfaceClass | null = null;
+      const isGroundDeploy = isGroundDeployingProjectile(p);
       if (!p.piercesWalls && stepLen > 0.001) {
         stepDir = stepVec.clone().divideScalar(stepLen);
         if (this.driveArena) {
@@ -23689,22 +24244,46 @@ export class TacticalGameEngine {
             hitPoint = hits[0].point.clone();
             if (hits[0].face) {
               hitNormal = hits[0].face.normal.clone().transformDirection(hits[0].object.matrixWorld).normalize();
+              if (hitNormal.dot(stepDir) > 0) hitNormal.negate();
             }
           }
         }
       }
 
+      if (hitMapSurface && hitNormal) {
+        hitSurfaceClass = classifySurfaceHit(hitNormal.y);
+      }
+
       if (hitMapSurface && hitPoint && !p.piercesWalls) {
-        // Grazing a corner edge early during Phoenix Curveball slides cleanly off the doorframe instead of aborting the curve
-        if (
-          p.abilityId === 'phoenix_e' &&
-          hitNormal &&
-          stepDir &&
-          Math.abs(stepDir.dot(hitNormal)) < 0.45 &&
-          (p.curveAge ?? 0) < 0.34
-        ) {
-          p.pos.copy(hitPoint).addScaledVector(hitNormal, 0.28);
-          hitMapSurface = false;
+        if (p.abilityId === 'phoenix_e' && hitNormal && stepDir) {
+          const cbAction = evaluatePhoenixCurveballHit({
+            stepDirX: stepDir.x,
+            stepDirY: stepDir.y,
+            stepDirZ: stepDir.z,
+            normalX: hitNormal.x,
+            normalY: hitNormal.y,
+            normalZ: hitNormal.z,
+            curveAgeSec: p.curveAge ?? 0,
+          });
+          if (cbAction === 'graze_slide') {
+            p.pos.copy(hitPoint).addScaledVector(hitNormal, 0.28);
+            hitMapSurface = false;
+            hitSurfaceClass = null;
+          } else if (cbAction === 'glide_floor') {
+            p.pos.set(hitPoint.x, hitPoint.y + 0.26, hitPoint.z);
+            p.curveBaseVelY = Math.max(0, p.curveBaseVelY ?? 0);
+            hitMapSurface = false;
+            hitSurfaceClass = null;
+          } else if (cbAction === 'glide_ceiling') {
+            p.pos.set(hitPoint.x, hitPoint.y - 0.26, hitPoint.z);
+            p.curveBaseVelY = Math.min(0, p.curveBaseVelY ?? 0);
+            hitMapSurface = false;
+            hitSurfaceClass = null;
+          } else {
+            p.pos.copy(hitPoint).addScaledVector(hitNormal, 0.36);
+          }
+        } else if (isGroundDeploy && hitSurfaceClass === 'floor') {
+          p.pos.set(hitPoint.x, hitPoint.y + 0.04, hitPoint.z);
         } else if (hitNormal) {
           // Keep impact position cleanly OUTSIDE the wall so flashes/bounces never embed inside geometry!
           const pullDist = p.kind === 'flash' ? 0.36 : 0.16;
@@ -23780,16 +24359,30 @@ export class TacticalGameEngine {
       }
 
       const activeBounds = this.getActiveMapBounds();
-      const groundY = this.getSupportHeight(p.pos.x, p.pos.z, p.pos.y + 0.6, 0.12);
-      const hitFloor = !p.piercesWalls && p.pos.y <= groundY + 0.14;
+      const projFloorY = this.getProjectileFloorHeight(p.pos.x, p.pos.y, p.pos.z);
+      const hitSurfaceFloor = hitMapSurface && hitSurfaceClass === 'floor';
+      const hitSurfaceCeiling = hitMapSurface && hitSurfaceClass === 'ceiling';
+      const hitSurfaceWall = hitMapSurface && (hitSurfaceClass === 'wall' || hitSurfaceClass === null);
+      const hitFloor =
+        !p.piercesWalls && (hitSurfaceFloor || (projFloorY !== null && p.pos.y <= projFloorY + 0.14));
       const hitWallX = p.pos.x <= activeBounds.minX + 0.5 || p.pos.x >= activeBounds.maxX - 0.5;
       const hitWallZ = p.pos.z <= activeBounds.minZ + 0.5 || p.pos.z >= activeBounds.maxZ - 0.5;
-      const hitWall = (!p.piercesWalls && (hitWallX || hitWallZ || hitMapSurface)) || (p.piercesWalls && (hitWallX || hitWallZ));
+      const hitWall =
+        (!p.piercesWalls && (hitWallX || hitWallZ || hitSurfaceWall || hitSurfaceCeiling)) ||
+        (p.piercesWalls && (hitWallX || hitWallZ));
+
+      // Phoenix Curveball: glide cleanly over floor bumps/ramps during curve instead of detonating early
+      if (p.abilityId === 'phoenix_e' && hitFloor && !hitWall && (p.curveAge ?? 0) < 0.48 && projFloorY !== null) {
+        p.pos.y = projFloorY + 0.26;
+        p.curveBaseVelY = Math.max(0, p.curveBaseVelY ?? 0);
+        p.mesh.position.copy(p.pos);
+        continue;
+      }
 
       // Sticky Raze Blast Pack sticks to first surface hit
       if (p.stickySatchel && (hitFloor || hitWall)) {
         p.stuckToSurface = true;
-        if (hitFloor) p.pos.y = groundY + 0.14;
+        if (hitFloor && projFloorY !== null) p.pos.y = projFloorY + 0.14;
         p.vel.set(0, 0, 0);
         p.gravity = 0;
         p.mesh.position.copy(p.pos);
@@ -23797,14 +24390,56 @@ export class TacticalGameEngine {
         continue;
       }
 
-      // Bouncing projectiles (Phoenix Q, Raze E, Yoru Q, Neon Q, Hush Q/E, Sova, KAY/O, Brimstone Q/Viper C bounce on walls only!)
-      const allowBounce =
-        (p.isBrimstoneMolly || p.isViperSnakeBite || p.isViperOrbEmitter) ? hitWall && !hitFloor : hitFloor || hitWall;
-      if (allowBounce && (p.bouncesLeft ?? 0) > 0 && p.life > 0.08) {
+      // Ground-deploying projectiles (Phoenix Q Hot Hands, Brimstone Q, Viper C/Q, Sage Q, KAY/O C, Gekko C, Waylay C, Fade Q/E, Harbor C, Miks C):
+      // ALWAYS bounce/deflect off walls & ceilings and NEVER detonate mid-air on a wall! Deploy ONLY on real floor contact (or expiry drop-snap).
+      if (isGroundDeploy && hitWall && !hitFloor && p.life > 0.05) {
+        let nx = hitNormal?.x ?? 0;
+        let ny = hitNormal?.y ?? 0;
+        let nz = hitNormal?.z ?? 0;
+        if (!hitNormal) {
+          if (p.pos.x <= activeBounds.minX + 0.5) nx = 1;
+          else if (p.pos.x >= activeBounds.maxX - 0.5) nx = -1;
+          if (p.pos.z <= activeBounds.minZ + 0.5) nz = 1;
+          else if (p.pos.z >= activeBounds.maxZ - 0.5) nz = -1;
+          const nLen = Math.hypot(nx, ny, nz);
+          if (nLen > 1e-4) {
+            nx /= nLen;
+            ny /= nLen;
+            nz /= nLen;
+          } else {
+            nx = -Math.sign(p.vel.x || 1);
+          }
+        }
+        const res = resolveGroundProjectileHit({
+          vx: p.vel.x,
+          vy: p.vel.y,
+          vz: p.vel.z,
+          nx,
+          ny,
+          nz,
+          bouncesLeft: p.bouncesLeft ?? 0,
+        });
+        if (res.action === 'deflect') {
+          p.vel.set(res.vx, res.vy, res.vz);
+          if (res.consumedBounce) {
+            p.bouncesLeft = Math.max(0, (p.bouncesLeft ?? 1) - 1);
+            p.bouncedCount = (p.bouncedCount ?? 0) + 1;
+          }
+          p.pos.x = THREE.MathUtils.clamp(p.pos.x, activeBounds.minX + 0.55, activeBounds.maxX - 0.55);
+          p.pos.z = THREE.MathUtils.clamp(p.pos.z, activeBounds.minZ + 0.55, activeBounds.maxZ - 0.55);
+          p.life = Math.max(p.life, 0.85);
+          p.mesh.position.copy(p.pos);
+          continue;
+        }
+      }
+
+      // Bouncing non-ground-deploy projectiles (Raze E, Yoru Q, Neon Q, Hush Q/E, Sova, KAY/O Q, Tejo Q, Clove Q)
+      if (!isGroundDeploy && (hitFloor || hitWall) && (p.bouncesLeft ?? 0) > 0 && p.life > 0.08) {
         p.bouncesLeft = (p.bouncesLeft ?? 1) - 1;
         p.bouncedCount = (p.bouncedCount ?? 0) + 1;
         if (hitFloor) {
-          p.pos.y = groundY + 0.18;
+          const floorRef = hitSurfaceFloor && hitPoint ? hitPoint.y : projFloorY ?? p.pos.y;
+          p.pos.y = floorRef + 0.18;
           p.vel.y = Math.abs(p.vel.y) * 0.62;
         } else if (hitNormal) {
           const dot = p.vel.dot(hitNormal);
@@ -23875,7 +24510,9 @@ export class TacticalGameEngine {
         }
         if (hitFloor || hitWall || p.life <= 0) {
           if (p.ownerIsLocal) {
-            this.spawnGekkoRecoveryOrb(p.pos.clone(), 'E');
+            const orbPos = p.pos.clone();
+            orbPos.y = this.resolveGroundDeployY(orbPos.x, orbPos.y, orbPos.z) + 0.12;
+            this.spawnGekkoRecoveryOrb(orbPos, 'E');
           }
           this.disposeObj(p.mesh);
           this.projectiles.splice(i, 1);
@@ -23898,7 +24535,7 @@ export class TacticalGameEngine {
         }
       }
 
-      // Flash detonation (Phoenix E stops on wall too; Yoru Q only flashes if bounced; Hush Q flashes on timeout/final impact)
+      // Flash detonation (Phoenix E stops on dead-on wall hit too; Yoru Q only flashes if bounced; Hush Q flashes on timeout/final impact)
       if (
         p.kind === 'flash' &&
         (p.life <= 0 || (p.abilityId === 'phoenix_e' && (hitWall || hitFloor)) || (p.abilityId === 'hush_q' && (hitWall || hitFloor)))
@@ -23906,13 +24543,15 @@ export class TacticalGameEngine {
         const shouldFlash = !p.requireBounceToFlash || (p.bouncedCount ?? 0) > 0;
         if (shouldFlash) {
           const flashPos = p.pos.clone();
-          if (hitFloor) {
-            flashPos.y = Math.max(flashPos.y, groundY + 0.36);
+          if (hitFloor && projFloorY !== null) {
+            flashPos.y = Math.max(flashPos.y, projFloorY + 0.36);
           }
           this.detonateFlash(flashPos, p.spec.color, p.spec.applyBlind || 1.75, p.spec.applyRecon, p.casterAgentId);
         }
         if (p.spec.recoverableOrb && p.ownerIsLocal && p.sourceAbilityKey) {
-          this.spawnGekkoRecoveryOrb(p.pos, p.sourceAbilityKey);
+          const orbPos = p.pos.clone();
+          orbPos.y = this.resolveGroundDeployY(orbPos.x, orbPos.y, orbPos.z) + 0.12;
+          this.spawnGekkoRecoveryOrb(orbPos, p.sourceAbilityKey);
         }
         this.disposeObj(p.mesh);
         this.projectiles.splice(i, 1);
@@ -23971,7 +24610,12 @@ export class TacticalGameEngine {
         }
       } else if (hitFloor || hitWall || p.life <= 0 || hushUltDirectHit) {
         const land = p.pos.clone();
-        land.y = Math.max(groundY + 0.1, land.y);
+        if (isGroundDeploy) {
+          // Always snap ground-deployed abilities cleanly onto the real floor directly below (never floating in mid-air!)
+          land.y = this.resolveGroundDeployY(land.x, land.y, land.z) + 0.04;
+        } else if (projFloorY !== null) {
+          land.y = Math.max(projFloorY + 0.08, land.y);
+        }
         if (p.isSovaRecon) {
           this.spawnInitiatorBeacon({
             kind: 'sova_recon',
@@ -24297,12 +24941,21 @@ export class TacticalGameEngine {
       if (dp.tickAccum >= 0.4) {
         dp.tickAccum = 0;
         this.actors.forEach((b) => {
-          if (b.alive && b.team !== dp.ownerTeam && Math.hypot(b.pos.x - dp.pos.x, b.pos.z - dp.pos.z) <= dp.radius) {
+          if (
+            b.alive &&
+            b.team !== dp.ownerTeam &&
+            Math.hypot(b.pos.x - dp.pos.x, b.pos.z - dp.pos.z) <= dp.radius &&
+            (dp.isTallBeam || Math.abs(b.pos.y - dp.pos.y) <= 2.6)
+          ) {
             if (dp.applyVulnerable) b.vulnerableTimer = Math.max(b.vulnerableTimer ?? 0, dp.applyVulnerable);
             this.applyDamageToActor(b, Math.round(dp.dps * 0.4), false, dp.ownerName, dp.ownerTeam, 'ability');
           }
         });
-        if (this.playerAlive && Math.hypot(this.playerPos.x - dp.pos.x, this.playerPos.z - dp.pos.z) <= dp.radius) {
+        if (
+          this.playerAlive &&
+          Math.hypot(this.playerPos.x - dp.pos.x, this.playerPos.z - dp.pos.z) <= dp.radius &&
+          (dp.isTallBeam || Math.abs(this.playerPos.y - dp.pos.y) <= 2.6)
+        ) {
           if (dp.healsOwner && dp.ownerIsLocal) {
             // Phoenix Passive (Heating Up): standing in own fire heals HP!
             this.hp = Math.min(100, this.hp + Math.round(DUELIST_CONSTANTS.phoenix.hotHandsHealPerSec * 0.4));
@@ -25152,7 +25805,8 @@ export class TacticalGameEngine {
       side: THREE.FrontSide,
     });
     const mesh = new THREE.Mesh(outerGeo, outerMat);
-    const groundPos = new THREE.Vector3(pos.x, Math.max(1.5, pos.y), pos.z);
+    const smokeFloorY = this.resolveGroundDeployY(pos.x, pos.y, pos.z);
+    const groundPos = new THREE.Vector3(pos.x, Math.max(smokeFloorY + 1.25, pos.y), pos.z);
     mesh.position.copy(groundPos);
     mesh.scale.setScalar(0.14);
     this.scene.add(mesh);
@@ -26065,6 +26719,8 @@ export class TacticalGameEngine {
     this.clearDroppedWeapons();
     this.replayRecorder.resetMatch();
     this.clearActors();
+    this.visibilityCuller.clear();
+    this.losPairCache.clear();
 
     // Dispose upgraded subsystems
     this.ballisticFx?.dispose();

@@ -455,7 +455,7 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
           <div className="flex items-center gap-2.5">
             <ValorantMark className="h-4 w-4 text-[#ff4655]" />
             <span className="font-valorant text-sm font-bold tracking-[0.18em] text-[#ff4655]">
-              RADIANT POINT
+              ONORANT
             </span>
             <span className="hidden text-white/25 sm:inline">|</span>
             <span className="hidden max-w-xl truncate text-[11px] text-[#b4c3d3] sm:inline">

@@ -3801,7 +3801,7 @@ async function bootstrap() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`RADIANT POINT server listening on http://0.0.0.0:${PORT}`);
+    console.log(`ONORANT server listening on http://0.0.0.0:${PORT}`);
   });
 
   let shuttingDown = false;

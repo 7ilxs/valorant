@@ -97,7 +97,7 @@ export const MatchFoundOverlay: React.FC<MatchFoundOverlayProps> = ({
         </h1>
 
         <p className="mt-1.5 text-xs font-medium tracking-wider text-[#9fb2c5]">
-          カウントダウン終了後にエージェント選択へ移動します
+          カウントダウン終了後にマップを発表し、エージェント選択へ移動します
         </p>
 
         {/* Countdown Digit & Geometric Red V-Chevron Emblem */}

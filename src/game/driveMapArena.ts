@@ -35,6 +35,7 @@ import {
   getDriveMapRopes,
   getDriveMapTeleporters,
 } from './mapTraversal';
+import { buildSpatialChunkKey } from './sceneVisibilityCuller';
 
 /** Maps that ship pre-compiled .glb + .meta.json files under public/models/maps/ */
 export const DRIVE_GLB_MAP_IDS: ReadonlySet<string> = new Set([
@@ -1899,6 +1900,188 @@ export class DriveMapPhysics {
       point: new THREE.Vector3(ox + dx * bestDist, oy + dy * bestDist, oz + dz * bestDist),
       normal: new THREE.Vector3(hitNx, hitNy, hitNz),
     };
+  }
+
+  /**
+   * Zero-allocation early-exit 2D DDA occlusion raycast.
+   * Returns `true` immediately on the very first solid map triangle intersected in `(0.02, maxDist)`.
+   * Used for high-frequency bot Line-of-Sight checks and per-frame visibility occlusion culling.
+   */
+  public hasOcclusionHit(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxDist: number
+  ): boolean {
+    if (maxDist <= 0.03) return false;
+
+    this.stampCounter++;
+    if (this.stampCounter >= 0xfffffffe) {
+      this.visitedStamp.fill(0);
+      this.stampCounter = 1;
+    }
+    const stamp = this.stampCounter;
+
+    const endY = oy + dy * maxDist;
+    const rayMinY = (oy < endY ? oy : endY) - 0.15;
+    const rayMaxY = (oy > endY ? oy : endY) + 0.15;
+
+    let cx = Math.floor(ox / CELL_SIZE);
+    let cz = Math.floor(oz / CELL_SIZE);
+    const stepX = dx >= 0 ? 1 : -1;
+    const stepZ = dz >= 0 ? 1 : -1;
+    const absDx = Math.abs(dx);
+    const absDz = Math.abs(dz);
+    const tDeltaX = absDx > 1e-7 ? CELL_SIZE / absDx : 1e9;
+    const tDeltaZ = absDz > 1e-7 ? CELL_SIZE / absDz : 1e9;
+    let tMaxX =
+      absDx > 1e-7 ? ((cx + (dx >= 0 ? 1 : 0)) * CELL_SIZE - ox) / dx : 1e9;
+    let tMaxZ =
+      absDz > 1e-7 ? ((cz + (dz >= 0 ? 1 : 0)) * CELL_SIZE - oz) / dz : 1e9;
+
+    const maxSteps = Math.min(140, Math.ceil(maxDist / CELL_SIZE) * 2 + 4);
+    let traveled = 0;
+
+    for (let step = 0; step < maxSteps; step++) {
+      if (traveled > maxDist) break;
+
+      const arr = this.allCells.get(cellKey(cx, cz));
+      if (arr) {
+        for (let i = 0; i < arr.length; i++) {
+          const tIdx = arr[i];
+          if (this.visitedStamp[tIdx] === stamp) continue;
+          this.visitedStamp[tIdx] = stamp;
+
+          const o = tIdx * TRI_STRIDE;
+          const ay = this.tris[o + 1];
+          const by = this.tris[o + 4];
+          const cyp = this.tris[o + 7];
+          // Quick vertical span rejection before Möller–Trumbore math
+          const triMaxY = ay > by ? (ay > cyp ? ay : cyp) : (by > cyp ? by : cyp);
+          if (triMaxY < rayMinY) continue;
+          const triMinY = ay < by ? (ay < cyp ? ay : cyp) : (by < cyp ? by : cyp);
+          if (triMinY > rayMaxY) continue;
+
+          const ax = this.tris[o], az = this.tris[o + 2];
+          const bx = this.tris[o + 3], bz = this.tris[o + 5];
+          const cxp = this.tris[o + 6], czp = this.tris[o + 8];
+
+          const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+          const e2x = cxp - ax, e2y = cyp - ay, e2z = czp - az;
+          const px = dy * e2z - dz * e2y;
+          const py = dz * e2x - dx * e2z;
+          const pz = dx * e2y - dy * e2x;
+          const det = e1x * px + e1y * py + e1z * pz;
+          if (Math.abs(det) < 1e-7) continue;
+
+          const invDet = 1 / det;
+          const tx = ox - ax, ty = oy - ay, tz = oz - az;
+          const u = (tx * px + ty * py + tz * pz) * invDet;
+          if (u < 0 || u > 1) continue;
+
+          const qx = ty * e1z - tz * e1y;
+          const qy = tz * e1x - tx * e1z;
+          const qz = tx * e1y - ty * e1x;
+          const v = (dx * qx + dy * qy + dz * qz) * invDet;
+          if (v < 0 || u + v > 1) continue;
+
+          const tHit = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+          if (tHit > 0.02 && tHit < maxDist) {
+            return true;
+          }
+        }
+      }
+
+      if (tMaxX < tMaxZ) {
+        traveled = tMaxX;
+        tMaxX += tDeltaX;
+        cx += stepX;
+      } else {
+        traveled = tMaxZ;
+        tMaxZ += tDeltaZ;
+        cz += stepZ;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Finds the highest horizontal/landable floor triangle directly at or below (x, refY + 0.35, z)
+   * within `maxDrop` meters. Never falls back to player elevation or refY, so mid-air projectiles
+   * never falsely detect a floor over seams/voids and ground pools snap flush onto real floors
+   * (including negative-Y zones such as Ascent Site B).
+   */
+  public findFloorBelow(
+    x: number,
+    refY: number,
+    z: number,
+    maxDrop = 36.0
+  ): number | null {
+    const maxY = refY + 0.35;
+    const minY = refY - Math.max(2.0, maxDrop);
+
+    const sampleAt = (sx: number, sz: number): number => {
+      const gx = Math.floor(sx / CELL_SIZE);
+      const gz = Math.floor(sz / CELL_SIZE);
+      const arr = this.floorCells.get(cellKey(gx, gz));
+      if (!arr) return -Infinity;
+
+      let bestY = -Infinity;
+      for (let i = 0; i < arr.length; i++) {
+        const o = arr[i] * TRI_STRIDE;
+        if (Math.abs(this.tris[o + 10]) < 0.45) continue;
+        if (this.tris[o + 12] > maxY || this.tris[o + 13] < minY) continue;
+
+        const ax = this.tris[o], ay = this.tris[o + 1], az = this.tris[o + 2];
+        const bx = this.tris[o + 3], by = this.tris[o + 4], bz = this.tris[o + 5];
+        const cx = this.tris[o + 6], cy = this.tris[o + 7], cz = this.tris[o + 8];
+
+        const v0x = cx - ax, v0z = cz - az;
+        const v1x = bx - ax, v1z = bz - az;
+        const v2x = sx - ax, v2z = sz - az;
+
+        const dot00 = v0x * v0x + v0z * v0z;
+        const dot01 = v0x * v1x + v0z * v1z;
+        const dot02 = v0x * v2x + v0z * v2z;
+        const dot11 = v1x * v1x + v1z * v1z;
+        const dot12 = v1x * v2x + v1z * v2z;
+        const denom = dot00 * dot11 - dot01 * dot01;
+        if (Math.abs(denom) < 1e-8) continue;
+
+        const invD = 1 / denom;
+        const u = (dot11 * dot02 - dot01 * dot12) * invD;
+        if (u < -0.02 || u > 1.02) continue;
+        const v = (dot00 * dot12 - dot01 * dot02) * invD;
+        if (v < -0.02 || u + v > 1.02) continue;
+
+        const hy = ay + u * (cy - ay) + v * (by - ay);
+        if (hy <= maxY && hy >= minY && hy > bestY) {
+          bestY = hy;
+        }
+      }
+      return bestY;
+    };
+
+    const centerY = sampleAt(x, z);
+    if (centerY > -Infinity) return centerY;
+
+    // Tiny seam-bridge ring so narrow triangle edges don't drop a landing molly into the void
+    const seamOffsets: ReadonlyArray<readonly [number, number]> = [
+      [0.24, 0],
+      [-0.24, 0],
+      [0, 0.24],
+      [0, -0.24],
+    ];
+    let bestRing = -Infinity;
+    for (let i = 0; i < seamOffsets.length; i++) {
+      const sy = sampleAt(x + seamOffsets[i][0], z + seamOffsets[i][1]);
+      if (sy > bestRing) bestRing = sy;
+    }
+    return bestRing > -Infinity ? bestRing : null;
   }
 
   /**
@@ -4161,13 +4344,23 @@ function buildInstancedSceneGroup(
         applyExactWorldTransformToMesh(mesh, worldMat);
         mesh.userData.__isCollidable = collidable;
         mesh.frustumCulled = !isNegScale;
+        mesh.matrixAutoUpdate = false;
         mesh.receiveShadow = !isSoftwareGl;
         mesh.castShadow = !isSoftwareGl && isStructuralCaster;
         outGroup.add(mesh);
         continue;
       }
 
-      const key = `${obj.geometry.uuid}_${primaryMat.uuid}_${collidable ? 'c' : 'n'}`;
+      // Partition InstancedMesh buckets into 22m x 22m spatial chunks so frustum & wall-occlusion
+      // culling can drop off-screen/occluded map rooms instead of drawing whole-map batches!
+      const instCx = obj.geometry.boundingBox
+        ? (doorBox.min.x + doorBox.max.x) * 0.5
+        : worldMat.elements[12];
+      const instCz = obj.geometry.boundingBox
+        ? (doorBox.min.z + doorBox.max.z) * 0.5
+        : worldMat.elements[14];
+      const baseKey = `${obj.geometry.uuid}_${primaryMat.uuid}_${collidable ? 'c' : 'n'}`;
+      const key = buildSpatialChunkKey(baseKey, instCx, instCz, 22);
       let bucket = buckets.get(key);
       if (!bucket) {
         bucket = {
@@ -4193,6 +4386,7 @@ function buildInstancedSceneGroup(
       applyExactWorldTransformToMesh(mesh, matrices[0]);
       mesh.userData.__isCollidable = collidable;
       mesh.frustumCulled = !hasNegativeScale;
+      mesh.matrixAutoUpdate = false;
       mesh.receiveShadow = !isSoftwareGl;
       mesh.castShadow = !isSoftwareGl && castShadow;
       outGroup.add(mesh);
@@ -4205,7 +4399,8 @@ function buildInstancedSceneGroup(
       im.computeBoundingBox();
       im.computeBoundingSphere();
       im.userData.__isCollidable = collidable;
-      // Disable frustum culling when any instance uses Blender negative/mirror scale so parts never blink out
+      // Disable Three.js internal sphere culling on negative-scale instances; SceneVisibilityCuller
+      // culls them accurately via their exact transformed world Box3!
       im.frustumCulled = !hasNegativeScale;
       im.matrixAutoUpdate = false;
       im.updateMatrix();

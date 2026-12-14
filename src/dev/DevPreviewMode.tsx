@@ -9,6 +9,7 @@ import { HomeHubView } from '../components/HomeHubView';
 import { HudOverlay } from '../components/HudOverlay';
 import { LobbyOverlay } from '../components/LobbyOverlay';
 import { MatchFoundOverlay } from '../components/MatchFoundOverlay';
+import { MapRevealOverlay } from '../components/MapRevealOverlay';
 import { MatchIntroOverlay } from '../components/MatchIntroOverlay';
 import { MatchResultOverlay } from '../components/MatchResultOverlay';
 import { MatchmakingQueueModal } from '../components/MatchmakingQueueModal';
@@ -39,6 +40,7 @@ export type PreviewScreenId =
   | 'custom_lobby'
   | 'matchmaking'
   | 'match_found'
+  | 'map_reveal'
   | 'agent_select'
   | 'map_loading'
   | 'match_intro_vs'
@@ -87,6 +89,7 @@ export const PREVIEW_SCREENS: PreviewScreenDef[] = [
   { id: 'custom_lobby', group: 'Pre-Match', label: '04. Custom Match Lobby' },
   { id: 'matchmaking', group: 'Pre-Match', label: '05. Matchmaking Queue' },
   { id: 'match_found', group: 'Pre-Match', label: '06. Match Found (5->0)' },
+  { id: 'map_reveal', group: 'Pre-Match', label: '06b. Map Reveal (4s)' },
   { id: 'agent_select', group: 'Pre-Match', label: '07. Agent Select (3D)' },
   { id: 'map_loading', group: 'Pre-Match', label: '08. Map Loading Screen' },
   { id: 'match_intro_vs', group: 'Pre-Match', label: '09. 5v5 Team Intro (VS)' },
@@ -376,7 +379,7 @@ export const DevPreviewMode: React.FC<DevPreviewModeProps> = ({
   const exportReportJson = () => {
     const payload = {
       generatedAt: new Date().toISOString(),
-      app: 'RADIANT POINT',
+      app: 'ONORANT',
       mode: 'DEV_UI_PREVIEW_ONLY',
       currentScreen: screenId,
       viewportPreset,
@@ -390,7 +393,7 @@ export const DevPreviewMode: React.FC<DevPreviewModeProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `radiant_point_ui_preview_${screenId}.json`;
+    a.download = `onorant_ui_preview_${screenId}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -539,7 +542,17 @@ export const DevPreviewMode: React.FC<DevPreviewModeProps> = ({
             key={animNonce}
             modeLabel="UNRATED · FIRST TO 13"
             mapLabel="ASCENT (アセント)"
-            onComplete={() => setAnimNonce((n) => n + 1)}
+            onComplete={() => setScreenId('map_reveal')}
+          />
+        );
+      case 'map_reveal':
+        return (
+          <MapRevealOverlay
+            key={animNonce}
+            mapId={previewHud.mapId}
+            mode="tactical"
+            queueType="unrated"
+            onComplete={() => setScreenId('agent_select')}
           />
         );
       case 'agent_select':

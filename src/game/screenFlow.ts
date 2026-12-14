@@ -4,6 +4,7 @@ export type PreMatchScreenState =
   | 'LOBBY'
   | 'MATCHMAKING'
   | 'MATCH_FOUND'
+  | 'MAP_REVEAL'
   | 'AGENT_SELECT'
   | 'LOADING'
   | 'MATCH_INTRO'
@@ -15,6 +16,7 @@ export interface ScreenFlowInputs {
   menuNavTab: string;
   matchmakingActive: boolean;
   matchFoundActive: boolean;
+  mapRevealActive?: boolean;
   hasStarted: boolean;
   waitingForRoom: boolean;
   inCustomLobby: boolean;
@@ -33,6 +35,7 @@ export const SCREEN_STATE_META: Record<
   LOBBY: { labelJa: 'ロビー', pauseMatchRender: true, unlockPointer: true },
   MATCHMAKING: { labelJa: 'マッチング中', pauseMatchRender: true, unlockPointer: true },
   MATCH_FOUND: { labelJa: '対戦成立', pauseMatchRender: true, unlockPointer: true },
+  MAP_REVEAL: { labelJa: 'マップ発表', pauseMatchRender: true, unlockPointer: true },
   AGENT_SELECT: { labelJa: 'エージェント選択', pauseMatchRender: true, unlockPointer: true },
   LOADING: { labelJa: 'マップ読込中', pauseMatchRender: false, unlockPointer: true },
   MATCH_INTRO: { labelJa: 'マッチ開始演出', pauseMatchRender: false, unlockPointer: true },
@@ -41,12 +44,13 @@ export const SCREEN_STATE_META: Record<
 
 /**
  * Deterministic resolver for the unified pre-match -> gameplay state machine:
- * BOOT -> HOME -> LOBBY -> MATCHMAKING -> MATCH_FOUND -> AGENT_SELECT -> LOADING -> MATCH_INTRO -> GAMEPLAY
+ * BOOT -> HOME -> LOBBY -> MATCHMAKING -> MATCH_FOUND -> MAP_REVEAL -> AGENT_SELECT -> LOADING -> MATCH_INTRO -> GAMEPLAY
  * Guarantees a single active primary stage and prevents overlapping screens or skipped Agent Select.
  */
 export function resolvePreMatchScreenState(inputs: ScreenFlowInputs): PreMatchScreenState {
   if (inputs.showBootSplash) return 'BOOT';
   if (inputs.matchFoundActive) return 'MATCH_FOUND';
+  if (inputs.mapRevealActive) return 'MAP_REVEAL';
 
   if (inputs.menuOpen) {
     if (inputs.matchmakingActive) return 'MATCHMAKING';

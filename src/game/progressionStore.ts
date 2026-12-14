@@ -127,7 +127,7 @@ export const PLAYER_TITLES: PlayerTitleItem[] = [
   { id: 'title_clutch', text: 'CLUTCH MASTER', source: 'バトルパス Tier 1' },
   { id: 'title_sharpshooter', text: 'ONE TAP', source: 'バトルパス Tier 4' },
   { id: 'title_phantom', text: 'SILENT STRIKER', source: 'バトルパス Tier 6' },
-  { id: 'title_radiant', text: 'RADIANT POINT', source: 'バトルパス Tier 10' },
+  { id: 'title_radiant', text: 'ONORANT', source: 'バトルパス Tier 10' },
   { id: 'title_tactician', text: 'IGL // TACTICIAN', source: 'エージェント契約' },
 ];
 

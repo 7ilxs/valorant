@@ -7,6 +7,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { BootSplashOverlay } from './components/BootSplashOverlay';
 import { HudOverlay } from './components/HudOverlay';
 import { AGENT_SELECT_BGM_VIDEO_ID, LobbyBgmPlayer } from './components/LobbyBgmPlayer';
+import { MapRevealOverlay } from './components/MapRevealOverlay';
 import { MatchFoundOverlay } from './components/MatchFoundOverlay';
 import { MenuOverlay } from './components/MenuOverlay';
 import { PerformanceOverlay } from './components/PerformanceOverlay';
@@ -170,8 +171,18 @@ export default function App() {
   const [reportReasons, setReportReasons] = useState<string[]>([]);
   const [reportSubmittedMsg, setReportSubmittedMsg] = useState<string | null>(null);
   const [matchFoundActive, setMatchFoundActive] = useState(false);
+  const [mapRevealState, setMapRevealState] = useState<{
+    mapId: MapId;
+    mode: GameMode;
+    queueType?: MatchQueueType;
+  } | null>(null);
   const matchFoundLockRef = useRef(false);
   const matchFoundActionRef = useRef<(() => void) | null>(null);
+  const pendingMapRevealMetaRef = useRef<{
+    mapId: MapId;
+    mode: GameMode;
+    queueType?: MatchQueueType;
+  } | null>(null);
   const [matchIntroActive, setMatchIntroActive] = useState(false);
   const prevHudPhaseRef = useRef<HudSnapshot['phase'] | null>(null);
   const [menuNavTab, setMenuNavTab] = useState<string>('play');
@@ -179,18 +190,47 @@ export default function App() {
   const tacticalRoundsToWin: 5 | 13 = tacticalQueueType === 'swiftplay' ? 5 : 13;
   const wasPointerLockedRef = useRef(false);
 
-  const triggerMatchFound = useCallback((onComplete: () => void) => {
-    if (matchFoundLockRef.current) return;
-    matchFoundLockRef.current = true;
-    matchFoundActionRef.current = onComplete;
-    setMatchFoundActive(true);
-  }, []);
+  const triggerMatchFound = useCallback(
+    (
+      onComplete: () => void,
+      revealMeta?: { mapId: MapId; mode: GameMode; queueType?: MatchQueueType }
+    ) => {
+      if (matchFoundLockRef.current) return;
+      matchFoundLockRef.current = true;
+      matchFoundActionRef.current = onComplete;
+      pendingMapRevealMetaRef.current = revealMeta ?? null;
+      if (revealMeta && typeof Image !== 'undefined') {
+        const splash = (MAPS_DATA[revealMeta.mapId] || MAPS_DATA.ascent).splashUrl;
+        if (splash) {
+          const pre = new Image();
+          pre.referrerPolicy = 'no-referrer';
+          pre.src = splash;
+        }
+      }
+      setMatchFoundActive(true);
+    },
+    []
+  );
 
   const handleMatchFoundComplete = useCallback(() => {
+    setMatchFoundActive(false);
+    const revealMeta = pendingMapRevealMetaRef.current;
+    if (revealMeta) {
+      setMapRevealState(revealMeta);
+      return;
+    }
     const action = matchFoundActionRef.current;
     matchFoundActionRef.current = null;
     matchFoundLockRef.current = false;
-    setMatchFoundActive(false);
+    action?.();
+  }, []);
+
+  const handleMapRevealComplete = useCallback(() => {
+    const action = matchFoundActionRef.current;
+    matchFoundActionRef.current = null;
+    pendingMapRevealMetaRef.current = null;
+    matchFoundLockRef.current = false;
+    setMapRevealState(null);
     action?.();
   }, []);
 
@@ -587,6 +627,7 @@ export default function App() {
         menuNavTab,
         matchmakingActive: Boolean(matchmakingStatus?.active),
         matchFoundActive,
+        mapRevealActive: Boolean(mapRevealState),
         hasStarted,
         waitingForRoom: waitingForRoomNow,
         inCustomLobby: inLobby,
@@ -601,6 +642,7 @@ export default function App() {
       menuNavTab,
       matchmakingStatus?.active,
       matchFoundActive,
+      mapRevealState,
       hasStarted,
       waitingForRoomNow,
       inLobby,
@@ -1172,12 +1214,16 @@ export default function App() {
   useEffect(() => {
     joinPeerMatchRef.current = (params) => {
       if (params.autoStartAgentSelect) {
-        triggerMatchFound(() => launchPeerMultiplayer(params));
+        triggerMatchFound(() => launchPeerMultiplayer(params), {
+          mapId: params.mapId,
+          mode: params.mode,
+          queueType: params.customConfig?.queueType ?? tacticalQueueType,
+        });
       } else {
         launchPeerMultiplayer(params);
       }
     };
-  }, [launchPeerMultiplayer, triggerMatchFound]);
+  }, [launchPeerMultiplayer, tacticalQueueType, triggerMatchFound]);
 
   const existingSocialUsers = useMemo<UserIdTagEntry[]>(() => {
     const map = new Map<string, UserIdTagEntry>();
@@ -1499,49 +1545,56 @@ export default function App() {
           });
         }
 
-        triggerMatchFound(() => {
-          if (res.fallbackToLocalSolo && !hasPartyMates) {
-            setPlayCategory('solo');
-            setRoomSnapshot(null);
-            setMyNetId(null);
-            setChatMessages([]);
-            setMenuOpen(false);
-            setBuyMenuOpen(false);
-            setChatOpen(false);
-            setSocialOpen(false);
-            setSoundManagerOpen(false);
-            setHasStarted(true);
-            void ensureEngine().then((engine) => {
-              engine?.startSoloMatch(
-                res.mode,
-                'jett',
-                'random',
-                rolledMapId,
-                {
-                  queueType: finalQueueType,
-                  maxRoundsToWin: res.mode === 'deathmatch' ? 1 : isLongMatch ? 13 : 5,
-                  overtimeWinByTwo: finalIsCompetitive,
-                  roundTimeSec: isLongMatch ? 100 : 85,
-                  buyTimeSec: isLongMatch ? 25 : 12,
-                }
-              );
-            });
-            return;
-          }
+        triggerMatchFound(
+          () => {
+            if (res.fallbackToLocalSolo && !hasPartyMates) {
+              setPlayCategory('solo');
+              setRoomSnapshot(null);
+              setMyNetId(null);
+              setChatMessages([]);
+              setMenuOpen(false);
+              setBuyMenuOpen(false);
+              setChatOpen(false);
+              setSocialOpen(false);
+              setSoundManagerOpen(false);
+              setHasStarted(true);
+              void ensureEngine().then((engine) => {
+                engine?.startSoloMatch(
+                  res.mode,
+                  'jett',
+                  'random',
+                  rolledMapId,
+                  {
+                    queueType: finalQueueType,
+                    maxRoundsToWin: res.mode === 'deathmatch' ? 1 : isLongMatch ? 13 : 5,
+                    overtimeWinByTwo: finalIsCompetitive,
+                    roundTimeSec: isLongMatch ? 100 : 85,
+                    buyTimeSec: isLongMatch ? 25 : 12,
+                  }
+                );
+              });
+              return;
+            }
 
-          launchPeerMultiplayer({
-            roomCode: res.roomCode,
-            hostPeerId: res.hostPeerId,
+            launchPeerMultiplayer({
+              roomCode: res.roomCode,
+              hostPeerId: res.hostPeerId,
+              mapId: rolledMapId,
+              mode: res.mode,
+              queueType: finalQueueType,
+              isCompetitive: finalIsCompetitive,
+              fillBots: res.fillBots,
+              preferHost: res.isHost,
+              autoStartAgentSelect: res.autoStartAgentSelect,
+              expectedHumanCount: res.expectedHumanCount,
+            });
+          },
+          {
             mapId: rolledMapId,
             mode: res.mode,
             queueType: finalQueueType,
-            isCompetitive: finalIsCompetitive,
-            fillBots: res.fillBots,
-            preferHost: res.isHost,
-            autoStartAgentSelect: res.autoStartAgentSelect,
-            expectedHumanCount: res.expectedHumanCount,
-          });
-        });
+          }
+        );
       },
     });
   }, [
@@ -2730,6 +2783,16 @@ export default function App() {
               : `${(MAPS_DATA[selectedMap] || MAPS_DATA.ascent).codename} (${(MAPS_DATA[selectedMap] || MAPS_DATA.ascent).nameJa})`
           }
           onComplete={handleMatchFoundComplete}
+        />
+      )}
+
+      {/* 4-Second Per-Map Splash Reveal Screen shown right after Match Found countdown before Agent Select */}
+      {mapRevealState && (
+        <MapRevealOverlay
+          mapId={mapRevealState.mapId}
+          mode={mapRevealState.mode}
+          queueType={mapRevealState.queueType}
+          onComplete={handleMapRevealComplete}
         />
       )}
 

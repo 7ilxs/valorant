@@ -113,7 +113,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
               <ValorantMark className="h-7 w-7" />
               <div>
                 <div className="font-valorant text-3xl font-bold leading-none tracking-[0.14em] text-white">
-                  RADIANT POINT
+                  ONORANT
                 </div>
                 <div className="mt-0.5 text-[11px] font-medium text-[#8ea3b8]">
                   5v5 タクティカルシューター · ACT II
