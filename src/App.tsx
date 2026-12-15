@@ -65,7 +65,11 @@ import {
   saveAccountSettingsToDb,
   saveLocalAccountSettings,
 } from './game/accountSettingsStore';
-import { isPreMatchOccluded, resolvePreMatchScreenState } from './game/screenFlow';
+import {
+  isPreMatchOccluded,
+  resolveActiveBgmTrack,
+  resolvePreMatchScreenState,
+} from './game/screenFlow';
 import {
   formatKeyCode,
   isKeybindCaptureActive,
@@ -2905,24 +2909,25 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Lobby YouTube BGM Player (plays in Home / Lobby / Matchmaking, pauses in-match) */}
-      <LobbyBgmPlayer
-        active={
-          screenState === 'HOME' ||
-          screenState === 'LOBBY' ||
-          screenState === 'MATCHMAKING' ||
-          screenState === 'MATCH_FOUND'
-        }
-        volume={(settings.volume ?? 0.7) * (settings.bgmVolume ?? 0.55)}
-      />
-
-      {/* Agent Select YouTube BGM Player (plays during character selection) */}
-      <LobbyBgmPlayer
-        active={screenState === 'AGENT_SELECT'}
-        volume={(settings.volume ?? 0.7) * (settings.bgmVolume ?? 0.55)}
-        videoId={AGENT_SELECT_BGM_VIDEO_ID}
-        restartOnActivate
-      />
+      {/* Lobby & Agent Select YouTube BGM Players (mutually exclusive via resolveActiveBgmTrack) */}
+      {(() => {
+        const activeBgmTrack = resolveActiveBgmTrack(screenState, Boolean(isMatchEnd), {
+          waitingForRoom,
+          hasErrorOverlay: Boolean(hud?.webglError || hud?.driveMapError),
+        });
+        const bgmVol = (settings.volume ?? 0.7) * (settings.bgmVolume ?? 0.55);
+        return (
+          <>
+            <LobbyBgmPlayer active={activeBgmTrack === 'lobby'} volume={bgmVol} />
+            <LobbyBgmPlayer
+              active={activeBgmTrack === 'agent_select'}
+              volume={bgmVol}
+              videoId={AGENT_SELECT_BGM_VIDEO_ID}
+              restartOnActivate
+            />
+          </>
+        );
+      })()}
     </div>
   );
 }

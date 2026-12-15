@@ -9,6 +9,7 @@ import {
   SCREEN_STATE_META,
   ScreenFlowInputs,
   isPreMatchOccluded,
+  resolveActiveBgmTrack,
   resolvePreMatchScreenState,
 } from '../src/game/screenFlow.ts';
 
@@ -91,5 +92,26 @@ describe('Map Reveal Post-Countdown Transition Flow', () => {
         `Map ${def.id} must have coordinate metadata`
       );
     }
+  });
+
+  it('starts Agent Select BGM on MAP_REVEAL and plays Lobby BGM on Match Result and non-gameplay screens', () => {
+    // Agent Select BGM starts as soon as the map reveal/load screen appears and continues through pick
+    assert.equal(resolveActiveBgmTrack('MAP_REVEAL', false), 'agent_select');
+    assert.equal(resolveActiveBgmTrack('AGENT_SELECT', false), 'agent_select');
+
+    // Lobby BGM plays on Home, Lobby, Matchmaking, Match Found, Match Result, and waiting/error overlays
+    assert.equal(resolveActiveBgmTrack('HOME', false), 'lobby');
+    assert.equal(resolveActiveBgmTrack('LOBBY', false), 'lobby');
+    assert.equal(resolveActiveBgmTrack('MATCHMAKING', false), 'lobby');
+    assert.equal(resolveActiveBgmTrack('MATCH_FOUND', false), 'lobby');
+    assert.equal(resolveActiveBgmTrack('GAMEPLAY', true), 'lobby');
+    assert.equal(resolveActiveBgmTrack('LOADING', false, { waitingForRoom: true }), 'lobby');
+    assert.equal(resolveActiveBgmTrack('GAMEPLAY', false, { hasErrorOverlay: true }), 'lobby');
+
+    // Silent during active match gameplay, match intro, post-pick loading, and boot splash
+    assert.equal(resolveActiveBgmTrack('GAMEPLAY', false), 'none');
+    assert.equal(resolveActiveBgmTrack('MATCH_INTRO', false), 'none');
+    assert.equal(resolveActiveBgmTrack('LOADING', false), 'none');
+    assert.equal(resolveActiveBgmTrack('BOOT', false), 'none');
   });
 });

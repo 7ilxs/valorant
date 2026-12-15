@@ -76,3 +76,36 @@ export function isPreMatchOccluded(state: PreMatchScreenState, isMatchEnd: boole
   if (isMatchEnd) return true;
   return SCREEN_STATE_META[state].pauseMatchRender;
 }
+
+export type ActiveBgmTrack = 'lobby' | 'agent_select' | 'none';
+
+/**
+ * Resolves which mutually exclusive BGM track should play for the current screen state:
+ * - 'agent_select': Starts as soon as the Map Reveal / loading screen appears and continues seamlessly through Agent Select.
+ * - 'lobby': Plays across Home, Lobby, Menu tabs, Matchmaking, Match Found, Post-Match Result screen, room-connecting, and error screens.
+ * - 'none': Silent during Boot Splash, post-pick map load, Match Intro, and active Gameplay.
+ */
+export function resolveActiveBgmTrack(
+  state: PreMatchScreenState,
+  isMatchEnd: boolean,
+  options?: { waitingForRoom?: boolean; hasErrorOverlay?: boolean }
+): ActiveBgmTrack {
+  if (state === 'MAP_REVEAL' || state === 'AGENT_SELECT') {
+    return 'agent_select';
+  }
+
+  if (
+    isMatchEnd ||
+    options?.waitingForRoom ||
+    options?.hasErrorOverlay ||
+    state === 'HOME' ||
+    state === 'LOBBY' ||
+    state === 'MATCHMAKING' ||
+    state === 'MATCH_FOUND'
+  ) {
+    return 'lobby';
+  }
+
+  return 'none';
+}
+
