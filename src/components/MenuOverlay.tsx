@@ -72,12 +72,13 @@ import { HomeHubView, HomeDestinationTab } from './HomeHubView';
 import { SettingsModal } from './SettingsModal';
 import { MatchmakingQueueModal } from './MatchmakingQueueModal';
 import { RpErrorBanner, RpPlayerCard } from './ui/RpUi';
-import { AgentPortraitSvg, OfficialAgentImg, ValorantMark, WeaponSilhouetteSvg } from './ValorantArt';
+import { AgentPortraitSvg, OfficialAgentImg, PlayerCardBannerArt, ValorantMark, WeaponSilhouetteSvg } from './ValorantArt';
 import { audioEngine } from '../game/audio';
 import {
   AGENT_CONTRACT_TIERS,
   BATTLE_PASS_TIERS,
   getAgentContractTierInfo,
+  getPlayerCardById,
   getRankInfoFromRr,
   loadProgressionState,
   PLAYER_CARDS,
@@ -605,8 +606,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
     return 'マッチ終了';
   };
 
-  const equippedCard =
-    PLAYER_CARDS.find((c) => c.id === progression.equippedCardId) || PLAYER_CARDS[0];
+  const equippedCard = getPlayerCardById(progression.equippedCardId);
   const equippedTitle =
     PLAYER_TITLES.find((t) => t.id === progression.equippedTitleId) || PLAYER_TITLES[0];
   const rankInfo = getRankInfoFromRr(progression.totalRr);
@@ -1469,6 +1469,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                               isReady={member.ready ?? true}
                               titleText="パーティーメンバー"
                               connectionLabel={member.status === 'in_lobby' ? '準備完了' : 'オンライン'}
+                              playerCard={getPlayerCardById(member.cardId)}
                             />
                           ) : (
                             <RpPlayerCard
@@ -1506,10 +1507,8 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                             titleText={equippedTitle.text}
                             bannerFrom={equippedCard.accentFrom}
                             bannerTo={equippedCard.accentTo}
-                            bannerImageUrl={
-                              selectedMap === 'random' ? undefined : MAPS_DATA[selectedMap].splashUrl
-                            }
-                            agentPortraitUrl={activeContractAgent?.portraitUrl}
+                            playerCard={equippedCard}
+                            onCustomizeBannerClick={() => setNavTab('collection')}
                             connectionLabel={connectionText}
                           />
                         </div>
@@ -2909,15 +2908,20 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
               )}
             </button>
 
-            {/* Self Party Avatar Tile (Crimson Border + Mint Ready Dot) */}
+            {/* Self Party Avatar Tile (Equipped Banner Face Crop + Crimson Border + Mint Ready Dot) */}
             <button
               type="button"
               onClick={onEditProfile || onOpenSocial}
-              title={`${myDisplayTag} · 準備完了`}
-              className="relative flex h-9 w-9 cursor-pointer items-center justify-center border-2 border-[#ff4655] bg-[#141f2c] text-[#ff4655]"
+              title={`${myDisplayTag} · ${equippedCard.nameJa}`}
+              className="relative flex h-9 w-9 cursor-pointer items-center justify-center overflow-hidden border-2 border-[#ff4655] bg-[#141f2c]"
             >
-              <ValorantMark className="h-5 w-5" />
-              <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border border-[#081018] bg-[#18e6b8]" />
+              <PlayerCardBannerArt
+                card={equippedCard}
+                variant="badge"
+                showWatermark={false}
+                className="h-full w-full"
+              />
+              <span className="absolute -bottom-0.5 -right-0.5 z-20 h-2.5 w-2.5 rounded-full border border-[#081018] bg-[#18e6b8]" />
             </button>
 
             {/* Signal Status Tile */}
@@ -2932,30 +2936,26 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
               </svg>
             </button>
 
-            {/* Friend Avatars or Placeholder Valorant Emblem Tiles */}
-            {railUsers.slice(0, 3).map((u, idx) => {
-              const agentKey =
-                AGENT_IDS[
-                  Math.abs(u.userId.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), idx)) %
-                    AGENT_IDS.length
-                ];
+            {/* Friend Avatars (Face-cropped Equipped Banner Synced in Real Time) */}
+            {railUsers.slice(0, 3).map((u) => {
+              const friendCard = getPlayerCardById(u.cardId);
               const isOnline = u.status !== 'offline' && u.status !== 'away';
               return (
                 <button
                   key={u.userId}
                   type="button"
                   onClick={onOpenSocial}
-                  title={u.displayTag}
+                  title={`${u.displayTag} · ${friendCard.nameJa}`}
                   className="relative h-9 w-9 cursor-pointer overflow-hidden border border-white/15 bg-[#101c28] hover:border-[#18e6b8]"
                 >
-                  <img
-                    src={AGENTS[agentKey]?.iconUrl}
-                    alt={u.name}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
+                  <PlayerCardBannerArt
+                    card={friendCard}
+                    variant="badge"
+                    showWatermark={false}
+                    className="h-full w-full"
                   />
                   <span
-                    className={`absolute bottom-0.5 right-0.5 h-2 w-2 rounded-full border border-[#081018] ${
+                    className={`absolute bottom-0.5 right-0.5 z-20 h-2 w-2 rounded-full border border-[#081018] ${
                       isOnline ? 'bg-[#18e6b8]' : 'bg-slate-500'
                     }`}
                   />

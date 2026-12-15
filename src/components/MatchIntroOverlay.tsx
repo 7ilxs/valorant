@@ -4,12 +4,17 @@ import { AGENTS } from '../game/constants';
 import { MAPS_DATA } from '../game/mapsData';
 import { prewarmAgentAssets } from '../game/models';
 import {
+  getPlayerCardById,
   loadProgressionState,
-  PLAYER_CARDS,
   PLAYER_TITLES,
 } from '../game/progressionStore';
 import { AgentId, HudSnapshot } from '../game/types';
-import { OfficialAgentImg, shouldFlipAgentIconTowardCenter, ValorantMark } from './ValorantArt';
+import {
+  OfficialAgentImg,
+  PlayerCardBannerArt,
+  shouldFlipAgentIconTowardCenter,
+  ValorantMark,
+} from './ValorantArt';
 
 /** Minimum time (seconds) the match loading screen must remain visible even if all players are ready sooner */
 export const MIN_MATCH_LOADING_SEC = 10;
@@ -71,7 +76,7 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
 
   const progression = useMemo(() => loadProgressionState(), []);
   const equippedCard = useMemo(
-    () => PLAYER_CARDS.find((c) => c.id === progression.equippedCardId) || PLAYER_CARDS[0],
+    () => getPlayerCardById(progression.equippedCardId),
     [progression.equippedCardId]
   );
   const equippedTitle = useMemo(
@@ -236,15 +241,21 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
             : theme.bg,
         }}
       >
-        <div className="pointer-events-none absolute inset-0" style={{ background: theme.glow }} />
-        {!isEmpty && (
-          <OfficialAgentImg
-            agentId={ag.id}
-            variant="display"
-            alt={ag.nameJa}
-            flipX={shouldFlipAgentIconTowardCenter(ag.id, side)}
-            className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[50%_20%] opacity-25 mix-blend-luminosity"
-          />
+        {isPlayer && !isEmpty ? (
+          <PlayerCardBannerArt card={equippedCard} variant="wide" />
+        ) : (
+          <>
+            <div className="pointer-events-none absolute inset-0" style={{ background: theme.glow }} />
+            {!isEmpty && (
+              <OfficialAgentImg
+                agentId={ag.id}
+                variant="display"
+                alt={ag.nameJa}
+                flipX={shouldFlipAgentIconTowardCenter(ag.id, side)}
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[50%_20%] opacity-25 mix-blend-luminosity"
+              />
+            )}
+          </>
         )}
         <div
           className="pointer-events-none absolute inset-0"

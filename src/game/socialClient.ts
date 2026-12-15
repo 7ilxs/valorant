@@ -193,6 +193,7 @@ export class TacticalSocialClient {
   private userId: string;
   private tag: string;
   private name: string;
+  private cardId?: string;
   private peerId: string;
   private lastPresence: {
     status: SocialStatus;
@@ -208,12 +209,13 @@ export class TacticalSocialClient {
   private manualAway = false;
 
   constructor(
-    identity: { userId: string; tag: string; name: string },
+    identity: { userId: string; tag: string; name: string; cardId?: string },
     callbacks: SocialClientCallbacks
   ) {
     this.userId = identity.userId;
     this.tag = identity.tag;
     this.name = identity.name;
+    this.cardId = identity.cardId;
     this.peerId = `valp-${identity.userId.replace(/[^a-zA-Z0-9]/g, '').slice(-12)}`;
     this.callbacks = callbacks;
     this.localPartyMembers = [this.buildSelfPartyMember()];
@@ -244,6 +246,7 @@ export class TacticalSocialClient {
       ready: true,
       status: this.lastPresence.status,
       peerId: this.peerId,
+      cardId: this.cardId,
     };
   }
 
@@ -299,7 +302,7 @@ export class TacticalSocialClient {
 
   private async connectSupabaseWithFallback() {
     const svc = new SupabaseSocialService(
-      { userId: this.userId, name: this.name, tag: this.tag },
+      { userId: this.userId, name: this.name, tag: this.tag, cardId: this.cardId },
       {
         onState: (st) => {
           this.backendMode = 'supabase';
@@ -340,6 +343,7 @@ export class TacticalSocialClient {
         roomId: this.lastPresence.roomId,
         mapId: this.lastPresence.mapId,
         mode: this.lastPresence.mode,
+        cardId: this.cardId,
         lastSeen: Date.now(),
       },
       friends: [],
@@ -373,11 +377,13 @@ export class TacticalSocialClient {
           userId: this.userId,
           name: this.name,
           tag: this.tag,
+          cardId: this.cardId,
         });
         if (this.lastPresence.status !== 'online' || this.lastPresence.roomId) {
           this.sendWs({
             type: 'social:presence',
             ...this.lastPresence,
+            cardId: this.cardId,
           });
         }
       };
@@ -469,10 +475,29 @@ export class TacticalSocialClient {
       userId: this.userId,
       name: cleanName,
       tag: cleanTag,
+      cardId: this.cardId,
     });
     this.emitGuestFallbackState();
     this.callbacks.onNotice?.(`プロフィールを ${cleanName}#${cleanTag} に設定しました`, 'success');
     return { ok: true };
+  }
+
+  public updateCardId(cardId: string) {
+    const clean = cardId.trim().slice(0, 64);
+    if (!clean || clean === this.cardId) return;
+    this.cardId = clean;
+    if (this.supabaseSocial) {
+      void this.supabaseSocial.updateCardId(clean);
+      return;
+    }
+    this.sendWs({
+      type: 'social:presence',
+      ...this.lastPresence,
+      cardId: this.cardId,
+    });
+    if (this.backendMode === 'guest_offline') {
+      this.emitGuestFallbackState();
+    }
   }
 
   public setManualAway(away: boolean) {
@@ -495,6 +520,7 @@ export class TacticalSocialClient {
     this.sendWs({
       type: 'social:presence',
       ...this.lastPresence,
+      cardId: this.cardId,
     });
     if (this.backendMode === 'guest_offline') {
       this.emitGuestFallbackState();
@@ -519,6 +545,7 @@ export class TacticalSocialClient {
       roomId,
       mapId,
       mode,
+      cardId: this.cardId,
     });
     if (this.backendMode === 'guest_offline') {
       this.emitGuestFallbackState();

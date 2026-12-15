@@ -1,3 +1,4 @@
+import { AGENT_IDS, AGENTS } from './constants';
 import type { AgentId, MatchQueueType, WeaponId } from './types';
 import { unlockSkin } from './weaponSkinsData';
 
@@ -95,6 +96,12 @@ export const SKIN_CHROMAS: SkinChromaDef[] = [
   { id: 'obsidian', name: 'VOID VIOLET', nameJa: 'ヴォイドバイオレット', swatchHex: '#a855f7', secondaryHex: '#1e1033', tintHex: 0xc084fc, emissiveHex: 0x9333ea, rpCost: 15 },
 ];
 
+export const DEFAULT_PLAYER_CARD_ID = 'card_valorant_default';
+
+export function getAgentBannerCardId(agentId: AgentId): string {
+  return `card_agent_${agentId}`;
+}
+
 export interface PlayerCardItem {
   id: string;
   name: string;
@@ -102,18 +109,61 @@ export interface PlayerCardItem {
   subtitle: string;
   accentFrom: string;
   accentTo: string;
-  motif: 'protocol' | 'horizon' | 'vanguard' | 'eclipse' | 'radiant' | 'cyber';
+  motif:
+    | 'valorant_default'
+    | 'agent'
+    | 'protocol'
+    | 'horizon'
+    | 'vanguard'
+    | 'eclipse'
+    | 'radiant'
+    | 'cyber';
+  category: 'default' | 'agent' | 'collection';
+  agentId?: AgentId;
   vpCost: number;
 }
 
+const AGENT_BANNER_CARDS: PlayerCardItem[] = AGENT_IDS.map((agentId) => {
+  const ag = AGENTS[agentId];
+  return {
+    id: getAgentBannerCardId(agentId),
+    name: ag.codename,
+    nameJa: ag.nameJa,
+    subtitle: `${ag.roleJa} バナー`,
+    accentFrom: ag.accentHex,
+    accentTo: '#0c1520',
+    motif: 'agent',
+    category: 'agent',
+    agentId,
+    vpCost: 0,
+  };
+});
+
 export const PLAYER_CARDS: PlayerCardItem[] = [
-  { id: 'card_protocol', name: 'RADIANT PROTOCOL', nameJa: 'レディアント・プロトコル', subtitle: 'STANDARD ISSUE', accentFrom: '#163547', accentTo: '#0c1824', motif: 'protocol', vpCost: 0 },
-  { id: 'card_crimson', name: 'SCARLET VANGUARD', nameJa: 'スカーレット・ヴァンガード', subtitle: 'ACT I COLLECTION', accentFrom: '#581523', accentTo: '#140c14', motif: 'vanguard', vpCost: 375 },
-  { id: 'card_horizon', name: 'TEAL HORIZON', nameJa: 'ティール・ホライズン', subtitle: 'BATTLE PASS TIER 2', accentFrom: '#0d4a46', accentTo: '#0b1824', motif: 'horizon', vpCost: 375 },
-  { id: 'card_eclipse', name: 'MIDNIGHT ECLIPSE', nameJa: 'ミッドナイト・エクリプス', subtitle: 'EXCLUSIVE EDITION', accentFrom: '#3b155e', accentTo: '#0d0c1d', motif: 'eclipse', vpCost: 475 },
-  { id: 'card_radiant', name: 'APEX RADIANCE', nameJa: 'エイペックス・ラディアンス', subtitle: 'BATTLE PASS TIER 8', accentFrom: '#7c5308', accentTo: '#18140d', motif: 'radiant', vpCost: 575 },
-  { id: 'card_cyber', name: 'TACTICAL GRID', nameJa: 'タクティカル・グリッド', subtitle: 'NIGHT OPS', accentFrom: '#0c3954', accentTo: '#08121c', motif: 'cyber', vpCost: 375 },
+  {
+    id: DEFAULT_PLAYER_CARD_ID,
+    name: 'VALORANT',
+    nameJa: 'VALORANT デフォルト',
+    subtitle: 'DEFAULT BANNER',
+    accentFrom: '#2b0e18',
+    accentTo: '#0e1621',
+    motif: 'valorant_default',
+    category: 'default',
+    vpCost: 0,
+  },
+  ...AGENT_BANNER_CARDS,
+  { id: 'card_protocol', name: 'RADIANT PROTOCOL', nameJa: 'レディアント・プロトコル', subtitle: 'STANDARD ISSUE', accentFrom: '#163547', accentTo: '#0c1824', motif: 'protocol', category: 'collection', vpCost: 0 },
+  { id: 'card_crimson', name: 'SCARLET VANGUARD', nameJa: 'スカーレット・ヴァンガード', subtitle: 'ACT I COLLECTION', accentFrom: '#581523', accentTo: '#140c14', motif: 'vanguard', category: 'collection', vpCost: 375 },
+  { id: 'card_horizon', name: 'TEAL HORIZON', nameJa: 'ティール・ホライズン', subtitle: 'BATTLE PASS TIER 2', accentFrom: '#0d4a46', accentTo: '#0b1824', motif: 'horizon', category: 'collection', vpCost: 375 },
+  { id: 'card_eclipse', name: 'MIDNIGHT ECLIPSE', nameJa: 'ミッドナイト・エクリプス', subtitle: 'EXCLUSIVE EDITION', accentFrom: '#3b155e', accentTo: '#0d0c1d', motif: 'eclipse', category: 'collection', vpCost: 475 },
+  { id: 'card_radiant', name: 'APEX RADIANCE', nameJa: 'エイペックス・ラディアンス', subtitle: 'BATTLE PASS TIER 8', accentFrom: '#7c5308', accentTo: '#18140d', motif: 'radiant', category: 'collection', vpCost: 575 },
+  { id: 'card_cyber', name: 'TACTICAL GRID', nameJa: 'タクティカル・グリッド', subtitle: 'NIGHT OPS', accentFrom: '#0c3954', accentTo: '#08121c', motif: 'cyber', category: 'collection', vpCost: 375 },
 ];
+
+export function getPlayerCardById(cardId?: string): PlayerCardItem {
+  if (!cardId) return PLAYER_CARDS[0];
+  return PLAYER_CARDS.find((c) => c.id === cardId) || PLAYER_CARDS[0];
+}
 
 export interface PlayerTitleItem {
   id: string;
@@ -352,6 +402,7 @@ export interface ProgressionState {
   missions: MissionEntry[];
   // Cosmetics
   equippedCardId: string;
+  bannerCustomized?: boolean;
   unlockedCardIds: string[];
   favoriteCardIds: string[];
   equippedTitleId: string;
@@ -618,9 +669,10 @@ function createInitialProgression(): ProgressionState {
     battlePassPremium: false,
     claimedBpTiers: [1],
     missions: createDefaultMissions(),
-    equippedCardId: 'card_protocol',
-    unlockedCardIds: ['card_protocol', 'card_cyber'],
-    favoriteCardIds: ['card_protocol'],
+    equippedCardId: DEFAULT_PLAYER_CARD_ID,
+    bannerCustomized: false,
+    unlockedCardIds: [DEFAULT_PLAYER_CARD_ID, 'card_protocol', 'card_cyber'],
+    favoriteCardIds: [DEFAULT_PLAYER_CARD_ID],
     equippedTitleId: 'title_vanguard',
     unlockedTitleIds: ['title_recruit', 'title_vanguard', 'title_clutch'],
     favoriteTitleIds: ['title_vanguard'],
@@ -674,9 +726,24 @@ export function loadProgressionState(): ProgressionState {
       const parsed = JSON.parse(raw) as Partial<ProgressionState>;
       const base = createInitialProgression();
       const totalRr = typeof parsed.totalRr === 'number' ? parsed.totalRr : base.totalRr;
+      const rawCardId =
+        typeof parsed.equippedCardId === 'string' && parsed.equippedCardId.length > 0
+          ? parsed.equippedCardId
+          : DEFAULT_PLAYER_CARD_ID;
+      // Migrate legacy untouched 'card_protocol' default to the new VALORANT default text banner
+      const migratedCardId =
+        !parsed.bannerCustomized && rawCardId === 'card_protocol'
+          ? DEFAULT_PLAYER_CARD_ID
+          : PLAYER_CARDS.some((c) => c.id === rawCardId)
+            ? rawCardId
+            : DEFAULT_PLAYER_CARD_ID;
       const merged: ProgressionState = {
         ...base,
         ...parsed,
+        equippedCardId: migratedCardId,
+        unlockedCardIds: Array.isArray(parsed.unlockedCardIds)
+          ? Array.from(new Set([DEFAULT_PLAYER_CARD_ID, ...parsed.unlockedCardIds]))
+          : base.unlockedCardIds,
         totalRr,
         peakRr: Math.max(typeof parsed.peakRr === 'number' ? parsed.peakRr : totalRr, totalRr),
         missions:
@@ -800,6 +867,18 @@ export function toggleFavoriteItem(
   else if (kind === 'title') st.favoriteTitleIds = toggle(st.favoriteTitleIds);
   else if (kind === 'spray') st.favoriteSprayIds = toggle(st.favoriteSprayIds);
   else if (kind === 'buddy') st.favoriteBuddyIds = toggle(st.favoriteBuddyIds);
+  saveProgressionState(st);
+  return st;
+}
+
+export function equipPlayerCard(cardId: string): ProgressionState {
+  const st = loadProgressionState();
+  const card = getPlayerCardById(cardId);
+  st.equippedCardId = card.id;
+  st.bannerCustomized = true;
+  if (!st.unlockedCardIds.includes(card.id)) {
+    st.unlockedCardIds = [...st.unlockedCardIds, card.id];
+  }
   saveProgressionState(st);
   return st;
 }

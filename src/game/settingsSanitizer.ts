@@ -140,11 +140,11 @@ export function sanitizeCrosshairSettings(
     : {};
   const movementError = boolOr(
     obj.movementError,
-    boolOr(obj.dynamic, fallback.movementError ?? true)
+    boolOr(obj.dynamic, fallback.movementError ?? false)
   );
   const firingError = boolOr(
     obj.firingError,
-    boolOr(obj.dynamic, fallback.firingError ?? true)
+    boolOr(obj.dynamic, fallback.firingError ?? false)
   );
   const dynamic = boolOr(obj.dynamic, movementError || firingError);
 

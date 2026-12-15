@@ -300,6 +300,7 @@ export interface SocialUserProfile {
   roomId?: string;
   mapId?: MapId;
   mode?: GameMode;
+  cardId?: string;
   lastSeen: number;
 }
 
@@ -312,6 +313,7 @@ export interface PartyMember {
   ready: boolean;
   status: SocialStatus;
   peerId?: string;
+  cardId?: string;
 }
 
 export interface PartyState {
@@ -368,13 +370,14 @@ export interface SocialStateSnapshot {
 }
 
 export type SocialClientMessage =
-  | { type: 'social:auth'; userId: string; name: string; tag?: string }
+  | { type: 'social:auth'; userId: string; name: string; tag?: string; cardId?: string }
   | {
       type: 'social:presence';
       status: SocialStatus;
       roomId?: string;
       mapId?: MapId;
       mode?: GameMode;
+      cardId?: string;
     }
   | { type: 'social:friendRequest'; targetQuery: string }
   | { type: 'social:friendRespond'; requestId: string; accept: boolean }

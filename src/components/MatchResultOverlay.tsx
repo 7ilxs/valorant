@@ -79,7 +79,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   previewTrigger = 0,
 }) => {
   const isStoredReview = Boolean(storedMatch && !hud);
-  const [tab, setTab] = useState<ResultTab>(() => initialTab || (isStoredReview ? 'summary' : 'mvp'));
+  const [tab, setTab] = useState<ResultTab>(() => initialTab || (isStoredReview ? 'scoreboard' : 'mvp'));
   const [reward, setReward] = useState<MatchProgressionRewardSummary | null>(() => previewReward ?? null);
   const [sortKey, setSortKey] = useState<ScoreboardSortKey>('acs');
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
@@ -1022,6 +1022,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
             <table className="w-full border-collapse text-left text-xs">
               <thead className="border-b border-white/15 bg-[#09111a] font-mono text-[10px] tracking-[0.15em] text-[#9fb2c5]">
                 <tr>
+                  <th className="w-10 px-3 py-3 text-center">#</th>
                   <th className="px-4 py-3">PLAYER / AGENT</th>
                   <th className="px-3 py-3">TEAM</th>
                   {(
@@ -1054,7 +1055,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/8 font-mono tabular-nums">
-                {sortedBoard.map((p) => {
+                {sortedBoard.map((p, idx) => {
                   const ag = AGENTS[p.agentId] || AGENTS.jett;
                   const isAlly = p.team === playerTeam;
                   const isMatchMvp = matchMvp?.id === p.id;
@@ -1071,6 +1072,21 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                           : 'bg-[#221218]/45 hover:bg-white/5'
                       }
                     >
+                      <td className="px-3 py-2.5 text-center font-bold">
+                        <span
+                          className={
+                            idx === 0
+                              ? 'text-amber-300'
+                              : idx === 1
+                              ? 'text-slate-200'
+                              : idx === 2
+                              ? 'text-amber-600'
+                              : 'text-[#8ea3b8]'
+                          }
+                        >
+                          {idx + 1}
+                        </span>
+                      </td>
                       <td className="px-4 py-2.5 font-sans">
                         <div className="flex items-center gap-2.5">
                           <OfficialAgentImg
@@ -1102,12 +1118,25 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                           </div>
                         </div>
                       </td>
-                      <td
-                        className={`px-3 py-2.5 font-bold ${
-                          p.team === 'attackers' ? 'text-[#ff4655]' : 'text-[#18e6b8]'
-                        }`}
-                      >
-                        {p.team === 'attackers' ? 'ATK' : 'DEF'}
+                      <td className="px-3 py-2.5">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`px-1.5 py-0.5 font-sans text-[10px] font-bold ${
+                              isAlly
+                                ? 'bg-[#18e6b8]/18 text-[#18e6b8]'
+                                : 'bg-[#ff4655]/18 text-[#ff6a78]'
+                            }`}
+                          >
+                            {isAlly ? '味方' : '敵'}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold ${
+                              p.team === 'attackers' ? 'text-[#ff7a85]' : 'text-[#7be6d0]'
+                            }`}
+                          >
+                            {p.team === 'attackers' ? 'ATK' : 'DEF'}
+                          </span>
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 text-right font-bold text-amber-300">
                         {p.acs ?? p.kills * 220 + p.assists * 40}

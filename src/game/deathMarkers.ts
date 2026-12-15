@@ -84,6 +84,7 @@ function createDogTagGeometry(): THREE.ExtrudeGeometry {
 export class DeathMarkerManager {
   private readonly scene: THREE.Scene;
   private enabled = true;
+  private renderVisible = true;
   private pending: PendingDeathMarker[] = [];
   private active: ActiveDeathMarker[] = [];
 
@@ -119,6 +120,14 @@ export class DeathMarkerManager {
 
   public isEnabled(): boolean {
     return this.enabled;
+  }
+
+  public setRenderVisible(visible: boolean): void {
+    if (this.renderVisible === visible) return;
+    this.renderVisible = visible;
+    for (let i = 0; i < this.active.length; i++) {
+      this.active[i].group.visible = visible;
+    }
   }
 
   public setEnabled(enabled: boolean): void {
@@ -339,6 +348,7 @@ export class DeathMarkerManager {
 
     tagRig.add(tagFront, tagBack, tagStripe, chainRing);
     group.add(groundDisc, groundRing, outerPillar, corePillar, tagRig);
+    group.visible = this.renderVisible;
     this.scene.add(group);
 
     this.active.push({

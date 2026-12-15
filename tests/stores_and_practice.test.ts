@@ -376,6 +376,41 @@ describe('Progression Store Transactions, Missions & Duplicate Match Guard', () 
     assert.equal(afterComp.totalRr, init.totalRr + comp.rrDelta);
     assert.ok(afterComp.recentRewardedMatchKeys?.includes('comp_only_01'));
   });
+
+  it('defaults to VALORANT text banner, provides unlocked per-character banners for every agent, and persists custom selection', async () => {
+    const { AGENT_IDS } = await import('../src/game/constants.ts');
+    const init = progressionStore.loadProgressionState();
+    assert.equal(init.equippedCardId, progressionStore.DEFAULT_PLAYER_CARD_ID);
+    assert.equal(init.equippedCardId, 'card_valorant_default');
+
+    const defaultCard = progressionStore.getPlayerCardById(init.equippedCardId);
+    assert.equal(defaultCard.motif, 'valorant_default');
+
+    for (const agentId of AGENT_IDS) {
+      const cardId = progressionStore.getAgentBannerCardId(agentId);
+      const card = progressionStore.PLAYER_CARDS.find((c) => c.id === cardId);
+      assert.ok(card, `missing banner card for ${agentId}`);
+      assert.equal(card!.category, 'agent');
+      assert.equal(card!.agentId, agentId);
+      assert.equal(card!.vpCost, 0);
+    }
+
+    const jettCardId = progressionStore.getAgentBannerCardId('jett');
+    const equipped = progressionStore.equipPlayerCard(jettCardId);
+    assert.equal(equipped.equippedCardId, jettCardId);
+    assert.equal(equipped.bannerCustomized, true);
+
+    const reloaded = progressionStore.loadProgressionState();
+    assert.equal(reloaded.equippedCardId, jettCardId);
+
+    // Legacy uncustomized 'card_protocol' save migrates to VALORANT default banner
+    memStorage.setItem(
+      'radiant_point_progression_v2',
+      JSON.stringify({ ...reloaded, equippedCardId: 'card_protocol', bannerCustomized: false })
+    );
+    const migrated = progressionStore.loadProgressionState();
+    assert.equal(migrated.equippedCardId, 'card_valorant_default');
+  });
 });
 
 describe('Practice Range Controller Modes, Presets & Metrics', () => {

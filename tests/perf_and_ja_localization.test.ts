@@ -13,23 +13,29 @@ test('Quality presets preserve sharp readability and full draw distance while sc
 
   assert.equal(veryLow.shadowsEnabled, false);
   assert.equal(veryLow.disableFillLights, true);
-  assert.equal(veryLow.disableEnvironmentMap, false);
-  assert.ok(veryLow.pixelRatioScale >= 0.80, `Expected crisp very_low pixelRatioScale >= 0.80, got ${veryLow.pixelRatioScale}`);
+  assert.equal(veryLow.disableEnvironmentMap, true);
+  assert.ok(veryLow.pixelRatioScale >= 0.65 && veryLow.pixelRatioScale <= 0.72, `Expected optimized very_low pixelRatioScale, got ${veryLow.pixelRatioScale}`);
   assert.ok(veryLow.cameraFar >= 260, `Expected full draw distance very_low cameraFar >= 260, got ${veryLow.cameraFar}`);
-  assert.ok(veryLow.anisotropyCap >= 4, `Expected sharp very_low anisotropyCap >= 4, got ${veryLow.anisotropyCap}`);
 
   assert.equal(low.shadowsEnabled, false);
   assert.equal(low.disableFillLights, true);
+  assert.equal(low.disableEnvironmentMap, true);
   assert.equal(medium.shadowsEnabled, false);
+  assert.equal(medium.disableFillLights, true);
+  assert.equal(medium.disableEnvironmentMap, false);
   assert.equal(high.shadowsEnabled, false);
+  assert.equal(high.disableEnvironmentMap, false);
   assert.equal(ultra.shadowsEnabled, true);
   assert.ok(veryLow.pixelRatioScale < low.pixelRatioScale);
   assert.ok(low.pixelRatioScale < medium.pixelRatioScale);
   assert.ok(medium.pixelRatioScale < high.pixelRatioScale);
   assert.ok(high.maxPixelRatio < ultra.maxPixelRatio);
+  assert.ok(veryLow.anisotropyCap < low.anisotropyCap);
+  assert.ok(low.anisotropyCap < medium.anisotropyCap);
+  assert.ok(medium.anisotropyCap < high.anisotropyCap);
 });
 
-test('Auto-quality steps down to very_low and engages crisp bounded DRS under 40 FPS', () => {
+test('Auto-quality steps down to very_low and engages dynamic resolution under 40 FPS', () => {
   const ctrl = new PerformanceAndAutoQualityController();
   ctrl.setUserQuality('auto');
   assert.equal(ctrl.getEffectiveQuality(), 'high');
@@ -39,8 +45,8 @@ test('Auto-quality steps down to very_low and engages crisp bounded DRS under 40
   let sawVeryLow = false;
   let minDrs = 1.0;
 
-  // Simulate 25 seconds of 40 FPS (25ms frame time) across cooldowns
-  for (let i = 0; i < 1000; i++) {
+  // Simulate 20 seconds of 40 FPS (25ms frame time) across cooldowns
+  for (let i = 0; i < 800; i++) {
     now += 25;
     ctrl.recordFrame(25, false, now);
     if (ctrl.getEffectiveQuality() === 'very_low') {
@@ -52,16 +58,16 @@ test('Auto-quality steps down to very_low and engages crisp bounded DRS under 40
   assert.equal(sawVeryLow, true, 'Expected auto-quality to reach very_low under sustained 40 FPS');
   assert.equal(ctrl.getEffectiveQuality(), 'very_low');
   assert.ok(minDrs < 1.0, `Expected dynamic resolution multiplier to engage < 1.0, got ${minDrs}`);
-  assert.ok(minDrs >= 0.85, `Expected dynamic resolution multiplier to stay crisp >= 0.85, got ${minDrs}`);
+  assert.ok(minDrs >= 0.75, `Expected dynamic resolution multiplier to stay bounded >= 0.75, got ${minDrs}`);
 });
 
-test('Auto-quality downgrades smoothly below 55 FPS target (52 FPS) instead of stalling', () => {
+test('Auto-quality downgrades quickly below 57 FPS target (52 FPS) instead of stalling', () => {
   const ctrl = new PerformanceAndAutoQualityController();
   ctrl.setUserQuality('auto');
 
   let now = performance.now() + 2000;
-  // Simulate 6 seconds of 52 FPS (19.2ms frame time)
-  for (let i = 0; i < 315; i++) {
+  // Simulate 4 seconds of 52 FPS (19.2ms frame time)
+  for (let i = 0; i < 210; i++) {
     now += 19.2;
     ctrl.recordFrame(19.2, false, now);
   }

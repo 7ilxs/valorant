@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { AGENTS } from '../game/constants';
+import type { PlayerCardItem } from '../game/progressionStore';
 import { AgentId, FlashScreenMode, WeaponId } from '../game/types';
 import {
   getOfficialAgentIcon,
@@ -346,16 +347,33 @@ export function shouldFlipAgentIconTowardCenter(
  */
 export const OfficialAgentImg: React.FC<{
   agentId: AgentId;
-  variant?: 'display' | 'killfeed' | 'bust';
+  variant?: 'display' | 'killfeed' | 'bust' | 'portrait';
   className?: string;
   alt?: string;
   flipX?: boolean;
 }> = ({ agentId, variant = 'display', className = 'h-10 w-10 object-cover', alt, flipX = false }) => {
   useValorantAssets();
   const ag = AGENTS[agentId] || AGENTS.jett;
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const officialUrl = getOfficialAgentIcon(agentId, variant);
-  const src = officialUrl && failedUrl !== officialUrl ? officialUrl : ag.iconUrl;
+  const [failedUrls, setFailedUrls] = useState<string[]>([]);
+
+  const candidates: string[] = [];
+  if (variant === 'portrait') {
+    if (ag.portraitUrl) candidates.push(ag.portraitUrl);
+    const officialBust = getOfficialAgentIcon(agentId, 'bust');
+    if (officialBust) candidates.push(officialBust);
+    if (ag.iconUrl) candidates.push(ag.iconUrl);
+  } else if (variant === 'bust') {
+    const officialBust = getOfficialAgentIcon(agentId, 'bust');
+    if (officialBust) candidates.push(officialBust);
+    if (ag.portraitUrl) candidates.push(ag.portraitUrl);
+    if (ag.iconUrl) candidates.push(ag.iconUrl);
+  } else {
+    const officialUrl = getOfficialAgentIcon(agentId, variant);
+    if (officialUrl) candidates.push(officialUrl);
+    if (ag.iconUrl) candidates.push(ag.iconUrl);
+  }
+
+  const src = candidates.find((u) => !failedUrls.includes(u)) || ag.iconUrl;
 
   return (
     <img
@@ -366,8 +384,8 @@ export const OfficialAgentImg: React.FC<{
       decoding="async"
       draggable={false}
       onError={() => {
-        if (officialUrl && failedUrl !== officialUrl) {
-          setFailedUrl(officialUrl);
+        if (src && !failedUrls.includes(src)) {
+          setFailedUrls((prev) => (prev.includes(src) ? prev : [...prev, src]));
         }
       }}
       className={`${className}${flipX ? ' -scale-x-100' : ''}`}
@@ -1043,4 +1061,205 @@ export const ValorantKillMedallionSvg: React.FC<{
     </svg>
   );
 };
+
+/**
+ * Reusable player banner artwork renderer for Lobby Party Banner, Collection customization,
+ * Home profile badge, Career header, and Match Intro VS strips.
+ * - Default banner (`valorant_default`): Iconic crimson-obsidian VALORANT typography & emblem card
+ * - Agent banners (`agent`): Official character portrait artwork with accent lighting
+ * - Collection banners: Geometric tactical gradient cards
+ */
+export const PlayerCardBannerArt: React.FC<{
+  card: PlayerCardItem;
+  variant?: 'tall' | 'card' | 'wide' | 'badge';
+  className?: string;
+  showWatermark?: boolean;
+}> = ({ card, variant = 'card', className = 'absolute inset-0 h-full w-full', showWatermark = true }) => {
+  if (card.motif === 'valorant_default') {
+    const isBadge = variant === 'badge';
+    const isWide = variant === 'wide';
+    const isTall = variant === 'tall';
+    return (
+      <div
+        className={`pointer-events-none select-none overflow-hidden ${className}`}
+        style={{
+          background:
+            'linear-gradient(168deg, #3c101d 0%, #1c0c16 42%, #0e1622 80%, #1a0b12 100%)',
+        }}
+      >
+        {/* Architectural diagonal grid & crimson top accent */}
+        <svg
+          viewBox="0 0 180 300"
+          className="absolute inset-0 h-full w-full"
+          preserveAspectRatio="xMidYMid slice"
+          aria-hidden="true"
+        >
+          <defs>
+            <linearGradient id="valDefaultGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#ff4655" stopOpacity="0.24" />
+              <stop offset="48%" stopColor="#120c15" stopOpacity="0.12" />
+              <stop offset="100%" stopColor="#ff4655" stopOpacity="0.34" />
+            </linearGradient>
+          </defs>
+          <rect width="180" height="300" fill="url(#valDefaultGrad)" />
+          <line x1="16" y1="0" x2="16" y2="300" stroke="#ff4655" strokeOpacity="0.22" strokeWidth="1" />
+          <line x1="164" y1="0" x2="164" y2="300" stroke="#ff4655" strokeOpacity="0.22" strokeWidth="1" />
+          <polygon points="0,0 74,0 0,94" fill="#ff4655" fillOpacity="0.14" />
+          <polygon points="180,300 104,300 180,206" fill="#ff4655" fillOpacity="0.16" />
+          <path d="M26 24 H154 M26 276 H154" stroke="#ffffff" strokeOpacity="0.12" strokeWidth="1" />
+        </svg>
+
+        {isBadge ? (
+          <div className="relative z-10 flex h-full w-full flex-col items-center justify-center">
+            <ValorantMarkSvg className="h-5 w-5 text-[#ff4655] drop-shadow-[0_2px_6px_rgba(255,70,85,0.55)]" />
+          </div>
+        ) : isWide ? (
+          <div className="relative z-10 flex h-full w-full items-center justify-center gap-2.5 px-4">
+            <ValorantMarkSvg className="h-5 w-5 shrink-0 text-[#ff4655] drop-shadow-[0_2px_8px_rgba(255,70,85,0.45)]" />
+            <span className="font-valorant text-lg font-black tracking-[0.26em] text-[#ece8e1] drop-shadow-[0_2px_10px_rgba(0,0,0,0.75)] sm:text-xl">
+              VALORANT
+            </span>
+          </div>
+        ) : (
+          <div
+            className={`relative z-10 flex h-full w-full flex-col items-center justify-center px-2 text-center ${
+              isTall ? 'pb-16' : 'pb-2'
+            }`}
+          >
+            {/* Subtle vertical background watermark for tall banner */}
+            {isTall && showWatermark && (
+              <div
+                className="pointer-events-none absolute inset-x-0 top-6 flex justify-center font-valorant text-[44px] font-black leading-none tracking-[0.18em] text-[#ff4655]/10"
+                style={{ writingMode: 'vertical-rl' }}
+              >
+                VALORANT
+              </div>
+            )}
+            <ValorantMarkSvg
+              className={`${
+                isTall ? 'h-12 w-12' : 'h-8 w-8'
+              } text-[#ff4655] drop-shadow-[0_4px_14px_rgba(255,70,85,0.5)]`}
+            />
+            <div className="mt-2 h-[2px] w-10 bg-gradient-to-r from-transparent via-[#ff4655] to-transparent" />
+            <div
+              className={`mt-2 font-valorant font-black tracking-[0.22em] text-[#ece8e1] drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)] ${
+                isTall ? 'text-xl' : 'text-sm'
+              }`}
+            >
+              VALORANT
+            </div>
+            {showWatermark && (
+              <div className="mt-0.5 font-mono text-[8px] font-bold tracking-[0.28em] text-[#ff8a94]/80">
+                PROTOCOL // 00
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (card.motif === 'agent' && card.agentId) {
+    const ag = AGENTS[card.agentId] || AGENTS.jett;
+    const isBadge = variant === 'badge';
+    const isWide = variant === 'wide';
+    const isTall = variant === 'tall';
+    return (
+      <div
+        className={`pointer-events-none select-none overflow-hidden ${className}`}
+        style={{
+          background: `radial-gradient(ellipse 95% 65% at 50% 18%, ${ag.accentHex}66 0%, #101b27 60%, #091018 100%)`,
+        }}
+      >
+        {/* Subtle geometric slash behind agent */}
+        <div
+          className="absolute inset-0 opacity-30"
+          style={{
+            background: `linear-gradient(135deg, ${ag.accentHex}44 0%, transparent 48%, ${ag.accentHex}22 100%)`,
+          }}
+        />
+        {showWatermark && !isBadge && !isWide && (
+          <div
+            className="pointer-events-none absolute right-1.5 top-3 font-valorant text-[28px] font-black uppercase leading-none tracking-[0.14em] text-white/10"
+            style={{ writingMode: 'vertical-rl' }}
+          >
+            {ag.codename}
+          </div>
+        )}
+        {isBadge ? (
+          <OfficialAgentImg
+            agentId={ag.id}
+            variant="display"
+            alt={ag.nameJa}
+            className="relative z-10 h-full w-full scale-[1.12] object-cover object-top"
+          />
+        ) : (
+          <div
+            className={`relative z-10 flex h-full w-full items-start justify-center overflow-hidden ${
+              isTall ? 'pt-2' : isWide ? '' : 'pt-1'
+            }`}
+          >
+            <OfficialAgentImg
+              agentId={ag.id}
+              variant="portrait"
+              alt={ag.nameJa}
+              className={`w-auto max-w-none object-contain object-top drop-shadow-[0_10px_20px_rgba(0,0,0,0.62)] ${
+                isWide
+                  ? 'h-[215%] opacity-65'
+                  : isTall
+                    ? 'h-[88%] opacity-95'
+                    : 'h-[148%] opacity-95'
+              }`}
+            />
+          </div>
+        )}
+        {/* Crisp edge vignette so foreground text / level badge remains sharp */}
+        <div
+          className="absolute inset-0 z-10"
+          style={{
+            background: isBadge
+              ? 'linear-gradient(180deg, rgba(8,14,22,0.04) 0%, rgba(8,14,22,0.06) 65%, rgba(8,14,22,0.45) 100%)'
+              : isWide
+                ? 'linear-gradient(90deg, rgba(8,14,22,0.72) 0%, rgba(8,14,22,0.18) 50%, rgba(8,14,22,0.72) 100%)'
+                : 'linear-gradient(180deg, rgba(8,14,22,0.10) 0%, rgba(8,14,22,0.06) 52%, rgba(8,14,22,0.84) 100%)',
+          }}
+        />
+        {!isBadge && (
+          <span
+            className="absolute inset-x-0 top-0 z-20 h-[2px]"
+            style={{ backgroundColor: ag.accentHex }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // Standard collection banner cards
+  return (
+    <div
+      className={`pointer-events-none select-none overflow-hidden ${className}`}
+      style={{
+        background: `linear-gradient(160deg, ${card.accentFrom} 0%, ${card.accentTo} 100%)`,
+      }}
+    >
+      <div
+        className="absolute inset-0 opacity-20"
+        style={{
+          backgroundImage:
+            'linear-gradient(135deg, rgba(255,255,255,0.18) 0%, transparent 45%, rgba(255,255,255,0.08) 100%)',
+        }}
+      />
+      {variant !== 'wide' && (
+        <div className="relative z-10 flex h-full w-full items-center justify-center">
+          <ValorantMarkSvg
+            className={`${
+              variant === 'badge' ? 'h-5 w-5' : variant === 'tall' ? 'h-12 w-12 mb-12' : 'h-8 w-8'
+            } text-white/25`}
+          />
+        </div>
+      )}
+    </div>
+  );
+};
+
 

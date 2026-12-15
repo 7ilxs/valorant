@@ -93,11 +93,12 @@ interface PresencePayload {
   roomId?: string;
   mapId?: MapId;
   mode?: GameMode;
+  cardId?: string;
   updatedAt: number;
 }
 
 interface LocalFriendCache {
-  friends: Array<{ userId: string; name: string; tag: string; displayTag: string }>;
+  friends: Array<{ userId: string; name: string; tag: string; displayTag: string; cardId?: string }>;
   incoming: FriendRequest[];
   outgoing: FriendRequest[];
 }
@@ -352,6 +353,7 @@ export class SupabaseSocialService {
   private roomId?: string;
   private mapId?: MapId;
   private mode?: GameMode;
+  private cardId?: string;
   private partyId: string;
   private partyLeaderId: string;
   private partyMembers = new Map<string, PartyMember>();
@@ -366,12 +368,13 @@ export class SupabaseSocialService {
   private disposed = false;
 
   constructor(
-    identity: { userId: string; name: string; tag: string },
+    identity: { userId: string; name: string; tag: string; cardId?: string },
     callbacks: SupabaseSocialCallbacks
   ) {
     this.userId = identity.userId;
     this.name = identity.name;
     this.tag = identity.tag;
+    this.cardId = identity.cardId;
     this.peerId = `valp-${identity.userId.replace(/[^a-zA-Z0-9]/g, '').slice(-12)}`;
     this.partyId = `party_${identity.userId}`;
     this.partyLeaderId = identity.userId;
@@ -395,6 +398,7 @@ export class SupabaseSocialService {
       ready: true,
       status: this.status,
       peerId: this.peerId,
+      cardId: this.cardId,
     };
   }
 
@@ -486,16 +490,18 @@ export class SupabaseSocialService {
             m.name = pres.name;
             m.tag = pres.tag;
             m.displayTag = pres.displayTag;
+            if (pres.cardId) m.cardId = pres.cardId;
           }
         });
-        // Keep cached friend display tags fresh when friends are online
+        // Keep cached friend display tags and equipped banners fresh when friends are online
         let cacheDirty = false;
         for (const cf of this.localCache.friends) {
           const pres = this.presenceUsers.get(cf.userId);
-          if (pres && pres.displayTag !== cf.displayTag) {
+          if (pres && (pres.displayTag !== cf.displayTag || (pres.cardId && pres.cardId !== cf.cardId))) {
             cf.name = pres.name;
             cf.tag = pres.tag;
             cf.displayTag = pres.displayTag;
+            if (pres.cardId) cf.cardId = pres.cardId;
             cacheDirty = true;
           }
         }
@@ -606,6 +612,7 @@ export class SupabaseSocialService {
       roomId: this.roomId,
       mapId: this.mapId,
       mode: this.mode,
+      cardId: this.cardId,
       updatedAt: Date.now(),
     };
     try {
@@ -869,6 +876,22 @@ export class SupabaseSocialService {
     this.roomId = roomId;
     this.mapId = mapId;
     this.mode = mode;
+    await this.trackPresence();
+    if (this.partyChannel) {
+      try {
+        await this.partyChannel.track(this.buildMyPartyMember());
+      } catch {
+        // ignore
+      }
+    }
+    this.emitState();
+  }
+
+  public async updateCardId(cardId: string): Promise<void> {
+    const clean = cardId.trim().slice(0, 64);
+    if (!clean || clean === this.cardId) return;
+    this.cardId = clean;
+    this.partyMembers.set(this.userId, this.buildMyPartyMember());
     await this.trackPresence();
     if (this.partyChannel) {
       try {
@@ -1230,7 +1253,10 @@ export class SupabaseSocialService {
   }
 
   private emitState(): void {
-    const toProfile = (uid: string, fallback?: { name: string; tag: string; displayTag: string }): SocialUserProfile => {
+    const toProfile = (
+      uid: string,
+      fallback?: { name: string; tag: string; displayTag: string; cardId?: string }
+    ): SocialUserProfile => {
       const pres = this.presenceUsers.get(uid);
       const row = this.profileMap.get(uid);
       return {
@@ -1244,6 +1270,7 @@ export class SupabaseSocialService {
         roomId: pres?.roomId || row?.room_code || undefined,
         mapId: pres?.mapId,
         mode: pres?.mode,
+        cardId: pres?.cardId || fallback?.cardId,
         lastSeen: pres?.updatedAt || Date.now(),
       };
     };
@@ -1322,6 +1349,7 @@ export class SupabaseSocialService {
         roomId: this.roomId,
         mapId: this.mapId,
         mode: this.mode,
+        cardId: this.cardId,
         lastSeen: Date.now(),
       },
       friends,

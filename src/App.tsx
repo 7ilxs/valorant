@@ -514,8 +514,9 @@ export default function App() {
   // Connect persistent Supabase / Hybrid Friends, Party & Realtime Presence
   useEffect(() => {
     const id = identityRef.current;
+    const initialCardId = loadProgressionState().equippedCardId;
     const client = new TacticalSocialClient(
-      { userId: id.userId, tag: id.tag, name: id.savedName },
+      { userId: id.userId, tag: id.tag, name: id.savedName, cardId: initialCardId },
       {
         onState: (st) => setSocialState(st),
         onNotice: (message, tone) => {
@@ -556,10 +557,19 @@ export default function App() {
     socialClientRef.current = client;
     client.connect();
 
+    const handleProgressionUpdate = () => {
+      const nextCardId = loadProgressionState().equippedCardId;
+      if (nextCardId) {
+        client.updateCardId(nextCardId);
+      }
+    };
+    window.addEventListener('rp-progression-updated', handleProgressionUpdate);
+
     const mm = new SupabaseMatchmaker();
     matchmakerRef.current = mm;
 
     return () => {
+      window.removeEventListener('rp-progression-updated', handleProgressionUpdate);
       mm.cancel();
       unpublishOpenMatchRoom();
       matchmakerRef.current = null;
@@ -842,6 +852,34 @@ export default function App() {
     hud?.spectating,
   ]);
 
+  const gameplayCanCapturePointer = Boolean(
+    hud &&
+      hasStarted &&
+      !menuOpen &&
+      !inLobby &&
+      !inAgentSelect &&
+      !mapRevealState &&
+      !waitingForRoomNow &&
+      !hud.webglError &&
+      !hud.driveMapError &&
+      !isMatchEnd &&
+      !hud.driveMapLoadingStatus &&
+      !hud.roomLoadingHold &&
+      !matchIntroActive &&
+      !buyMenuOpen &&
+      !pauseMenuOpen &&
+      !settingsOpen &&
+      !socialOpen &&
+      !soundManagerOpen &&
+      !chatOpen &&
+      !tacticalMapOpen &&
+      !pingWheelOpen &&
+      !practiceDrawerOpen &&
+      !surrenderConfirmOpen &&
+      !reportModalOpen &&
+      !hud.spectating
+  );
+
   // Unified Gameplay Input Lock: guarantee FPS keyboard/mouse input never fires while any UI overlay/modal is open
   useEffect(() => {
     const blocked =
@@ -849,6 +887,11 @@ export default function App() {
       menuOpen ||
       inLobby ||
       inAgentSelect ||
+      Boolean(mapRevealState) ||
+      waitingForRoomNow ||
+      Boolean(hud?.driveMapLoadingStatus) ||
+      Boolean(hud?.roomLoadingHold) ||
+      matchIntroActive ||
       isMatchEnd ||
       buyMenuOpen ||
       pauseMenuOpen ||
@@ -867,6 +910,11 @@ export default function App() {
     menuOpen,
     inLobby,
     inAgentSelect,
+    mapRevealState,
+    waitingForRoomNow,
+    hud?.driveMapLoadingStatus,
+    hud?.roomLoadingHold,
+    matchIntroActive,
     isMatchEnd,
     buyMenuOpen,
     pauseMenuOpen,
@@ -961,7 +1009,7 @@ export default function App() {
         if (next) {
           engineRef.current?.unlockPointer();
         } else {
-          engineRef.current?.lockPointer();
+          engineRef.current?.lockPointer(true);
         }
         return true;
       }
@@ -994,7 +1042,7 @@ export default function App() {
           setPingWheelOpen(false);
           engineRef.current?.unlockPointer();
         } else {
-          engineRef.current?.lockPointer();
+          engineRef.current?.lockPointer(true);
         }
         return;
       }
@@ -1016,7 +1064,7 @@ export default function App() {
           setPingWheelOpen(false);
           engineRef.current?.unlockPointer();
         } else if (!hud?.spectating) {
-          engineRef.current?.lockPointer();
+          engineRef.current?.lockPointer(true);
         }
         return;
       }
@@ -1041,7 +1089,7 @@ export default function App() {
           setTacticalMapOpen(false);
           engineRef.current?.unlockPointer();
         } else {
-          engineRef.current?.lockPointer();
+          engineRef.current?.lockPointer(true);
         }
         return;
       }
@@ -1927,7 +1975,15 @@ export default function App() {
       data-high-contrast={settings.highContrastHud ? 'true' : undefined}
     >
       {/* Isolated WebGL Viewport Container (must never be inside a suspending boundary) */}
-      <div ref={mountRef} className="fixed inset-0 z-0" />
+      <div
+        ref={mountRef}
+        className="fixed inset-0 z-0"
+        onMouseDown={() => {
+          if (gameplayCanCapturePointer && !document.pointerLockElement) {
+            engineRef.current?.lockPointer(true);
+          }
+        }}
+      />
 
       {/* WebGL Error Fallback & State-Preserving Recovery */}
       {hud?.webglError && (
@@ -2061,8 +2117,10 @@ export default function App() {
               }}
               onDismiss={() => {
                 setMatchIntroActive(false);
+                engineRef.current?.setIntroHold(false);
+                engineRef.current?.setUiInputBlocked(false);
                 if (!hud.spectating) {
-                  engineRef.current?.lockPointer();
+                  engineRef.current?.lockPointer(false);
                 }
               }}
               onCancelToLobby={handleReturnToLobby}
@@ -2143,10 +2201,11 @@ export default function App() {
             }}
             onCloseChat={() => {
               setChatOpen(false);
-              if (!hud.spectating) engineRef.current?.lockPointer();
+              if (!hud.spectating) engineRef.current?.lockPointer(true);
             }}
             onSendChat={(text, channel) => engineRef.current?.sendChat(text, channel)}
-            onRequestLock={() => engineRef.current?.lockPointer()}
+            onRequestLock={() => engineRef.current?.lockPointer(true)}
+            showPointerLockPrompt={Boolean(gameplayCanCapturePointer && !hud.pointerLocked)}
             onOpenBuyMenu={() => {
               if (!hud.spectating) {
                 engineRef.current?.unlockPointer();
@@ -2163,7 +2222,7 @@ export default function App() {
               setPracticeDrawerOpen((prev) => {
                 const next = !prev;
                 if (next) engineRef.current?.unlockPointer();
-                else engineRef.current?.lockPointer();
+                else engineRef.current?.lockPointer(true);
                 return next;
               });
             }}
@@ -2176,14 +2235,14 @@ export default function App() {
               setTacticalMapOpen((prev) => {
                 const next = !prev;
                 if (next) engineRef.current?.unlockPointer();
-                else if (!hud.spectating) engineRef.current?.lockPointer();
+                else if (!hud.spectating) engineRef.current?.lockPointer(true);
                 return next;
               });
             }}
             pingWheelOpen={pingWheelOpen}
             onClosePingWheel={() => {
               setPingWheelOpen(false);
-              if (!hud.spectating) engineRef.current?.lockPointer();
+              if (!hud.spectating) engineRef.current?.lockPointer(true);
             }}
             onPlacePing={handlePlacePing}
             onClearPings={handleClearPings}
@@ -2210,7 +2269,7 @@ export default function App() {
               onCycleTarget={(delta) => engineRef.current?.cycleSpectateTarget(delta)}
               onSetCameraMode={(mode) => engineRef.current?.setSpectateCameraMode(mode)}
               onToggleXray={() => engineRef.current?.toggleSpectateXray()}
-              onRequestLock={() => engineRef.current?.lockPointer()}
+              onRequestLock={() => engineRef.current?.lockPointer(true)}
               onSendChat={(text) => engineRef.current?.sendChat(text, 'all')}
               onOpenMenu={handleReturnToLobby}
               onEnterReplay={(roundNumber) => engineRef.current?.enterReplay(roundNumber)}
@@ -2246,7 +2305,7 @@ export default function App() {
               onSendChat={(text, channel) => engineRef.current?.sendChat(text, channel)}
               onClose={() => {
                 setBuyMenuOpen(false);
-                engineRef.current?.lockPointer();
+                engineRef.current?.lockPointer(true);
               }}
             />
           </Suspense>
@@ -2821,7 +2880,7 @@ export default function App() {
               flushPendingAccountSettingsSave();
               setSettingsOpen(false);
               if (!hud?.spectating && hasStarted && !menuOpen && !pauseMenuOpen) {
-                engineRef.current?.lockPointer();
+                engineRef.current?.lockPointer(true);
               }
             }}
           />

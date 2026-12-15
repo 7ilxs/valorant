@@ -2153,7 +2153,8 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "iconUrl": "https://media.valorant-api.com/agents/569fdd95-4d10-43ab-ca70-79becc718b46/abilities/ability2/displayicon.png",
         "effect": "heal",
         "cooldown": 16,
-        "maxCharges": 1
+        "maxCharges": 1,
+        "rechargeType": "cooldown"
       },
       {
         "key": "X",
@@ -2211,7 +2212,8 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "iconUrl": "https://media.valorant-api.com/agents/8e253930-4c05-31dd-1b6c-968525494517/abilities/ability2/displayicon.png",
         "effect": "smoke",
         "cooldown": 15,
-        "maxCharges": 2
+        "maxCharges": 2,
+        "rechargeType": "cooldown"
       },
       {
         "key": "X",
@@ -2269,7 +2271,8 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "iconUrl": "https://media.valorant-api.com/agents/add6443a-41bd-e414-f6ad-e58d267f4e95/abilities/ability2/displayicon.png",
         "effect": "dash",
         "cooldown": 14,
-        "maxCharges": 2
+        "maxCharges": 2,
+        "rechargeType": "cooldown"
       },
       {
         "key": "X",

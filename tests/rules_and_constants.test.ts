@@ -349,6 +349,11 @@ describe('Weapons, Agents, Settings & Keybinds Integrity', () => {
     assert.ok(phantomClose > phantomFar);
     assert.equal(getWeaponDamageAtDistance(WEAPONS.vandal, 40, 'head'), 160);
     assert.equal(DEFAULT_SETTINGS.botDifficulty, 'normal');
+    assert.equal(DEFAULT_SETTINGS.crosshair.movementError, false);
+    assert.equal(DEFAULT_SETTINGS.crosshair.firingError, false);
+    assert.equal(DEFAULT_SETTINGS.crosshair.dynamic, false);
+    assert.equal(DEFAULT_SETTINGS.crosshair.outerLines, false);
+    assert.equal(DEFAULT_SETTINGS.crosshair.centerDot, false);
   });
 
   it('normalizes partial keybinds and detects conflicting player/spectator bindings accurately', () => {

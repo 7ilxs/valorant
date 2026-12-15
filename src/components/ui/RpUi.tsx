@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { audioEngine } from '../../game/audio';
+import { getPlayerCardById, PlayerCardItem } from '../../game/progressionStore';
+import { PlayerCardBannerArt } from '../ValorantArt';
 
 export type RpButtonVariant = 'primary' | 'mint' | 'secondary' | 'back' | 'danger' | 'ghost';
 export type RpButtonSize = 'sm' | 'md' | 'lg';
@@ -460,6 +462,8 @@ export interface RpPlayerCardProps {
   bannerFrom?: string;
   bannerTo?: string;
   bannerImageUrl?: string;
+  playerCard?: PlayerCardItem;
+  onCustomizeBannerClick?: () => void;
   agentPortraitUrl?: string;
   isLeader?: boolean;
   isReady?: boolean;
@@ -490,6 +494,8 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
   bannerFrom = '#4c131d',
   bannerTo = '#110b12',
   bannerImageUrl,
+  playerCard,
+  onCustomizeBannerClick,
   agentPortraitUrl,
   isLeader = false,
   isReady = false,
@@ -602,58 +608,57 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
           />
         </svg>
 
-        {/* Card Background Gradient & Geometric Signature VALORANT Protocol Motif */}
-        <div
-          className="absolute inset-0"
-          style={{
-            background: `linear-gradient(180deg, ${bannerFrom} 0%, ${bannerTo} 72%, #1d090e 100%)`,
-          }}
-        />
-        {bannerImageUrl && (
-          <img
-            src={bannerImageUrl}
-            alt=""
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 h-full w-full object-cover opacity-32"
-          />
-        )}
-        {agentPortraitUrl && !portraitFailed ? (
-          <img
-            src={agentPortraitUrl}
-            alt=""
-            referrerPolicy="no-referrer"
-            onError={() => setPortraitFailed(true)}
-            className="pointer-events-none absolute inset-x-0 top-1 mx-auto h-[84%] w-full object-cover object-top opacity-90"
-          />
+        {/* Card Background Artwork: Custom Equipped PlayerCardBannerArt or fallback */}
+        {playerCard ? (
+          <PlayerCardBannerArt card={playerCard} variant="tall" />
         ) : (
-          /* Signature Bold VALORANT Red V Geometric Artwork when using standard card */
-          <svg
-            viewBox="0 0 180 300"
-            className="pointer-events-none absolute inset-0 h-full w-full opacity-90"
-            preserveAspectRatio="xMidYMid slice"
-          >
-            <defs>
-              <linearGradient id="valCardGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#631523" stopOpacity="0.45" />
-                <stop offset="65%" stopColor="#1b0a12" stopOpacity="0.92" />
-                <stop offset="100%" stopColor="#ff4655" stopOpacity="0.55" />
-              </linearGradient>
-            </defs>
-            <rect width="180" height="300" fill="url(#valCardGrad)" />
-            {/* Subtle vertical VALORANT repeating side strokes */}
-            <path d="M12 18 L12 195 M168 18 L168 195" stroke="#ff4655" strokeWidth="1" strokeOpacity="0.32" />
-            <polygon points="48,46 90,72 132,46 90,60" fill="#ff4655" fillOpacity="0.24" />
-            {/* Iconic VALORANT V Emblem Centerpiece */}
-            <polygon points="34,92 84,154 84,174 34,116" fill="#ff4655" />
-            <polygon points="146,92 106,142 106,162 146,116" fill="#ff4655" />
-            <polygon points="34,138 66,178 90,178 44,126" fill="#ff4655" fillOpacity="0.42" />
-          </svg>
+          <>
+            <div
+              className="absolute inset-0"
+              style={{
+                background: `linear-gradient(180deg, ${bannerFrom} 0%, ${bannerTo} 72%, #1d090e 100%)`,
+              }}
+            />
+            {bannerImageUrl && (
+              <img
+                src={bannerImageUrl}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 h-full w-full object-cover opacity-32"
+              />
+            )}
+            {agentPortraitUrl && !portraitFailed ? (
+              <img
+                src={agentPortraitUrl}
+                alt=""
+                referrerPolicy="no-referrer"
+                onError={() => setPortraitFailed(true)}
+                className="pointer-events-none absolute inset-x-0 top-1 mx-auto h-[84%] w-full object-cover object-top opacity-90"
+              />
+            ) : (
+              <PlayerCardBannerArt card={getPlayerCardById()} variant="tall" />
+            )}
+          </>
         )}
 
-        {/* Top tiny role indicator if party leader or bot */}
-        {(isLeader || isBot || badgeText) && (
-          <div className="relative z-10 flex items-center justify-between px-2 pt-3 font-mono text-[9px] font-bold tracking-wider text-white/75">
+        {/* Top tiny role indicator if party leader or bot + optional banner customize button */}
+        {(isLeader || isBot || badgeText || onCustomizeBannerClick) && (
+          <div className="relative z-20 flex items-center justify-between px-2 pt-3 font-mono text-[9px] font-bold tracking-wider text-white/80">
             <span>{isLeader ? '★' : isBot ? 'AI' : badgeText || ''}</span>
+            {onCustomizeBannerClick && (
+              <button
+                type="button"
+                onMouseEnter={() => audioEngine.playUiHover()}
+                onClick={() => {
+                  audioEngine.playUiClick(true);
+                  onCustomizeBannerClick();
+                }}
+                title="バナーをカスタマイズ"
+                className="cursor-pointer border border-white/25 bg-[#09121b]/75 px-1.5 py-0.5 text-[9px] font-bold text-[#ece8e1] transition-colors hover:border-[#18e6b8] hover:text-[#18e6b8]"
+              >
+                バナー変更
+              </button>
+            )}
           </div>
         )}
 

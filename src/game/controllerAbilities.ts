@@ -119,7 +119,7 @@ export const CONTROLLER_CONSTANTS = {
     highTideMaxLength: 42.0,
     highTideSlowSec: 2.0,
     coveMinRange: 4.0,
-    coveMaxRange: 52.0,
+    coveMaxRange: 72.0,
     coveStartRange: 16.0,
     coveDurationSec: 15.0,
     coveRadius: 4.0,
@@ -222,7 +222,7 @@ export const CONTROLLER_ABILITY_CONTROLS: Record<string, ControllerAbilityContro
     key: 'E',
     abilityId: 'omen_e',
     mode: 'equip_3d_smoke',
-    hintJa: '左クリック長押し: 遠くへ / 右クリック長押し: 近くへ / [R] 壁透過切替 / [E/Space] スモーク配置',
+    hintJa: '左クリック長押し: 遠くへ / 右クリック長押し: 近くへ / [R] 専用空間・通常視点切替 / [E/Space] 配置',
   },
   omen_x: {
     agentId: 'omen',
@@ -318,7 +318,7 @@ export const CONTROLLER_ABILITY_CONTROLS: Record<string, ControllerAbilityContro
     key: 'E',
     abilityId: 'harbor_e',
     mode: 'equip_3d_smoke',
-    hintJa: '左クリック長押し: 遠く / 右クリック長押し: 近く / [R] 壁透過 / [E/Space] 配置（展開中[E]で防弾シールド化）',
+    hintJa: '左クリック長押し: 遠くへ / 右クリック長押し: 近くへ / [R] 専用空間・通常視点切替 / [E/Space] 配置（展開中[E]で防弾化）',
     activeHintJa: 'コーヴ展開中 — [E] 再発動で防弾シールド化（500HP）',
   },
   harbor_x: {

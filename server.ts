@@ -2602,6 +2602,7 @@ async function bootstrap() {
     userId: string;
     name: string;
     tag: string;
+    cardId?: string;
     friends: string[];
     lastSeen: number;
   }
@@ -2665,6 +2666,7 @@ async function bootstrap() {
       roomId: isOnline ? sess!.roomId : undefined,
       mapId: isOnline ? sess!.mapId : undefined,
       mode: isOnline ? sess!.mode : undefined,
+      cardId: u.cardId,
       lastSeen: u.lastSeen,
     };
   }
@@ -3067,17 +3069,24 @@ async function bootstrap() {
           return;
         }
 
+        const cleanCardId =
+          typeof msg.cardId === 'string' && msg.cardId.trim()
+            ? msg.cardId.trim().slice(0, 64)
+            : undefined;
+
         if (!existing) {
           socialStore.users[uid] = {
             userId: uid,
             name: cleanName,
             tag: cleanTag,
+            cardId: cleanCardId,
             friends: [],
             lastSeen: Date.now(),
           };
         } else {
           existing.name = cleanName;
           existing.tag = cleanTag;
+          if (cleanCardId) existing.cardId = cleanCardId;
           existing.lastSeen = Date.now();
         }
         // Keep displayTags on pending friend requests synced
@@ -3116,6 +3125,13 @@ async function bootstrap() {
         sess.roomId = msg.roomId;
         sess.mapId = msg.mapId;
         sess.mode = msg.mode;
+        if (typeof msg.cardId === 'string' && msg.cardId.trim()) {
+          const nextCard = msg.cardId.trim().slice(0, 64);
+          if (me.cardId !== nextCard) {
+            me.cardId = nextCard;
+            scheduleSaveSocialStore();
+          }
+        }
         me.lastSeen = Date.now();
         broadcastAllOnlineSocialStates();
       } else if (msg.type === 'social:friendRequest') {

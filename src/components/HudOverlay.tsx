@@ -46,6 +46,7 @@ interface HudOverlayProps {
   onCloseChat: () => void;
   onSendChat: (text: string, channel: 'all' | 'team') => void;
   onRequestLock: () => void;
+  showPointerLockPrompt?: boolean;
   onOpenBuyMenu: () => void;
   onOpenMenu: () => void;
   onOpenSettings?: () => void;
@@ -86,6 +87,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
   onCloseChat,
   onSendChat,
   onRequestLock,
+  showPointerLockPrompt = false,
   onOpenBuyMenu,
   onOpenMenu,
   onOpenSettings,
@@ -272,6 +274,20 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
 
   return (
     <>
+      {showPointerLockPrompt && !hud.pointerLocked && (
+        <div
+          className="fixed inset-0 z-[19] flex cursor-crosshair items-center justify-center"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onRequestLock();
+          }}
+        >
+          <div className="pointer-events-none mt-28 flex items-center gap-2.5 border border-[#ff4655]/75 bg-[#0b121c]/88 px-4 py-2 text-xs font-bold tracking-wider text-[#ece8e1] shadow-[0_8px_28px_rgba(0,0,0,0.65)]">
+            <span className="h-2 w-2 bg-[#ff4655]" />
+            <span>画面をクリック または WASD キーで視点操作を開始</span>
+          </div>
+        </div>
+      )}
       {showPlayerHud && hud.blindFlash > 0 && (
         <div className="pointer-events-none fixed inset-0 z-[21] overflow-hidden">
           <ValorantFlashScreenOverlay
@@ -760,44 +776,53 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
       {((showPlayerHud && hud.playerAlive && !hud.isScoped) ||
         (hud.spectating && hud.spectateCameraMode === 'pov' && hud.spectateTargetId)) && (
         <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
-          <ValorantCrosshairRenderer
-            crosshair={
+          {(() => {
+            const activeCrosshair =
               hud.isAds && settings?.useSeparateAdsCrosshair && settings?.adsCrosshair
                 ? settings.adsCrosshair
-                : crosshair
-            }
-            movementErrorPx={showPlayerHud ? (hud.movementErrorPx ?? 0) : 0}
-            firingErrorPx={showPlayerHud ? (hud.firingErrorPx ?? 0) : 0}
-          />
-
-          {showPlayerHud && hud.currentWeapon !== 'knife' && (() => {
-            const moveErr = hud.movementErrorDeg ?? 0;
-            const csState = hud.counterStrafeState ?? 'ok';
-            const isOk = csState === 'ok' && moveErr <= 0.08;
-            const offsetPx = 15 + Math.min(34, moveErr * 6.5);
-            const tickTone = isOk ? 'is-ok' : 'is-off';
+                : crosshair;
+            const showMoveErrorTicks = Boolean(
+              activeCrosshair.movementError ?? activeCrosshair.dynamic
+            );
             return (
-              <div className="al-preaim-overlay" aria-hidden="true">
-                <div className="al-preaim-ticks">
-                  <span
-                    className={`al-preaim-tick is-left ${tickTone}`}
-                    style={{ transform: `translateX(${-offsetPx.toFixed(1)}px)` }}
-                  />
-                  <span
-                    className={`al-preaim-tick is-right ${tickTone}`}
-                    style={{ transform: `translateX(${offsetPx.toFixed(1)}px)` }}
-                  />
-                </div>
-                {hud.mode === 'practice' && !isOk && (
-                  <span
-                    className="al-preaim-label"
-                    style={{ color: 'var(--al-preaim-amber)' }}
-                  >
-                    {csState === 'air' ? 'AIR' : csState === 'decel' ? 'COUNTER' : 'MOVE'}{' '}
-                    {moveErr.toFixed(1)}°
-                  </span>
-                )}
-              </div>
+              <>
+                <ValorantCrosshairRenderer
+                  crosshair={activeCrosshair}
+                  movementErrorPx={showPlayerHud ? (hud.movementErrorPx ?? 0) : 0}
+                  firingErrorPx={showPlayerHud ? (hud.firingErrorPx ?? 0) : 0}
+                />
+
+                {showPlayerHud && hud.currentWeapon !== 'knife' && showMoveErrorTicks && (() => {
+                  const moveErr = hud.movementErrorDeg ?? 0;
+                  const csState = hud.counterStrafeState ?? 'ok';
+                  const isOk = csState === 'ok' && moveErr <= 0.08;
+                  const offsetPx = 15 + Math.min(34, moveErr * 6.5);
+                  const tickTone = isOk ? 'is-ok' : 'is-off';
+                  return (
+                    <div className="al-preaim-overlay" aria-hidden="true">
+                      <div className="al-preaim-ticks">
+                        <span
+                          className={`al-preaim-tick is-left ${tickTone}`}
+                          style={{ transform: `translateX(${-offsetPx.toFixed(1)}px)` }}
+                        />
+                        <span
+                          className={`al-preaim-tick is-right ${tickTone}`}
+                          style={{ transform: `translateX(${offsetPx.toFixed(1)}px)` }}
+                        />
+                      </div>
+                      {hud.mode === 'practice' && !isOk && (
+                        <span
+                          className="al-preaim-label"
+                          style={{ color: 'var(--al-preaim-amber)' }}
+                        >
+                          {csState === 'air' ? 'AIR' : csState === 'decel' ? 'COUNTER' : 'MOVE'}{' '}
+                          {moveErr.toFixed(1)}°
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
+              </>
             );
           })()}
 
@@ -1340,36 +1365,58 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                     : `スティムビーコン ${hud.controllerHudState.stimRemainingSec.toFixed(1)}s`}
                 </div>
               )}
-              {hud.controllerHudState.smoke3dPlacement && (
-                <div className="w-60 border border-indigo-400/85 bg-[#0f1329]/95 px-3 py-1 text-center">
-                  <div className="flex items-center justify-between font-mono text-[10px] font-bold text-indigo-200 tabular-nums">
-                    <span>
-                      {hud.controllerHudState.smoke3dPlacement.phasedView ? '壁透過視点 [R]' : '通常視点 [R]'}
-                    </span>
-                    <span>
-                      距離 {hud.controllerHudState.smoke3dPlacement.distanceMeters.toFixed(1)}m /{' '}
-                      {hud.controllerHudState.smoke3dPlacement.maxDistance}m
-                    </span>
-                  </div>
-                  <div className="mt-1 h-1.5 w-full bg-black/60">
+              {hud.controllerHudState.smoke3dPlacement && (() => {
+                const s3d = hud.controllerHudState.smoke3dPlacement;
+                const isHarbor = s3d.agent === 'harbor';
+                return (
+                  <>
+                    {s3d.phasedView && (
+                      <div
+                        className="pointer-events-none fixed inset-0 z-0"
+                        style={{
+                          boxShadow: isHarbor
+                            ? 'inset 0 0 110px rgba(20, 184, 166, 0.32)'
+                            : 'inset 0 0 110px rgba(99, 102, 241, 0.34)',
+                        }}
+                      />
+                    )}
                     <div
-                      className="h-full bg-indigo-400 transition-all"
-                      style={{
-                        width: `${Math.round(
-                          ((hud.controllerHudState.smoke3dPlacement.distanceMeters -
-                            hud.controllerHudState.smoke3dPlacement.minDistance) /
-                            Math.max(
-                              1,
-                              hud.controllerHudState.smoke3dPlacement.maxDistance -
-                                hud.controllerHudState.smoke3dPlacement.minDistance
-                            )) *
-                            100
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              )}
+                      className={`w-64 border px-3 py-1 text-center ${
+                        isHarbor
+                          ? 'border-teal-400/85 bg-[#061c24]/95'
+                          : 'border-indigo-400/85 bg-[#0f1329]/95'
+                      }`}
+                    >
+                      <div
+                        className={`flex items-center justify-between font-mono text-[10px] font-bold tabular-nums ${
+                          isHarbor ? 'text-teal-200' : 'text-indigo-200'
+                        }`}
+                      >
+                        <span>
+                          {s3d.phasedView ? 'スモーク専用空間 [R]' : '通常視点（自位置） [R]'}
+                        </span>
+                        <span>
+                          距離 {s3d.distanceMeters.toFixed(1)}m / {s3d.maxDistance}m
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 w-full bg-black/60">
+                        <div
+                          className={`h-full transition-all ${
+                            isHarbor ? 'bg-teal-400' : 'bg-indigo-400'
+                          }`}
+                          style={{
+                            width: `${Math.round(
+                              ((s3d.distanceMeters - s3d.minDistance) /
+                                Math.max(1, s3d.maxDistance - s3d.minDistance)) *
+                                100
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
               {hud.controllerHudState.omenShadowRemainingSec !== undefined && (
                 <div className="border border-indigo-400 bg-[#13112c]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-indigo-200 tabular-nums">
                   影の姿 {hud.controllerHudState.omenShadowRemainingSec.toFixed(1)}s — [X] 再押しで帰還
@@ -2454,7 +2501,8 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                   const st = hud.abilities.find((s) => s.key === ab.key);
                   const charges = st?.charges ?? 0;
                   const cd = st?.cooldownRemaining ?? 0;
-                  const ready = charges > 0 && cd <= 0;
+                  const ready = charges > 0;
+                  const rechargingWhileReady = ready && cd > 0;
                   const isSignature = ab.key === 'E';
                   return (
                     <div
@@ -2480,11 +2528,15 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                           referrerPolicy="no-referrer"
                           className="h-7 w-7 object-contain brightness-0 invert val-icon-shadow"
                         />
-                        {cd > 0 && (
+                        {rechargingWhileReady ? (
+                          <span className="absolute -right-2 -top-1.5 border border-[#5eead4]/60 bg-[#0b131d]/90 px-1 py-[0.5px] font-mono-tabular text-[9px] font-black leading-none text-[#5eead4]">
+                            {Math.ceil(cd)}
+                          </span>
+                        ) : cd > 0 ? (
                           <span className="absolute inset-0 flex items-center justify-center font-mono-tabular text-xs font-black text-white">
                             {Math.ceil(cd)}
                           </span>
-                        )}
+                        ) : null}
                       </div>
 
                       {/* Charge Pips Right Above Hairline */}
@@ -2529,7 +2581,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                     const ultCur = hud.ultPoints ?? 0;
                     const ultMax = Math.max(1, hud.ultMaxPoints ?? 7);
                     const cd = st?.cooldownRemaining ?? 0;
-                    const ready = ((st?.charges ?? 0) > 0 && cd <= 0) || ultCur >= ultMax;
+                    const ready = (st?.charges ?? 0) > 0 || ultCur >= ultMax;
                     return (
                       <div
                         className={`flex w-[58px] flex-col items-center transition-opacity ${
@@ -2561,6 +2613,11 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                                 : undefined
                             }
                           />
+                          {!ready && cd > 0 && (
+                            <span className="absolute inset-0 flex items-center justify-center font-mono-tabular text-xs font-black text-white">
+                              {Math.ceil(cd)}
+                            </span>
+                          )}
                         </div>
 
                         {/* Horizontal Row of Tiny VALORANT Diamond Ult Pips (◇◇◇◇◇◇◇) */}

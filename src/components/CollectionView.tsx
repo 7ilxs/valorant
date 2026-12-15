@@ -1,6 +1,9 @@
-import React, { lazy, Suspense, useState } from 'react';
-import { WEAPONS } from '../game/constants';
+import React, { lazy, Suspense, useMemo, useState } from 'react';
+import { AGENTS, WEAPONS } from '../game/constants';
 import {
+  DEFAULT_PLAYER_CARD_ID,
+  equipPlayerCard,
+  getPlayerCardById,
   getRankInfoFromRr,
   GUN_BUDDIES,
   loadProgressionState,
@@ -27,7 +30,7 @@ import {
   unlockSkin,
 } from '../game/weaponSkinsData';
 import { audioEngine } from '../game/audio';
-import { OfficialWeaponIcon } from './ValorantArt';
+import { OfficialWeaponIcon, PlayerCardBannerArt } from './ValorantArt';
 
 const ModelPreview3D = lazy(() =>
   import('./ModelPreview3D').then((m) => ({ default: m.ModelPreview3D }))
@@ -92,6 +95,8 @@ export const CollectionView: React.FC<CollectionViewProps> = ({ previewAgentId =
   const [cosmeticModal, setCosmeticModal] = useState<'cards' | 'titles' | 'sprays' | 'buddies' | null>(
     null
   );
+  const [bannerCategoryFilter, setBannerCategoryFilter] = useState<'all' | 'default' | 'agent' | 'collection'>('all');
+  const [bannerRoleFilter, setBannerRoleFilter] = useState<'ALL' | 'Duelist' | 'Initiator' | 'Controller' | 'Sentinel'>('ALL');
   const [activeSpraySlot, setActiveSpraySlot] = useState<number>(0);
   const [previewSkinOverride, setPreviewSkinOverride] = useState<string | null>(null);
   const [inspectNonce, setInspectNonce] = useState<number>(0);
@@ -117,11 +122,22 @@ export const CollectionView: React.FC<CollectionViewProps> = ({ previewAgentId =
     prog.equippedBuddyByWeapon['*'] ||
     'buddy_none';
   const activeBuddy = GUN_BUDDIES.find((b) => b.id === activeBuddyId) || GUN_BUDDIES[0];
-  const equippedCard =
-    PLAYER_CARDS.find((c) => c.id === prog.equippedCardId) || PLAYER_CARDS[0];
+  const equippedCard = getPlayerCardById(prog.equippedCardId);
   const equippedTitle =
     PLAYER_TITLES.find((t) => t.id === prog.equippedTitleId) || PLAYER_TITLES[0];
   const rankInfo = getRankInfoFromRr(prog.totalRr);
+
+  const filteredBannerCards = useMemo(() => {
+    return PLAYER_CARDS.filter((card) => {
+      if (bannerCategoryFilter !== 'all' && card.category !== bannerCategoryFilter) return false;
+      if (bannerRoleFilter !== 'ALL') {
+        if (card.category !== 'agent' || !card.agentId) return false;
+        const ag = AGENTS[card.agentId];
+        if (!ag || ag.role !== bannerRoleFilter) return false;
+      }
+      return true;
+    });
+  }, [bannerCategoryFilter, bannerRoleFilter]);
   const wheelIds = prog.equippedSprayWheel || [
     'spray_gg',
     'spray_clutch',
@@ -257,9 +273,9 @@ export const CollectionView: React.FC<CollectionViewProps> = ({ previewAgentId =
           <button
             type="button"
             onClick={() => setCosmeticModal('cards')}
-            className="cursor-pointer border border-white/15 bg-[#111c28] px-3 py-1 text-[11px] font-semibold text-[#cbd5e1] hover:border-white/40 hover:text-white"
+            className="cursor-pointer border border-[#ff4655]/55 bg-[#ff4655]/14 px-3 py-1 text-[11px] font-bold text-[#ff9aa3] hover:bg-[#ff4655] hover:text-white"
           >
-            プレイヤーカード
+            バナー / プレイヤーカード変更
           </button>
           <button
             type="button"
@@ -342,39 +358,37 @@ export const CollectionView: React.FC<CollectionViewProps> = ({ previewAgentId =
           </div>
         </div>
 
-        {/* COL 5: プレイヤーカード + エクスプレッション (4-Slot Spray Wheel) */}
+        {/* COL 5: バナー / プレイヤーカード + エクスプレッション (4-Slot Spray Wheel) */}
         <div className="flex flex-col items-center justify-between gap-4">
           <div className="flex w-full flex-col items-center">
             <h3 className="mb-2 text-center text-sm font-bold tracking-wider text-white">
-              プレイヤーカード
+              バナー / プレイヤーカード
             </h3>
             <button
               type="button"
               onClick={() => setCosmeticModal('cards')}
-              className="group val-banner-pointed relative flex h-[286px] w-[158px] cursor-pointer flex-col items-center justify-between border border-white/25 p-3 transition-all hover:border-[#18e6b8]"
-              style={{
-                background: `linear-gradient(160deg, ${equippedCard.accentFrom} 0%, ${equippedCard.accentTo} 100%)`,
-              }}
+              className="group val-banner-pointed relative flex h-[286px] w-[158px] cursor-pointer flex-col items-center justify-between overflow-hidden border border-white/25 p-3 transition-all hover:border-[#18e6b8]"
             >
-              <div className="rounded-full border border-white/40 bg-[#0d1824]/90 px-2.5 py-0.5 font-mono text-[10px] font-bold text-white">
+              <PlayerCardBannerArt card={equippedCard} variant="tall" />
+              <div className="relative z-10 rounded-full border border-white/40 bg-[#0d1824]/90 px-2.5 py-0.5 font-mono text-[10px] font-bold text-white">
                 {prog.level}
               </div>
-              <div className="my-auto flex flex-col items-center">
+              <div className="relative z-10 mt-auto flex w-full flex-col items-center bg-gradient-to-t from-[#081018]/92 via-[#081018]/75 to-transparent px-1 pb-2 pt-6">
                 <img
                   src={rankInfo.tier.imageUrl}
                   alt={rankInfo.tier.nameJa}
                   draggable={false}
-                  className="h-14 w-14 object-contain drop-shadow-[0_4px_12px_rgba(0,0,0,0.6)]"
+                  className="h-9 w-9 object-contain drop-shadow-[0_4px_12px_rgba(0,0,0,0.75)]"
                 />
-                <div className="mt-2 font-valorant text-base font-bold tracking-wider text-white">
-                  {equippedCard.name}
+                <div className="mt-1 truncate font-valorant text-sm font-bold tracking-wider text-white">
+                  {equippedCard.nameJa}
                 </div>
-                <div className="text-[10px] text-[#18e6b8] font-mono">
+                <div className="font-mono text-[10px] text-[#18e6b8]">
                   [{equippedTitle.text}]
                 </div>
-              </div>
-              <div className="pb-2 text-[10px] font-bold text-white/80 group-hover:text-[#18e6b8]">
-                クリックで変更
+                <div className="mt-1 text-[10px] font-bold text-white/80 group-hover:text-[#18e6b8]">
+                  クリックでバナー変更
+                </div>
               </div>
             </button>
           </div>
@@ -629,7 +643,7 @@ export const CollectionView: React.FC<CollectionViewProps> = ({ previewAgentId =
               <div className="flex items-center gap-2">
                 {(
                   [
-                    { id: 'cards', label: 'プレイヤーカード' },
+                    { id: 'cards', label: 'バナー / プレイヤーカード' },
                     { id: 'titles', label: '称号' },
                     { id: 'sprays', label: `スプレー (スロット ${activeSpraySlot + 1})` },
                     { id: 'buddies', label: 'ガンバディ' },
@@ -659,80 +673,189 @@ export const CollectionView: React.FC<CollectionViewProps> = ({ previewAgentId =
             </div>
 
             {cosmeticModal === 'cards' && (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-                {PLAYER_CARDS.map((card) => {
-                  const owned = prog.unlockedCardIds.includes(card.id) || card.vpCost === 0;
-                  const equipped = prog.equippedCardId === card.id;
-                  const isFav = prog.favoriteCardIds?.includes(card.id);
-                  return (
-                    <div
-                      key={card.id}
-                      className={`flex flex-col justify-between border p-2.5 ${
-                        equipped ? 'border-[#18e6b8] bg-[#11282d]' : 'border-white/15 bg-[#0e1722]'
-                      }`}
-                    >
-                      <div
-                        className="relative mb-2 flex h-36 flex-col items-center justify-center p-2 text-center"
-                        style={{
-                          background: `linear-gradient(160deg, ${card.accentFrom} 0%, ${card.accentTo} 100%)`,
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setProg(toggleFavoriteItem('card', card.id))}
-                          className={`absolute right-1.5 top-1 cursor-pointer text-xs ${
-                            isFav ? 'text-amber-300' : 'text-white/35'
-                          }`}
-                        >
-                          ★
-                        </button>
-                        <div className="font-valorant text-sm font-bold text-white">{card.name}</div>
-                        <div className="text-[9px] text-white/70">{card.nameJa}</div>
+              <div className="space-y-4">
+                {/* Active Banner Live Preview & Category/Role Filters */}
+                <div className="flex flex-col gap-4 border border-white/12 bg-[#09121b] p-4 sm:flex-row sm:items-center">
+                  <div className="val-banner-pointed relative mx-auto flex h-[196px] w-[112px] shrink-0 flex-col items-center justify-end overflow-hidden border border-[#18e6b8]/65 shadow-xl sm:mx-0">
+                    <PlayerCardBannerArt card={equippedCard} variant="tall" />
+                    <div className="relative z-10 w-full bg-gradient-to-t from-[#081018] via-[#081018]/85 to-transparent px-1.5 pb-4 pt-5 text-center">
+                      <div className="truncate text-[10px] font-bold text-white">
+                        {equippedCard.nameJa}
                       </div>
-                      {equipped ? (
-                        <div className="text-center font-mono text-[10px] font-bold text-[#18e6b8]">
-                          EQUIPPED
+                    </div>
+                  </div>
+                  <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-mono text-[10px] font-bold tracking-[0.2em] text-[#18e6b8]">
+                          EQUIPPED BANNER · 現在のバナー
                         </div>
-                      ) : owned ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateProg(
-                              (d) => {
-                                d.equippedCardId = card.id;
-                              },
-                              `カード「${card.nameJa}」を装備`
-                            )
-                          }
-                          className="w-full cursor-pointer bg-[#ff4655] py-1 text-[11px] font-bold text-white"
-                        >
-                          装備
-                        </button>
-                      ) : (
+                        <div className="text-lg font-black text-white">
+                          {equippedCard.nameJa}
+                          <span className="ml-2 font-mono text-xs font-normal text-[#8ea3b8]">
+                            {equippedCard.subtitle}
+                          </span>
+                        </div>
+                      </div>
+                      {prog.equippedCardId !== DEFAULT_PLAYER_CARD_ID && (
                         <button
                           type="button"
                           onClick={() => {
-                            if (prog.vp < card.vpCost) {
-                              flashNotice(`VP不足 (必要: ${card.vpCost} VP)`);
-                              return;
-                            }
-                            updateProg(
-                              (d) => {
-                                d.vp -= card.vpCost;
-                                d.unlockedCardIds = [...d.unlockedCardIds, card.id];
-                                d.equippedCardId = card.id;
-                              },
-                              `「${card.nameJa}」を解放・装備`
-                            );
+                            playUiSound('confirm');
+                            const next = equipPlayerCard(DEFAULT_PLAYER_CARD_ID);
+                            setProg(next);
+                            flashNotice('バナーを「VALORANT デフォルト」に戻しました');
                           }}
-                          className="w-full cursor-pointer border border-amber-400/60 bg-amber-400/15 py-1 font-mono text-[10px] font-bold text-amber-300"
+                          className="cursor-pointer border border-[#ff4655]/60 bg-[#ff4655]/15 px-3 py-1 text-[11px] font-bold text-[#ff9aa3] hover:bg-[#ff4655] hover:text-white"
                         >
-                          {card.vpCost} VP
+                          VALORANTデフォルトに戻す
                         </button>
                       )}
                     </div>
-                  );
-                })}
+
+                    {/* Category Filter Tabs */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'all', label: `すべて (${PLAYER_CARDS.length})` },
+                          { id: 'default', label: 'デフォルト' },
+                          { id: 'agent', label: 'キャラクター別バナー' },
+                          { id: 'collection', label: 'コレクション' },
+                        ] as const
+                      ).map((cat) => (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => {
+                            playUiSound('click');
+                            setBannerCategoryFilter(cat.id);
+                            if (cat.id !== 'agent' && cat.id !== 'all') {
+                              setBannerRoleFilter('ALL');
+                            }
+                          }}
+                          className={`cursor-pointer border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                            bannerCategoryFilter === cat.id
+                              ? 'border-[#18e6b8] bg-[#18e6b8]/18 text-[#18e6b8]'
+                              : 'border-white/15 bg-[#121e2b] text-[#9fb2c5] hover:text-white'
+                          }`}
+                        >
+                          {cat.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Role Filter (visible for All or Agent banners) */}
+                    {(bannerCategoryFilter === 'all' || bannerCategoryFilter === 'agent') && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-semibold text-[#8ea3b8]">ロール:</span>
+                        {(
+                          [
+                            { id: 'ALL', label: '全ロール' },
+                            { id: 'Duelist', label: 'デュエリスト' },
+                            { id: 'Initiator', label: 'イニシエーター' },
+                            { id: 'Controller', label: 'コントローラー' },
+                            { id: 'Sentinel', label: 'センチネル' },
+                          ] as const
+                        ).map((role) => (
+                          <button
+                            key={role.id}
+                            type="button"
+                            onClick={() => {
+                              playUiSound('click');
+                              setBannerRoleFilter(role.id);
+                            }}
+                            className={`cursor-pointer border px-2 py-0.5 text-[10px] font-bold transition-colors ${
+                              bannerRoleFilter === role.id
+                                ? 'border-[#ff4655] bg-[#ff4655]/20 text-white'
+                                : 'border-white/12 bg-[#101a26] text-[#9fb2c5] hover:text-white'
+                            }`}
+                          >
+                            {role.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Banner Grid */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+                  {filteredBannerCards.map((card) => {
+                    const owned = prog.unlockedCardIds.includes(card.id) || card.vpCost === 0;
+                    const equipped = prog.equippedCardId === card.id;
+                    const isFav = prog.favoriteCardIds?.includes(card.id);
+                    return (
+                      <div
+                        key={card.id}
+                        className={`flex flex-col justify-between border p-2 transition-colors ${
+                          equipped
+                            ? 'border-[#18e6b8] bg-[#11282d] shadow-[0_0_0_1px_rgba(24,230,184,0.35)]'
+                            : 'border-white/15 bg-[#0e1722] hover:border-white/35'
+                        }`}
+                      >
+                        <div className="relative mb-2 flex h-44 flex-col items-center justify-end overflow-hidden border border-white/10 p-2 text-center">
+                          <PlayerCardBannerArt card={card} variant="card" />
+                          <button
+                            type="button"
+                            onClick={() => setProg(toggleFavoriteItem('card', card.id))}
+                            className={`absolute right-1.5 top-1 z-20 cursor-pointer text-xs drop-shadow ${
+                              isFav ? 'text-amber-300' : 'text-white/45 hover:text-white'
+                            }`}
+                          >
+                            ★
+                          </button>
+                          <div className="relative z-20 w-full bg-gradient-to-t from-[#070d14]/95 via-[#070d14]/75 to-transparent px-1 pb-0.5 pt-4">
+                            <div className="truncate text-xs font-bold text-white">
+                              {card.nameJa}
+                            </div>
+                            <div className="truncate text-[9px] text-white/65">{card.subtitle}</div>
+                          </div>
+                        </div>
+                        {equipped ? (
+                          <div className="py-1 text-center font-mono text-[10px] font-bold text-[#18e6b8]">
+                            ✓ 装備中
+                          </div>
+                        ) : owned ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playUiSound('confirm');
+                              const next = equipPlayerCard(card.id);
+                              setProg(next);
+                              flashNotice(`バナーを「${card.nameJa}」に変更しました`);
+                            }}
+                            className="w-full cursor-pointer bg-[#ff4655] py-1 text-[11px] font-bold text-white hover:bg-[#e53a48]"
+                          >
+                            装備
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (prog.vp < card.vpCost) {
+                                flashNotice(`VP不足 (必要: ${card.vpCost} VP)`);
+                                return;
+                              }
+                              playUiSound('confirm');
+                              updateProg(
+                                (d) => {
+                                  d.vp -= card.vpCost;
+                                  d.unlockedCardIds = [...d.unlockedCardIds, card.id];
+                                  d.equippedCardId = card.id;
+                                  d.bannerCustomized = true;
+                                },
+                                `「${card.nameJa}」を解放・装備`
+                              );
+                            }}
+                            className="w-full cursor-pointer border border-amber-400/60 bg-amber-400/15 py-1 font-mono text-[10px] font-bold text-amber-300"
+                          >
+                            {card.vpCost} VP
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
 

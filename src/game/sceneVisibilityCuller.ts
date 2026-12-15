@@ -564,19 +564,19 @@ export class SceneVisibilityCuller {
 
     const smallCullDist =
       qualityLevel <= 0
-        ? 34
+        ? 22
         : qualityLevel === 1
-        ? 46
+        ? 32
         : qualityLevel === 2
-        ? 60
+        ? 46
         : qualityLevel === 3
-        ? 76
+        ? 68
         : 96;
     const smallCullDistSq = smallCullDist * smallCullDist;
     const shadowCastMaxDistSq = qualityLevel >= 4 ? 1296 : 900; // 36m ultra / 30m high
 
     // Bounded per-frame occlusion probe budget so culling stays < 0.35ms even on huge GLB maps
-    const maxOcclusionChecks = hasOcclusionHit ? (cameraMoved ? 68 : 34) : 0;
+    const maxOcclusionChecks = hasOcclusionHit ? (cameraMoved ? 80 : 40) : 0;
     let occlusionChecksUsed = 0;
 
     let visibleCount = 0;

@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { MAPS_DATA } from '../game/mapsData';
 import type { RoomInvite, SocialStateSnapshot, SocialStatus } from '../game/netTypes';
+import { getPlayerCardById } from '../game/progressionStore';
 import { RpButton, RpTabs, RpToast } from './ui/RpUi';
+import { PlayerCardBannerArt } from './ValorantArt';
 
 interface SocialPanelProps {
   open: boolean;
@@ -176,17 +178,27 @@ export const SocialPanel: React.FC<SocialPanelProps> = ({
             {me && (
               <div className="mt-2.5 border border-white/12 bg-[#091017] p-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`inline-block h-2 w-2 shrink-0 ${statusMeta(me.status).dot}`}
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <div className="relative h-9 w-9 shrink-0 overflow-hidden border border-[#ff4655]/80 bg-[#101c28]">
+                      <PlayerCardBannerArt
+                        card={getPlayerCardById(me.cardId)}
+                        variant="badge"
+                        showWatermark={false}
+                        className="h-full w-full"
                       />
-                      <span className="truncate font-mono-tabular text-xs font-bold text-[#18e6b8]">
-                        {me.displayTag}
-                      </span>
                     </div>
-                    <div className={`mt-0.5 text-[11px] font-semibold ${statusMeta(me.status).text}`}>
-                      {backendMode === 'guest_offline' ? 'オフライン (ゲスト)' : statusMeta(me.status).label}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`inline-block h-2 w-2 shrink-0 ${statusMeta(me.status).dot}`}
+                        />
+                        <span className="truncate font-mono-tabular text-xs font-bold text-[#18e6b8]">
+                          {me.displayTag}
+                        </span>
+                      </div>
+                      <div className={`mt-0.5 text-[11px] font-semibold ${statusMeta(me.status).text}`}>
+                        {backendMode === 'guest_offline' ? 'オフライン (ゲスト)' : statusMeta(me.status).label}
+                      </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
@@ -244,9 +256,17 @@ export const SocialPanel: React.FC<SocialPanelProps> = ({
                   {partyMembers.map((m) => (
                     <div
                       key={m.userId}
-                      className="flex items-center justify-between text-[11px]"
+                      className="flex items-center justify-between gap-2 text-[11px]"
                     >
-                      <div className="flex items-center gap-1.5 truncate">
+                      <div className="flex items-center gap-2 truncate">
+                        <div className="relative h-6 w-6 shrink-0 overflow-hidden border border-white/20 bg-[#101c28]">
+                          <PlayerCardBannerArt
+                            card={getPlayerCardById(m.cardId)}
+                            variant="badge"
+                            showWatermark={false}
+                            className="h-full w-full"
+                          />
+                        </div>
                         <span className={`inline-block h-1.5 w-1.5 shrink-0 ${statusMeta(m.status).dot}`} />
                         <span className="truncate font-mono-tabular font-semibold text-white">
                           {m.displayTag}
@@ -313,18 +333,30 @@ export const SocialPanel: React.FC<SocialPanelProps> = ({
                     return (
                       <div key={f.userId} className="border border-white/12 bg-[#111e2b] p-2.5">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className={`inline-block h-2 w-2 shrink-0 ${st.dot}`} />
-                              <span className="truncate font-mono-tabular text-xs font-bold text-white">
-                                {f.displayTag}
-                              </span>
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <div className="relative h-9 w-9 shrink-0 overflow-hidden border border-white/20 bg-[#0b141e]">
+                              <PlayerCardBannerArt
+                                card={getPlayerCardById(f.cardId)}
+                                variant="badge"
+                                showWatermark={false}
+                                className="h-full w-full"
+                              />
+                              <span
+                                className={`absolute bottom-0.5 right-0.5 z-20 h-2 w-2 rounded-full border border-[#081018] ${st.dot}`}
+                              />
                             </div>
-                            <div className={`mt-0.5 text-[11px] ${st.text}`}>
-                              {st.label}
-                              {inSameParty ? ' · パーティー参加中' : ''}
-                              {f.roomId ? ` · ROOM ${f.roomId}` : ''}
-                              {f.mapId ? ` · ${MAPS_DATA[f.mapId]?.codename || f.mapId.toUpperCase()}` : ''}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate font-mono-tabular text-xs font-bold text-white">
+                                  {f.displayTag}
+                                </span>
+                              </div>
+                              <div className={`mt-0.5 text-[11px] ${st.text}`}>
+                                {st.label}
+                                {inSameParty ? ' · パーティー参加中' : ''}
+                                {f.roomId ? ` · ROOM ${f.roomId}` : ''}
+                                {f.mapId ? ` · ${MAPS_DATA[f.mapId]?.codename || f.mapId.toUpperCase()}` : ''}
+                              </div>
                             </div>
                           </div>
                           <RpButton
@@ -464,16 +496,28 @@ export const SocialPanel: React.FC<SocialPanelProps> = ({
                         key={u.userId}
                         className="flex items-center justify-between gap-2 border border-white/12 bg-[#111e2b] p-2.5"
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className={`inline-block h-2 w-2 shrink-0 ${st.dot}`} />
-                            <span className="truncate font-mono-tabular text-xs font-bold text-white">
-                              {u.displayTag}
-                            </span>
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="relative h-8 w-8 shrink-0 overflow-hidden border border-white/20 bg-[#0b141e]">
+                            <PlayerCardBannerArt
+                              card={getPlayerCardById(u.cardId)}
+                              variant="badge"
+                              showWatermark={false}
+                              className="h-full w-full"
+                            />
+                            <span
+                              className={`absolute bottom-0.5 right-0.5 z-20 h-2 w-2 rounded-full border border-[#081018] ${st.dot}`}
+                            />
                           </div>
-                          <div className={`text-[11px] ${st.text}`}>
-                            {st.label}
-                            {u.roomId ? ` · ROOM ${u.roomId}` : ''}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate font-mono-tabular text-xs font-bold text-white">
+                                {u.displayTag}
+                              </span>
+                            </div>
+                            <div className={`text-[11px] ${st.text}`}>
+                              {st.label}
+                              {u.roomId ? ` · ROOM ${u.roomId}` : ''}
+                            </div>
                           </div>
                         </div>
                         <div className="flex shrink-0 gap-1.5">

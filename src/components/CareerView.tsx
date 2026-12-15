@@ -7,19 +7,20 @@ import {
   LeaderboardEntry,
   loadMatchHistoryRecords,
   MatchHistoryRecord,
+  MatchParticipantRecord,
 } from '../game/careerStore';
 import { AGENT_IDS, AGENTS, WEAPONS } from '../game/constants';
 import { MAP_IDS, MAPS_DATA } from '../game/mapsData';
 import {
   getAgentContractTierInfo,
+  getPlayerCardById,
   getRankInfoFromRr,
   loadProgressionState,
-  PLAYER_CARDS,
   ProgressionState,
   RANK_TIERS,
 } from '../game/progressionStore';
 import type { AgentId, MapId, MatchQueueType, WeaponId } from '../game/types';
-import { OfficialAgentImg, ValorantMark } from './ValorantArt';
+import { OfficialAgentImg, PlayerCardBannerArt, ValorantMark } from './ValorantArt';
 import { audioEngine } from '../game/audio';
 
 const MatchResultOverlay = lazy(() =>
@@ -87,6 +88,12 @@ export const CareerView: React.FC<CareerViewProps> = ({
   const [showRankTooltip, setShowRankTooltip] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [detailModalRecord, setDetailModalRecord] = useState<MatchHistoryRecord | null>(null);
+  const [careerViewMode, setCareerViewMode] = useState<'scoreboard' | 'overview'>('scoreboard');
+  const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
+  const [sbSortKey, setSbSortKey] = useState<
+    'acs' | 'kills' | 'deaths' | 'assists' | 'kd' | 'damageDealt' | 'firstKills' | 'spikePlants' | 'spikeDefuses'
+  >('acs');
+  const [sbSortDir, setSbSortDir] = useState<'desc' | 'asc'>('desc');
 
   // Filters
   const [modeFilter, setModeFilter] = useState<'ALL' | MatchQueueType>('ALL');
@@ -97,8 +104,7 @@ export const CareerView: React.FC<CareerViewProps> = ({
 
   const [prog, setProg] = useState<ProgressionState>(() => loadProgressionState());
   const rankInfo = getRankInfoFromRr(prog.totalRr);
-  const equippedCard =
-    PLAYER_CARDS.find((c) => c.id === prog.equippedCardId) || PLAYER_CARDS[0];
+  const equippedCard = getPlayerCardById(prog.equippedCardId);
 
   const reload = useCallback(
     async (opts?: { source?: MatchSourceTab; subTab?: CareerSubTab }) => {
@@ -294,6 +300,119 @@ export const CareerView: React.FC<CareerViewProps> = ({
     resultFilter !== 'ALL' ||
     periodFilter !== 'ALL';
 
+  const selectedScoreboardRecord = useMemo(() => {
+    if (filteredRecords.length === 0) return null;
+    if (selectedMatchId) {
+      const found = filteredRecords.find((r) => r.matchId === selectedMatchId);
+      if (found) return found;
+    }
+    return filteredRecords[0];
+  }, [filteredRecords, selectedMatchId]);
+
+  const toggleScoreboardSort = useCallback(
+    (
+      key:
+        | 'acs'
+        | 'kills'
+        | 'deaths'
+        | 'assists'
+        | 'kd'
+        | 'damageDealt'
+        | 'firstKills'
+        | 'spikePlants'
+        | 'spikeDefuses'
+    ) => {
+      audioEngine.playUiClick(true);
+      setSbSortKey((prevKey) => {
+        if (prevKey === key) {
+          setSbSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+          return prevKey;
+        }
+        setSbSortDir(key === 'deaths' ? 'asc' : 'desc');
+        return key;
+      });
+    },
+    []
+  );
+
+  const rankedScoreboardData = useMemo(() => {
+    if (!selectedScoreboardRecord) {
+      return {
+        rows: [] as MatchParticipantRecord[],
+        hasFullRoster: false,
+        matchMvpId: null as string | null,
+        myTeamMvpId: null as string | null,
+        enemyTeamMvpId: null as string | null,
+      };
+    }
+
+    const rawParticipants = selectedScoreboardRecord.participants;
+    const hasFullRoster = Array.isArray(rawParticipants) && rawParticipants.length > 0;
+    const baseRows: MatchParticipantRecord[] = hasFullRoster
+      ? rawParticipants
+      : [
+          {
+            id: 'local_player_fallback',
+            name: selectedScoreboardRecord.playerName || playerName || 'AGENT-01',
+            agentId: selectedScoreboardRecord.agentId,
+            team: selectedScoreboardRecord.playerTeam,
+            isPlayer: true,
+            kills: selectedScoreboardRecord.kills,
+            deaths: selectedScoreboardRecord.deaths,
+            assists: selectedScoreboardRecord.assists,
+            acs:
+              selectedScoreboardRecord.acs ??
+              selectedScoreboardRecord.kills * 220 + selectedScoreboardRecord.assists * 40,
+            damageDealt:
+              selectedScoreboardRecord.damageDealt ?? selectedScoreboardRecord.kills * 145,
+            firstKills: selectedScoreboardRecord.firstKills ?? 0,
+            spikePlants: selectedScoreboardRecord.spikePlants ?? 0,
+            spikeDefuses: selectedScoreboardRecord.spikeDefuses ?? 0,
+          },
+        ];
+
+    const getAcs = (p: MatchParticipantRecord) => p.acs ?? p.kills * 220 + p.assists * 40;
+    const byAcsDesc = [...baseRows].sort(
+      (a, b) => getAcs(b) - getAcs(a) || b.kills - a.kills || a.deaths - b.deaths
+    );
+    const matchMvpId = byAcsDesc[0]?.id ?? null;
+    const myTeamMvpId =
+      byAcsDesc.find((p) => p.team === selectedScoreboardRecord.playerTeam)?.id ?? null;
+    const enemyTeamMvpId =
+      byAcsDesc.find((p) => p.team !== selectedScoreboardRecord.playerTeam)?.id ?? null;
+
+    const getMetric = (p: MatchParticipantRecord): number => {
+      switch (sbSortKey) {
+        case 'acs':
+          return getAcs(p);
+        case 'kills':
+          return p.kills;
+        case 'deaths':
+          return p.deaths;
+        case 'assists':
+          return p.assists;
+        case 'kd':
+          return p.kills / Math.max(1, p.deaths);
+        case 'damageDealt':
+          return p.damageDealt ?? p.kills * 145;
+        case 'firstKills':
+          return p.firstKills ?? 0;
+        case 'spikePlants':
+          return p.spikePlants ?? 0;
+        case 'spikeDefuses':
+          return p.spikeDefuses ?? 0;
+      }
+    };
+
+    const rows = [...baseRows].sort((a, b) => {
+      const diff = getMetric(a) - getMetric(b);
+      if (diff !== 0) return sbSortDir === 'desc' ? -diff : diff;
+      return getAcs(b) - getAcs(a) || b.kills - a.kills || a.deaths - b.deaths;
+    });
+
+    return { rows, hasFullRoster, matchMvpId, myTeamMvpId, enemyTeamMvpId };
+  }, [selectedScoreboardRecord, playerName, sbSortKey, sbSortDir]);
+
   return (
     <div
       className="rp-screen-enter relative flex h-full w-full flex-col overflow-hidden text-[#ece8e1]"
@@ -340,13 +459,10 @@ export const CareerView: React.FC<CareerViewProps> = ({
           <div className="flex items-center gap-3">
             {/* Mini Square Player Card Badge */}
             <div
-              className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden border border-white/25 shadow-[0_2px_10px_rgba(0,0,0,0.45)]"
-              style={{
-                background: `linear-gradient(155deg, ${equippedCard.accentFrom} 0%, ${equippedCard.accentTo} 100%)`,
-              }}
+              className="relative h-9 w-9 shrink-0 overflow-hidden border border-white/25 shadow-[0_2px_10px_rgba(0,0,0,0.45)]"
+              title={equippedCard.nameJa}
             >
-              <ValorantMark className="h-5 w-5 text-[#ff4655] drop-shadow-[0_1px_4px_rgba(0,0,0,0.6)]" />
-              <span className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#ff4655]/85" />
+              <PlayerCardBannerArt card={equippedCard} variant="badge" showWatermark={false} />
             </div>
 
             <div className="flex items-center gap-2">
@@ -370,6 +486,39 @@ export const CareerView: React.FC<CareerViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {activeSubTab === 'career' && (
+              <div className="flex border border-[#18e6b8]/35 bg-[#0e1923]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    audioEngine.playUiClick(true);
+                    setCareerViewMode('scoreboard');
+                  }}
+                  className={`cursor-pointer px-3 py-1.5 text-[11px] font-bold tracking-wider transition-colors ${
+                    careerViewMode === 'scoreboard'
+                      ? 'bg-[#18e6b8] text-[#08121a]'
+                      : 'text-[#8ea3b8] hover:text-white'
+                  }`}
+                >
+                  スコアボード
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    audioEngine.playUiClick(true);
+                    setCareerViewMode('overview');
+                  }}
+                  className={`cursor-pointer px-3 py-1.5 text-[11px] font-bold tracking-wider transition-colors ${
+                    careerViewMode === 'overview'
+                      ? 'bg-[#18e6b8] text-[#08121a]'
+                      : 'text-[#8ea3b8] hover:text-white'
+                  }`}
+                >
+                  キャリア概要
+                </button>
+              </div>
+            )}
+
             {activeSubTab !== 'leaderboard' && (
               <div className="flex border border-white/15 bg-[#0e1923]">
                 <button
@@ -450,9 +599,448 @@ export const CareerView: React.FC<CareerViewProps> = ({
         )}
 
         {/* =====================================================================
-            SUB-TAB 1: CAREER 3-COLUMN HUB (Matches Screenshot 8)
+            SUB-TAB 1A (DEFAULT): RANKED ALLY+ENEMY SCOREBOARD VIEW
            ===================================================================== */}
-        {activeSubTab === 'career' && (
+        {activeSubTab === 'career' && careerViewMode === 'scoreboard' && (
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
+            {/* LEFT COLUMN: COMPACT MATCH SELECTOR */}
+            <aside className="flex min-h-0 flex-col border border-white/12 bg-[#0d1722]/90 lg:col-span-3">
+              <div className="flex items-center justify-between border-b border-white/10 bg-[#09111a] px-3 py-2.5">
+                <div>
+                  <h2 className="text-xs font-bold tracking-wider text-white">対戦履歴</h2>
+                  <p className="font-mono text-[10px] text-[#8ea3b8]">
+                    全 {filteredRecords.length} 試合 · 選択してスコアボード表示
+                  </p>
+                </div>
+                <select
+                  value={modeFilter}
+                  onChange={(e) => setModeFilter(e.target.value as 'ALL' | MatchQueueType)}
+                  className="cursor-pointer border border-white/15 bg-[#101c28] px-2 py-1 text-[10px] font-bold text-[#dce6ef] outline-none hover:border-white/35"
+                >
+                  <option value="ALL">全モード</option>
+                  <option value="competitive">コンペ</option>
+                  <option value="unrated">アンレート</option>
+                  <option value="swiftplay">スイフト</option>
+                  <option value="deathmatch">デスマッチ</option>
+                  <option value="custom">カスタム</option>
+                </select>
+              </div>
+
+              {loading ? (
+                <div className="flex flex-1 items-center justify-center p-6 text-xs text-[#8ea3b8]">
+                  戦績を読み込み中...
+                </div>
+              ) : filteredRecords.length === 0 ? (
+                <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-[#8ea3b8]">
+                  <p className="font-bold text-white">対戦履歴がありません</p>
+                  <p className="mt-1 text-[11px]">
+                    マッチをプレイすると、ここに各試合のスコアボードが記録されます。
+                  </p>
+                </div>
+              ) : (
+                <div className="flex-1 divide-y divide-white/8 overflow-y-auto">
+                  {filteredRecords.map((rec) => {
+                    const isSelected = selectedScoreboardRecord?.matchId === rec.matchId;
+                    const isWin = rec.result === 'victory';
+                    const isDefeat = rec.result === 'defeat';
+                    const myScore =
+                      rec.playerTeam === 'attackers' ? rec.attackersScore : rec.defendersScore;
+                    const enemyScore =
+                      rec.playerTeam === 'attackers' ? rec.defendersScore : rec.attackersScore;
+                    const mapInfo = MAPS_DATA[rec.mapId] || MAPS_DATA.ascent;
+                    const ag = AGENTS[rec.agentId] || AGENTS.jett;
+                    const dateLabel = new Date(rec.timestamp).toLocaleDateString('ja-JP', {
+                      month: 'numeric',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+
+                    return (
+                      <button
+                        key={rec.matchId}
+                        type="button"
+                        onClick={() => {
+                          audioEngine.playUiClick(true);
+                          setSelectedMatchId(rec.matchId);
+                        }}
+                        className={`relative flex w-full cursor-pointer items-center gap-2.5 px-3 py-2.5 text-left transition-colors ${
+                          isSelected
+                            ? 'bg-[#17303d] ring-1 ring-inset ring-[#18e6b8]/65'
+                            : 'hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <span
+                          className={`absolute inset-y-0 left-0 w-1 ${
+                            isWin ? 'bg-[#18e6b8]' : isDefeat ? 'bg-[#ff4655]' : 'bg-amber-300'
+                          }`}
+                        />
+                        <div className="h-10 w-10 shrink-0 overflow-hidden border border-white/15 bg-[#09111a]">
+                          <OfficialAgentImg
+                            agentId={rec.agentId}
+                            variant="display"
+                            alt={ag.nameJa}
+                            className="h-full w-full object-cover object-top"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span
+                              className={`text-[11px] font-black tracking-wide ${
+                                isWin
+                                  ? 'text-[#18e6b8]'
+                                  : isDefeat
+                                  ? 'text-[#ff5c69]'
+                                  : 'text-amber-300'
+                              }`}
+                            >
+                              {rec.mode === 'deathmatch'
+                                ? isWin
+                                  ? '1位'
+                                  : 'DM'
+                                : isWin
+                                ? 'VICTORY'
+                                : isDefeat
+                                ? 'DEFEAT'
+                                : 'DRAW'}
+                            </span>
+                            <span className="font-mono text-xs font-black text-white tabular-nums">
+                              {rec.mode === 'deathmatch'
+                                ? `${rec.kills}K`
+                                : `${myScore} - ${enemyScore}`}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between gap-1 text-[10px] text-[#b4c5d6]">
+                            <span className="truncate font-semibold">
+                              {mapInfo.nameJa} · {ag.nameJa}
+                            </span>
+                            <span className="shrink-0 font-mono text-white/90 tabular-nums">
+                              {rec.kills}/{rec.deaths}/{rec.assists}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 font-mono text-[9px] text-[#7f94a8]">
+                            {dateLabel}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </aside>
+
+            {/* RIGHT COLUMN: FULL RANKED SCOREBOARD (ALLIES + ENEMIES) */}
+            <section className="flex min-h-0 flex-col border border-white/14 bg-[#0d1622]/94 lg:col-span-9">
+              {selectedScoreboardRecord ? (
+                (() => {
+                  const rec = selectedScoreboardRecord;
+                  const mapInfo = MAPS_DATA[rec.mapId] || MAPS_DATA.ascent;
+                  const isWin = rec.result === 'victory';
+                  const isDefeat = rec.result === 'defeat';
+                  const myScore =
+                    rec.playerTeam === 'attackers' ? rec.attackersScore : rec.defendersScore;
+                  const enemyScore =
+                    rec.playerTeam === 'attackers' ? rec.defendersScore : rec.attackersScore;
+                  const queueType = resolveRecordQueue(rec);
+                  const queueLabel =
+                    queueType === 'competitive'
+                      ? 'コンペティティブ'
+                      : queueType === 'unrated'
+                      ? 'アンレート'
+                      : queueType === 'swiftplay'
+                      ? 'スイフトプレイ'
+                      : queueType === 'deathmatch'
+                      ? 'デスマッチ'
+                      : queueType === 'custom'
+                      ? 'カスタムマッチ'
+                      : 'プラクティス';
+
+                  return (
+                    <>
+                      {/* Match Header Banner */}
+                      <div className="relative shrink-0 overflow-hidden border-b border-white/12 px-5 py-3.5">
+                        <img
+                          src={mapInfo.splashUrl}
+                          alt={mapInfo.codename}
+                          referrerPolicy="no-referrer"
+                          className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-22"
+                        />
+                        <div
+                          className="pointer-events-none absolute inset-0"
+                          style={{
+                            background:
+                              'linear-gradient(95deg, rgba(9,17,26,0.96) 0%, rgba(11,20,30,0.82) 55%, rgba(9,17,26,0.92) 100%)',
+                          }}
+                        />
+                        <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-4">
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`font-valorant text-2xl font-bold leading-none tracking-[0.12em] ${
+                                    isWin
+                                      ? 'text-[#18e6b8]'
+                                      : isDefeat
+                                      ? 'text-[#ff4655]'
+                                      : 'text-amber-300'
+                                  }`}
+                                >
+                                  {isWin ? 'VICTORY' : isDefeat ? 'DEFEAT' : 'DRAW'}
+                                </span>
+                                <span className="border border-white/18 bg-white/5 px-2 py-0.5 text-[10px] font-bold text-[#dce6ef]">
+                                  {queueLabel}
+                                </span>
+                              </div>
+                              <div className="mt-1 text-xs text-[#9fb2c5]">
+                                <strong className="text-white">{mapInfo.nameJa}</strong> ({mapInfo.codename})
+                                {' · '}
+                                {new Date(rec.timestamp).toLocaleString('ja-JP')}
+                              </div>
+                            </div>
+
+                            <div className="border-l border-white/15 pl-4 font-mono tabular-nums">
+                              <div className="text-[10px] text-[#8ea3b8]">SCORE (味方 - 敵)</div>
+                              <div className="text-xl font-black leading-tight text-white">
+                                {rec.mode === 'deathmatch' ? (
+                                  `${rec.kills} KILLS`
+                                ) : (
+                                  <>
+                                    <span className="text-[#18e6b8]">{myScore}</span>
+                                    <span className="mx-1.5 text-white/40">-</span>
+                                    <span className="text-[#ff5c69]">{enemyScore}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <span className="hidden font-mono text-[10px] text-[#9fb2c5] sm:inline">
+                              ソート: <strong className="text-[#18e6b8]">{sbSortKey.toUpperCase()}</strong> ({sbSortDir === 'desc' ? '降順' : '昇順'})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                audioEngine.playUiClick(true);
+                                setDetailModalRecord(rec);
+                              }}
+                              className="cursor-pointer border border-white/25 bg-[#122230] px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:border-[#18e6b8] hover:text-[#18e6b8]"
+                            >
+                              詳細リザルトを開く
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Full Ranked Scoreboard Table (Allies + Enemies Sorted by Performance) */}
+                      <div className="min-h-0 flex-1 overflow-auto">
+                        {!rankedScoreboardData.hasFullRoster && (
+                          <div className="border-b border-amber-400/25 bg-amber-400/10 px-4 py-1.5 text-[11px] text-amber-200">
+                            ※ この試合は旧形式のため本人の戦績のみ表示しています。新しい試合では敵・味方全員（最大10名）の順位表が表示されます。
+                          </div>
+                        )}
+                        <table className="w-full border-collapse text-left text-xs">
+                          <thead className="sticky top-0 z-10 border-b border-white/15 bg-[#09111a] font-mono text-[10px] tracking-[0.14em] text-[#9fb2c5]">
+                            <tr>
+                              <th className="w-11 px-3 py-3 text-center">順位</th>
+                              <th className="px-4 py-3">プレイヤー / エージェント</th>
+                              <th className="px-3 py-3">味方 / 敵</th>
+                              {(
+                                [
+                                  { key: 'acs', label: 'ACS' },
+                                  { key: 'kills', label: 'K' },
+                                  { key: 'deaths', label: 'D' },
+                                  { key: 'assists', label: 'A' },
+                                  { key: 'kd', label: 'K/D' },
+                                  { key: 'damageDealt', label: 'ダメージ' },
+                                  { key: 'firstKills', label: 'FK' },
+                                  { key: 'spikePlants', label: '設置' },
+                                  { key: 'spikeDefuses', label: '解除' },
+                                ] as Array<{
+                                  key:
+                                    | 'acs'
+                                    | 'kills'
+                                    | 'deaths'
+                                    | 'assists'
+                                    | 'kd'
+                                    | 'damageDealt'
+                                    | 'firstKills'
+                                    | 'spikePlants'
+                                    | 'spikeDefuses';
+                                  label: string;
+                                }>
+                              ).map((col) => (
+                                <th key={col.key} className="px-3 py-3 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleScoreboardSort(col.key)}
+                                    className={`cursor-pointer font-bold hover:text-white ${
+                                      sbSortKey === col.key ? 'text-[#18e6b8] underline' : ''
+                                    }`}
+                                  >
+                                    {col.label}
+                                    {sbSortKey === col.key ? (sbSortDir === 'desc' ? ' ▼' : ' ▲') : ''}
+                                  </button>
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/8 font-mono tabular-nums">
+                            {rankedScoreboardData.rows.map((p, idx) => {
+                              const ag = AGENTS[p.agentId] || AGENTS.jett;
+                              const isAlly = p.team === rec.playerTeam;
+                              const isMatchMvp = rankedScoreboardData.matchMvpId === p.id;
+                              const isTeamMvp =
+                                !isMatchMvp &&
+                                (rankedScoreboardData.myTeamMvpId === p.id ||
+                                  rankedScoreboardData.enemyTeamMvpId === p.id);
+                              const acsVal = p.acs ?? p.kills * 220 + p.assists * 40;
+                              const dmgVal = p.damageDealt ?? p.kills * 145;
+
+                              return (
+                                <tr
+                                  key={`${p.id}_${idx}`}
+                                  className={
+                                    p.isPlayer
+                                      ? 'bg-[#18e6b8]/16 ring-1 ring-inset ring-[#18e6b8]/45'
+                                      : isAlly
+                                      ? 'bg-[#0f242e]/55 hover:bg-[#14303d]/70'
+                                      : 'bg-[#261219]/50 hover:bg-[#331822]/65'
+                                  }
+                                >
+                                  <td className="px-3 py-2.5 text-center font-black">
+                                    <span
+                                      className={
+                                        idx === 0
+                                          ? 'text-amber-300'
+                                          : idx === 1
+                                          ? 'text-slate-200'
+                                          : idx === 2
+                                          ? 'text-amber-500'
+                                          : 'text-[#8ea3b8]'
+                                      }
+                                    >
+                                      #{idx + 1}
+                                    </span>
+                                  </td>
+                                  <td className="px-4 py-2.5 font-sans">
+                                    <div className="flex items-center gap-2.5">
+                                      <OfficialAgentImg
+                                        agentId={p.agentId}
+                                        variant="display"
+                                        alt={ag.nameJa}
+                                        className="h-8 w-8 shrink-0 border border-white/15 bg-[#0a121b] object-contain object-bottom"
+                                      />
+                                      <div className="min-w-0">
+                                        <div className="flex flex-wrap items-center gap-1.5 font-bold text-white">
+                                          <span className="truncate">{p.name}</span>
+                                          {p.isPlayer && (
+                                            <span className="bg-[#18e6b8]/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#18e6b8]">
+                                              YOU
+                                            </span>
+                                          )}
+                                          {isMatchMvp && (
+                                            <span className="bg-amber-400 px-1.5 py-0.5 font-mono text-[9px] font-black text-[#09111a]">
+                                              MATCH MVP
+                                            </span>
+                                          )}
+                                          {isTeamMvp && (
+                                            <span className="border border-white/30 px-1.5 py-0.5 font-mono text-[9px] text-white/85">
+                                              TEAM MVP
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-[10px] text-[#9fb2c5]">{ag.nameJa}</div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td className="px-3 py-2.5">
+                                    <div className="flex items-center gap-1.5">
+                                      <span
+                                        className={`px-1.5 py-0.5 font-sans text-[10px] font-bold ${
+                                          isAlly
+                                            ? 'bg-[#18e6b8]/20 text-[#18e6b8]'
+                                            : 'bg-[#ff4655]/20 text-[#ff6a78]'
+                                        }`}
+                                      >
+                                        {isAlly ? '味方' : '敵'}
+                                      </span>
+                                      <span
+                                        className={`text-[10px] font-bold ${
+                                          p.team === 'attackers'
+                                            ? 'text-[#ff7a85]'
+                                            : 'text-[#7be6d0]'
+                                        }`}
+                                      >
+                                        {p.team === 'attackers' ? 'ATK' : 'DEF'}
+                                      </span>
+                                    </div>
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right font-black text-amber-300">
+                                    {acsVal}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right font-bold text-white">
+                                    {p.kills}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right text-white/80">
+                                    {p.deaths}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right text-white/80">
+                                    {p.assists}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right font-bold text-[#18e6b8]">
+                                    {(p.kills / Math.max(1, p.deaths)).toFixed(2)}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right text-white">
+                                    {dmgVal.toLocaleString()}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right text-white/90">
+                                    {p.firstKills ?? 0}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right text-white/90">
+                                    {p.spikePlants ?? 0}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right text-white/90">
+                                    {p.spikeDefuses ?? 0}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  );
+                })()
+              ) : (
+                <div className="flex flex-1 flex-col">
+                  <div className="border-b border-white/12 bg-[#09111a] px-5 py-3">
+                    <div className="font-valorant text-xl font-bold tracking-wider text-white">
+                      MATCH SCOREBOARD · 敵・味方 戦績順位表
+                    </div>
+                    <div className="text-[11px] text-[#8ea3b8]">
+                      K / D / A・ACS・ダメージ順のスコアボード（敵・味方全員）
+                    </div>
+                  </div>
+                  <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
+                    <ValorantMark className="h-10 w-10 text-white/20" />
+                    <p className="mt-3 text-sm font-bold text-white">
+                      まだ表示できる試合スコアボードがありません
+                    </p>
+                    <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#9fb2c5]">
+                      マッチを1試合プレイすると、味方・敵を含めた全プレイヤーのKDA・ACS順位スコアボードがここに自動で表示されます。
+                    </p>
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* =====================================================================
+            SUB-TAB 1B: CAREER 3-COLUMN OVERVIEW HUB
+           ===================================================================== */}
+        {activeSubTab === 'career' && careerViewMode === 'overview' && (
           <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 lg:grid-cols-12">
             {/* LEFT COLUMN: AGENT MASTERY (Top 3 Agents) */}
             <section className="flex min-h-0 flex-col lg:col-span-3">
@@ -1345,6 +1933,7 @@ export const CareerView: React.FC<CareerViewProps> = ({
         <Suspense fallback={null}>
           <MatchResultOverlay
             storedMatch={detailModalRecord}
+            initialTab="scoreboard"
             onReturnToLobby={() => setDetailModalRecord(null)}
           />
         </Suspense>

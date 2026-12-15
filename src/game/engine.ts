@@ -1,5 +1,16 @@
 import * as THREE from 'three';
 import { AbilitySpec, getAbilitySpec } from './abilityCatalog';
+import {
+  canUseAbilityCharge,
+  spendAbilityCharges,
+  syncRechargeAfterChargeGain,
+  tickAbilityRecharge,
+} from './systems/abilityRecharge';
+import {
+  buildSmokePlacementMarker,
+  computePhasedSmokeCameraPosition,
+  PhasedSmokeRealmController,
+} from './systems/phasedSmokeRealm';
 import { assetManager, AssetPriority, isCustomGlbAgent } from './assetManager';
 import { findPlantSiteAt, isPointInSitePlantZone } from './officialMinimap';
 import {
@@ -1378,8 +1389,11 @@ export class TacticalGameEngine {
     minDistance: number;
     maxDistance: number;
     phasedView: boolean;
-    markerMesh: THREE.Mesh;
+    markerMesh: THREE.Object3D;
   } | null = null;
+  private phasedSmokeRealm = new PhasedSmokeRealmController();
+  private phasedSmokeCamPos = new THREE.Vector3();
+  private phasedSmokeCamTarget = new THREE.Vector3();
   private controllerMarkerMesh: THREE.Mesh | null = null;
   private viperOrbState: {
     pos: THREE.Vector3;
@@ -2015,16 +2029,22 @@ export class TacticalGameEngine {
     // Always apply resolution & shadow scaling even mid-combat.
     // Auto-adjust runs via pendingAutoQuality immediately BEFORE renderSceneWithViewModel(),
     // so resizing the drawing buffer never presents a cleared black frame.
-    const resScale = Math.max(0.75, Math.min(1.0, this.settings.resolutionScale ?? 1.0));
+    const resScale = Math.max(0.65, Math.min(1.0, this.settings.resolutionScale ?? 1.0));
     const drsMult = this.perfController.getDynamicResolutionMultiplier();
     const basePixelRatio =
       cfg.pixelRatioScale < 1.0
         ? cfg.pixelRatioScale
         : Math.min(window.devicePixelRatio || 1, cfg.maxPixelRatio);
-    const targetPixelRatio = Math.max(0.82, basePixelRatio * resScale * drsMult);
+    const minPixelRatio = isAuto ? 0.55 : 0.65;
+    const targetPixelRatio = Math.max(minPixelRatio, basePixelRatio * resScale * drsMult);
     const pixelRatioChanged = Math.abs(this.renderer.getPixelRatio() - targetPixelRatio) > 0.015;
     if (pixelRatioChanged) {
       this.renderer.setPixelRatio(targetPixelRatio);
+      const cw = this.container?.clientWidth || window.innerWidth;
+      const ch = this.container?.clientHeight || window.innerHeight;
+      if (cw > 0 && ch > 0) {
+        this.renderer.setSize(cw, ch, false);
+      }
     }
 
     const shadowSetting = this.settings.shadowQuality;
@@ -2341,6 +2361,34 @@ export class TacticalGameEngine {
     }
   }
 
+  private isPhasedSmokeViewActive(): boolean {
+    return Boolean(this.smoke3dPlacementState?.phasedView && this.playerAlive);
+  }
+
+  private syncPhasedSmokeRealmVisuals(): void {
+    const activeMapRoot = this.driveArena
+      ? this.driveArena.group
+      : this.map && this.map.group.visible
+      ? this.map.group
+      : null;
+
+    if (this.isPhasedSmokeViewActive() && this.scene && this.smoke3dPlacementState) {
+      this.phasedSmokeRealm.enter(this.scene, activeMapRoot, this.smoke3dPlacementState.agent);
+      this.deathMarkers?.setRenderVisible(false);
+    } else {
+      this.phasedSmokeRealm.exit(this.scene);
+      this.deathMarkers?.setRenderVisible(true);
+    }
+  }
+
+  private clear3dSmokePlacement(): void {
+    if (this.smoke3dPlacementState) {
+      this.disposeObj(this.smoke3dPlacementState.markerMesh);
+      this.smoke3dPlacementState = null;
+    }
+    this.syncPhasedSmokeRealmVisuals();
+  }
+
   private updateVisibilityCullingBeforeRender(shadowsUpdatingThisFrame: boolean) {
     if (!this.camera) return;
 
@@ -2352,6 +2400,30 @@ export class TacticalGameEngine {
       : null;
     if (targetMapRoot !== this.visibilityCuller.getActiveRoot()) {
       this.visibilityCuller.rebuildFromRoot(targetMapRoot);
+    }
+
+    // Keep Phased Smoke Realm materials, sky, fog, and death markers synchronized
+    this.syncPhasedSmokeRealmVisuals();
+    const phasedSmokeActive = this.isPhasedSmokeViewActive();
+
+    if (phasedSmokeActive) {
+      // In Phased Smoke Realm: render all walls/buildings as translucent silhouettes across full map range
+      // without wall-occlusion culling, and hide ALL enemies, allies, and combat props.
+      this.visibilityCuller.restoreAll();
+      for (let i = 0; i < this.actors.length; i++) {
+        const a = this.actors[i];
+        a.isRenderCulled = true;
+        if (a.model.root.visible) {
+          a.model.root.visible = false;
+        }
+      }
+      for (let i = 0; i < this.smokes.length; i++) this.smokes[i].mesh.visible = false;
+      for (let i = 0; i < this.slowFields.length; i++) this.slowFields[i].mesh.visible = false;
+      for (let i = 0; i < this.dotPools.length; i++) this.dotPools[i].mesh.visible = false;
+      for (let i = 0; i < this.droppedWeapons.length; i++) this.droppedWeapons[i].mesh.visible = false;
+      for (let i = 0; i < this.turrets.length; i++) this.turrets[i].mesh.visible = false;
+      for (let i = 0; i < this.seekers.length; i++) this.seekers[i].mesh.visible = false;
+      return;
     }
 
     const frameCtx = this.visibilityCuller.beginFrame(this.camera);
@@ -2534,6 +2606,7 @@ export class TacticalGameEngine {
       this.myRole === 'player' &&
       !this.isSpectating() &&
       !this.isScoped &&
+      !this.isPhasedSmokeViewActive() &&
       Boolean(this.activeViewModel?.group.visible);
 
     if (showVm) {
@@ -2549,6 +2622,8 @@ export class TacticalGameEngine {
 
   private applyBiomeLightingForMap(mapId: string) {
     if (!this.scene) return;
+    // Exit phased smoke realm before modifying scene sky/fog so saved normal lighting never goes stale
+    this.phasedSmokeRealm.exit(this.scene);
     const spec = getValorantLightingSpec(mapId);
     const aimProEntry = getAimProMapEntry(mapId);
     const useDriveGlbLighting = Boolean(this.driveArena) || DRIVE_GLB_MAP_IDS.has(mapId);
@@ -4953,20 +5028,37 @@ export class TacticalGameEngine {
   public resumeGame() {
     this.running = true;
     audioEngine.unlock();
-    this.lockPointer();
+    this.lockPointer(true);
   }
 
-  public lockPointer() {
+  private canAutoAcquirePointerLock(): boolean {
+    return (
+      this.running &&
+      !this.disposed &&
+      !this.uiInputBlocked &&
+      !this.introHold &&
+      !this.mapRevealHold &&
+      !this.renderPaused &&
+      this.phase !== 'agentSelect' &&
+      this.phase !== 'matchEnd' &&
+      !this.isSpectating() &&
+      !isKeybindCaptureActive()
+    );
+  }
+
+  public lockPointer(fromUserGesture = false) {
     const canvas = this.renderer?.domElement;
     if (!canvas || document.pointerLockElement === canvas) return;
 
     // Browsers require an active user gesture to enter Pointer Lock; skip silently when
     // triggered from timers, async callbacks, or non-gesture transitions.
-    const navWithActivation = navigator as Navigator & {
-      userActivation?: { isActive?: boolean };
-    };
-    if (navWithActivation.userActivation && !navWithActivation.userActivation.isActive) {
-      return;
+    if (!fromUserGesture) {
+      const navWithActivation = navigator as Navigator & {
+        userActivation?: { isActive?: boolean };
+      };
+      if (navWithActivation.userActivation && !navWithActivation.userActivation.isActive) {
+        return;
+      }
     }
 
     const el = canvas as HTMLCanvasElement & {
@@ -4997,8 +5089,8 @@ export class TacticalGameEngine {
       if (res && typeof (res as Promise<void>).catch === 'function') {
         (res as Promise<void>).catch((err: unknown) => {
           const errName = (err as { name?: string } | null)?.name;
-          // Only retry without unadjustedMovement if the OS/browser does not support the option
-          if (errName === 'NotSupportedError' || errName === 'TypeError') {
+          // Retry plain pointer lock if unadjustedMovement is unsupported or rejected in iframe/OS
+          if (errName !== 'SecurityError' && errName !== 'NotAllowedError') {
             requestPlainLock();
           }
         });
@@ -5228,6 +5320,7 @@ export class TacticalGameEngine {
     }
     this.credits -= cost;
     abState.charges += 1;
+    syncRechargeAfterChargeGain(abState, abDef);
     // Reyna Q & E share the same max-2 soul-orb pool
     if (abDef.sharedPoolKey === 'QE') {
       const peerKey: AbilityKey = key === 'Q' ? 'E' : 'Q';
@@ -5928,10 +6021,7 @@ export class TacticalGameEngine {
       this.disposeObj(this.omenShadowState.mesh);
       this.omenShadowState = null;
     }
-    if (this.smoke3dPlacementState) {
-      this.disposeObj(this.smoke3dPlacementState.markerMesh);
-      this.smoke3dPlacementState = null;
-    }
+    this.clear3dSmokePlacement();
     if (this.controllerMarkerMesh) {
       this.disposeObj(this.controllerMarkerMesh);
       this.controllerMarkerMesh = null;
@@ -6505,10 +6595,7 @@ export class TacticalGameEngine {
     this.astraAstralForm = false;
     this.astraDivideMode = false;
     this.astraDivideStart = null;
-    if (this.smoke3dPlacementState) {
-      this.disposeObj(this.smoke3dPlacementState.markerMesh);
-      this.smoke3dPlacementState = null;
-    }
+    this.clear3dSmokePlacement();
     if (this.controllerMarkerMesh) {
       this.disposeObj(this.controllerMarkerMesh);
       this.controllerMarkerMesh = null;
@@ -7217,7 +7304,24 @@ export class TacticalGameEngine {
       return;
     }
 
-    if (!this.pointerLocked) return;
+    if (!this.pointerLocked) {
+      const isUiShortcutKey =
+        e.code === 'Escape' ||
+        e.code === 'Tab' ||
+        e.code === 'Enter' ||
+        e.code === 'KeyB' ||
+        e.code === 'KeyM' ||
+        e.code === 'KeyN' ||
+        e.code === 'KeyV' ||
+        e.code.startsWith('F') ||
+        e.code.startsWith('Meta') ||
+        e.code.startsWith('Alt');
+      if (!isUiShortcutKey && this.canAutoAcquirePointerLock()) {
+        audioEngine.unlock();
+        this.lockPointer(true);
+      }
+      return;
+    }
 
     // Strict spike planting lock: block ALL other keyboard actions while planting
     if (this.isPlantingSpike) return;
@@ -7228,6 +7332,36 @@ export class TacticalGameEngine {
       return;
     }
 
+    // Omen E / Harbor E 3D smoke placement: handle R (Phased Realm <-> Normal Player View)
+    // and Space (confirm) BEFORE dispatchBoundInputPress so R does not trigger weapon reload.
+    if (this.smoke3dPlacementState && this.playerAlive) {
+      if (e.code === 'KeyR') {
+        if (!alreadyDown) {
+          this.smoke3dPlacementState.phasedView = !this.smoke3dPlacementState.phasedView;
+          if (this.smoke3dPlacementState.phasedView) {
+            this.update3dSmokeMarkerPosition();
+            computePhasedSmokeCameraPosition(
+              this.smoke3dPlacementState.markerMesh.position,
+              this.playerYaw,
+              this.playerPitch,
+              11.5,
+              this.phasedSmokeCamPos
+            );
+          }
+          this.syncPhasedSmokeRealmVisuals();
+          audioEngine.playUiClick(true);
+          this.emitHud();
+        }
+        return;
+      }
+      if (e.code === 'Space') {
+        if (!alreadyDown) {
+          this.confirm3dSmokePlacement();
+        }
+        return;
+      }
+    }
+
     if (!alreadyDown) {
       this.dispatchBoundInputPress(e.code);
     }
@@ -7236,19 +7370,6 @@ export class TacticalGameEngine {
       this.inspectTimer = 2.6;
       this.activeViewModel?.playGlbClip?.('inspect', 2.6);
       audioEngine.playUiClick(true);
-    }
-    // Omen E / Harbor E 3D smoke placement: R key toggles Normal vs Phased wall-through view; Space confirms placement
-    if (this.smoke3dPlacementState && this.playerAlive) {
-      if (e.code === 'KeyR') {
-        this.smoke3dPlacementState.phasedView = !this.smoke3dPlacementState.phasedView;
-        audioEngine.playUiClick(true);
-        this.emitHud();
-        return;
-      }
-      if (e.code === 'Space') {
-        this.confirm3dSmokePlacement();
-        return;
-      }
     }
     if (!alreadyDown && (e.code === 'KeyF' || this.matchesAction(e.code, 'interact'))) {
       // Highest priority: pressing F while on a yellow rope/zipline releases cleanly
@@ -7572,7 +7693,22 @@ export class TacticalGameEngine {
   };
 
   private onMouseDown = (e: MouseEvent) => {
-    if (!this.pointerLocked || isKeybindCaptureActive() || this.uiInputBlocked) return;
+    if (isKeybindCaptureActive() || this.uiInputBlocked) return;
+    if (!this.pointerLocked) {
+      if (this.canAutoAcquirePointerLock()) {
+        const target = e.target as HTMLElement | null;
+        const isInteractiveUi = Boolean(
+          target &&
+            typeof target.closest === 'function' &&
+            target.closest('button, input, select, textarea, a, [role="button"], [role="dialog"]')
+        );
+        if (!isInteractiveUi) {
+          audioEngine.unlock();
+          this.lockPointer(true);
+        }
+      }
+      return;
+    }
     if (e.button === 3 || e.button === 4) {
       e.preventDefault();
     }
@@ -7771,11 +7907,10 @@ export class TacticalGameEngine {
       return;
     }
 
-    if (!infiniteAbil && (state.charges <= 0 || state.cooldownRemaining > 0)) return;
+    if (!canUseAbilityCharge(state, infiniteAbil)) return;
 
     if (!infiniteAbil) {
-      state.charges -= 1;
-      state.cooldownRemaining = def.cooldown;
+      spendAbilityCharges(state, def, 1, infiniteAbil);
       // Reyna Q (Devour) & E (Dismiss) share charges
       if (def.sharedPoolKey === 'QE') {
         const peerKey: AbilityKey = key === 'Q' ? 'E' : 'Q';
@@ -7826,13 +7961,12 @@ export class TacticalGameEngine {
     state: AbilityChargeState,
     infiniteAbil: boolean
   ): boolean {
-    if (!infiniteAbil && (state.charges <= 0 || state.cooldownRemaining > 0)) {
+    if (!canUseAbilityCharge(state, infiniteAbil)) {
       audioEngine.playUiClick(false);
       return false;
     }
     if (!infiniteAbil) {
-      state.charges = Math.max(0, state.charges - 1);
-      state.cooldownRemaining = def.cooldown;
+      spendAbilityCharges(state, def, 1, infiniteAbil);
       if (def.sharedPoolKey === 'QE') {
         const peerKey: AbilityKey = key === 'Q' ? 'E' : 'Q';
         const peer = this.abilities.find((a) => a.key === peerKey);
@@ -8294,7 +8428,7 @@ export class TacticalGameEngine {
     }
 
     // --- 4. EQUIP / ARM MODE ABILITIES (C/Q/E/X arms -> LMB / RMB executes; pressing same key again cancels) ---
-    if (!infiniteAbil && (state.charges <= 0 || state.cooldownRemaining > 0)) {
+    if (!canUseAbilityCharge(state, infiniteAbil)) {
       audioEngine.playUiClick(false);
       return;
     }
@@ -9138,17 +9272,14 @@ export class TacticalGameEngine {
         this.emitHud();
         return;
       }
-      if (!infiniteAbil && (state.charges <= 0 || state.cooldownRemaining > 0)) {
+      if (!canUseAbilityCharge(state, infiniteAbil)) {
         audioEngine.playUiClick(false);
         return;
       }
       const starPos = star.pos.clone();
       this.disposeObj(star.mesh);
       this.astraPlacedStars.splice(starIdx, 1);
-      if (!infiniteAbil) {
-        state.charges = Math.max(0, state.charges - 1);
-        if (def.cooldown && state.charges === 0) state.cooldownRemaining = def.cooldown;
-      }
+      spendAbilityCharges(state, def, 1, infiniteAbil);
       this.matchAbilityUsage[key] = (this.matchAbilityUsage[key] ?? 0) + 1;
 
       if (def.id === 'astra_c') {
@@ -9284,7 +9415,7 @@ export class TacticalGameEngine {
             audioEngine.playUiClick(false);
             return;
           }
-          if (state.charges <= 0 || state.cooldownRemaining > 0) {
+          if (!canUseAbilityCharge(state, infiniteAbil)) {
             audioEngine.playUiClick(false);
             return;
           }
@@ -9297,7 +9428,7 @@ export class TacticalGameEngine {
     // 11. 3D Smoke Placement mode (Omen E Dark Cover & Harbor E Cove)
     if (cfg.mode === 'equip_3d_smoke') {
       if (!this.playerAlive) return;
-      if (!infiniteAbil && (state.charges <= 0 || state.cooldownRemaining > 0)) {
+      if (!canUseAbilityCharge(state, infiniteAbil)) {
         audioEngine.playUiClick(false);
         return;
       }
@@ -9322,7 +9453,7 @@ export class TacticalGameEngine {
         audioEngine.playUiClick(false);
         return;
       }
-      if (state.charges <= 0 || state.cooldownRemaining > 0) {
+      if (!canUseAbilityCharge(state, infiniteAbil)) {
         audioEngine.playUiClick(false);
         return;
       }
@@ -9555,10 +9686,7 @@ export class TacticalGameEngine {
     if (!this.playerAlive && m.mode === 'clove_smoke') {
       this.cloveDeadSmokeUsed = true;
     } else if (!infiniteAbil && state) {
-      state.charges = Math.max(0, state.charges - count);
-      if (def?.cooldown && state.charges < (def.maxCharges ?? 2) && state.cooldownRemaining <= 0) {
-        state.cooldownRemaining = def.cooldown;
-      }
+      spendAbilityCharges(state, def, count, infiniteAbil);
     }
 
     for (const pt of toDeploy) {
@@ -9611,23 +9739,12 @@ export class TacticalGameEngine {
 
   private enter3dSmokePlacement(key: AbilityKey, agent: 'omen' | 'harbor') {
     this.armedAbility = null;
-    if (this.smoke3dPlacementState) {
-      this.disposeObj(this.smoke3dPlacementState.markerMesh);
-      this.smoke3dPlacementState = null;
-    }
+    this.clear3dSmokePlacement();
     const radius =
       agent === 'omen'
         ? CONTROLLER_CONSTANTS.omen.darkCoverRadius
         : CONTROLLER_CONSTANTS.harbor.coveRadius;
-    const markerMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(radius, 22, 16),
-      new THREE.MeshBasicMaterial({
-        color: agent === 'omen' ? 0x818cf8 : 0x2dd4bf,
-        wireframe: true,
-        transparent: true,
-        opacity: 0.65,
-      })
-    );
+    const markerMesh = buildSmokePlacementMarker(radius, agent);
     this.scene.add(markerMesh);
     this.smoke3dPlacementState = {
       agent,
@@ -9644,10 +9761,23 @@ export class TacticalGameEngine {
         agent === 'omen'
           ? CONTROLLER_CONSTANTS.omen.darkCoverMaxRange
           : CONTROLLER_CONSTANTS.harbor.coveMaxRange,
-      phasedView: false,
+      // Enter the dedicated untextured translucent Phased Smoke Realm by default (toggleable with R)
+      phasedView: true,
       markerMesh,
     };
+    this.isScoped = false;
+    this.isAds = false;
+    this.scopeZoomLevel = 1;
+    this.updateCameraFov();
     this.update3dSmokeMarkerPosition();
+    computePhasedSmokeCameraPosition(
+      markerMesh.position,
+      this.playerYaw,
+      this.playerPitch,
+      11.5,
+      this.phasedSmokeCamPos
+    );
+    this.syncPhasedSmokeRealmVisuals();
     audioEngine.playUiClick(true);
     this.emitHud();
   }
@@ -9673,8 +9803,7 @@ export class TacticalGameEngine {
     const deployPos = st.markerMesh.position.clone();
     const agent = st.agent;
     const key = st.key;
-    this.disposeObj(st.markerMesh);
-    this.smoke3dPlacementState = null;
+    this.clear3dSmokePlacement();
 
     const state = this.abilities.find((a) => a.key === key);
     const def = AGENTS[this.playerAgent].abilities.find((a) => a.key === key);
@@ -9683,8 +9812,7 @@ export class TacticalGameEngine {
         ? this.practiceController.getConfig().infiniteAbilities !== false
         : Boolean(this.customMatchConfig?.infiniteAbilities);
     if (!infiniteAbil && state) {
-      state.charges = Math.max(0, state.charges - 1);
-      if (def?.cooldown && state.cooldownRemaining <= 0) state.cooldownRemaining = def.cooldown;
+      spendAbilityCharges(state, def, 1, infiniteAbil);
     }
 
     if (agent === 'omen') {
@@ -9943,8 +10071,7 @@ export class TacticalGameEngine {
         state.charges = 0;
         this.ultPoints = 0;
       } else {
-        state.charges = Math.max(0, state.charges - 1);
-        if (def.cooldown && state.cooldownRemaining <= 0) state.cooldownRemaining = def.cooldown;
+        spendAbilityCharges(state, def, 1, infiniteAbil);
       }
     }
     this.matchAbilityUsage[key] = (this.matchAbilityUsage[key] ?? 0) + 1;
@@ -13867,6 +13994,7 @@ export class TacticalGameEngine {
         }
       }
       this.playerAlive = false;
+      this.clear3dSmokePlacement();
       this.playerDeaths += 1;
       this.ultPoints = Math.min(this.ultMaxPoints, this.ultPoints + 1);
       this.mouseDownLeft = false;
@@ -14875,19 +15003,8 @@ export class TacticalGameEngine {
 
     const activeAgentCfg = AGENTS[this.playerAgent];
     this.abilities.forEach((a) => {
-      if (a.cooldownRemaining > 0) {
-        a.cooldownRemaining = Math.max(0, a.cooldownRemaining - dt);
-        // Time-based auto-recharge signatures (Sova E, Breach E, Skye E, KAY/O E, Fade E, Tejo E, Omen E, Harbor E, Clove E, Miks E, Sage E, Cypher E, Killjoy E, Chamber E, Vyse E, Veto E, Astra C/Q/E)
-        if (a.cooldownRemaining === 0 && a.charges < a.maxCharges) {
-          const def = activeAgentCfg.abilities.find((d) => d.key === a.key);
-          if (def && (def.rechargeType === 'cooldown' || def.rechargeType === 'fuel')) {
-            a.charges = Math.min(a.maxCharges, a.charges + 1);
-            if (a.charges < a.maxCharges) {
-              a.cooldownRemaining = def.cooldown;
-            }
-          }
-        }
-      }
+      const def = activeAgentCfg.abilities.find((d) => d.key === a.key);
+      tickAbilityRecharge(a, def, dt);
     });
 
     // Tick player status & passive/ult timers
@@ -15017,7 +15134,8 @@ export class TacticalGameEngine {
         const orb = this.gekkoOrbs[recoveringOrbIdx];
         const abState = this.abilities.find((a) => a.key === orb.abilityKey);
         if (abState) {
-          abState.charges = Math.min(Math.max(1, abState.maxCharges), abState.charges + 1);
+          // Leave charges at 0 while the 10s orb recovery countdown runs;
+          // tickAbilityRecharge restores +1 charge when cooldownRemaining reaches 0.
           abState.cooldownRemaining = INITIATOR_CONSTANTS.gekko.orbRechargeCooldownSec;
         }
         if (orb.abilityKey === 'X') {
@@ -15988,16 +16106,12 @@ export class TacticalGameEngine {
       def.id === 'skye_c' && this.skyeRegrowthPool > 0 && (state.charges > 0 || this.skyeRegrowthPool < INITIATOR_CONSTANTS.skye.regrowthMaxPool);
 
     if (!skyeCanResumeHeal && !infiniteAbil) {
-      if (state.cooldownRemaining > 0) {
-        audioEngine.playUiClick(false);
-        return;
-      }
       if (key === 'X') {
         if (state.charges <= 0 && this.ultPoints < this.ultMaxPoints) {
           audioEngine.playUiClick(false);
           return;
         }
-      } else if (state.charges <= 0) {
+      } else if (!canUseAbilityCharge(state, infiniteAbil)) {
         audioEngine.playUiClick(false);
         return;
       }
@@ -17044,13 +17158,9 @@ export class TacticalGameEngine {
       const chosen = m.targets.length > 0 ? m.targets : [{ x: m.cursorX, z: m.cursorZ }];
       const neededCharges = Math.min(chosen.length, m.maxTargets);
       if (!infiniteAbil) {
-        if (state.charges < neededCharges) {
+        if (!spendAbilityCharges(state, def, neededCharges, infiniteAbil)) {
           audioEngine.playUiClick(false);
           return;
-        }
-        state.charges = Math.max(0, state.charges - neededCharges);
-        if (state.charges === 0 && def.cooldown) {
-          state.cooldownRemaining = def.cooldown;
         }
       }
       this.matchAbilityUsage[m.key] = (this.matchAbilityUsage[m.key] || 0) + 1;
@@ -18558,7 +18668,7 @@ export class TacticalGameEngine {
         return;
       }
     } else {
-      if ((state.charges <= 0 || state.cooldownRemaining > 0) && !infiniteAbil) {
+      if (!canUseAbilityCharge(state, infiniteAbil)) {
         audioEngine.playUiClick(false);
         return;
       }
@@ -18609,10 +18719,7 @@ export class TacticalGameEngine {
         if (armed.key === 'X') {
           this.ultPoints = 0;
         } else {
-          state.charges = Math.max(0, state.charges - 1);
-          if (state.charges === 0 && def.cooldown > 0) {
-            state.cooldownRemaining = def.cooldown;
-          }
+          spendAbilityCharges(state, def, 1, infiniteAbil);
         }
       }
       this.armedAbility = null;
@@ -18694,8 +18801,12 @@ export class TacticalGameEngine {
           );
           audioEngine.playAbility('heal');
           if (!infiniteAbil) {
-            state.charges = 0;
-            state.cooldownRemaining = SENTINEL_CONSTANTS.sage.healCooldownSec;
+            spendAbilityCharges(
+              state,
+              { ...def, cooldown: SENTINEL_CONSTANTS.sage.healCooldownSec },
+              1,
+              infiniteAbil
+            );
           }
           this.armedAbility = null;
           this.emitHud();
@@ -18707,8 +18818,12 @@ export class TacticalGameEngine {
             SENTINEL_CONSTANTS.sage.healSelfTotalHp / SENTINEL_CONSTANTS.sage.healDurationSec;
           audioEngine.playAbility('heal');
           if (!infiniteAbil) {
-            state.charges = 0;
-            state.cooldownRemaining = SENTINEL_CONSTANTS.sage.healCooldownSec;
+            spendAbilityCharges(
+              state,
+              { ...def, cooldown: SENTINEL_CONSTANTS.sage.healCooldownSec },
+              1,
+              infiniteAbil
+            );
           }
           this.armedAbility = null;
           this.emitHud();
@@ -20655,6 +20770,50 @@ export class TacticalGameEngine {
         this.playerPos.x = this.playerDetainAnchorPos.x + (dx / d) * 2.5;
         this.playerPos.z = this.playerDetainAnchorPos.z + (dz / d) * 2.5;
       }
+    }
+
+    if (this.isPhasedSmokeViewActive() && this.smoke3dPlacementState) {
+      // Phased Smoke Realm: camera tracks directly behind the 3D smoke marker regardless of player position
+      this.update3dSmokeMarkerPosition();
+      computePhasedSmokeCameraPosition(
+        this.smoke3dPlacementState.markerMesh.position,
+        this.playerYaw,
+        this.playerPitch,
+        11.5,
+        this.phasedSmokeCamTarget
+      );
+      this.phasedSmokeCamPos.x = THREE.MathUtils.damp(
+        this.phasedSmokeCamPos.x,
+        this.phasedSmokeCamTarget.x,
+        22,
+        dt
+      );
+      this.phasedSmokeCamPos.y = THREE.MathUtils.damp(
+        this.phasedSmokeCamPos.y,
+        this.phasedSmokeCamTarget.y,
+        22,
+        dt
+      );
+      this.phasedSmokeCamPos.z = THREE.MathUtils.damp(
+        this.phasedSmokeCamPos.z,
+        this.phasedSmokeCamTarget.z,
+        22,
+        dt
+      );
+      this.camera.position.copy(this.phasedSmokeCamPos);
+      _euler.set(
+        THREE.MathUtils.clamp(this.playerPitch, -Math.PI * 0.48, Math.PI * 0.48),
+        this.playerYaw,
+        0,
+        'YXZ'
+      );
+      this.camera.quaternion.setFromEuler(_euler);
+      if (this.viewModelCamera) {
+        this.viewModelCamera.position.copy(this.camera.position);
+        this.viewModelCamera.quaternion.copy(this.camera.quaternion);
+        this.viewModelCamera.updateMatrixWorld();
+      }
+      return;
     }
 
     this.camera.position.set(
@@ -26866,6 +27025,8 @@ export class TacticalGameEngine {
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.unlockPointer();
 
+    this.clear3dSmokePlacement();
+    this.phasedSmokeRealm.dispose(this.scene);
     this.clearDynamicRoundEffects();
     this.clearDroppedWeapons();
     this.replayRecorder.resetMatch();

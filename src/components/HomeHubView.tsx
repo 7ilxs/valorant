@@ -5,14 +5,14 @@ import { MAP_IDS, MAPS_DATA } from '../game/mapsData';
 import { OnlineBackendMode, PartyMember } from '../game/netTypes';
 import {
   BATTLE_PASS_TIERS,
+  getPlayerCardById,
   getRankInfoFromRr,
-  PLAYER_CARDS,
   PLAYER_TITLES,
   ProgressionState,
 } from '../game/progressionStore';
 import { GameMode, MapPreference } from '../game/types';
 import { RpButton, RpProgressBar } from './ui/RpUi';
-import { ValorantMark } from './ValorantArt';
+import { PlayerCardBannerArt, ValorantMark } from './ValorantArt';
 
 export type HomeDestinationTab =
   | 'play'
@@ -72,8 +72,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
   onEditProfile,
 }) => {
   const rankInfo = getRankInfoFromRr(progression.totalRr);
-  const equippedCard =
-    PLAYER_CARDS.find((c) => c.id === progression.equippedCardId) || PLAYER_CARDS[0];
+  const equippedCard = getPlayerCardById(progression.equippedCardId);
   const equippedTitle =
     PLAYER_TITLES.find((t) => t.id === progression.equippedTitleId) || PLAYER_TITLES[0];
   const currentBpTier = BATTLE_PASS_TIERS.filter(
@@ -245,14 +244,20 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
             <div className="flex flex-col justify-between border border-white/14 bg-[#0d1723]/92 p-5">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div
-                    className="flex h-14 w-14 shrink-0 items-center justify-center border border-white/25 font-valorant text-2xl font-bold text-white"
-                    style={{
-                      background: `linear-gradient(145deg, ${equippedCard.accentFrom}, ${equippedCard.accentTo})`,
+                  <button
+                    type="button"
+                    onClick={() => {
+                      audioEngine.playUiClick(true);
+                      onNavigate('collection');
                     }}
+                    title={`${equippedCard.nameJa}（クリックでバナー変更）`}
+                    className="relative h-14 w-14 shrink-0 cursor-pointer overflow-hidden border border-white/25 transition-colors hover:border-[#18e6b8]"
                   >
-                    {progression.level}
-                  </div>
+                    <PlayerCardBannerArt card={equippedCard} variant="badge" showWatermark={false} />
+                    <span className="absolute bottom-0.5 right-0.5 bg-[#08121c]/85 px-1 font-mono text-[10px] font-extrabold text-white tabular-nums">
+                      Lv.{progression.level}
+                    </span>
+                  </button>
                   <div className="min-w-0">
                     <div className="truncate text-base font-bold text-white">{playerName}</div>
                     <button
