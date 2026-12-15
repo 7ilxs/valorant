@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MapId } from './types';
 import {
   VALTRAINER_MAP_CATALOG,
@@ -17,7 +18,6 @@ import {
   createAtmosphericSkyDome,
   getValorantLightingSpec,
   preloadValorantBaseTextures,
-  synthesizeNormalAndRoughnessFromImage,
 } from './mapVisualUpgrade';
 
 import { PLAYABLE_3D_GLB_MAP_IDS, resolveAimProMapId } from './aimProMaps';
@@ -3718,25 +3718,14 @@ function attachDriveGlbAimProShader(
  * - Procedural architectural albedo + normalMap + roughnessMap fallback for untextured/flat materials
  * - Subtle procedural normalMap relief when embedded albedo lacks a normalMap
  */
-interface PendingNormalJob {
-  mat: THREE.MeshStandardMaterial;
-  img: CanvasImageSource;
-  sourceMap: THREE.Texture;
-  isMatte: boolean;
-}
-
 export function sanitizeDriveMapMaterial(
   mat: THREE.Material,
   fallbackName = '',
   maxAniso = 4,
   pbrBank?: Map<ArchMaterialKind, ProceduralArchPbrBundle>,
   isSoftwareGl = false,
-  embeddedNormalCache?: Map<
-    unknown,
-    { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture }
-  >,
-  mapId = 'ascent',
-  pendingNormals?: PendingNormalJob[]
+  _legacyPendingNormals?: unknown,
+  mapId = 'ascent'
 ): void {
   mat.side = THREE.DoubleSide;
   const labelForOpacity = `${mat.name || ''} ${fallbackName || ''}`;
@@ -3803,41 +3792,8 @@ export function sanitizeDriveMapMaterial(
         mat.color.setHex(0xf4f1ea);
       }
 
-      // Queue pixel-aligned Sobel normalMap & roughnessMap synthesis asynchronously so map load
-      // NEVER freezes the main thread for seconds across 150+ embedded GLB textures!
-      if (!mat.normalMap) {
-        const img = mat.map.image as CanvasImageSource | undefined;
-        if (img && pendingNormals) {
-          pendingNormals.push({ mat, img, sourceMap: mat.map, isMatte });
-        } else if (img && embeddedNormalCache) {
-          const cached = embeddedNormalCache.get(img);
-          const synth =
-            cached ??
-            synthesizeNormalAndRoughnessFromImage(
-              img,
-              maxAniso,
-              2.2,
-              isMatte ? 0.88 : 0.58,
-              isSoftwareGl ? 128 : 192
-            );
-          if (synth) {
-            if (!cached) {
-              synth.normalMap.flipY = mat.map.flipY;
-              synth.normalMap.wrapS = mat.map.wrapS;
-              synth.normalMap.wrapT = mat.map.wrapT;
-              synth.normalMap.needsUpdate = true;
-              synth.roughnessMap.flipY = mat.map.flipY;
-              synth.roughnessMap.wrapS = mat.map.wrapS;
-              synth.roughnessMap.wrapT = mat.map.wrapT;
-              synth.roughnessMap.needsUpdate = true;
-              embeddedNormalCache.set(img, synth);
-            }
-            mat.normalMap = synth.normalMap;
-            mat.normalScale.set(0.72, 0.72);
-            if (!mat.roughnessMap) mat.roughnessMap = synth.roughnessMap;
-          }
-        }
-      }
+      // Keep embedded GLB painted diffuse crisp and clean without mid-match Sobel normalMap
+      // synthesis mutations (eliminates shader recompilation stutters & saves 2 texture taps/pixel).
 
       if (isMatte) {
         mat.roughness = THREE.MathUtils.clamp(
@@ -4191,11 +4147,6 @@ function buildInstancedSceneGroup(
 
   const tunedMats = new Set<THREE.Material>();
   const pbrBank = new Map<ArchMaterialKind, ProceduralArchPbrBundle>();
-  const embeddedNormalCache = new Map<
-    unknown,
-    { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture }
-  >();
-  const pendingNormals: PendingNormalJob[] = [];
 
   const doorBox = new THREE.Box3();
   const doorSize = new THREE.Vector3();
@@ -4211,9 +4162,8 @@ function buildInstancedSceneGroup(
       maxAniso,
       pbrBank,
       isSoftwareGl,
-      embeddedNormalCache,
-      mapId,
-      pendingNormals
+      undefined,
+      mapId
     );
   };
 
@@ -4379,17 +4329,45 @@ function buildInstancedSceneGroup(
     }
   });
 
+  // Spatially merge single-instance static meshes that share the same material + collidability
+  // inside 28m x 28m cells to slash WebGL draw calls by 60-85% while keeping tight frustum bounds!
+  interface SingleStaticEntry {
+    geo: THREE.BufferGeometry;
+    worldMat: THREE.Matrix4;
+    hasNegativeScale: boolean;
+  }
+  const staticMergeBuckets = new Map<
+    string,
+    {
+      mat: THREE.Material;
+      collidable: boolean;
+      castShadow: boolean;
+      items: SingleStaticEntry[];
+    }
+  >();
+
+  const tmpSingleBox = new THREE.Box3();
+  const tmpSingleCenter = new THREE.Vector3();
+
   buckets.forEach(({ geo, mat, matrices, castShadow, collidable, hasNegativeScale }) => {
     if (matrices.length === 1) {
-      const mesh = new THREE.Mesh(geo, mat);
-      // Preserves exact 4x4 world matrix (including shear / non-uniform parent scale / negative scale)
-      applyExactWorldTransformToMesh(mesh, matrices[0]);
-      mesh.userData.__isCollidable = collidable;
-      mesh.frustumCulled = !hasNegativeScale;
-      mesh.matrixAutoUpdate = false;
-      mesh.receiveShadow = !isSoftwareGl;
-      mesh.castShadow = !isSoftwareGl && castShadow;
-      outGroup.add(mesh);
+      const m0 = matrices[0];
+      let cx = m0.elements[12];
+      let cz = m0.elements[14];
+      if (geo.boundingBox) {
+        tmpSingleBox.copy(geo.boundingBox).applyMatrix4(m0);
+        tmpSingleBox.getCenter(tmpSingleCenter);
+        cx = tmpSingleCenter.x;
+        cz = tmpSingleCenter.z;
+      }
+      const mergeBase = `${mat.uuid}_${collidable ? 'c' : 'n'}_${castShadow ? 's' : '0'}`;
+      const mergeKey = buildSpatialChunkKey(mergeBase, cx, cz, 28);
+      let mb = staticMergeBuckets.get(mergeKey);
+      if (!mb) {
+        mb = { mat, collidable, castShadow, items: [] };
+        staticMergeBuckets.set(mergeKey, mb);
+      }
+      mb.items.push({ geo, worldMat: m0, hasNegativeScale });
     } else {
       const im = new THREE.InstancedMesh(geo, mat, matrices.length);
       for (let i = 0; i < matrices.length; i++) {
@@ -4410,99 +4388,223 @@ function buildInstancedSceneGroup(
     }
   });
 
-  // Process Sobel tangent-space normalMap & roughnessMap synthesis in tiny non-blocking rAF micro-batches
-  // (4 textures/frame) so the 3D map renders immediately at full sRGB quality with zero UI freeze!
-  if (typeof window !== 'undefined' && pendingNormals.length > 0) {
-    let cancelled = false;
-    let rafId = 0;
-    let cursor = 0;
-    const synthSize = isSoftwareGl ? 128 : 192;
+  const addFallbackSingleMesh = (
+    item: SingleStaticEntry,
+    mat: THREE.Material,
+    collidable: boolean,
+    castShadow: boolean
+  ) => {
+    const mesh = new THREE.Mesh(item.geo, mat);
+    applyExactWorldTransformToMesh(mesh, item.worldMat);
+    mesh.userData.__isCollidable = collidable;
+    mesh.frustumCulled = !item.hasNegativeScale;
+    mesh.matrixAutoUpdate = false;
+    mesh.receiveShadow = !isSoftwareGl;
+    mesh.castShadow = !isSoftwareGl && castShadow;
+    outGroup.add(mesh);
+  };
 
-    const processBatch = () => {
-      if (cancelled || cursor >= pendingNormals.length) return;
-      const batchEnd = Math.min(pendingNormals.length, cursor + 4);
-      for (; cursor < batchEnd; cursor++) {
-        const job = pendingNormals[cursor];
-        if (job.mat.normalMap) continue;
-        let synth = embeddedNormalCache.get(job.img) ?? null;
-        if (!synth) {
-          const generated = synthesizeNormalAndRoughnessFromImage(
-            job.img,
-            maxAniso,
-            2.2,
-            job.isMatte ? 0.88 : 0.58,
-            synthSize
-          );
-          if (generated) {
-            generated.normalMap.flipY = job.sourceMap.flipY;
-            generated.normalMap.wrapS = job.sourceMap.wrapS;
-            generated.normalMap.wrapT = job.sourceMap.wrapT;
-            generated.normalMap.needsUpdate = true;
-            generated.roughnessMap.flipY = job.sourceMap.flipY;
-            generated.roughnessMap.wrapS = job.sourceMap.wrapS;
-            generated.roughnessMap.wrapT = job.sourceMap.wrapT;
-            generated.roughnessMap.needsUpdate = true;
-            embeddedNormalCache.set(job.img, generated);
-            synth = generated;
-          }
+  const bakeNormalizedGeoForMerge = (
+    srcGeo: THREE.BufferGeometry,
+    worldMat: THREE.Matrix4,
+    hasNegativeScale: boolean,
+    wantUv: boolean,
+    wantColor: boolean,
+    wantIndex: boolean
+  ): THREE.BufferGeometry | null => {
+    if (!srcGeo.attributes.position || srcGeo.attributes.position.count === 0) return null;
+    const raw = wantIndex
+      ? srcGeo.clone()
+      : srcGeo.index
+      ? srcGeo.toNonIndexed()
+      : srcGeo.clone();
+
+    // Strip morph targets & extra unused attributes so mergeGeometries signatures match cleanly
+    raw.morphAttributes = {};
+    for (const attrName of Object.keys(raw.attributes)) {
+      if (
+        attrName !== 'position' &&
+        attrName !== 'normal' &&
+        (attrName !== 'uv' || !wantUv) &&
+        (attrName !== 'color' || !wantColor)
+      ) {
+        raw.deleteAttribute(attrName);
+      }
+    }
+
+    // Ensure position is a regular float32 BufferAttribute (not InterleavedBufferAttribute)
+    const posAttr = raw.attributes.position;
+    if ((posAttr as unknown as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute) {
+      const arr = new Float32Array(posAttr.count * 3);
+      for (let i = 0; i < posAttr.count; i++) {
+        arr[i * 3] = posAttr.getX(i);
+        arr[i * 3 + 1] = posAttr.getY(i);
+        arr[i * 3 + 2] = posAttr.getZ(i);
+      }
+      raw.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+    }
+
+    if (!raw.attributes.normal) {
+      raw.computeVertexNormals();
+    } else if (
+      (raw.attributes.normal as unknown as { isInterleavedBufferAttribute?: boolean })
+        .isInterleavedBufferAttribute
+    ) {
+      const nAttr = raw.attributes.normal;
+      const arr = new Float32Array(nAttr.count * 3);
+      for (let i = 0; i < nAttr.count; i++) {
+        arr[i * 3] = nAttr.getX(i);
+        arr[i * 3 + 1] = nAttr.getY(i);
+        arr[i * 3 + 2] = nAttr.getZ(i);
+      }
+      raw.setAttribute('normal', new THREE.BufferAttribute(arr, 3));
+    }
+
+    if (wantUv) {
+      if (!raw.attributes.uv) {
+        raw.setAttribute(
+          'uv',
+          new THREE.BufferAttribute(new Float32Array(raw.attributes.position.count * 2), 2)
+        );
+      } else if (
+        (raw.attributes.uv as unknown as { isInterleavedBufferAttribute?: boolean })
+          .isInterleavedBufferAttribute
+      ) {
+        const uvAttr = raw.attributes.uv;
+        const arr = new Float32Array(uvAttr.count * 2);
+        for (let i = 0; i < uvAttr.count; i++) {
+          arr[i * 2] = uvAttr.getX(i);
+          arr[i * 2 + 1] = uvAttr.getY(i);
         }
-        if (synth) {
-          const m = job.sourceMap;
-          const hasCustomUv =
-            m.repeat.x !== 1 ||
-            m.repeat.y !== 1 ||
-            m.offset.x !== 0 ||
-            m.offset.y !== 0 ||
-            m.rotation !== 0 ||
-            m.flipY !== synth.normalMap.flipY;
-          if (hasCustomUv) {
-            const nTex = synth.normalMap.clone();
-            nTex.flipY = m.flipY;
-            nTex.wrapS = m.wrapS;
-            nTex.wrapT = m.wrapT;
-            nTex.repeat.copy(m.repeat);
-            nTex.offset.copy(m.offset);
-            nTex.rotation = m.rotation;
-            nTex.center.copy(m.center);
-            nTex.needsUpdate = true;
-            job.mat.normalMap = nTex;
-          } else {
-            job.mat.normalMap = synth.normalMap;
+        raw.setAttribute('uv', new THREE.BufferAttribute(arr, 2));
+      }
+    }
+
+    if (wantColor) {
+      const vcCount = raw.attributes.position.count;
+      if (!raw.attributes.color) {
+        const white = new Float32Array(vcCount * 3);
+        white.fill(1);
+        raw.setAttribute('color', new THREE.BufferAttribute(white, 3));
+      } else {
+        const cAttr = raw.attributes.color;
+        if (
+          cAttr.itemSize !== 3 ||
+          (cAttr as unknown as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute
+        ) {
+          const arr = new Float32Array(vcCount * 3);
+          for (let i = 0; i < vcCount; i++) {
+            arr[i * 3] = cAttr.getX(i);
+            arr[i * 3 + 1] = cAttr.getY(i);
+            arr[i * 3 + 2] = cAttr.getZ(i);
           }
-          job.mat.normalScale.set(0.72, 0.72);
-          if (!job.mat.roughnessMap) {
-            if (hasCustomUv) {
-              const rTex = synth.roughnessMap.clone();
-              rTex.flipY = m.flipY;
-              rTex.wrapS = m.wrapS;
-              rTex.wrapT = m.wrapT;
-              rTex.repeat.copy(m.repeat);
-              rTex.offset.copy(m.offset);
-              rTex.rotation = m.rotation;
-              rTex.center.copy(m.center);
-              rTex.needsUpdate = true;
-              job.mat.roughnessMap = rTex;
-            } else {
-              job.mat.roughnessMap = synth.roughnessMap;
+          raw.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+        }
+      }
+    }
+
+    raw.applyMatrix4(worldMat);
+
+    // Negative/mirror scale flips triangle winding; reverse winding so baked front faces stay consistent
+    if (hasNegativeScale) {
+      if (raw.index) {
+        const idxArr = raw.index.array;
+        for (let i = 0; i + 2 < idxArr.length; i += 3) {
+          const tmp = idxArr[i + 1];
+          (idxArr as Uint16Array | Uint32Array)[i + 1] = idxArr[i + 2];
+          (idxArr as Uint16Array | Uint32Array)[i + 2] = tmp;
+        }
+        raw.index.needsUpdate = true;
+      } else {
+        for (const attr of Object.values(raw.attributes)) {
+          const sz = attr.itemSize;
+          const arr = attr.array as Float32Array;
+          for (let i = 0; i + 2 < attr.count; i += 3) {
+            const b1 = (i + 1) * sz;
+            const b2 = (i + 2) * sz;
+            for (let k = 0; k < sz; k++) {
+              const tmp = arr[b1 + k];
+              arr[b1 + k] = arr[b2 + k];
+              arr[b2 + k] = tmp;
             }
           }
-          job.mat.roughness = job.isMatte
-            ? THREE.MathUtils.clamp(job.mat.roughness > 0 ? job.mat.roughness : 0.88, 0.80, 0.92)
-            : THREE.MathUtils.clamp(job.mat.roughness > 0 ? job.mat.roughness : 0.58, 0.45, 0.72);
-          job.mat.needsUpdate = true;
+          attr.needsUpdate = true;
         }
       }
-      if (cursor < pendingNormals.length && !cancelled) {
-        rafId = window.requestAnimationFrame(processBatch);
+    }
+
+    return raw;
+  };
+
+  const MAX_MERGED_VERTS = 60000;
+
+  staticMergeBuckets.forEach(({ mat, collidable, castShadow, items }) => {
+    if (items.length === 1) {
+      addFallbackSingleMesh(items[0], mat, collidable, castShadow);
+      return;
+    }
+
+    const wantColor = Boolean((mat as THREE.MeshStandardMaterial).vertexColors);
+    const wantUv = items.some((it) => Boolean(it.geo.attributes.uv));
+    const allIndexed = items.every((it) => Boolean(it.geo.index));
+
+    let batchGeos: THREE.BufferGeometry[] = [];
+    let batchItems: SingleStaticEntry[] = [];
+    let batchVerts = 0;
+
+    const flushBatch = () => {
+      if (batchGeos.length === 0) return;
+      if (batchGeos.length === 1) {
+        batchGeos[0].dispose();
+        addFallbackSingleMesh(batchItems[0], mat, collidable, castShadow);
+      } else {
+        const merged = mergeGeometries(batchGeos, false);
+        for (const g of batchGeos) g.dispose();
+        if (merged) {
+          merged.computeBoundingBox();
+          merged.computeBoundingSphere();
+          const mesh = new THREE.Mesh(merged, mat);
+          mesh.userData.__isCollidable = collidable;
+          mesh.frustumCulled = true;
+          mesh.matrixAutoUpdate = false;
+          mesh.updateMatrix();
+          mesh.receiveShadow = !isSoftwareGl;
+          mesh.castShadow = !isSoftwareGl && castShadow;
+          outGroup.add(mesh);
+        } else {
+          for (const it of batchItems) {
+            addFallbackSingleMesh(it, mat, collidable, castShadow);
+          }
+        }
       }
+      batchGeos = [];
+      batchItems = [];
+      batchVerts = 0;
     };
 
-    rafId = window.requestAnimationFrame(processBatch);
-    outGroup.userData.__cancelAsyncPbr = () => {
-      cancelled = true;
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
-  }
+    for (const item of items) {
+      const baked = bakeNormalizedGeoForMerge(
+        item.geo,
+        item.worldMat,
+        item.hasNegativeScale,
+        wantUv,
+        wantColor,
+        allIndexed
+      );
+      if (!baked) {
+        addFallbackSingleMesh(item, mat, collidable, castShadow);
+        continue;
+      }
+      const vCount = baked.attributes.position.count;
+      if (batchGeos.length > 0 && batchVerts + vCount > MAX_MERGED_VERTS) {
+        flushBatch();
+      }
+      batchGeos.push(baked);
+      batchItems.push(item);
+      batchVerts += vCount;
+    }
+    flushBatch();
+  });
 
   outGroup.updateMatrixWorld(true);
   return outGroup;

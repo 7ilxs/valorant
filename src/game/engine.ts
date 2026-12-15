@@ -681,6 +681,7 @@ export class TacticalGameEngine {
   private contextLost = false;
   private renderPaused = false;
   private introHold = false;
+  private mapRevealHold = false;
   private roomLoadingHold = false;
   private hudAccum = 0;
   private netSyncAccum = 0;
@@ -869,6 +870,8 @@ export class TacticalGameEngine {
   private spikeCarrierId: string | null = 'player';
   private actionProgress = 0;
   private actionLabel: string | null = null;
+  private isPlantingSpike = false;
+  private activePlantKeyCode: string | null = null;
   private playerActionSoundTimer = 0;
 
   // VALORANT Tactical Bot AI Coordinators (spatial sound & team blackboards)
@@ -1917,6 +1920,14 @@ export class TacticalGameEngine {
     }
   }
 
+  public setMapRevealHold(held: boolean) {
+    if (this.mapRevealHold === held) return;
+    this.mapRevealHold = held;
+    if (!held) {
+      this.lastTime = performance.now();
+    }
+  }
+
   public reportMatchLoadReady() {
     if (this.isMultiplayer) {
       this.netClient?.send({ type: 'room:loadingReady', ready: true });
@@ -2004,13 +2015,13 @@ export class TacticalGameEngine {
     // Always apply resolution & shadow scaling even mid-combat.
     // Auto-adjust runs via pendingAutoQuality immediately BEFORE renderSceneWithViewModel(),
     // so resizing the drawing buffer never presents a cleared black frame.
-    const resScale = Math.max(0.5, Math.min(1.0, this.settings.resolutionScale ?? 1.0));
+    const resScale = Math.max(0.75, Math.min(1.0, this.settings.resolutionScale ?? 1.0));
     const drsMult = this.perfController.getDynamicResolutionMultiplier();
     const basePixelRatio =
       cfg.pixelRatioScale < 1.0
         ? cfg.pixelRatioScale
         : Math.min(window.devicePixelRatio || 1, cfg.maxPixelRatio);
-    const targetPixelRatio = Math.max(0.28, basePixelRatio * resScale * drsMult);
+    const targetPixelRatio = Math.max(0.82, basePixelRatio * resScale * drsMult);
     const pixelRatioChanged = Math.abs(this.renderer.getPixelRatio() - targetPixelRatio) > 0.015;
     if (pixelRatioChanged) {
       this.renderer.setPixelRatio(targetPixelRatio);
@@ -2126,8 +2137,8 @@ export class TacticalGameEngine {
 
     if (this.camera) {
       const dd = this.settings.drawDistance;
-      const userFar = dd === 'near' ? 165 : dd === 'medium' ? 245 : 340;
-      const targetFar = isAuto ? Math.min(userFar, cfg.cameraFar) : userFar;
+      const userFar = dd === 'near' ? 240 : dd === 'medium' ? 295 : 340;
+      const targetFar = isAuto ? Math.max(280, Math.min(userFar, cfg.cameraFar)) : userFar;
       if (Math.abs(this.camera.far - targetFar) > 1) {
         this.camera.far = targetFar;
         this.camera.updateProjectionMatrix();
@@ -3107,7 +3118,10 @@ export class TacticalGameEngine {
     // Release pointer & clear all input flags
     this.keys = {};
     this.mouseDownLeft = false;
+    this.mouseDownRight = false;
     this.uiInputBlocked = false;
+    this.mapRevealHold = false;
+    this.cancelSpikePlant(false);
     this.isAds = false;
     this.isScoped = false;
     this.unlockPointer();
@@ -4247,7 +4261,9 @@ export class TacticalGameEngine {
     this.uiInputBlocked = blocked;
     if (blocked) {
       this.mouseDownLeft = false;
+      this.mouseDownRight = false;
       this.keys = {};
+      this.cancelSpikePlant(false);
     }
   }
 
@@ -6195,6 +6211,7 @@ export class TacticalGameEngine {
     this.inSmokeIntensity = 0;
     this.dashSpeedEffect = 0;
     this.roundPurchases = { primary: null, secondary: null, shield: null, abilities: {} };
+    this.cancelSpikePlant(false);
     this.actionProgress = 0;
     this.actionLabel = null;
     this.spectateTargetId = null;
@@ -6556,11 +6573,86 @@ export class TacticalGameEngine {
     window.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('auxclick', this.onAuxClick);
     window.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('blur', this.onWindowBlur);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
+  }
+
+  private onWindowBlur = () => {
+    this.keys = {};
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    this.cancelSpikePlant(true);
+  };
+
+  private isPlantKeyCode(code: string): boolean {
+    return (
+      this.matchesAction(code, 'equipSpike') ||
+      this.matchesAction(code, 'signatureAbility') ||
+      code === 'KeyF' ||
+      code === 'Digit4'
+    );
+  }
+
+  private isHoldingPlantKey(): boolean {
+    if (this.activePlantKeyCode) {
+      return Boolean(this.keys[this.activePlantKeyCode]);
+    }
+    return (
+      this.isActionHeld('equipSpike') ||
+      this.isActionHeld('signatureAbility') ||
+      Boolean(this.keys['KeyF']) ||
+      Boolean(this.keys['Digit4'])
+    );
+  }
+
+  private beginSpikePlant(keyCode?: string) {
+    if (!this.canPlayerPlant() || this.activeRope) return;
+    this.isPlantingSpike = true;
+    this.activePlantKeyCode =
+      keyCode ??
+      (this.keys['Digit4']
+        ? 'Digit4'
+        : this.keys['KeyF']
+        ? 'KeyF'
+        : this.isActionHeld('equipSpike')
+        ? this.keybinds.equipSpike || DEFAULT_KEYBINDS.equipSpike
+        : this.isActionHeld('signatureAbility')
+        ? this.keybinds.signatureAbility || DEFAULT_KEYBINDS.signatureAbility
+        : null);
+    this.isReloading = false;
+    this.reloadTimer = 0;
+    this.isScoped = false;
+    this.isAds = false;
+    this.scopeZoomLevel = 1;
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    this.armedAbility = null;
+    this.inspectTimer = 0;
+    this.playerVel.x = 0;
+    this.playerVel.z = 0;
+    this.updateCameraFov();
+    this.actionLabel = 'スパイク設置中 (4.0s)';
+    this.emitHud();
+  }
+
+  private cancelSpikePlant(emitImmediately = true) {
+    const wasPlanting = this.isPlantingSpike || Boolean(this.actionLabel?.includes('設置'));
+    this.isPlantingSpike = false;
+    this.activePlantKeyCode = null;
+    if (!wasPlanting) return;
+    this.actionProgress = 0;
+    this.actionLabel = null;
+    this.playerActionSoundTimer = 0;
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    if (emitImmediately) {
+      this.emitHud();
+    }
   }
 
   private onWheel = (e: WheelEvent) => {
     if (!this.running || !this.pointerLocked || isKeybindCaptureActive()) return;
+    if (this.isPlantingSpike) return;
     if (this.settings.mouseWheelWeaponSwitch === false) return;
     if (this.isSpectating() || !this.playerAlive || this.myRole !== 'player') return;
     if (this.phase === 'lobby' || this.phase === 'agentSelect') return;
@@ -7075,7 +7167,9 @@ export class TacticalGameEngine {
     this.pointerLocked = document.pointerLockElement === this.renderer?.domElement;
     if (!this.pointerLocked) {
       this.mouseDownLeft = false;
+      this.mouseDownRight = false;
       this.keys = {};
+      this.cancelSpikePlant(false);
     }
     this.emitHud();
   };
@@ -7124,6 +7218,15 @@ export class TacticalGameEngine {
     }
 
     if (!this.pointerLocked) return;
+
+    // Strict spike planting lock: block ALL other keyboard actions while planting
+    if (this.isPlantingSpike) return;
+
+    // Pressing any plant key inside a valid plant zone immediately locks into spike planting
+    if (!alreadyDown && this.isPlantKeyCode(e.code) && this.canPlayerPlant() && !this.activeRope) {
+      this.beginSpikePlant(e.code);
+      return;
+    }
 
     if (!alreadyDown) {
       this.dispatchBoundInputPress(e.code);
@@ -7292,10 +7395,20 @@ export class TacticalGameEngine {
     if (this.matchesAction(e.code, 'fire')) {
       this.mouseDownLeft = false;
     }
+    // Instant cancellation the moment the held spike plant key is released
+    if (
+      this.isPlantingSpike &&
+      (e.code === this.activePlantKeyCode ||
+        this.isPlantKeyCode(e.code) ||
+        !this.isHoldingPlantKey())
+    ) {
+      this.cancelSpikePlant(true);
+    }
   };
 
   private onMouseMove = (e: MouseEvent) => {
     if (!this.pointerLocked) return;
+    if (this.isPlantingSpike) return;
     // Exact VALORANT sensitivity formula: rotationDeg = movementPx * inGameSens * 0.07
     // Automatically migrate any legacy raw-radian sensitivity (< 0.02) to 0.300
     const rawSens = this.settings.sensitivity;
@@ -7473,9 +7586,15 @@ export class TacticalGameEngine {
       return;
     }
 
+    if (this.isPlantingSpike) return;
+
     const mouseCode = mouseButtonToCode(e.button);
     if (!mouseCode) return;
     this.keys[mouseCode] = true;
+    if (this.isPlantKeyCode(mouseCode) && this.canPlayerPlant() && !this.activeRope) {
+      this.beginSpikePlant(mouseCode);
+      return;
+    }
     this.dispatchBoundInputPress(mouseCode);
   };
 
@@ -7487,6 +7606,14 @@ export class TacticalGameEngine {
       if (this.matchesAction(mouseCode, 'fire')) {
         this.mouseDownLeft = false;
         releasedFire = true;
+      }
+      if (
+        this.isPlantingSpike &&
+        (mouseCode === this.activePlantKeyCode ||
+          this.isPlantKeyCode(mouseCode) ||
+          !this.isHoldingPlantKey())
+      ) {
+        this.cancelSpikePlant(true);
       }
     }
     if (e.button === 0 && !this.isActionHeld('fire')) {
@@ -11995,7 +12122,7 @@ export class TacticalGameEngine {
     ) {
       return;
     }
-    if (this.actionLabel) return;
+    if (this.actionLabel || this.isPlantingSpike) return;
     if (this.phase === 'lobby' || this.phase === 'agentSelect') return;
 
     // Ube's Absolute T-Pose dome restricts enemies inside to melee only; Vyse Steel Garden disarms primary
@@ -13754,6 +13881,7 @@ export class TacticalGameEngine {
       this.isAds = false;
       this.scopeZoomLevel = 1;
       this.updateCameraFov();
+      this.cancelSpikePlant(false);
       this.actionLabel = null;
       this.actionProgress = 0;
 
@@ -14580,7 +14708,7 @@ export class TacticalGameEngine {
     // Strict isolation during lobby & agentSelect: NEVER run movement, combat, chasm death, or bots
     // so Agent Select stays open reliably until the player locks in or the timer runs out!
     if (this.phase === 'lobby' || this.phase === 'agentSelect') {
-      if (!this.isMultiplayer && this.phase === 'agentSelect') {
+      if (!this.isMultiplayer && this.phase === 'agentSelect' && !this.mapRevealHold) {
         this.phaseTimer -= dt;
         if (this.phaseTimer <= 0) {
           if (!this.playerAgentLocked) {
@@ -20051,6 +20179,17 @@ export class TacticalGameEngine {
       return;
     }
 
+    // Spike planting freezes all player movement, jump, crouch, dash, rope & camera look until completed or key released
+    if (this.isPlantingSpike && this.playerAlive) {
+      this.playerVel.x = 0;
+      this.playerVel.z = 0;
+      this.eyeHeight = THREE.MathUtils.damp(this.eyeHeight, CROUCH_EYE_HEIGHT, 18, dt);
+      this.camera.position.set(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+      _euler.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_euler);
+      return;
+    }
+
     const wId = this.getCurrentWeaponId();
     const weaponCfg = WEAPONS[wId];
     const isWalking = this.isActionHeld('walk');
@@ -21448,14 +21587,21 @@ export class TacticalGameEngine {
   }
 
   private updateSpikeInteraction(dt: number) {
-    if (this.mode !== 'tactical') return;
+    if (this.mode !== 'tactical') {
+      if (this.isPlantingSpike) this.cancelSpikePlant(false);
+      return;
+    }
     const holdingInteract =
       this.isActionHeld('equipSpike') ||
       this.isActionHeld('signatureAbility') ||
       Boolean(this.keys['KeyF']) ||
       Boolean(this.keys['Digit4']);
+    const holdingPlant = this.isPlantingSpike ? this.isHoldingPlantKey() : holdingInteract;
 
-    if (holdingInteract && this.canPlayerPlant()) {
+    if (holdingPlant && this.canPlayerPlant() && !this.activeRope) {
+      if (!this.isPlantingSpike) {
+        this.beginSpikePlant();
+      }
       this.actionLabel = 'スパイク設置中 (4.0s)';
       this.actionProgress += dt / 4.0;
       this.playerActionSoundTimer -= dt;
@@ -21471,6 +21617,8 @@ export class TacticalGameEngine {
       }
       if (this.actionProgress >= 1) {
         const site = findPlantSiteAt(this.playerPos.x, this.playerPos.z, this.map.sites);
+        this.isPlantingSpike = false;
+        this.activePlantKeyCode = null;
         if (this.isMultiplayer) {
           const groundY = this.resolveSpikeGroundY(
             this.playerPos.x,
@@ -21499,6 +21647,8 @@ export class TacticalGameEngine {
           this.completeSoloSpikePlant(this.playerPos.clone(), 'YOU');
         }
       }
+    } else if (this.isPlantingSpike) {
+      this.cancelSpikePlant(false);
     } else if (holdingInteract && this.canPlayerDefuse()) {
       if (this.spikeHalfDefused && this.actionProgress < 0.5) {
         this.actionProgress = 0.5;
@@ -26710,6 +26860,7 @@ export class TacticalGameEngine {
     window.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('auxclick', this.onAuxClick);
     window.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('blur', this.onWindowBlur);
     window.removeEventListener('val-weapon-skin-changed', this.onWeaponSkinChanged);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);

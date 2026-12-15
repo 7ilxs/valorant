@@ -25,29 +25,40 @@ interface MapRevealOverlayProps {
   mode: GameMode;
   queueType?: MatchQueueType;
   durationMs?: number;
+  /** True once the target Agent Select screen & 3D assets loaded in the background are ready to reveal */
+  isBackgroundReady?: boolean;
+  /** Upper bound extra wait (ms) if background preload takes longer than durationMs */
+  maxExtraWaitMs?: number;
   onComplete: () => void;
 }
 
 /**
  * Full-screen VALORANT-style Map Reveal transition screen shown immediately after the
  * Match Found (5 -> 0) countdown finishes. Displays each map's full-bleed artwork,
- * coordinates, nested diamond frame, and bold Japanese map name for 4 seconds before
- * smoothly entering Agent Select.
+ * coordinates, nested diamond frame, and bold Japanese map name while match & Agent Select
+ * assets preload silently behind it, then crossfades seamlessly into Agent Select.
  */
 export const MapRevealOverlay: React.FC<MapRevealOverlayProps> = ({
   mapId,
   mode,
   queueType,
   durationMs = MAP_REVEAL_DURATION_MS,
+  isBackgroundReady = true,
+  maxExtraWaitMs = 3000,
   onComplete,
 }) => {
   const mapDef = MAPS_DATA[mapId] || MAPS_DATA.ascent;
   const modeLabelJa = resolveModeLabelJa(mode, queueType);
   const [imgFailed, setImgFailed] = useState(false);
   const [exiting, setExiting] = useState(false);
+  const [minDisplayElapsed, setMinDisplayElapsed] = useState(false);
+  const [forceRelease, setForceRelease] = useState(false);
   const completedRef = useRef(false);
+  const exitStartedRef = useRef(false);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
+
+  const fadeDurationMs = Math.min(420, Math.max(240, Math.floor(durationMs * 0.14)));
 
   useEffect(() => {
     setImgFailed(false);
@@ -55,26 +66,44 @@ export const MapRevealOverlay: React.FC<MapRevealOverlayProps> = ({
 
   useEffect(() => {
     completedRef.current = false;
+    exitStartedRef.current = false;
     setExiting(false);
+    setMinDisplayElapsed(false);
+    setForceRelease(false);
     audioEngine.playUiClick(true);
 
-    const fadeLeadMs = Math.min(340, Math.floor(durationMs * 0.15));
-    const exitTimer = window.setTimeout(() => {
-      setExiting(true);
-    }, Math.max(0, durationMs - fadeLeadMs));
+    const minDisplayTimer = window.setTimeout(() => {
+      setMinDisplayElapsed(true);
+    }, Math.max(0, durationMs - fadeDurationMs));
 
+    const maxWaitTimer = window.setTimeout(() => {
+      setForceRelease(true);
+    }, Math.max(durationMs, durationMs - fadeDurationMs + maxExtraWaitMs));
+
+    return () => {
+      window.clearTimeout(minDisplayTimer);
+      window.clearTimeout(maxWaitTimer);
+    };
+  }, [mapId, durationMs, fadeDurationMs, maxExtraWaitMs]);
+
+  useEffect(() => {
+    if (exitStartedRef.current || completedRef.current) return;
+    if (!minDisplayElapsed) return;
+    if (!isBackgroundReady && !forceRelease) return;
+
+    exitStartedRef.current = true;
+    setExiting(true);
     const finishTimer = window.setTimeout(() => {
       if (!completedRef.current) {
         completedRef.current = true;
         onCompleteRef.current();
       }
-    }, durationMs);
+    }, fadeDurationMs);
 
     return () => {
-      window.clearTimeout(exitTimer);
       window.clearTimeout(finishTimer);
     };
-  }, [mapId, durationMs]);
+  }, [minDisplayElapsed, isBackgroundReady, forceRelease, fadeDurationMs]);
 
   const skyColor = hexToCss(mapDef.theme.skyHex);
   const wallColor = hexToCss(mapDef.theme.wallHex);
@@ -85,8 +114,8 @@ export const MapRevealOverlay: React.FC<MapRevealOverlayProps> = ({
       role="status"
       aria-live="polite"
       aria-label={`マップ決定: ${mapDef.nameJa}`}
-      className={`fixed inset-0 z-[76] overflow-hidden select-none bg-[#0d1724] transition-opacity duration-300 ${
-        exiting ? 'opacity-0' : 'opacity-100'
+      className={`fixed inset-0 z-[76] overflow-hidden select-none bg-[#0d1724] transition-opacity duration-400 ease-out ${
+        exiting ? 'pointer-events-none opacity-0' : 'opacity-100'
       }`}
     >
       {/* Per-map styled biome gradient fallback (always visible underneath; guarantees zero broken frame) */}

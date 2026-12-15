@@ -15,16 +15,17 @@ import { loadProgressionState, SPRAYS_CATALOG } from './game/progressionStore';
 import { audioEngine } from './game/audio';
 import type { TacticalGameEngine } from './game/engine';
 
-const AgentSelectOverlay = lazy(() =>
-  import('./components/AgentSelectOverlay').then((m) => ({ default: m.AgentSelectOverlay }))
-);
+const loadAgentSelectOverlay = () =>
+  import('./components/AgentSelectOverlay').then((m) => ({ default: m.AgentSelectOverlay }));
+const loadMatchIntroOverlay = () =>
+  import('./components/MatchIntroOverlay').then((m) => ({ default: m.MatchIntroOverlay }));
+
+const AgentSelectOverlay = lazy(loadAgentSelectOverlay);
 const BuyMenu = lazy(() => import('./components/BuyMenu').then((m) => ({ default: m.BuyMenu })));
 const LobbyOverlay = lazy(() =>
   import('./components/LobbyOverlay').then((m) => ({ default: m.LobbyOverlay }))
 );
-const MatchIntroOverlay = lazy(() =>
-  import('./components/MatchIntroOverlay').then((m) => ({ default: m.MatchIntroOverlay }))
-);
+const MatchIntroOverlay = lazy(loadMatchIntroOverlay);
 const MatchResultOverlay = lazy(() =>
   import('./components/MatchResultOverlay').then((m) => ({ default: m.MatchResultOverlay }))
 );
@@ -176,6 +177,7 @@ export default function App() {
     mode: GameMode;
     queueType?: MatchQueueType;
   } | null>(null);
+  const [agentSelectStageReady, setAgentSelectStageReady] = useState(false);
   const matchFoundLockRef = useRef(false);
   const matchFoundActionRef = useRef<(() => void) | null>(null);
   const pendingMapRevealMetaRef = useRef<{
@@ -199,6 +201,9 @@ export default function App() {
       matchFoundLockRef.current = true;
       matchFoundActionRef.current = onComplete;
       pendingMapRevealMetaRef.current = revealMeta ?? null;
+      // Preload Agent Select & Match Intro chunks right away so zero Suspense fallback ever flashes
+      void loadAgentSelectOverlay();
+      void loadMatchIntroOverlay();
       if (revealMeta && typeof Image !== 'undefined') {
         const splash = (MAPS_DATA[revealMeta.mapId] || MAPS_DATA.ascent).splashUrl;
         if (splash) {
@@ -215,23 +220,25 @@ export default function App() {
   const handleMatchFoundComplete = useCallback(() => {
     setMatchFoundActive(false);
     const revealMeta = pendingMapRevealMetaRef.current;
-    if (revealMeta) {
-      setMapRevealState(revealMeta);
-      return;
-    }
     const action = matchFoundActionRef.current;
     matchFoundActionRef.current = null;
+    if (revealMeta) {
+      // Show Map Reveal on top while immediately launching match, 3D map load, and Agent Select behind it!
+      setAgentSelectStageReady(false);
+      setMapRevealState(revealMeta);
+      engineRef.current?.setMapRevealHold(true);
+      action?.();
+      return;
+    }
     matchFoundLockRef.current = false;
     action?.();
   }, []);
 
   const handleMapRevealComplete = useCallback(() => {
-    const action = matchFoundActionRef.current;
-    matchFoundActionRef.current = null;
     pendingMapRevealMetaRef.current = null;
     matchFoundLockRef.current = false;
+    engineRef.current?.setMapRevealHold(false);
     setMapRevealState(null);
-    action?.();
   }, []);
 
   const [playCategory, setPlayCategory] = useState<'solo' | 'multiplayer'>('solo');
@@ -365,6 +372,7 @@ export default function App() {
   }, []);
 
   const engineInitPromiseRef = useRef<Promise<TacticalGameEngine | null> | null>(null);
+  const retryEngineInitRef = useRef<(() => Promise<TacticalGameEngine | null>) | null>(null);
 
   // Mount Three.js WebGL engine once (lazily loaded; paused out when Dev Preview Mode occupies viewport)
   useEffect(() => {
@@ -379,67 +387,91 @@ export default function App() {
     };
     window.addEventListener('beforeunload', onBeforeUnload);
 
-    const initPromise = import('./game/engine')
-      .then(({ TacticalGameEngine }) => {
-        if (disposed || !mountRef.current) return null;
-        const engine = new TacticalGameEngine(
-          mountRef.current,
-          (snapshot) => {
-            setHud(snapshot);
-          },
-          (chatMsg) => {
-            setChatMessages((prev) => [...prev.slice(-49), chatMsg]);
-          },
-          (snap, clientId) => {
-            roomSnapshotRef.current = snap;
-            setRoomSnapshot(snap);
-            setMyNetId(clientId);
-            setRoomConnectionError(null);
-          }
-        );
-        engine.setMultiplayerErrorCallbacks(
-          (message) => {
-            setRoomConnectionError(message);
-            if (!roomSnapshotRef.current) {
+    const loadEngineModuleWithRetry = async (maxAttempts = 3) => {
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          return await import('./game/engine');
+        } catch (err) {
+          lastErr = err;
+          if (disposed || attempt === maxAttempts - 1) throw lastErr;
+          await new Promise((resolve) => window.setTimeout(resolve, 250 * (attempt + 1)));
+        }
+      }
+      throw lastErr;
+    };
+
+    const startEngineInit = (): Promise<TacticalGameEngine | null> => {
+      const p = loadEngineModuleWithRetry(3)
+        .then(({ TacticalGameEngine }) => {
+          if (disposed || !mountRef.current) return null;
+          const engine = new TacticalGameEngine(
+            mountRef.current,
+            (snapshot) => {
+              setHud(snapshot);
+            },
+            (chatMsg) => {
+              setChatMessages((prev) => [...prev.slice(-49), chatMsg]);
+            },
+            (snap, clientId) => {
+              roomSnapshotRef.current = snap;
+              setRoomSnapshot(snap);
+              setMyNetId(clientId);
+              setRoomConnectionError(null);
+            }
+          );
+          engine.setMultiplayerErrorCallbacks(
+            (message) => {
+              setRoomConnectionError(message);
+              if (!roomSnapshotRef.current) {
+                engine.exitMatchToLobby();
+                setPlayCategory('solo');
+                setHasStarted(false);
+                setMenuOpen(true);
+              }
+            },
+            (reason) => {
+              setRoomConnectionError(reason);
+              roomSnapshotRef.current = null;
+              setRoomSnapshot(null);
+              setMyNetId(null);
+              setChatMessages([]);
+              setPauseMenuOpen(false);
+              setBuyMenuOpen(false);
               engine.exitMatchToLobby();
               setPlayCategory('solo');
               setHasStarted(false);
               setMenuOpen(true);
             }
-          },
-          (reason) => {
-            setRoomConnectionError(reason);
-            roomSnapshotRef.current = null;
-            setRoomSnapshot(null);
-            setMyNetId(null);
-            setChatMessages([]);
-            setPauseMenuOpen(false);
-            setBuyMenuOpen(false);
-            engine.exitMatchToLobby();
-            setPlayCategory('solo');
-            setHasStarted(false);
-            setMenuOpen(true);
+          );
+          engineInstance = engine;
+          engineRef.current = engine;
+          engine.updateSettings(initialSettingsRef.current);
+          engine.setPlayerIdentity({
+            userId: identityRef.current.userId,
+            playerName: identityRef.current.savedName,
+            playerTag: `${identityRef.current.savedName}#${identityRef.current.tag}`,
+          });
+          return engine;
+        })
+        .catch((err) => {
+          console.error('[App] Failed to load TacticalGameEngine:', err);
+          if (engineInitPromiseRef.current === p) {
+            engineInitPromiseRef.current = null;
           }
-        );
-        engineInstance = engine;
-        engineRef.current = engine;
-        engine.updateSettings(initialSettingsRef.current);
-        engine.setPlayerIdentity({
-          userId: identityRef.current.userId,
-          playerName: identityRef.current.savedName,
-          playerTag: `${identityRef.current.savedName}#${identityRef.current.tag}`,
+          return null;
         });
-        return engine;
-      })
-      .catch((err) => {
-        console.error('[App] Failed to load TacticalGameEngine:', err);
-        return null;
-      });
-    engineInitPromiseRef.current = initPromise;
+      engineInitPromiseRef.current = p;
+      return p;
+    };
+
+    retryEngineInitRef.current = startEngineInit;
+    void startEngineInit();
 
     return () => {
       disposed = true;
       engineInitPromiseRef.current = null;
+      retryEngineInitRef.current = null;
       window.removeEventListener('beforeunload', onBeforeUnload);
       if (activeHostedRoomCodeRef.current) {
         void unregisterOnlineCustomRoom(activeHostedRoomCodeRef.current);
@@ -454,6 +486,9 @@ export default function App() {
     if (engineRef.current) return engineRef.current;
     if (engineInitPromiseRef.current) {
       return await engineInitPromiseRef.current;
+    }
+    if (retryEngineInitRef.current) {
+      return await retryEngineInitRef.current();
     }
     return engineRef.current;
   }, []);
@@ -684,6 +719,15 @@ export default function App() {
     inAgentSelect,
   ]);
 
+  // Keep Agent Select countdown frozen while MapRevealOverlay is covering the screen (background preload)
+  useEffect(() => {
+    const held = Boolean(mapRevealState);
+    engineRef.current?.setMapRevealHold(held);
+    return () => {
+      if (held) engineRef.current?.setMapRevealHold(false);
+    };
+  }, [mapRevealState, hasStarted, hud?.phase]);
+
   // Hold Round 1 timers while 3D map loading or MatchIntroOverlay waits for all participants to be ready
   useEffect(() => {
     const introHeld = Boolean(
@@ -692,6 +736,7 @@ export default function App() {
         !menuOpen &&
         !inLobby &&
         !inAgentSelect &&
+        !mapRevealState &&
         !waitingForRoomNow &&
         !isMatchEnd &&
         (Boolean(hud.driveMapLoadingStatus) || Boolean(hud.roomLoadingHold) || matchIntroActive)
@@ -706,6 +751,7 @@ export default function App() {
     menuOpen,
     inLobby,
     inAgentSelect,
+    mapRevealState,
     waitingForRoomNow,
     isMatchEnd,
     matchIntroActive,
@@ -831,6 +877,8 @@ export default function App() {
     reportModalOpen,
   ]);
 
+  const isPlantingSpike = Boolean(hud?.actionLabel?.includes('設置'));
+
   // Global keyboard & mouse shortcuts synchronized with custom keybinds
   useEffect(() => {
     const kb = normalizeKeybinds(settings.keybinds);
@@ -878,6 +926,10 @@ export default function App() {
         }
       }
 
+      if (isPlantingSpike) {
+        return false;
+      }
+
       if (code === kb.scoreboard) {
         e.preventDefault();
         if (!menuOpen && !buyMenuOpen && !inLobby && !inAgentSelect && !settingsOpen) {
@@ -919,6 +971,7 @@ export default function App() {
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
 
       if (handleUiActionDown(e.code, e)) return;
+      if (isPlantingSpike) return;
 
       if (
         e.code === 'F2' &&
@@ -1079,6 +1132,7 @@ export default function App() {
     settingsOpen,
     socialOpen,
     soundManagerOpen,
+    isPlantingSpike,
     settings.keybinds,
   ]);
 
@@ -1707,7 +1761,11 @@ export default function App() {
     }
     matchFoundLockRef.current = false;
     matchFoundActionRef.current = null;
+    pendingMapRevealMetaRef.current = null;
     setMatchFoundActive(false);
+    setMapRevealState(null);
+    setAgentSelectStageReady(false);
+    engineRef.current?.setMapRevealHold(false);
     setMatchIntroActive(false);
     setMatchmakingStatus(null);
     engineRef.current?.exitMatchToLobby();
@@ -1956,12 +2014,14 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Valorant-Style Agent Select Phase */}
+      {/* Valorant-Style Agent Select Phase (mounts silently beneath MapRevealOverlay during background preload) */}
       {inAgentSelect && hud && !inLobby && !waitingForRoom && !hud.webglError && (
-        <Suspense fallback={OVERLAY_LOADING_FALLBACK}>
+        <Suspense fallback={mapRevealState ? null : OVERLAY_LOADING_FALLBACK}>
           <AgentSelectOverlay
             hud={hud}
             chatMessages={chatMessages}
+            isOccluded={Boolean(mapRevealState)}
+            onStageReady={() => setAgentSelectStageReady(true)}
             onSelectAgent={(agentId, lock) => {
               engineRef.current?.selectAgent(agentId, lock);
               if (lock) {
@@ -1983,6 +2043,7 @@ export default function App() {
         !menuOpen &&
         !inLobby &&
         !inAgentSelect &&
+        !mapRevealState &&
         !waitingForRoom &&
         !hud.webglError &&
         !isMatchEnd &&
@@ -2786,12 +2847,17 @@ export default function App() {
         />
       )}
 
-      {/* 4-Second Per-Map Splash Reveal Screen shown right after Match Found countdown before Agent Select */}
+      {/* 4-Second Per-Map Splash Reveal Screen shown right after Match Found countdown while Agent Select preloads seamlessly underneath */}
       {mapRevealState && (
         <MapRevealOverlay
           mapId={mapRevealState.mapId}
           mode={mapRevealState.mode}
           queueType={mapRevealState.queueType}
+          isBackgroundReady={
+            Boolean(hud?.webglError) ||
+            (inAgentSelect && agentSelectStageReady) ||
+            (hasStarted && !inAgentSelect && !waitingForRoom && hud !== null && hud.phase !== 'lobby')
+          }
           onComplete={handleMapRevealComplete}
         />
       )}

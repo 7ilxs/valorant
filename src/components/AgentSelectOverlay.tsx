@@ -31,6 +31,10 @@ interface AgentSelectOverlayProps {
   onSelectAgent: (agentId: AgentId, lock: boolean) => void;
   onSendChat: (text: string, channel: 'all' | 'team') => void;
   onOpenMenu: () => void;
+  /** True while MapRevealOverlay is still covering Agent Select during background preload */
+  isOccluded?: boolean;
+  /** Fires once the 3D stage and initial agent preview model are ready to display */
+  onStageReady?: () => void;
 }
 
 const ROLE_FILTERS = ['ALL', 'Initiator', 'Duelist', 'Sentinel', 'Controller'] as const;
@@ -127,6 +131,8 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
   onSelectAgent,
   onSendChat,
   onOpenMenu,
+  isOccluded = false,
+  onStageReady,
 }) => {
   const [roleFilter, setRoleFilter] = useState<RoleFilterType>('ALL');
   const [infoTab, setInfoTab] = useState<AgentInfoTab>('INFO');
@@ -198,7 +204,23 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     setRoleFilter(nextRole);
   };
 
+  const onStageReadyRef = useRef(onStageReady);
+  onStageReadyRef.current = onStageReady;
+  const stageReadyNotifiedRef = useRef(false);
+  const prevOccludedRef = useRef(isOccluded);
+
   useEffect(() => {
+    const wasOccluded = prevOccludedRef.current;
+    prevOccludedRef.current = isOccluded;
+    if (wasOccluded && !isOccluded && activeAgentBundleRef.current) {
+      dragYawRef.current.yaw = -0.22;
+      dragYawRef.current.targetYaw = -0.08;
+      activeAgentBundleRef.current.root.userData.selectFlourishRemain = 0.78;
+    }
+  }, [isOccluded]);
+
+  useEffect(() => {
+    if (isOccluded) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -208,7 +230,7 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [roleFilter]);
+  }, [roleFilter, isOccluded]);
 
   const scopeIdRef = useRef<string>(`agent-select-${++agentSelectScopeCounter}`);
 
@@ -480,12 +502,20 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
         if (!controller.signal.aborted) {
           setStageModelLoading(false);
           setStageModelError(false);
+          if (!stageReadyNotifiedRef.current) {
+            stageReadyNotifiedRef.current = true;
+            onStageReadyRef.current?.();
+          }
         }
       },
       onModelError: () => {
         if (!controller.signal.aborted) {
           setStageModelLoading(false);
           setStageModelError(true);
+          if (!stageReadyNotifiedRef.current) {
+            stageReadyNotifiedRef.current = true;
+            onStageReadyRef.current?.();
+          }
         }
       },
     });
@@ -494,6 +524,11 @@ const AgentSelectOverlayInner: React.FC<AgentSelectOverlayProps> = ({
     bundle.root.userData.selectFlourishRemain = 0.78;
     group.add(bundle.root);
     activeAgentBundleRef.current = bundle;
+
+    if (!needsModelStream && !stageReadyNotifiedRef.current) {
+      stageReadyNotifiedRef.current = true;
+      onStageReadyRef.current?.();
+    }
 
     return () => {
       controller.abort();

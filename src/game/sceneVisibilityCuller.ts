@@ -456,7 +456,7 @@ export class SceneVisibilityCuller {
       const radius = Math.hypot(hx, hy, hz);
       const isCollidable = obj.userData?.__isCollidable !== false;
       const isSmallDecor = !isCollidable && maxDim < 2.2;
-      const isHugeStructural = maxDim >= 36.0;
+      const isHugeStructural = maxDim >= 20.0;
 
       list.push({
         mesh: obj,
@@ -564,14 +564,14 @@ export class SceneVisibilityCuller {
 
     const smallCullDist =
       qualityLevel <= 0
-        ? 24
+        ? 34
         : qualityLevel === 1
-        ? 32
+        ? 46
         : qualityLevel === 2
-        ? 44
+        ? 60
         : qualityLevel === 3
-        ? 56
-        : 72;
+        ? 76
+        : 96;
     const smallCullDistSq = smallCullDist * smallCullDist;
     const shadowCastMaxDistSq = qualityLevel >= 4 ? 1296 : 900; // 36m ultra / 30m high
 

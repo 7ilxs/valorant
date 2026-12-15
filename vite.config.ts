@@ -39,6 +39,18 @@ export default defineConfig(({ command }) => {
         '@': path.resolve(rootDir, '.'),
       },
     },
+    optimizeDeps: {
+      include: [
+        'three',
+        'three/addons/utils/BufferGeometryUtils.js',
+        'three/addons/utils/SkeletonUtils.js',
+        'three/addons/loaders/GLTFLoader.js',
+        'three/addons/loaders/DRACOLoader.js',
+        'three/addons/loaders/STLLoader.js',
+        'three/addons/libs/meshopt_decoder.module.js',
+        'three/examples/jsm/environments/RoomEnvironment.js',
+      ],
+    },
     build: {
       rolldownOptions: {
         output: {

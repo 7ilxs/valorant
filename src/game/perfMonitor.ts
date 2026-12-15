@@ -9,18 +9,18 @@ const SORT_SCRATCH = new Float64Array(RING_CAPACITY);
 const QUALITY_STORAGE_KEY = 'rp_graphics_settings_v2';
 const LEGACY_QUALITY_STORAGE_KEY = 'rp_graphics_settings_v1';
 
-/** Target 60 FPS moving-average & asymmetric hysteresis tuning */
-const MOVING_AVG_WINDOW_MS = 1000;       // 直近1.0秒間の移動平均FPSを算出（応答性向上）
-const OUTLIER_FRAME_MAX_MS = 160;        // タブ非アクティブ復帰など極端なDeltaTimeのみ除外（重い実フレームは計測対象）
-const DOWNGRADE_FPS_THRESHOLD = 57.5;    // 60FPS目標: 平均57.5FPS未満でダウングレード
-const SEVERE_DROP_FPS_THRESHOLD = 46;    // 46FPS未満の深刻な低下時は即応・2段階ダウン
-const UPGRADE_FPS_THRESHOLD = 59.5;      // 安定した60FPS維持でのみアップグレード
-const DOWNGRADE_HOLD_SEC = 1.1;          // 品質低下判定時間（約1.1秒で素早く60FPS復帰）
-const SEVERE_DOWNGRADE_HOLD_SEC = 0.5;   // 深刻な低下時は0.5秒で即応ダウン
-const UPGRADE_HOLD_SEC = 7.5;            // 品質上昇判定時間（ピンポン防止で長め）
-const DOWNGRADE_COOLDOWN_MS = 950;
-const UPGRADE_COOLDOWN_MS = 4500;
-const DYNAMIC_RES_STEPS = [1.0, 0.86, 0.74, 0.64, 0.56] as const;
+/** Target 60 FPS moving-average & stable asymmetric hysteresis tuning (prevents blurry res thrashing) */
+const MOVING_AVG_WINDOW_MS = 1600;       // 直近1.6秒間の安定した移動平均FPSを算出
+const OUTLIER_FRAME_MAX_MS = 160;        // タブ非アクティブ復帰など極端なDeltaTimeのみ除外
+const DOWNGRADE_FPS_THRESHOLD = 55.0;    // 60FPS目標: 継続的に55FPS未満のときのみ段階ダウン
+const SEVERE_DROP_FPS_THRESHOLD = 42;    // 42FPS未満の深刻な低下時のみ素早くダウン
+const UPGRADE_FPS_THRESHOLD = 59.2;      // 安定した60FPS維持でのみアップグレード
+const DOWNGRADE_HOLD_SEC = 2.0;          // 一時的なスパイクで画質が揺れないよう2.0秒継続を確認
+const SEVERE_DOWNGRADE_HOLD_SEC = 0.9;   // 深刻な低下時は0.9秒で応答
+const UPGRADE_HOLD_SEC = 9.0;            // 品質上昇判定時間（ピンポン防止で長め）
+const DOWNGRADE_COOLDOWN_MS = 3200;
+const UPGRADE_COOLDOWN_MS = 7500;
+const DYNAMIC_RES_STEPS = [1.0, 0.94, 0.88] as const;
 
 export interface SavedGraphicsPrefs {
   graphicsQuality: GraphicsQuality;
@@ -208,19 +208,20 @@ export class PerformanceAndAutoQualityController {
     const upgradeFps = isSoftwareGl ? 42 : UPGRADE_FPS_THRESHOLD;
 
     const canDowngrade = curIdx > 0 || this.dynamicResStepIdx < maxDrsIdx;
-    const canUpgrade = this.dynamicResStepIdx > 0 || curIdx < this.levels.length - 1;
+    // In AUTO mode, cap automatic upgrades at Level 3 ('high') so AUTO never toggles heavy
+    // Ultra shadow maps mid-match (which triggers full-scene shader recompilation stutters).
+    const maxAutoIdx = this.levels.indexOf('high');
+    const canUpgrade = this.dynamicResStepIdx > 0 || curIdx < maxAutoIdx;
 
     if (avgFps < downgradeFps && canDowngrade) {
       if (nowMs - this.lastQualityChangeMs < DOWNGRADE_COOLDOWN_MS) return null;
       const isSevere = avgFps < severeFps;
-      this.lowPerfStreakSec += dtSec * (isSevere ? 1.6 : 1.0);
+      this.lowPerfStreakSec += dtSec * (isSevere ? 1.4 : 1.0);
       this.highPerfStreakSec = 0;
       const requiredHold = isSevere ? SEVERE_DOWNGRADE_HOLD_SEC : DOWNGRADE_HOLD_SEC;
       if (this.lowPerfStreakSec >= requiredHold) {
         if (curIdx > 0) {
-          // Drop 2 tiers at once on severe FPS drops so heavy scenes reach 60 FPS immediately
-          const stepDown = isSevere && curIdx >= 2 ? 2 : 1;
-          this.effectiveQuality = this.levels[Math.max(0, curIdx - stepDown)];
+          this.effectiveQuality = this.levels[Math.max(0, curIdx - 1)];
         } else if (this.dynamicResStepIdx < maxDrsIdx) {
           this.dynamicResStepIdx = Math.min(maxDrsIdx, this.dynamicResStepIdx + 1);
         }
@@ -241,7 +242,7 @@ export class PerformanceAndAutoQualityController {
       if (this.highPerfStreakSec >= UPGRADE_HOLD_SEC) {
         if (this.dynamicResStepIdx > 0) {
           this.dynamicResStepIdx--;
-        } else if (curIdx < this.levels.length - 1) {
+        } else if (curIdx < maxAutoIdx) {
           this.effectiveQuality = this.levels[curIdx + 1];
         }
         this.lastQualityChangeMs = nowMs;
