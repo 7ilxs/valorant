@@ -135,35 +135,70 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
       ? 'STANDARD'
       : 'SWIFTPLAY';
 
-  // Prewarm selected match agents cleanly to eliminate initial round stutter
-  useEffect(() => {
-    const uniqueAgents = Array.from(
+  const prewarmCompletedMapRef = useRef<string | null>(null);
+  const uniqueAgentsKey = useMemo(() => {
+    const ids = Array.from(
       new Set(hud.scoreboard.map((p) => p.agentId).filter(Boolean))
-    ) as AgentId[];
-    if (uniqueAgents.length === 0) {
+    ).sort();
+    return ids.join(',');
+  }, [hud.scoreboard]);
+
+  // Prewarm selected match agents cleanly with strict timeouts so heavy/stalled assets can never freeze loading
+  useEffect(() => {
+    if (prewarmCompletedMapRef.current === hud.mapId) {
       setPrewarmPct(100);
       return;
     }
+    const uniqueAgents = (uniqueAgentsKey ? uniqueAgentsKey.split(',') : []) as AgentId[];
+    // Heavy external custom GLB ('oishi', ~15MB) streams on demand in background instead of blocking match start
+    const blockingAgents = uniqueAgents.filter((agId) => agId !== 'oishi');
+    if (blockingAgents.length === 0) {
+      prewarmCompletedMapRef.current = hud.mapId;
+      setPrewarmPct(100);
+      return;
+    }
+
     const ctrl = new AbortController();
     let cancelled = false;
+    const hardSafetyTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      prewarmCompletedMapRef.current = hud.mapId;
+      setPrewarmPct(100);
+      ctrl.abort();
+    }, 8000);
+
     const run = async () => {
       let done = 0;
-      for (const agId of uniqueAgents) {
+      for (const agId of blockingAgents) {
         if (cancelled || ctrl.signal.aborted) break;
-        await prewarmAgentAssets(agId, AssetPriority.HIGH, ctrl.signal).catch(() => {});
+        let agentTimer: number | null = null;
+        try {
+          await Promise.race([
+            prewarmAgentAssets(agId, AssetPriority.HIGH, ctrl.signal).catch(() => {}),
+            new Promise<void>((resolve) => {
+              agentTimer = window.setTimeout(resolve, 2500);
+            }),
+          ]);
+        } finally {
+          if (agentTimer !== null) window.clearTimeout(agentTimer);
+        }
         done += 1;
         if (!cancelled) {
-          setPrewarmPct(Math.round(35 + (done / uniqueAgents.length) * 65));
+          setPrewarmPct(Math.round(35 + (done / blockingAgents.length) * 65));
         }
       }
-      if (!cancelled) setPrewarmPct(100);
+      if (!cancelled) {
+        prewarmCompletedMapRef.current = hud.mapId;
+        setPrewarmPct(100);
+      }
     };
     void run();
     return () => {
       cancelled = true;
+      window.clearTimeout(hardSafetyTimer);
       ctrl.abort();
     };
-  }, [hud.mapId, hud.scoreboard.length]);
+  }, [hud.mapId, uniqueAgentsKey]);
 
   // Track elapsed loading time to enforce minimum 10s display
   useEffect(() => {
@@ -179,12 +214,21 @@ const MatchIntroOverlayInner: React.FC<MatchIntroOverlayProps> = ({
 
   const localReady = !isLoadingMap && prewarmPct >= 100;
 
-  // Notify multiplayer host immediately once this client finishes loading map & agent assets
+  // Notify multiplayer host immediately once this client finishes loading map & agent assets,
+  // and periodically re-send while roomLoadingHold remains active so dropped/early ready signals never stall the lobby.
   useEffect(() => {
-    if (!localReady || reportedLocalReadyRef.current) return;
-    reportedLocalReadyRef.current = true;
+    if (!localReady) return;
+    if (!reportedLocalReadyRef.current) {
+      reportedLocalReadyRef.current = true;
+      onLocalReady?.();
+    }
+    if (!hud.isMultiplayer || !hud.roomLoadingHold) return;
     onLocalReady?.();
-  }, [localReady, onLocalReady]);
+    const retryTimer = window.setInterval(() => {
+      onLocalReady?.();
+    }, 1500);
+    return () => window.clearInterval(retryTimer);
+  }, [localReady, hud.isMultiplayer, hud.roomLoadingHold, onLocalReady]);
 
   // All players are ready when local assets are loaded AND (in multiplayer) host has released loadingHold
   const allPlayersReady = localReady && (!hud.isMultiplayer || !hud.roomLoadingHold);

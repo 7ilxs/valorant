@@ -161,6 +161,14 @@ import {
   getWeaponSkinTheme,
   getWeaponSkinTracerColor,
 } from './weaponSkinsData';
+import {
+  CHAMBER_TRACER_COLORS,
+  isSuppressedNoTracerWeapon,
+  resolveChamberAbilityTracerProfile,
+  resolveWeaponTracerProfile,
+  shouldShowWeaponTracer,
+  type BulletTracerVisualProfile,
+} from './tracerPolicy';
 import { TacticalNetClient } from './netClient';
 import type { HostArenaAdapter } from './peerMatchTransport';
 import type {
@@ -641,6 +649,7 @@ interface ActorEntity {
   deathFallProgress?: number;
   deathFallDir?: number;
   ultPoints?: number;
+  ultFormTimer?: number;
   damageDealt?: number;
   firstKills?: number;
   firstDeaths?: number;
@@ -1761,6 +1770,7 @@ export class TacticalGameEngine {
     this.contextLost = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.frameId = 0;
     this.unlockPointer();
     this.webglError =
       'WebGLコンテキストが失われました。自動復旧を待機中、または下のボタンから3Dレンダリングを再初期化できます。';
@@ -1777,6 +1787,9 @@ export class TacticalGameEngine {
       if (this.scene) {
         this.scene.environment = this.studioEnv.envMap;
       }
+      if (this.viewModelScene) {
+        this.viewModelScene.environment = this.studioEnv.envMap;
+      }
       this.textures?.markNeedsUpdate();
       markScopedTextureCacheNeedsUpdate('match');
       markWeaponSkinScopeTexturesNeedsUpdate('match');
@@ -1784,6 +1797,7 @@ export class TacticalGameEngine {
         markSceneResourcesNeedsUpdate(this.scene);
       }
       this.applyGraphicsQuality(this.settings.graphicsQuality || 'auto');
+      this.ensureDriveMapLoadedForActiveMatch();
       this.lastTime = performance.now();
       this.startLoop();
     } catch (err) {
@@ -1996,6 +2010,7 @@ export class TacticalGameEngine {
     this.renderPaused = paused;
     if (!paused) {
       this.lastTime = performance.now();
+      this.ensureLoopRunning();
     }
   }
 
@@ -2004,6 +2019,7 @@ export class TacticalGameEngine {
     this.introHold = held;
     if (!held) {
       this.lastTime = performance.now();
+      this.ensureLoopRunning();
     }
   }
 
@@ -2025,6 +2041,7 @@ export class TacticalGameEngine {
     if (this.disposed) return false;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.frameId = 0;
 
     if (this.renderer) {
       this.detachCanvasContextListeners(this.renderer.domElement);
@@ -2081,6 +2098,7 @@ export class TacticalGameEngine {
 
     this.applyGraphicsQuality(this.settings.graphicsQuality || 'auto');
     this.applyBiomeLightingForMap(this.currentMapId);
+    this.ensureDriveMapLoadedForActiveMatch();
     this.lastTime = performance.now();
     this.startLoop();
     this.emitHud();
@@ -2897,129 +2915,184 @@ export class TacticalGameEngine {
     }
   }
 
+  private syncCameraToPlayerPose() {
+    if (!this.camera) return;
+    if (
+      !Number.isFinite(this.playerPos.x) ||
+      !Number.isFinite(this.playerPos.y) ||
+      !Number.isFinite(this.playerPos.z)
+    ) {
+      this.playerPos.set(0, 0.2, 0);
+    }
+    this.camera.position.set(
+      this.playerPos.x,
+      this.playerPos.y + this.eyeHeight,
+      this.playerPos.z
+    );
+    _euler.set(
+      THREE.MathUtils.clamp(this.playerPitch, -Math.PI * 0.48, Math.PI * 0.48),
+      this.playerYaw,
+      0,
+      'YXZ'
+    );
+    this.camera.quaternion.setFromEuler(_euler);
+    if (this.viewModelCamera) {
+      this.viewModelCamera.position.copy(this.camera.position);
+      this.viewModelCamera.quaternion.copy(this.camera.quaternion);
+      this.viewModelCamera.updateMatrixWorld();
+    }
+  }
+
   private applyDriveArenaToMap(arena: DriveMapArena) {
-    this.disposeDriveArena();
-    this.driveArena = arena;
-    this.driveMapLoadingStatus = null;
-    this.driveMapLoadingProgress = null;
-    this.driveMapError = null;
-    if (this.map) {
-      // Hide procedural fallback boxes — render the real 3D .glb map architecture!
-      this.map.group.visible = false;
-      this.map.attackerSpawns = arena.meta.attackerSpawns.map(
-        (s) => new THREE.Vector3(s.x, s.y, s.z)
-      );
-      this.map.defenderSpawns = arena.meta.defenderSpawns.map(
-        (s) => new THREE.Vector3(s.x, s.y, s.z)
-      );
-      this.map.deathmatchSpawns = arena.meta.deathmatchSpawns.map(
-        (s) => new THREE.Vector3(s.x, s.y, s.z)
-      );
-      this.map.sites = arena.meta.sites.map((s) => ({
-        id: s.id,
-        name: s.label || `SITE ${s.id}`,
-        x: s.x,
-        z: s.z,
-        w: s.radius * 2,
-        d: s.radius * 2,
-        radius: s.radius,
-        plantRects: s.plantRects,
-        plantOutline: s.plantOutline,
-      }));
-      this.map.waypoints = arena.meta.waypoints.map((w) => ({
-        id: w.id,
-        x: w.x,
-        z: w.z,
-        neighbors: w.neighbors,
-      }));
-      this.map.teleporters = arena.teleporters ?? getDriveMapTeleporters(this.currentMapId);
-      this.map.ropes = arena.ropes ?? getDriveMapRopes(this.currentMapId);
-    }
-    this.activeRope = null;
-    this.ropeCooldown = 0;
-    this.applyBiomeLightingForMap(this.currentMapId);
-    this.syncVisualGuides();
-    if (arena.buyBarriersGroup) {
-      arena.buyBarriersGroup.visible = this.mode === 'tactical' && this.phase === 'buy';
-    }
-    this.scene.add(arena.group);
-    this.visibilityCuller.rebuildFromRoot(arena.group);
-    globalMapMarkerRegistry.syncWithRealArena(this.currentMapId, arena.meta);
-    globalMapMarkerRegistry.attachScene(this.scene, this.currentMapId);
-
-    if (this.spikeState === 'planted' || this.spikeState === 'dropped') {
-      const groundY = this.resolveSpikeGroundY(this.spikePos.x, this.spikePos.y, this.spikePos.z);
-      this.spikePos.y = groundY;
-      this.spikeMesh.position.copy(this.spikePos);
-    }
-
-    // Ensure shadows refresh cleanly over the newly mounted GLB architecture
-    if (this.renderer && this.sunLight) {
-      this.renderer.shadowMap.needsUpdate = true;
-    }
-
-    // Reposition player & bots cleanly onto validated, wall-free, spaced 3D GLB spawns
-    if (!this.isMultiplayer && (this.phase === 'buy' || this.phase === 'combat')) {
-      if (this.mode === 'practice') {
-        const spCand = this.map.attackerSpawns[1] || this.map.attackerSpawns[0] || new THREE.Vector3(0, 0, 20);
-        const safePlayer = this.resolveSafeArenaSpawn(spCand, [], 1.5);
-        this.playerPos.copy(safePlayer);
-        this.lastSafePlayerPos.copy(safePlayer);
-        this.hasLastSafePlayerPos = true;
-        this.playerVel.set(0, 0, 0);
-        this.practiceOriginPos.copy(safePlayer);
-        const defRef = this.map.defenderSpawns[0] || new THREE.Vector3(0, 0, 0);
-        this.playerYaw = Math.atan2(-(defRef.x - this.playerPos.x), -(defRef.z - this.playerPos.z));
-        this.practiceForwardDir.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
-        this.rebuildPracticeBots();
-      } else {
-        this.snapEntitiesToCurrentSpawns();
+    try {
+      this.disposeDriveArena();
+      this.driveArena = arena;
+      if (this.map) {
+        // Hide procedural fallback boxes — render the real 3D .glb map architecture!
+        this.map.group.visible = false;
+        this.map.attackerSpawns = arena.meta.attackerSpawns.map(
+          (s) => new THREE.Vector3(s.x, s.y, s.z)
+        );
+        this.map.defenderSpawns = arena.meta.defenderSpawns.map(
+          (s) => new THREE.Vector3(s.x, s.y, s.z)
+        );
+        this.map.deathmatchSpawns = arena.meta.deathmatchSpawns.map(
+          (s) => new THREE.Vector3(s.x, s.y, s.z)
+        );
+        this.map.sites = arena.meta.sites.map((s) => ({
+          id: s.id,
+          name: s.label || `SITE ${s.id}`,
+          x: s.x,
+          z: s.z,
+          w: s.radius * 2,
+          d: s.radius * 2,
+          radius: s.radius,
+          plantRects: s.plantRects,
+          plantOutline: s.plantOutline,
+        }));
+        this.map.waypoints = arena.meta.waypoints.map((w) => ({
+          id: w.id,
+          x: w.x,
+          z: w.z,
+          neighbors: w.neighbors,
+        }));
+        this.map.teleporters = arena.teleporters ?? getDriveMapTeleporters(this.currentMapId);
+        this.map.ropes = arena.ropes ?? getDriveMapRopes(this.currentMapId);
       }
-    } else if (this.isMultiplayer) {
-      // Push live 3D arena physics & validated spawns to the P2P host transport (re-snaps all bots/players on host!)
-      this.netClient?.setHostArenaAdapter(this.buildHostArenaAdapter());
+      this.activeRope = null;
+      this.ropeCooldown = 0;
+      this.applyBiomeLightingForMap(this.currentMapId);
+      this.syncVisualGuides();
+      if (arena.buyBarriersGroup) {
+        arena.buyBarriersGroup.visible = this.mode === 'tactical' && this.phase === 'buy';
+      }
+      this.scene.add(arena.group);
+      this.visibilityCuller.rebuildFromRoot(arena.group);
+      globalMapMarkerRegistry.syncWithRealArena(this.currentMapId, arena.meta);
+      globalMapMarkerRegistry.attachScene(this.scene, this.currentMapId);
 
-      if (this.phase === 'buy' || this.phase === 'combat') {
-        const occupied = this.actors.filter((a) => a.alive).map((a) => ({ x: a.pos.x, y: a.pos.y, z: a.pos.z }));
-        const teamSpawns =
-          this.mode === 'deathmatch' && this.map.deathmatchSpawns.length > 0
-            ? this.map.deathmatchSpawns
-            : this.playerTeam === 'attackers'
-            ? this.map.attackerSpawns
-            : this.map.defenderSpawns;
-        const primarySpawn = teamSpawns[0];
-        const tooFarFromTeamSpawnInBuy =
-          this.phase === 'buy' &&
-          this.mode === 'tactical' &&
-          primarySpawn &&
-          Math.hypot(this.playerPos.x - primarySpawn.x, this.playerPos.z - primarySpawn.z) > 16;
-        const spawnCandidate = tooFarFromTeamSpawnInBuy && primarySpawn ? primarySpawn : this.playerPos;
-        const safe = this.resolveSafeArenaSpawn(spawnCandidate, occupied, 1.5);
-        this.playerPos.copy(safe);
-        this.lastSafePlayerPos.copy(safe);
-        this.hasLastSafePlayerPos = true;
-        this.playerVel.set(0, 0, 0);
-        if (tooFarFromTeamSpawnInBuy && this.mode === 'tactical') {
-          const oppRef =
-            this.playerTeam === 'attackers' ? this.map.defenderSpawns[0] : this.map.attackerSpawns[0];
-          if (oppRef) {
-            this.playerYaw = Math.atan2(-(oppRef.x - safe.x), -(oppRef.z - safe.z));
-          }
+      if (this.spikeState === 'planted' || this.spikeState === 'dropped') {
+        const groundY = this.resolveSpikeGroundY(this.spikePos.x, this.spikePos.y, this.spikePos.z);
+        this.spikePos.y = groundY;
+        this.spikeMesh.position.copy(this.spikePos);
+      }
+
+      // Ensure shadows refresh cleanly over the newly mounted GLB architecture
+      if (this.renderer && this.sunLight) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+
+      // Clear loading status ONLY after the 3D arena group is safely mounted in the scene
+      this.driveMapLoadingStatus = null;
+      this.driveMapLoadingProgress = null;
+      this.driveMapError = null;
+
+      // Reposition player & bots cleanly onto validated, wall-free, spaced 3D GLB spawns
+      if (!this.isMultiplayer && (this.phase === 'buy' || this.phase === 'combat')) {
+        if (this.mode === 'practice') {
+          const spCand = this.map.attackerSpawns[1] || this.map.attackerSpawns[0] || new THREE.Vector3(0, 0, 20);
+          const safePlayer = this.resolveSafeArenaSpawn(spCand, [], 1.5);
+          this.playerPos.copy(safePlayer);
+          this.lastSafePlayerPos.copy(safePlayer);
+          this.hasLastSafePlayerPos = true;
+          this.playerVel.set(0, 0, 0);
+          this.practiceOriginPos.copy(safePlayer);
+          const defRef = this.map.defenderSpawns[0] || new THREE.Vector3(0, 0, 0);
+          this.playerYaw = Math.atan2(-(defRef.x - this.playerPos.x), -(defRef.z - this.playerPos.z));
+          this.practiceForwardDir.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+          this.rebuildPracticeBots();
+        } else {
+          this.snapEntitiesToCurrentSpawns();
         }
-        this.netClient?.send({
-          type: 'player:move',
-          x: this.playerPos.x,
-          y: this.playerPos.y,
-          z: this.playerPos.z,
-          yaw: this.playerYaw,
-          pitch: this.playerPitch,
-          crouching: this.isActionHeld('crouch'),
-          walkPhase: 0,
-          weaponId: this.getCurrentWeaponId(),
-        });
+        this.syncCameraToPlayerPose();
+      } else if (this.isMultiplayer) {
+        // Push live 3D arena physics & validated spawns to the P2P host transport (re-snaps all bots/players on host!)
+        this.netClient?.setHostArenaAdapter(this.buildHostArenaAdapter());
+
+        if (this.phase === 'buy' || this.phase === 'combat') {
+          const occupied = this.actors.filter((a) => a.alive).map((a) => ({ x: a.pos.x, y: a.pos.y, z: a.pos.z }));
+          const teamSpawns =
+            this.mode === 'deathmatch' && this.map.deathmatchSpawns.length > 0
+              ? this.map.deathmatchSpawns
+              : this.playerTeam === 'attackers'
+              ? this.map.attackerSpawns
+              : this.map.defenderSpawns;
+          const primarySpawn = teamSpawns[0];
+          const currentFloorY = arena.physics.getGroundHeight(
+            this.playerPos.x,
+            this.playerPos.z,
+            this.playerPos.y + 1.2,
+            3.5
+          );
+          const inPlayable =
+            currentFloorY !== null &&
+            arena.physics.isPointInPlayableArea(this.playerPos.x, this.playerPos.z, 2.0);
+          const needsTeamSpawnSnap =
+            Boolean(primarySpawn) &&
+            (!inPlayable ||
+              (this.phase === 'buy' &&
+                this.mode === 'tactical' &&
+                Math.hypot(this.playerPos.x - primarySpawn.x, this.playerPos.z - primarySpawn.z) > 12));
+          const spawnCandidate = needsTeamSpawnSnap && primarySpawn ? primarySpawn : this.playerPos;
+          const safe = this.resolveSafeArenaSpawn(spawnCandidate, occupied, 1.5);
+          this.playerPos.copy(safe);
+          this.lastSafePlayerPos.copy(safe);
+          this.hasLastSafePlayerPos = true;
+          this.playerVel.set(0, 0, 0);
+          if (needsTeamSpawnSnap && this.mode === 'tactical') {
+            const oppRef =
+              this.playerTeam === 'attackers' ? this.map.defenderSpawns[0] : this.map.attackerSpawns[0];
+            if (oppRef) {
+              this.playerYaw = Math.atan2(-(oppRef.x - safe.x), -(oppRef.z - safe.z));
+            }
+          }
+          this.syncCameraToPlayerPose();
+          this.netClient?.send({
+            type: 'player:move',
+            x: this.playerPos.x,
+            y: this.playerPos.y,
+            z: this.playerPos.z,
+            yaw: this.playerYaw,
+            pitch: this.playerPitch,
+            crouching: this.isActionHeld('crouch'),
+            walkPhase: 0,
+            weaponId: this.getCurrentWeaponId(),
+          });
+        }
       }
+      this.emitHud();
+    } catch (err) {
+      console.error('[engine] Failed to mount 3D arena into scene:', err);
+      this.disposeDriveArena();
+      this.driveMapLoadingStatus = null;
+      this.driveMapLoadingProgress = null;
+      this.driveMapError = {
+        url: arena.meta?.glbUrl || `${import.meta.env.BASE_URL || '/'}models/maps/drive_${this.currentMapId}.glb`,
+        status: null,
+        detail: err instanceof Error ? err.message : '3Dマップのシーン構築に失敗しました',
+      };
+      this.emitHud();
     }
-    this.emitHud();
   }
 
   /**
@@ -3213,8 +3286,21 @@ export class TacticalGameEngine {
     });
   }
 
+  public ensureDriveMapLoadedForActiveMatch() {
+    if (this.disposed || this.contextLost || !this.renderer) return;
+    if (this.phase === 'lobby' || this.phase === 'matchEnd') return;
+    if (
+      DRIVE_GLB_MAP_IDS.has(this.currentMapId) &&
+      !this.driveArena &&
+      this.driveMapLoadingStatus === null &&
+      this.driveMapError === null
+    ) {
+      this.loadDrive3DMapForCurrent(this.currentMapId);
+    }
+  }
+
   private loadDrive3DMapForCurrent(mapId: MapId) {
-    if (!this.renderer || typeof window === 'undefined') return;
+    if (!this.renderer || this.contextLost || typeof window === 'undefined') return;
     this.hasLastSafePlayerPos = false;
     const token = ++this.driveMapLoadToken;
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
@@ -3225,7 +3311,7 @@ export class TacticalGameEngine {
     this.driveMapError = null;
 
     if (hasBundledGlb) {
-      // Pre-bundled .glb maps (Ascent, Bind): load directly with full progress bar
+      // Pre-bundled .glb maps: load directly with full progress bar
       if (this.map) this.map.group.visible = false;
       this.driveMapLoadingProgress = 0;
       this.driveMapLoadingStatus = `3Dマップ (${mapId.toUpperCase()}) を読み込み中... 0%`;
@@ -3236,44 +3322,59 @@ export class TacticalGameEngine {
         this.driveMapLoadingStatus = msg;
         this.driveMapLoadingProgress = Math.max(0, Math.min(100, Math.round(percent)));
         this.emitHud();
-      }).then(({ arena, error }) => {
-        if (token !== this.driveMapLoadToken || this.disposed) {
-          arena?.dispose();
-          return;
-        }
-        if (arena) {
-          this.applyDriveArenaToMap(arena);
-        } else {
+      })
+        .then(({ arena, error }) => {
+          if (token !== this.driveMapLoadToken || this.disposed) {
+            arena?.dispose();
+            return;
+          }
+          if (arena) {
+            this.applyDriveArenaToMap(arena);
+          } else {
+            this.driveMapLoadingStatus = null;
+            this.driveMapLoadingProgress = null;
+            this.driveMapError = error ?? {
+              url: `${import.meta.env.BASE_URL || '/'}models/maps/drive_${mapId}.glb`,
+              status: null,
+              detail: '3Dマップモデルのデコードに失敗しました',
+            };
+            console.error('[engine] 3D GLB map load failed:', this.driveMapError);
+            this.emitHud();
+          }
+        })
+        .catch((err) => {
+          if (token !== this.driveMapLoadToken || this.disposed) return;
           this.driveMapLoadingStatus = null;
           this.driveMapLoadingProgress = null;
-          this.driveMapError = error ?? {
+          this.driveMapError = {
             url: `${import.meta.env.BASE_URL || '/'}models/maps/drive_${mapId}.glb`,
             status: null,
-            detail: '3Dマップモデルのデコードに失敗しました',
+            detail: err instanceof Error ? err.message : '3Dマップの読み込み中に予期しないエラーが発生しました',
           };
-          console.error('[engine] 3D GLB map load failed:', this.driveMapError);
+          console.error('[engine] Uncaught 3D GLB map load rejection:', err);
           this.emitHud();
-        }
-      });
+        });
       return;
     }
 
-    // All other AimPro / VALORANT 3D maps (Split, Haven, Lotus, Sunset, Abyss, Corrode, Summit, Icebox, Breeze, Fracture, Pearl):
-    // 1) Make the fast 3D arena immediately playable (ValTrainer or upgraded procedural map) so gameplay never stalls.
-    // 2) Simultaneously stream/compile the full textured 3D .glb map in the background and hot-swap seamlessly once ready!
+    // All other AimPro / VALORANT 3D maps:
     let fullGlbApplied = false;
 
     if (isValTrainerMap) {
       if (this.map) this.map.group.visible = true;
-      loadValTrainerCombatArena(mapId, maxAniso, this.isSoftwareGl).then((arena) => {
-        if (token !== this.driveMapLoadToken || this.disposed || fullGlbApplied) {
-          arena?.dispose();
-          return;
-        }
-        if (arena) {
-          this.applyDriveArenaToMap(arena);
-        }
-      });
+      loadValTrainerCombatArena(mapId, maxAniso, this.isSoftwareGl)
+        .then((arena) => {
+          if (token !== this.driveMapLoadToken || this.disposed || fullGlbApplied) {
+            arena?.dispose();
+            return;
+          }
+          if (arena) {
+            this.applyDriveArenaToMap(arena);
+          }
+        })
+        .catch((err) => {
+          console.warn('[engine] ValTrainer arena load failed:', err);
+        });
     } else if (this.map) {
       this.map.group.visible = true;
     }
@@ -3284,16 +3385,20 @@ export class TacticalGameEngine {
     this.emitHud();
 
     if (hasOnDemandGlb) {
-      loadDriveMapArena(mapId, maxAniso, this.isSoftwareGl).then(({ arena }) => {
-        if (token !== this.driveMapLoadToken || this.disposed) {
-          arena?.dispose();
-          return;
-        }
-        if (arena) {
-          fullGlbApplied = true;
-          this.applyDriveArenaToMap(arena);
-        }
-      });
+      loadDriveMapArena(mapId, maxAniso, this.isSoftwareGl)
+        .then(({ arena }) => {
+          if (token !== this.driveMapLoadToken || this.disposed) {
+            arena?.dispose();
+            return;
+          }
+          if (arena) {
+            fullGlbApplied = true;
+            this.applyDriveArenaToMap(arena);
+          }
+        })
+        .catch((err) => {
+          console.warn('[engine] Background GLB stream failed:', err);
+        });
     }
   }
 
@@ -3835,11 +3940,13 @@ export class TacticalGameEngine {
       origin
     );
     const endPt = origin.clone().addScaledVector(aimDir, Math.min(dist + 2.5, 42));
-    this.spawnTracer(tracerOrigin, endPt, 0xff9466, {
-      silenced: bot.weaponId === 'phantom' || bot.weaponId === 'spectre' || bot.weaponId === 'ghost',
-      sniper: bot.weaponId === 'operator' || bot.weaponId === 'outlaw' || bot.weaponId === 'marshal',
-      enemy: true,
-    });
+    const practiceTracerProfile = resolveWeaponTracerProfile(bot.weaponId, { enemy: true });
+    if (practiceTracerProfile.enabled) {
+      this.spawnTracer(tracerOrigin, endPt, practiceTracerProfile.colorHex, {
+        profile: practiceTracerProfile,
+        enemy: true,
+      });
+    }
 
     if (!cfg.godMode && this.playerAlive) {
       const diff = cfg.difficulty ?? 'medium';
@@ -4133,10 +4240,7 @@ export class TacticalGameEngine {
         const end = new THREE.Vector3(msg.endPoint.x, msg.endPoint.y, msg.endPoint.z);
         const dist = this.camera.position.distanceTo(start);
         audioEngine.playGunshot(msg.weaponId, dist, this.computeStereoPan(start), false, start);
-        const isSilenced =
-          msg.weaponId === 'phantom' || msg.weaponId === 'spectre' || msg.weaponId === 'ghost';
-        const isSniper =
-          msg.weaponId === 'operator' || msg.weaponId === 'outlaw' || msg.weaponId === 'marshal';
+        const remoteTracerProfile = resolveWeaponTracerProfile(msg.weaponId);
         // Trigger smooth shooting recoil animation + 3P volumetric muzzle flash on the firing remote actor
         let shooter: ActorEntity | null = null;
         let bestDist = 2.4;
@@ -4161,10 +4265,11 @@ export class TacticalGameEngine {
           }
         }
         this.triggerWorldMuzzleLight(flashPos, msg.weaponId);
-        this.spawnTracer(flashPos, end, isSniper ? 0xfff4d6 : 0xffcb78, {
-          silenced: isSilenced,
-          sniper: isSniper,
-        });
+        if (remoteTracerProfile.enabled) {
+          this.spawnTracer(flashPos, end, remoteTracerProfile.colorHex, {
+            profile: remoteTracerProfile,
+          });
+        }
         // Remote 3D muzzle smoke puff
         const shotDir = end.clone().sub(flashPos).normalize();
         this.ballisticFx?.spawnMuzzleSmokePuff(flashPos, shotDir, this.camera.position);
@@ -4868,6 +4973,7 @@ export class TacticalGameEngine {
         this.playerVel.set(0, 0, 0);
         this.roundKillStreak = 0;
         this.resetLocalLoadoutForRound();
+        this.syncCameraToPlayerPose();
       }
     }
 
@@ -6310,6 +6416,10 @@ export class TacticalGameEngine {
     this.clearPracticePeekCovers();
     this.customAbilities?.clear();
     this.clearAllPingMeshes();
+    for (let i = 0; i < this.actors.length; i++) {
+      this.actors[i].ultFormTimer = 0;
+      this.actors[i].model.setUltimateMaskVisible?.(false);
+    }
     if (this.map) {
       for (let i = this.map.staticColliders.length - 1; i >= 0; i--) {
         if (this.map.staticColliders[i].isDynamicWall) {
@@ -6512,6 +6622,8 @@ export class TacticalGameEngine {
     occupiedSpawns.push({ x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z });
     this.lastSafePlayerPos.copy(this.playerPos);
     this.hasLastSafePlayerPos = true;
+    this.syncCameraToPlayerPose();
+    this.ensureDriveMapLoadedForActiveMatch();
 
     this.spikeState = 'carried';
     this.spikeSite = null;
@@ -11485,6 +11597,20 @@ export class TacticalGameEngine {
         colorHex: spec.color,
         secondaryHex: spec.secondaryColor,
       });
+      if (abilityId === 'veto_x' || abilityId === 'yoru_x' || abilityId === 'viper_x') {
+        const casterActor = this.actors.find(
+          (a) => a.alive && a.team === casterTeam && (a.name === casterName || a.agentId === casterAgentId)
+        );
+        if (casterActor) {
+          casterActor.ultFormTimer =
+            abilityId === 'veto_x'
+              ? 180
+              : abilityId === 'yoru_x'
+              ? DUELIST_CONSTANTS.yoru.driftDurationSec
+              : 24;
+          casterActor.model.setUltimateMaskVisible?.(true);
+        }
+      }
     }
 
     if (mech === 'updraft') {
@@ -13569,25 +13695,24 @@ export class TacticalGameEngine {
     }
 
     const handSign = this.isLeftHanded() ? -1 : 1;
-    const tracerSideOffset = this.isViewModelEnabled() ? 0.085 * handSign * (1 - this.adsBlend) : 0;
+    const tracerSideOffset = this.isViewModelEnabled()
+      ? (0.085 * (1 - this.adsBlend) + 0.022 * this.adsBlend) * handSign
+      : 0;
     _right.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
     const tracerStart = origin
       .clone()
       .addScaledVector(_dir, 0.82)
       .addScaledVector(_right, tracerSideOffset)
       .add(new THREE.Vector3(0, -0.075, 0));
-    const isSilenced = wId === 'phantom' || wId === 'spectre' || wId === 'ghost';
-    const isSniper = wId === 'operator' || wId === 'outlaw' || wId === 'marshal';
     const skinTracer = getWeaponSkinTracerColor(wId);
-    const tracerHex = skinTracer.isCustomSkin
-      ? skinTracer.hex
-      : isSniper
-      ? 0xfff5db
-      : 0xffd180;
-    this.spawnTracer(tracerStart, endPoint, tracerHex, {
-      silenced: isSilenced,
-      sniper: isSniper,
+    const weaponTracerProfile = resolveWeaponTracerProfile(wId, {
+      customSkinHex: skinTracer.isCustomSkin ? skinTracer.hex : null,
     });
+    if (weaponTracerProfile.enabled) {
+      this.spawnTracer(tracerStart, endPoint, weaponTracerProfile.colorHex, {
+        profile: weaponTracerProfile,
+      });
+    }
 
     if (this.isMultiplayer) {
       this.netClient?.send({
@@ -13691,25 +13816,26 @@ export class TacticalGameEngine {
     const ctx = canvas.getContext('2d')!;
     ctx.clearRect(0, 0, 48, 128);
 
-    // Top of canvas (y=0) maps to V=1 (incandescent bullet nose); bottom (y=128) maps to V=0 (smoothly fading tail)
+    // Pure neutral luminous white alpha-shaped streak so material.color tints every tracer cleanly
+    // (gold for standard firearms, ivory for snipers, vivid purple for Chamber skills/ultimate, etc.)
     const grad = ctx.createLinearGradient(0, 0, 0, 128);
     grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
-    grad.addColorStop(0.05, 'rgba(255, 255, 252, 1.0)');
-    grad.addColorStop(0.18, 'rgba(255, 244, 198, 0.98)');
-    grad.addColorStop(0.45, 'rgba(255, 194, 102, 0.62)');
-    grad.addColorStop(0.76, 'rgba(255, 142, 54, 0.22)');
-    grad.addColorStop(1.0, 'rgba(255, 110, 30, 0.0)');
+    grad.addColorStop(0.05, 'rgba(255, 255, 255, 1.0)');
+    grad.addColorStop(0.22, 'rgba(255, 255, 255, 0.96)');
+    grad.addColorStop(0.52, 'rgba(255, 255, 255, 0.64)');
+    grad.addColorStop(0.80, 'rgba(255, 255, 255, 0.24)');
+    grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 48, 128);
 
-    // Luminous white-hot central filament for crisp readability during spray & recoil tracking
-    const coreGrad = ctx.createLinearGradient(0, 0, 0, 96);
+    // Crisp bright central filament for high readability across bright and dark map areas
+    const coreGrad = ctx.createLinearGradient(0, 0, 0, 108);
     coreGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
     coreGrad.addColorStop(0.08, 'rgba(255, 255, 255, 1.0)');
-    coreGrad.addColorStop(0.5, 'rgba(255, 250, 230, 0.85)');
-    coreGrad.addColorStop(1.0, 'rgba(255, 220, 160, 0.0)');
+    coreGrad.addColorStop(0.55, 'rgba(255, 255, 255, 0.88)');
+    coreGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
     ctx.fillStyle = coreGrad;
-    ctx.fillRect(19, 0, 10, 96);
+    ctx.fillRect(19, 0, 10, 108);
 
     // Taper width softly toward outer edges so there are zero blocky borders
     ctx.globalCompositeOperation = 'destination-in';
@@ -13796,32 +13922,47 @@ export class TacticalGameEngine {
     start: THREE.Vector3,
     end: THREE.Vector3,
     colorHex: number,
-    opts?: { silenced?: boolean; sniper?: boolean; enemy?: boolean; isAbilityBeam?: boolean }
+    opts?: {
+      silenced?: boolean;
+      sniper?: boolean;
+      enemy?: boolean;
+      isAbilityBeam?: boolean;
+      profile?: BulletTracerVisualProfile;
+    }
   ) {
-    if (!opts?.isAbilityBeam && this.settings.weaponTracersEnabled === false) return;
+    const profile = opts?.profile;
+    const isAbilityBeam = Boolean(opts?.isAbilityBeam ?? profile?.isAbilityBeam);
+    if (profile && !profile.enabled) return;
+    // Suppressed weapons (Ghost, Phantom, Spectre) never emit bullet tracers
+    if (opts?.silenced && !isAbilityBeam) return;
+    if (!isAbilityBeam && this.settings.weaponTracersEnabled === false) return;
+
     const dist = start.distanceTo(end);
     if (dist < 0.6 || !this.tracerUnitGeo || !this.scene) return;
 
     const dir = end.clone().sub(start).normalize();
-    const isSilenced = Boolean(opts?.silenced);
     const isSniper = Boolean(opts?.sniper);
     const isEnemy = Boolean(opts?.enemy);
-    const isAbilityBeam = Boolean(opts?.isAbilityBeam);
 
     // 1) Primary fast-flying high-visibility additive bullet streak
-    const speed = isSniper ? 280 : isSilenced ? 225 : 215;
-    const streakLen = isSniper
-      ? Math.min(dist, 14.5)
-      : isSilenced
-      ? Math.min(dist, 5.2)
-      : Math.min(dist, 8.2);
-    const widthScale = isSniper ? 1.6 : isSilenced ? 0.84 : isEnemy ? 1.18 : 1.16;
-    const baseOpacity = isSniper ? 1.0 : isSilenced ? 0.56 : isEnemy ? 0.94 : 0.98;
-    const travelTime = Math.max(0.036, Math.min(0.24, (dist + streakLen * 0.45) / speed));
+    const speed = profile ? profile.speed : isSniper ? 275 : 205;
+    const streakLen = profile
+      ? Math.min(dist, profile.maxStreakLen)
+      : isSniper
+        ? Math.min(dist, 16.5)
+        : Math.min(dist, 9.5);
+    const widthScale = profile ? profile.widthScale : isSniper ? 1.65 : isEnemy ? 1.24 : 1.22;
+    const baseOpacity = profile ? profile.baseOpacity : isSniper ? 1.0 : isEnemy ? 0.95 : 0.98;
+    const minTravel = profile ? profile.minTravelTime : 0.042;
+    const maxTravel = profile ? profile.maxTravelTime : 0.24;
+    const travelTime = Math.max(
+      minTravel,
+      Math.min(maxTravel, (dist + streakLen * 0.45) / Math.max(1, speed))
+    );
 
     const mesh = this.acquireTracerMesh(colorHex, baseOpacity);
     if (mesh) {
-      const initHead = Math.min(dist, Math.max(0.9, streakLen * 0.38));
+      const initHead = Math.min(dist, Math.max(0.9, streakLen * 0.42));
       const initTail = Math.max(0, initHead - streakLen);
       const initSeg = Math.max(0.32, initHead - initTail);
       const midDist = (initHead + initTail) * 0.5;
@@ -13845,25 +13986,36 @@ export class TacticalGameEngine {
       });
     }
 
-    // 2) Sniper high-velocity vapor contrail (lingering smoky air ribbon like VALORANT Operator/Marshal)
-    if (isSniper && dist > 2.5) {
-      const vaporMesh = this.acquireTracerMesh(0xdbeafe, 0.38);
+    // 2) Lingering high-velocity vapor / energy contrail (sniper shots & Chamber Q / long X ultimate beam)
+    const vaporCfg =
+      profile?.vaporContrail ??
+      (isSniper
+        ? {
+            colorHex: 0xdbeafe,
+            durationSec: 0.48,
+            opacity: 0.42,
+            widthScale: 1.7,
+            minDist: 2.2,
+          }
+        : null);
+    if (vaporCfg && dist > vaporCfg.minDist) {
+      const vaporMesh = this.acquireTracerMesh(vaporCfg.colorHex, vaporCfg.opacity);
       if (vaporMesh) {
         vaporMesh.position.copy(start).lerp(end, 0.5);
         vaporMesh.lookAt(end);
-        vaporMesh.scale.set(1.65, 1.65, dist);
+        vaporMesh.scale.set(vaporCfg.widthScale, vaporCfg.widthScale, dist);
         this.tracers.push({
           mesh: vaporMesh,
-          life: 0.44,
-          maxLife: 0.44,
+          life: vaporCfg.durationSec,
+          maxLife: vaporCfg.durationSec,
           start: start.clone(),
           dir: dir.clone(),
           totalDist: dist,
           traveled: dist,
           speed: 0,
           streakLen: dist,
-          baseOpacity: 0.38,
-          widthScale: 1.65,
+          baseOpacity: vaporCfg.opacity,
+          widthScale: vaporCfg.widthScale,
           isVaporContrail: true,
           isAbilityBeam,
         });
@@ -15186,6 +15338,20 @@ export class TacticalGameEngine {
     this.frameId = 0;
     if (this.disposed || this.contextLost || !this.running) return;
 
+    const scheduleNext = (isHidden: boolean) => {
+      if (!this.running || this.disposed || this.contextLost) {
+        this.frameId = 0;
+        return;
+      }
+      if (isHidden || this.renderPaused) {
+        this.frameId = window.setTimeout(tick, 120);
+      } else if (this.isSoftwareGl) {
+        this.afterDraw(tick);
+      } else {
+        this.frameId = requestAnimationFrame(tick);
+      }
+    };
+
     const tick = () => {
       if (this.disposed || this.contextLost || !this.running) {
         this.frameId = 0;
@@ -15214,35 +15380,28 @@ export class TacticalGameEngine {
       const dt = Math.min(0.05, rawMs / 1000);
       this.lastTime = now;
 
-      this.update(dt);
-      if (shouldRender && this.renderer && this.scene && this.camera) {
-        // Apply queued auto-quality changes immediately BEFORE drawing so setPixelRatio never flashes black
-        if (this.pendingAutoQuality) {
-          const nextQ = this.pendingAutoQuality;
-          this.pendingAutoQuality = null;
-          this.applyResolvedGraphicsQuality(nextQ, true);
-          this.emitHud();
+      try {
+        this.update(dt);
+        if (shouldRender && this.renderer && this.scene && this.camera) {
+          // Apply queued auto-quality changes immediately BEFORE drawing so setPixelRatio never flashes black
+          if (this.pendingAutoQuality) {
+            const nextQ = this.pendingAutoQuality;
+            this.pendingAutoQuality = null;
+            this.applyResolvedGraphicsQuality(nextQ, true);
+            this.emitHud();
+          }
+          this.renderSceneWithViewModel();
+          assetManager.reportFrameTime(rawMs);
+          const autoNext = this.perfController.recordFrame(rawMs, this.isSoftwareGl, now);
+          if (autoNext) {
+            this.pendingAutoQuality = autoNext;
+          }
         }
-        this.renderSceneWithViewModel();
-        assetManager.reportFrameTime(rawMs);
-        const autoNext = this.perfController.recordFrame(rawMs, this.isSoftwareGl, now);
-        if (autoNext) {
-          this.pendingAutoQuality = autoNext;
-        }
+      } catch (err) {
+        console.error('[engine] Frame tick recovered from exception:', err);
       }
 
-      if (!this.running || this.disposed || this.contextLost) {
-        this.frameId = 0;
-        return;
-      }
-
-      if (isHidden || this.renderPaused) {
-        this.frameId = window.setTimeout(tick, 120);
-      } else if (this.isSoftwareGl) {
-        this.afterDraw(tick);
-      } else {
-        this.frameId = requestAnimationFrame(tick);
-      }
+      scheduleNext(isHidden);
     };
 
     if (this.isSoftwareGl) this.afterDraw(tick);
@@ -15250,7 +15409,10 @@ export class TacticalGameEngine {
   }
 
   private afterDraw(cb: () => void) {
-    if (this.disposed || this.contextLost || !this.renderer) return;
+    if (this.disposed || this.contextLost || !this.renderer) {
+      this.frameId = 0;
+      return;
+    }
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (!gl || typeof gl.fenceSync !== 'function') {
       this.frameId = window.setTimeout(cb, 80);
@@ -15258,13 +15420,16 @@ export class TacticalGameEngine {
     }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl.flush();
+    let polls = 0;
     const poll = () => {
       if (this.disposed || this.contextLost) {
         if (sync) gl.deleteSync(sync);
+        this.frameId = 0;
         return;
       }
+      polls += 1;
       const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-      if (state === gl.UNSIGNALED) {
+      if (state === gl.UNSIGNALED && polls < 60) {
         this.frameId = window.setTimeout(poll, 5);
       } else {
         if (sync) gl.deleteSync(sync);
@@ -15365,8 +15530,22 @@ export class TacticalGameEngine {
       return;
     }
 
-    // Hold gameplay physics, movement, and AI while the real 3D .glb map is loading or showing an error
-    if (this.driveMapLoadingStatus !== null || this.driveMapError !== null) {
+    // Self-heal if active gameplay entered while a bundled 3D GLB map is neither loaded nor loading
+    if (
+      DRIVE_GLB_MAP_IDS.has(this.currentMapId) &&
+      !this.driveArena &&
+      this.driveMapLoadingStatus === null &&
+      this.driveMapError === null
+    ) {
+      this.loadDrive3DMapForCurrent(this.currentMapId);
+    }
+
+    // Hold gameplay physics, movement, and AI while the real 3D .glb map is loading, unmounted, or showing an error
+    if (
+      this.driveMapLoadingStatus !== null ||
+      this.driveMapError !== null ||
+      (DRIVE_GLB_MAP_IDS.has(this.currentMapId) && !this.driveArena)
+    ) {
       this.hudAccum += dt;
       if (this.hudAccum >= 0.08) {
         this.hudAccum = 0;
@@ -16109,6 +16288,10 @@ export class TacticalGameEngine {
   private updateMultiplayerActors(dt: number) {
     for (const a of this.actors) {
       if (!a.alive) {
+        if ((a.ultFormTimer ?? 0) > 0) {
+          a.ultFormTimer = 0;
+          a.model.setUltimateMaskVisible?.(false);
+        }
         a.model.updateHitFlash?.(dt);
         a.model.updateMuzzleFlash?.(dt);
         const fall = a.deathFallProgress ?? 0;
@@ -16123,6 +16306,10 @@ export class TacticalGameEngine {
           a.model.root.visible = false;
         }
         continue;
+      }
+      if ((a.ultFormTimer ?? 0) > 0) {
+        a.ultFormTimer = Math.max(0, (a.ultFormTimer ?? 0) - dt);
+        a.model.setUltimateMaskVisible?.(a.ultFormTimer > 0);
       }
       const prevX = a.pos.x;
       const prevY = a.pos.y;
@@ -18841,7 +19028,8 @@ export class TacticalGameEngine {
         headDmg: SENTINEL_CONSTANTS.chamber.headhunterHeadDamage,
         bodyDmg: SENTINEL_CONSTANTS.chamber.headhunterBodyDamage,
         legDmg: SENTINEL_CONSTANTS.chamber.headhunterLegDamage,
-        tracerColor: 0xfacc15,
+        tracerColor: CHAMBER_TRACER_COLORS.primaryPurpleHex,
+        tracerProfile: resolveChamberAbilityTracerProfile('headhunter'),
         spawnSlowOnKill: false,
       });
       audioEngine.playGunshot('sheriff');
@@ -18874,7 +19062,8 @@ export class TacticalGameEngine {
         headDmg: SENTINEL_CONSTANTS.chamber.tourDeForceDamage,
         bodyDmg: SENTINEL_CONSTANTS.chamber.tourDeForceDamage,
         legDmg: SENTINEL_CONSTANTS.chamber.tourDeForceDamage,
-        tracerColor: 0xf59e0b,
+        tracerColor: CHAMBER_TRACER_COLORS.primaryPurpleHex,
+        tracerProfile: resolveChamberAbilityTracerProfile('tour_de_force'),
         spawnSlowOnKill: true,
       });
       audioEngine.playGunshot('operator');
@@ -18893,6 +19082,7 @@ export class TacticalGameEngine {
     bodyDmg: number;
     legDmg: number;
     tracerColor: number;
+    tracerProfile?: BulletTracerVisualProfile;
     spawnSlowOnKill: boolean;
   }) {
     const eye = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
@@ -18936,7 +19126,28 @@ export class TacticalGameEngine {
       point: THREE.Vector3;
     } | null;
     const endPoint = hitRes ? hitRes.point : eye.clone().addScaledVector(dir, maxDist);
-    this.spawnTracer(eye.clone().addScaledVector(dir, 0.35), endPoint, opts.tracerColor);
+    const handSign = this.isLeftHanded() ? -1 : 1;
+    const sideOff = this.isViewModelEnabled()
+      ? (this.isScoped ? 0.032 : this.isAds ? 0.048 : 0.095) * handSign
+      : 0;
+    const downOff = this.isScoped ? -0.075 : -0.085;
+    _right.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    const tracerStart = eye
+      .clone()
+      .addScaledVector(dir, 0.72)
+      .addScaledVector(_right, sideOff)
+      .add(new THREE.Vector3(0, downOff, 0));
+    this.spawnTracer(tracerStart, endPoint, opts.tracerColor, {
+      profile: opts.tracerProfile,
+      isAbilityBeam: true,
+    });
+    if (hitRes || wallHit) {
+      this.spawnImpact(
+        endPoint,
+        CHAMBER_TRACER_COLORS.brightPurpleHex,
+        opts.spawnSlowOnKill ? 1.65 : 1.15
+      );
+    }
     this.vmKickPitchVel += 0.22;
     this.vmKickZVel += 0.14;
 
@@ -19029,7 +19240,8 @@ export class TacticalGameEngine {
         this.spawnTracer(
           this.playerPos.clone().setY(1.0),
           dest.clone().setY(1.0),
-          0xfacc15
+          CHAMBER_TRACER_COLORS.primaryPurpleHex,
+          { isAbilityBeam: true }
         );
         this.playerPos.set(dest.x, dest.y, dest.z);
         this.disposeObj(this.chamberRendezvousAnchor.mesh);
@@ -23489,6 +23701,10 @@ export class TacticalGameEngine {
     for (let botIdx = 0; botIdx < this.actors.length; botIdx++) {
       const bot = this.actors[botIdx];
       if (!bot.alive) {
+        if ((bot.ultFormTimer ?? 0) > 0) {
+          bot.ultFormTimer = 0;
+          bot.model.setUltimateMaskVisible?.(false);
+        }
         bot.model.updateHitFlash?.(dt);
         bot.model.updateMuzzleFlash?.(dt);
         // Smooth ragdoll collapse animation before transitioning into the 2.0s dog-tag pillar
@@ -23563,6 +23779,10 @@ export class TacticalGameEngine {
       if (bot.reconTimer > 0) bot.reconTimer = Math.max(0, bot.reconTimer - dt);
       if (bot.blindTimer > 0) bot.blindTimer = Math.max(0, bot.blindTimer - dt);
       if (bot.alertTimer > 0) bot.alertTimer = Math.max(0, bot.alertTimer - dt);
+      if ((bot.ultFormTimer ?? 0) > 0) {
+        bot.ultFormTimer = Math.max(0, (bot.ultFormTimer ?? 0) - dt);
+        bot.model.setUltimateMaskVisible?.(bot.ultFormTimer > 0);
+      }
       if (bot.utilityCooldown > 0) bot.utilityCooldown = Math.max(0, bot.utilityCooldown - dt);
       if ((bot.vulnerableTimer ?? 0) > 0) bot.vulnerableTimer = Math.max(0, (bot.vulnerableTimer ?? 0) - dt);
       if ((bot.slowTimer ?? 0) > 0) bot.slowTimer = Math.max(0, (bot.slowTimer ?? 0) - dt);
@@ -23809,7 +24029,15 @@ export class TacticalGameEngine {
           if (bot.fireCooldown <= 0) {
             bot.fireCooldown = 0.22;
             const origin = new THREE.Vector3(bot.pos.x, bot.pos.y + 1.42, bot.pos.z);
-            this.spawnTracer(origin, dep.pos, 0xff9466);
+            if (shouldShowWeaponTracer(bot.weaponId)) {
+              const depTracerProfile = resolveWeaponTracerProfile(bot.weaponId, {
+                enemy: bot.team !== this.playerTeam,
+              });
+              this.spawnTracer(origin, dep.pos, depTracerProfile.colorHex, {
+                profile: depTracerProfile,
+                enemy: bot.team !== this.playerTeam,
+              });
+            }
             this.damageDeployable(dep.id, WEAPONS[bot.weaponId].damageBody);
           }
         }
@@ -24536,8 +24764,7 @@ export class TacticalGameEngine {
     aimDir.z += (Math.random() - 0.5) * inaccuracy;
     aimDir.normalize();
 
-    const botSilenced =
-      bot.weaponId === 'phantom' || bot.weaponId === 'spectre' || bot.weaponId === 'ghost';
+    const botSilenced = isSuppressedNoTracerWeapon(bot.weaponId);
     const botSniper =
       bot.weaponId === 'operator' || bot.weaponId === 'outlaw' || bot.weaponId === 'marshal';
     const tracerColor = bot.team !== this.playerTeam ? 0xff9466 : 0xffd180;

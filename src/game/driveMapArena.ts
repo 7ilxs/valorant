@@ -5031,68 +5031,170 @@ function createGltfLoader(): { loader: GLTFLoader; draco: DRACOLoader } {
   return { loader, draco };
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableMapFetchError(err: unknown): boolean {
+  const anyErr = err as { httpStatus?: number | null; retryable?: boolean; name?: string } | null;
+  if (!anyErr) return false;
+  if (anyErr.retryable === true) return true;
+  if (anyErr.name === 'AbortError' || anyErr.name === 'TypeError') return true;
+  if (typeof anyErr.httpStatus === 'number') {
+    return anyErr.httpStatus >= 500 || anyErr.httpStatus === 408 || anyErr.httpStatus === 429;
+  }
+  return anyErr.httpStatus == null;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError') {
+      throw Object.assign(new Error(`通信がタイムアウトしました (${Math.round(timeoutMs / 1000)}秒)`), {
+        httpStatus: null,
+        requestUrl: url,
+        retryable: true,
+      });
+    }
+    throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
+      httpStatus: null,
+      requestUrl: url,
+      retryable: true,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchBinaryWithProgress(
   url: string,
-  onDownloadRatio: (ratio: number, loadedBytes: number, totalBytes: number) => void
+  onDownloadRatio: (ratio: number, loadedBytes: number, totalBytes: number) => void,
+  options?: { stallTimeoutMs?: number; maxTotalTimeoutMs?: number }
 ): Promise<{ buffer: ArrayBuffer; status: number }> {
-  const res = await fetch(url, { cache: 'default' });
-  const status = res.status;
-  if (!res.ok) {
-    throw Object.assign(new Error(`HTTP ${status} ${res.statusText || 'Failed'}`), {
-      httpStatus: status,
-      requestUrl: url,
-    });
-  }
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  if (contentType.includes('text/html')) {
-    throw Object.assign(
-      new Error(`GLBファイルではなくHTMLが返却されました (Content-Type: ${contentType})`),
-      { httpStatus: status, requestUrl: url }
-    );
-  }
+  const stallTimeoutMs = options?.stallTimeoutMs ?? 20_000;
+  const maxTotalTimeoutMs = options?.maxTotalTimeoutMs ?? 90_000;
+  const ctrl = new AbortController();
+  let timedOutReason: 'stall' | 'total' | null = null;
 
-  const totalBytes = Number(res.headers.get('content-length') || '0');
-  if (!res.body || typeof res.body.getReader !== 'function') {
-    const buffer = await res.arrayBuffer();
-    onDownloadRatio(1, buffer.byteLength, buffer.byteLength);
-    return { buffer, status };
-  }
+  const totalTimer = setTimeout(() => {
+    timedOutReason = 'total';
+    ctrl.abort();
+  }, maxTotalTimeoutMs);
 
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let loadedBytes = 0;
+  let stallTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetStallTimer = () => {
+    if (stallTimer !== null) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      timedOutReason = 'stall';
+      ctrl.abort();
+    }, stallTimeoutMs);
+  };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      loadedBytes += value.byteLength;
-      const ratio = totalBytes > 0 ? Math.min(1, loadedBytes / totalBytes) : Math.min(0.95, loadedBytes / (18 * 1024 * 1024));
-      onDownloadRatio(ratio, loadedBytes, totalBytes);
+  resetStallTimer();
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
+  try {
+    const res = await fetch(url, { cache: 'default', signal: ctrl.signal });
+    resetStallTimer();
+    const status = res.status;
+    if (!res.ok) {
+      throw Object.assign(new Error(`HTTP ${status} ${res.statusText || 'Failed'}`), {
+        httpStatus: status,
+        requestUrl: url,
+        retryable: status >= 500 || status === 408 || status === 429,
+      });
     }
-  }
-
-  const merged = new Uint8Array(loadedBytes);
-  let offset = 0;
-  for (const ch of chunks) {
-    merged.set(ch, offset);
-    offset += ch.byteLength;
-  }
-
-  // Verify GLB magic header ("glTF" = 0x46546C67)
-  if (merged.byteLength >= 4) {
-    const magic = new DataView(merged.buffer).getUint32(0, true);
-    if (magic !== 0x46546c67) {
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html')) {
       throw Object.assign(
-        new Error('ダウンロードしたデータが有効なバイナリGLB形式ではありません（破損またはリダイレクトの可能性）'),
-        { httpStatus: status, requestUrl: url }
+        new Error(`GLBファイルではなくHTMLが返却されました (Content-Type: ${contentType})`),
+        { httpStatus: status, requestUrl: url, retryable: false }
       );
     }
-  }
 
-  onDownloadRatio(1, loadedBytes, totalBytes || loadedBytes);
-  return { buffer: merged.buffer, status };
+    const totalBytes = Number(res.headers.get('content-length') || '0');
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      const buffer = await res.arrayBuffer();
+      onDownloadRatio(1, buffer.byteLength, buffer.byteLength);
+      return { buffer, status };
+    }
+
+    reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let loadedBytes = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      resetStallTimer();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        loadedBytes += value.byteLength;
+        const ratio =
+          totalBytes > 0
+            ? Math.min(1, loadedBytes / totalBytes)
+            : Math.min(0.95, loadedBytes / (18 * 1024 * 1024));
+        onDownloadRatio(ratio, loadedBytes, totalBytes);
+      }
+    }
+
+    const merged = new Uint8Array(loadedBytes);
+    let offset = 0;
+    for (const ch of chunks) {
+      merged.set(ch, offset);
+      offset += ch.byteLength;
+    }
+
+    // Verify GLB magic header ("glTF" = 0x46546C67)
+    if (merged.byteLength >= 4) {
+      const magic = new DataView(merged.buffer).getUint32(0, true);
+      if (magic !== 0x46546c67) {
+        throw Object.assign(
+          new Error('ダウンロードしたデータが有効なバイナリGLB形式ではありません（破損またはリダイレクトの可能性）'),
+          { httpStatus: status, requestUrl: url, retryable: true }
+        );
+      }
+    } else {
+      throw Object.assign(new Error('ダウンロードしたGLBデータが空です'), {
+        httpStatus: status,
+        requestUrl: url,
+        retryable: true,
+      });
+    }
+
+    onDownloadRatio(1, loadedBytes, totalBytes || loadedBytes);
+    return { buffer: merged.buffer, status };
+  } catch (err) {
+    if (timedOutReason || (err as { name?: string })?.name === 'AbortError') {
+      const msg =
+        timedOutReason === 'stall'
+          ? '3Dマップのダウンロードが途中で停止したためタイムアウトしました'
+          : '3Dマップのダウンロードがタイムアウトしました';
+      throw Object.assign(new Error(msg), {
+        httpStatus: null,
+        requestUrl: url,
+        retryable: true,
+      });
+    }
+    throw err;
+  } finally {
+    clearTimeout(totalTimer);
+    if (stallTimer !== null) clearTimeout(stallTimer);
+    if (reader) {
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore release errors
+      }
+    }
+  }
 }
 
 /**
@@ -5115,7 +5217,32 @@ export async function loadDriveMapArena(
     onProgress?.(`3Dマップ (${mapId.toUpperCase()}) メタデータを読み込み中...`, 4);
     let meta: DriveMapMeta | null = null;
 
-    const metaRes = await fetch(metaUrl, { cache: 'default' });
+    let metaRes: Response | null = null;
+    let lastMetaErr: unknown = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        metaRes = await fetchWithTimeout(metaUrl, { cache: 'default' }, 15_000);
+        if (metaRes.ok || (metaRes.status < 500 && metaRes.status !== 408 && metaRes.status !== 429)) {
+          break;
+        }
+        lastMetaErr = Object.assign(new Error(`HTTP ${metaRes.status}`), {
+          httpStatus: metaRes.status,
+          requestUrl: metaUrl,
+          retryable: true,
+        });
+      } catch (err) {
+        lastMetaErr = err;
+        metaRes = null;
+      }
+      if (attempt < 3) {
+        onProgress?.(`3Dマップ (${mapId.toUpperCase()}) メタデータ再取得中 (${attempt + 1}/3)...`, 5);
+        await sleepMs(attempt === 1 ? 600 : 1400);
+      }
+    }
+    if (!metaRes) {
+      throw lastMetaErr || new Error('メタデータの取得に失敗しました');
+    }
+
     const metaCt = (metaRes.headers.get('content-type') || '').toLowerCase();
     if (metaRes.ok && !metaCt.includes('text/html')) {
       meta = (await metaRes.json()) as DriveMapMeta;
@@ -5147,7 +5274,7 @@ export async function loadDriveMapArena(
         }, 1200);
       }
 
-      const compRes = await fetch(compUrl, { method: 'POST' });
+      const compRes = await fetchWithTimeout(compUrl, { method: 'POST' }, 60_000);
       if (progressPollTimer !== null) {
         window.clearInterval(progressPollTimer);
         progressPollTimer = null;
@@ -5177,17 +5304,35 @@ export async function loadDriveMapArena(
 
     const glbUrl = withBaseUrl(meta.glbUrl || `models/maps/drive_${mapId}.glb`);
     activeUrl = glbUrl;
-    onProgress?.(`3Dマップ (${mapId.toUpperCase()}) GLBモデルをダウンロード中...`, 62);
+    onProgress?.(`3Dマップ (${mapId.toUpperCase()}) GLBモデルをダウンロード中...`, 12);
 
     // Preload real high-res VALORANT PBR base textures in parallel with GLB download (zero extra wait)
     const baseTexPromise = preloadValorantBaseTextures().catch(() => undefined);
 
-    const { buffer } = await fetchBinaryWithProgress(glbUrl, (ratio, loadedBytes, totalBytes) => {
-      const pct = 10 + Math.round(ratio * 66); // 10% -> 76%
-      const mbLoaded = (loadedBytes / (1024 * 1024)).toFixed(1);
-      const mbTotal = totalBytes > 0 ? ` / ${(totalBytes / (1024 * 1024)).toFixed(1)} MB` : ' MB';
-      onProgress?.(`3Dマップ (${mapId.toUpperCase()}) ダウンロード中 (${mbLoaded}${mbTotal})`, pct);
-    });
+    let buffer: ArrayBuffer | null = null;
+    let lastGlbErr: unknown = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const res = await fetchBinaryWithProgress(glbUrl, (ratio, loadedBytes, totalBytes) => {
+          const pct = 10 + Math.round(ratio * 66); // 10% -> 76%
+          const mbLoaded = (loadedBytes / (1024 * 1024)).toFixed(1);
+          const mbTotal = totalBytes > 0 ? ` / ${(totalBytes / (1024 * 1024)).toFixed(1)} MB` : ' MB';
+          onProgress?.(`3Dマップ (${mapId.toUpperCase()}) ダウンロード中 (${mbLoaded}${mbTotal})`, pct);
+        });
+        buffer = res.buffer;
+        break;
+      } catch (err) {
+        lastGlbErr = err;
+        if (attempt >= 3 || !isRetryableMapFetchError(err)) {
+          throw err;
+        }
+        onProgress?.(`3Dマップ (${mapId.toUpperCase()}) ダウンロード再試行中 (${attempt + 1}/3)...`, 12);
+        await sleepMs(attempt === 1 ? 600 : 1400);
+      }
+    }
+    if (!buffer) {
+      throw lastGlbErr || new Error('GLBダウンロードに失敗しました');
+    }
 
     onProgress?.(`DRACO / Meshopt デコード＆ワールド行列確定中...`, 80);
     await MeshoptDecoder.ready;

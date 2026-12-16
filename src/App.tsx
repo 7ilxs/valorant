@@ -77,6 +77,7 @@ import {
   normalizeKeybinds,
 } from './game/keybinds';
 import { MAP_IDS, MAPS_DATA, pickRandomMapId } from './game/mapsData';
+import { PLAYABLE_3D_GLB_MAP_IDS } from './game/aimProMaps';
 import { preloadValorantApiAssets } from './game/valorantApi';
 import type {
   ChatMessage,
@@ -194,6 +195,7 @@ export default function App() {
   } | null>(null);
   const [matchIntroActive, setMatchIntroActive] = useState(false);
   const prevHudPhaseRef = useRef<HudSnapshot['phase'] | null>(null);
+  const sawAgentSelectRef = useRef(false);
   const [menuNavTab, setMenuNavTab] = useState<string>('play');
   const [tacticalQueueType, setTacticalQueueType] = useState<TacticalQueueType>('swiftplay');
   const tacticalRoundsToWin: 5 | 13 = isSwiftLengthQueueType(tacticalQueueType) ? 5 : 13;
@@ -671,6 +673,27 @@ export default function App() {
     playCategory === 'multiplayer' && hasStarted && !menuOpen && !roomSnapshot
   );
 
+  // For bundled 3D GLB maps, gameplay MUST NEVER show an empty unmounted map void.
+  // Keep loading screen active whenever the match is in an active phase without a mounted 3D arena or explicit error.
+  const needsDriveMapLoad = Boolean(
+    hud &&
+      hasStarted &&
+      !menuOpen &&
+      !inLobby &&
+      !inAgentSelect &&
+      !waitingForRoomNow &&
+      !isMatchEnd &&
+      hud.phase !== 'lobby' &&
+      hud.phase !== 'agentSelect' &&
+      hud.phase !== 'matchEnd' &&
+      PLAYABLE_3D_GLB_MAP_IDS.has(hud.mapId) &&
+      !hud.driveMapActive &&
+      !hud.driveMapError
+  );
+  const effectiveMapLoading = Boolean(hud?.driveMapLoadingStatus) || needsDriveMapLoad;
+  const hasHud = Boolean(hud);
+  const hasRoomLoadingHold = Boolean(hud?.roomLoadingHold);
+
   const screenState = useMemo(
     () =>
       resolvePreMatchScreenState({
@@ -684,7 +707,7 @@ export default function App() {
         waitingForRoom: waitingForRoomNow,
         inCustomLobby: inLobby,
         inAgentSelect,
-        mapLoadingActive: Boolean(hud?.driveMapLoadingStatus),
+        mapLoadingActive: effectiveMapLoading,
         matchIntroActive,
         isMatchEnd: Boolean(isMatchEnd),
       }),
@@ -699,7 +722,7 @@ export default function App() {
       waitingForRoomNow,
       inLobby,
       inAgentSelect,
-      hud?.driveMapLoadingStatus,
+      effectiveMapLoading,
       matchIntroActive,
       isMatchEnd,
     ]
@@ -711,30 +734,60 @@ export default function App() {
     const curr = hud?.phase ?? null;
     prevHudPhaseRef.current = curr;
 
+    if (curr === 'agentSelect') {
+      sawAgentSelectRef.current = true;
+    }
+
+    // If match has already entered buy/combat while a stale MapRevealOverlay lingers, dismiss it immediately
+    // so it can never suppress MatchIntroOverlay.
+    if (
+      hasStarted &&
+      !menuOpen &&
+      !inLobby &&
+      !inAgentSelect &&
+      (curr === 'buy' || curr === 'combat') &&
+      mapRevealState
+    ) {
+      setMapRevealState(null);
+    }
+
+    const leftAgentSelectToMatch =
+      (prev === 'agentSelect' || sawAgentSelectRef.current) &&
+      (curr === 'buy' || curr === 'combat');
+
     if (
       hasStarted &&
       !menuOpen &&
       !inLobby &&
       !inAgentSelect &&
       hud?.mode !== 'practice' &&
-      ((prev === 'agentSelect' && (curr === 'buy' || curr === 'combat')) ||
-        Boolean(hud?.driveMapLoadingStatus) ||
-        Boolean(hud?.roomLoadingHold))
+      (leftAgentSelectToMatch || effectiveMapLoading || hasRoomLoadingHold)
     ) {
+      sawAgentSelectRef.current = false;
       setMatchIntroActive(true);
     } else if (!hasStarted || menuOpen || curr === 'agentSelect' || curr === 'matchEnd') {
+      if (!hasStarted || menuOpen || curr === 'matchEnd') {
+        sawAgentSelectRef.current = false;
+      }
       setMatchIntroActive(false);
     }
   }, [
     hud?.phase,
     hud?.mode,
-    hud?.driveMapLoadingStatus,
-    hud?.roomLoadingHold,
+    effectiveMapLoading,
+    hasRoomLoadingHold,
     hasStarted,
     menuOpen,
     inLobby,
     inAgentSelect,
+    mapRevealState,
   ]);
+
+  // Safety recovery: if an active match is missing its 3D GLB arena, kick off / verify engine map load immediately
+  useEffect(() => {
+    if (!needsDriveMapLoad) return;
+    engineRef.current?.ensureDriveMapLoadedForActiveMatch();
+  }, [needsDriveMapLoad, hud?.mapId]);
 
   // Keep Agent Select countdown frozen while MapRevealOverlay is covering the screen (background preload)
   useEffect(() => {
@@ -748,7 +801,7 @@ export default function App() {
   // Hold Round 1 timers while 3D map loading or MatchIntroOverlay waits for all participants to be ready
   useEffect(() => {
     const introHeld = Boolean(
-      hud &&
+      hasHud &&
         hasStarted &&
         !menuOpen &&
         !inLobby &&
@@ -756,14 +809,16 @@ export default function App() {
         !mapRevealState &&
         !waitingForRoomNow &&
         !isMatchEnd &&
-        (Boolean(hud.driveMapLoadingStatus) || Boolean(hud.roomLoadingHold) || matchIntroActive)
+        (effectiveMapLoading || hasRoomLoadingHold || matchIntroActive)
     );
     engineRef.current?.setIntroHold(introHeld);
     return () => {
-      engineRef.current?.setIntroHold(false);
+      if (introHeld) {
+        engineRef.current?.setIntroHold(false);
+      }
     };
   }, [
-    hud,
+    hasHud,
     hasStarted,
     menuOpen,
     inLobby,
@@ -771,6 +826,8 @@ export default function App() {
     mapRevealState,
     waitingForRoomNow,
     isMatchEnd,
+    effectiveMapLoading,
+    hasRoomLoadingHold,
     matchIntroActive,
   ]);
 
@@ -787,8 +844,8 @@ export default function App() {
       isMatchEnd ||
       inAgentSelect ||
       matchIntroActive ||
-      Boolean(hud?.driveMapLoadingStatus) ||
-      Boolean(hud?.roomLoadingHold)
+      effectiveMapLoading ||
+      hasRoomLoadingHold
     ) {
       setBuyMenuOpen(false);
       setChatOpen(false);
@@ -802,8 +859,8 @@ export default function App() {
     isMatchEnd,
     inAgentSelect,
     matchIntroActive,
-    hud?.driveMapLoadingStatus,
-    hud?.roomLoadingHold,
+    effectiveMapLoading,
+    hasRoomLoadingHold,
   ]);
 
   // Open Pause Menu ONLY when player explicitly exits pointer lock mid-match (e.g. pressing ESC in browser)
@@ -866,7 +923,7 @@ export default function App() {
       !hud.webglError &&
       !hud.driveMapError &&
       !isMatchEnd &&
-      !hud.driveMapLoadingStatus &&
+      !effectiveMapLoading &&
       !hud.roomLoadingHold &&
       !matchIntroActive &&
       !buyMenuOpen &&
@@ -892,8 +949,8 @@ export default function App() {
       inAgentSelect ||
       Boolean(mapRevealState) ||
       waitingForRoomNow ||
-      Boolean(hud?.driveMapLoadingStatus) ||
-      Boolean(hud?.roomLoadingHold) ||
+      effectiveMapLoading ||
+      hasRoomLoadingHold ||
       matchIntroActive ||
       isMatchEnd ||
       buyMenuOpen ||
@@ -915,8 +972,8 @@ export default function App() {
     inAgentSelect,
     mapRevealState,
     waitingForRoomNow,
-    hud?.driveMapLoadingStatus,
-    hud?.roomLoadingHold,
+    effectiveMapLoading,
+    hasRoomLoadingHold,
     matchIntroActive,
     isMatchEnd,
     buyMenuOpen,
@@ -2086,6 +2143,10 @@ export default function App() {
             isOccluded={Boolean(mapRevealState)}
             onStageReady={() => setAgentSelectStageReady(true)}
             onSelectAgent={(agentId, lock) => {
+              if (lock && !hud.isMultiplayer && hud.mode !== 'practice') {
+                setMapRevealState(null);
+                setMatchIntroActive(true);
+              }
               engineRef.current?.selectAgent(agentId, lock);
               if (lock) {
                 setPauseMenuOpen(false);
@@ -2110,11 +2171,11 @@ export default function App() {
         !waitingForRoom &&
         !hud.webglError &&
         !isMatchEnd &&
-        (Boolean(hud.driveMapLoadingStatus) || Boolean(hud.roomLoadingHold) || matchIntroActive) && (
+        (effectiveMapLoading || Boolean(hud.roomLoadingHold) || matchIntroActive) && (
           <Suspense fallback={OVERLAY_LOADING_FALLBACK}>
             <MatchIntroOverlay
               hud={hud}
-              isLoadingMap={Boolean(hud.driveMapLoadingStatus)}
+              isLoadingMap={effectiveMapLoading}
               onLocalReady={() => {
                 engineRef.current?.reportMatchLoadReady();
               }}

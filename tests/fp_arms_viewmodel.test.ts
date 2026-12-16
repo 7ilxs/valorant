@@ -72,4 +72,81 @@ describe('VALORANT-style 1P Arms, Lowered Gun Seat, and Zero-Cutoff Knife Stance
       `Pistol weapon body minY (${pistolGunBox.min.y.toFixed(3)}) must seat into right hand maxY (${pistolRightBox.max.y.toFixed(3)})`
     );
   });
+
+  it('mounts actual active character 3D .vmesh arms with seamless rear sleeve extensions and low sightline poses matching reference images', async () => {
+    const fs = await import('node:fs');
+    const { parseVmeshBuffer } = await import('../src/game/vmeshLoader');
+
+    const loadAgent = (slug: string) => {
+      const b = fs.readFileSync(`public/models/agents/${slug}.vmesh`);
+      return parseVmeshBuffer(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), true, slug)!;
+    };
+    const loadWeapon = (slug: string) => {
+      const b = fs.readFileSync(`public/models/weapons/${slug}.vmesh`);
+      return parseVmeshBuffer(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), false)!.fullGeometry;
+    };
+
+    const jettVmesh = loadAgent('jett');
+    assert.ok(jettVmesh.rightArmGeometry && jettVmesh.leftArmGeometry, 'Jett real 3D arms must extract');
+    assert.ok(
+      (jettVmesh.rightArmGeometry.userData.sleeveRearZ as number) >= 0.78,
+      'Real 3D right arm sleeve must seamlessly extend >= 0.78m behind grip'
+    );
+    assert.ok(
+      (jettVmesh.leftArmGeometry.userData.sleeveRearZ as number) >= 0.78,
+      'Real 3D left arm sleeve must seamlessly extend >= 0.78m behind grip'
+    );
+
+    const aspect = 16 / 9;
+    const vFovDeg = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(70) / 2) / aspect));
+    const cam = new THREE.PerspectiveCamera(vFovDeg, aspect, 0.02, 16);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    const measureTopSy = (vm: ReturnType<typeof buildWeaponViewModel>, wGeo: THREE.BufferGeometry, meshPos: number[], meshRot: number[], meshScale: number[]) => {
+      vm.group.position.set(...vm.restPos);
+      vm.group.rotation.set(...vm.restRot);
+      const m = new THREE.Mesh(wGeo);
+      m.position.set(meshPos[0], meshPos[1], meshPos[2]);
+      m.rotation.set(meshRot[0], meshRot[1], meshRot[2]);
+      m.scale.set(meshScale[0], meshScale[1], meshScale[2]);
+      vm.weaponBodyGroup.add(m);
+      vm.group.updateMatrixWorld(true);
+      const pos = wGeo.getAttribute('position');
+      const v = new THREE.Vector3();
+      let minSy = 999;
+      for (let i = 0; i < pos.count; i += Math.max(1, Math.floor(pos.count / 800))) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+        if (v.z < -0.02) {
+          const p = v.clone().project(cam);
+          const sy = (-p.y * 0.5 + 0.5) * 100;
+          if (sy < minSy) minSy = sy;
+        }
+      }
+      return minSy;
+    };
+
+    // Mount real 3D Jett arms on Vandal (Image 1), Classic (Image 2), and Knife (Image 3)
+    const vandalVm = buildWeaponViewModel('vandal', 'jett', undefined, undefined, undefined, 'standard', 'test_fp_real', false);
+    assert.equal(vandalVm.mountAgentArmVmesh?.(jettVmesh), true);
+    assert.equal(vandalVm.hasRealAgentArms, true);
+    assert.ok(vandalVm.rightArmGroup.getObjectByName('extractedAgentRightArm'));
+    assert.ok(vandalVm.leftArmGroup?.getObjectByName('extractedAgentLeftArm'));
+    const vandalTopSy = measureTopSy(vandalVm, loadWeapon('vandal'), [0, -0.036, -0.315], [0, 0, 0], [1, 1, 1]);
+    assert.ok(vandalTopSy >= 54, `Vandal top must sit strictly below crosshair (got ${vandalTopSy.toFixed(1)}% from top)`);
+
+    const classicVm = buildWeaponViewModel('classic', 'jett', undefined, undefined, undefined, 'standard', 'test_fp_real', false);
+    assert.equal(classicVm.mountAgentArmVmesh?.(jettVmesh), true);
+    const classicTopSy = measureTopSy(classicVm, loadWeapon('classic'), [0, -0.044, -0.175], [0, 0, 0], [1.02, 1.02, 1.02]);
+    assert.ok(classicTopSy >= 58, `Classic top must sit well below crosshair (got ${classicTopSy.toFixed(1)}% from top)`);
+
+    const knifeVm = buildWeaponViewModel('knife', 'jett', undefined, undefined, undefined, 'standard', 'test_fp_real', false);
+    assert.equal(knifeVm.mountAgentArmVmesh?.(jettVmesh), true);
+    assert.ok(
+      (knifeVm.group.userData.rightSleeveRearZ as number) >= 0.65,
+      'Mounted real 3D knife right arm sleeve must extend far behind camera'
+    );
+    const knifeTopSy = measureTopSy(knifeVm, loadWeapon('knife'), [-0.068, -0.008, -0.130], [-0.36, 0.44, 1.24], [1.18, 1.18, 1.18]);
+    assert.ok(knifeTopSy >= 62, `Knife blade must sit well below crosshair (got ${knifeTopSy.toFixed(1)}% from top)`);
+  });
 });

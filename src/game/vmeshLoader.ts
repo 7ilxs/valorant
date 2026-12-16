@@ -5,6 +5,7 @@ import { assetManager, AssetPriority, resolvePublicAssetUrl } from './assetManag
 
 export interface VmeshData {
   fullGeometry: THREE.BufferGeometry;
+  ultOverlayGeometry?: THREE.BufferGeometry | null;
   headGeometry: THREE.BufferGeometry;
   torsoGeometry: THREE.BufferGeometry;
   leftLegGeometry: THREE.BufferGeometry;
@@ -431,7 +432,24 @@ export function isNativeExactUvAgent(agentId: string): boolean {
   ].includes(id);
 }
 
-export function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): VmeshData | null {
+/**
+ * Identifies Viper's unmasked human head/face/neck/eye/mouth UV islands on ka_viper_body_df.jpg
+ * (verified against viper.vmesh's disjoint head sub-mesh) so her Viper's Pit gas mask shell
+ * can be cleanly separated into ultOverlayGeometry and toggled only while Viper's Pit is active.
+ */
+function isViperNormalHeadUV(u: number, v: number): boolean {
+  if (u >= 0.895 && v >= 0.775) return true; // eyes, lashes, teeth, mouth
+  if (u >= 0.645 && u <= 0.912 && v >= 0.768) return true; // face, forehead, ears
+  if (u >= 0.672 && u <= 0.908 && v >= 0.718 && v <= 0.775) return true; // upper neck
+  if (u >= 0.765 && u <= 0.908 && v >= 0.575 && v <= 0.725) return true; // lower neck / scalp dome
+  return false;
+}
+
+export function parseVmeshBuffer(
+  buf: ArrayBuffer,
+  buildSplitRig: boolean,
+  agentSlug?: string
+): VmeshData | null {
   if (buf.byteLength < 16) return null;
   const view = new DataView(buf);
   const magic = String.fromCharCode(
@@ -514,16 +532,125 @@ export function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): Vmes
     }
   }
 
+  const normalizedSlug = (agentSlug || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const hasUltShellFilter =
+    normalizedSlug === 'veto' || normalizedSlug === 'yoru' || normalizedSlug === 'viper';
+
+  let activeIndices = indices;
+  let activeGroups = groups;
+  let ultOverlayGeometry: THREE.BufferGeometry | null = null;
+
+  if (hasUltShellFilter) {
+    const normalGroupLists: { matCategory: number; indices: number[] }[] = [];
+    const ultGroupLists: { matCategory: number; indices: number[] }[] = [];
+
+    for (const g of groups) {
+      const isWholeGroupUlt =
+        (normalizedSlug === 'veto' && (g.matCategory === 5 || g.matCategory === 6)) ||
+        (normalizedSlug === 'yoru' && g.matCategory === 5);
+
+      if (isWholeGroupUlt) {
+        const uList: number[] = [];
+        const end = g.start + g.count;
+        for (let i = g.start; i < end; i++) {
+          uList.push(indices[i]);
+        }
+        if (uList.length > 0) {
+          ultGroupLists.push({ matCategory: g.matCategory, indices: uList });
+        }
+        continue;
+      }
+
+      if (normalizedSlug === 'viper' && g.matCategory === 0) {
+        const nList: number[] = [];
+        const uList: number[] = [];
+        const end = g.start + g.count;
+        for (let i = g.start; i + 2 < end; i += 3) {
+          const i0 = indices[i];
+          const i1 = indices[i + 1];
+          const i2 = indices[i + 2];
+          // Viper's body suit & collar occupy vertices 3,174..43,779; her head+mask sub-mesh occupies 55,244..88,853.
+          // Filtering only the disjoint head sub-mesh preserves 100% of her body/collar while cleanly isolating the gas mask.
+          const inDisjointHeadBlock = i0 >= 48000 && i1 >= 48000 && i2 >= 48000;
+          if (inDisjointHeadBlock) {
+            const avgU = (uvs[i0 * 2] + uvs[i1 * 2] + uvs[i2 * 2]) / 3;
+            const avgV = (uvs[i0 * 2 + 1] + uvs[i1 * 2 + 1] + uvs[i2 * 2 + 1]) / 3;
+            if (!isViperNormalHeadUV(avgU, avgV)) {
+              uList.push(i0, i1, i2);
+              continue;
+            }
+          }
+          nList.push(i0, i1, i2);
+        }
+        if (nList.length > 0) {
+          normalGroupLists.push({ matCategory: g.matCategory, indices: nList });
+        }
+        if (uList.length > 0) {
+          ultGroupLists.push({ matCategory: g.matCategory, indices: uList });
+        }
+        continue;
+      }
+
+      const nList: number[] = [];
+      const end = g.start + g.count;
+      for (let i = g.start; i < end; i++) {
+        nList.push(indices[i]);
+      }
+      if (nList.length > 0) {
+        normalGroupLists.push({ matCategory: g.matCategory, indices: nList });
+      }
+    }
+
+    const totalUltIdx = ultGroupLists.reduce((acc, g) => acc + g.indices.length, 0);
+    if (totalUltIdx > 0) {
+      const totalNormalIdx = normalGroupLists.reduce((acc, g) => acc + g.indices.length, 0);
+      const nextNormalIndices = new Uint32Array(totalNormalIdx);
+      const nextNormalGroups: { start: number; count: number; matCategory: number }[] = [];
+      let writeOff = 0;
+      for (const g of normalGroupLists) {
+        const start = writeOff;
+        for (let k = 0; k < g.indices.length; k++) {
+          nextNormalIndices[writeOff++] = g.indices[k];
+        }
+        nextNormalGroups.push({ start, count: g.indices.length, matCategory: g.matCategory });
+      }
+      activeIndices = nextNormalIndices;
+      activeGroups = nextNormalGroups;
+
+      const ultIndices = new Uint32Array(totalUltIdx);
+      const ultGeo = new THREE.BufferGeometry();
+      ultGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      ultGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      ultGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      ultGeo.setAttribute('uv1', new THREE.BufferAttribute(uvs, 2));
+      ultGeo.setAttribute('uv2', new THREE.BufferAttribute(uvs, 2));
+      let ultOff = 0;
+      for (const g of ultGroupLists) {
+        const start = ultOff;
+        for (let k = 0; k < g.indices.length; k++) {
+          ultIndices[ultOff++] = g.indices[k];
+        }
+        ultGeo.addGroup(start, g.indices.length, g.matCategory);
+      }
+      ultGeo.setIndex(new THREE.BufferAttribute(ultIndices, 1));
+      ultGeo.userData.sharedVmesh = true;
+      ultGeo.userData.isUltOverlay = true;
+      ultGeo.computeBoundingBox();
+      ultGeo.computeBoundingSphere();
+      ultOverlayGeometry = ultGeo;
+    }
+  }
+
   const fullGeometry = new THREE.BufferGeometry();
   fullGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   fullGeometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   fullGeometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   fullGeometry.setAttribute('uv1', new THREE.BufferAttribute(uvs, 2));
   fullGeometry.setAttribute('uv2', new THREE.BufferAttribute(uvs, 2));
-  fullGeometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  fullGeometry.setIndex(new THREE.BufferAttribute(activeIndices, 1));
   fullGeometry.userData.sharedVmesh = true;
 
-  for (const g of groups) {
+  for (const g of activeGroups) {
     fullGeometry.addGroup(g.start, g.count, g.matCategory);
   }
   fullGeometry.computeBoundingBox();
@@ -532,6 +659,7 @@ export function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): Vmes
   if (!buildSplitRig) {
     return {
       fullGeometry,
+      ultOverlayGeometry,
       headGeometry: fullGeometry,
       torsoGeometry: fullGeometry,
       leftLegGeometry: fullGeometry,
@@ -539,7 +667,7 @@ export function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): Vmes
       leftArmGeometry: null,
       rightArmGeometry: null,
       vertexCount,
-      triangleCount: indexCount / 3,
+      triangleCount: activeIndices.length / 3,
     };
   }
 
@@ -602,7 +730,7 @@ export function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): Vmes
     const leftLegBuckets: { matCategory: number; indices: number[] }[] = [];
     const rightLegBuckets: { matCategory: number; indices: number[] }[] = [];
 
-    for (const g of groups) {
+    for (const g of activeGroups) {
       const hB = { matCategory: g.matCategory, indices: [] as number[] };
       const tB = { matCategory: g.matCategory, indices: [] as number[] };
       const lB = { matCategory: g.matCategory, indices: [] as number[] };
@@ -610,9 +738,9 @@ export function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): Vmes
 
       const end = g.start + g.count;
       for (let i = g.start; i < end; i += 3) {
-        const i0 = indices[i];
-        const i1 = indices[i + 1];
-        const i2 = indices[i + 2];
+        const i0 = activeIndices[i];
+        const i1 = activeIndices[i + 1];
+        const i2 = activeIndices[i + 2];
 
         const y0 = positions[i0 * 3 + 1];
         const y1 = positions[i1 * 3 + 1];
@@ -676,6 +804,7 @@ export function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): Vmes
 
   return {
     fullGeometry,
+    ultOverlayGeometry,
     get headGeometry() {
       return ensureSplitRig().headGeometry;
     },
@@ -695,7 +824,7 @@ export function parseVmeshBuffer(buf: ArrayBuffer, buildSplitRig: boolean): Vmes
       return ensureArmRig().rightArmGeometry;
     },
     vertexCount,
-    triangleCount: indexCount / 3,
+    triangleCount: activeIndices.length / 3,
   };
 }
 
@@ -722,7 +851,7 @@ export function loadAgentVmesh(
       if (!res.ok || taskSignal.aborted) return null;
       const buf = await res.arrayBuffer();
       if (taskSignal.aborted) return null;
-      const parsed = parseVmeshBuffer(buf, true);
+      const parsed = parseVmeshBuffer(buf, true, slug);
       if (parsed) {
         agentVmeshResolved.set(slug, parsed);
       }
@@ -1383,8 +1512,8 @@ export function extractNormalizedArmGeometry(
       const sx = sideSign * posAttr.getX(vi);
       const y = posAttr.getY(vi);
       const z = posAttr.getZ(vi);
-      if (y < 0.72 || y > 1.30) continue;
-      const torsoCutoff = allowedMask ? 0.10 : gapX + Math.max(0, (y - 1.04) * 0.24);
+      if (y < 0.72 || y > 1.38) continue;
+      const torsoCutoff = allowedMask ? 0.10 : gapX + Math.max(0, (y - 1.04) * 0.22);
       if (sx < torsoCutoff || z > 0.17) continue;
       armVertIndices.push(vi);
       if (y < minArmY) minArmY = y;
@@ -1449,9 +1578,9 @@ export function extractNormalizedArmGeometry(
   // Anchor origin right at the palm/metacarpal grip point (~16% up from fingertips toward wrist)
   const gripOrigin = handCenter.clone().addScaledVector(basisZ, armLength * 0.16);
 
-  // Step 3: Filter triangles strictly belonging to the forearm + cuff + hand cylinder
-  const maxPerpRadius = 0.118;
-  const maxBackZ = Math.min(0.42, armLength + 0.10);
+  // Step 3: Filter triangles strictly belonging to the forearm + cuff + hand + lower bicep cylinder
+  const maxPerpRadius = 0.122;
+  const maxBackZ = Math.min(0.50, armLength + 0.16);
   const minForwardZ = -0.14;
 
   const retainedGroups: Array<{ materialIndex: number; indices: number[] }> = [];
@@ -1487,8 +1616,8 @@ export function extractNormalizedArmGeometry(
       const cz = (z0 + z1 + z2) / 3;
 
       if (!allowedMask) {
-        if (cy < 0.70 || cy > 1.32 || cz > 0.18) continue;
-        const torsoCutoff = gapX + Math.max(0, (cy - 1.04) * 0.24);
+        if (cy < 0.70 || cy > 1.40 || cz > 0.18) continue;
+        const torsoCutoff = gapX + Math.max(0, (cy - 1.04) * 0.22);
         if (sideSign * cx < torsoCutoff) continue;
         // Reject long bridging triangles reaching back into torso
         const minSideV = Math.min(sideSign * x0, sideSign * x1, sideSign * x2);
@@ -1558,17 +1687,212 @@ export function extractNormalizedArmGeometry(
     }
   }
 
-  const flatIndices = new Uint32Array(totalIndices);
+  // Step 4b: Seamlessly continue the rear sleeve ring back to targetRearZ (behind camera)
+  // using the actual rear-most sleeve vertices' exact UVs & material slot so wide knife swings never expose an open elbow cutoff!
+  let maxOutZ = -Infinity;
+  for (let i = 0; i < newVerts.length; i++) {
+    const zVal = outPos[i * 3 + 2];
+    if (zVal > maxOutZ) maxOutZ = zVal;
+  }
+  const targetRearZ = Math.max(maxOutZ + 0.44, 0.84);
+  const rearBandMinZ = maxOutZ - 0.065;
+  let rearCx = 0;
+  let rearCy = 0;
+  let rearCount = 0;
+  for (let i = 0; i < newVerts.length; i++) {
+    if (outPos[i * 3 + 2] >= rearBandMinZ) {
+      rearCx += outPos[i * 3];
+      rearCy += outPos[i * 3 + 1];
+      rearCount++;
+    }
+  }
+  const ringSegments = 24;
+  let extVertCount = 0;
+  let extPos: Float32Array | null = null;
+  let extNorm: Float32Array | null = null;
+  let extUv: Float32Array | null = null;
+  let extIndices: number[] = [];
+  let extMatIndex = retainedGroups[0]?.materialIndex ?? 0;
+
+  if (rearCount >= 6) {
+    rearCx /= rearCount;
+    rearCy /= rearCount;
+
+    // Pick dominant material index in rear band (typically body/sleeve slot 0)
+    const matVotes = new Map<number, number>();
+    for (const g of retainedGroups) {
+      let hits = 0;
+      for (let k = 0; k < g.indices.length; k++) {
+        if (outPos[g.indices[k] * 3 + 2] >= rearBandMinZ) hits++;
+      }
+      if (hits > 0) {
+        matVotes.set(g.materialIndex, (matVotes.get(g.materialIndex) ?? 0) + hits);
+      }
+    }
+    let bestVote = -1;
+    matVotes.forEach((votes, mIdx) => {
+      if (votes > bestVote) {
+        bestVote = votes;
+        extMatIndex = mIdx;
+      }
+    });
+
+    interface RingSample {
+      x: number;
+      y: number;
+      z: number;
+      u: number;
+      v: number;
+      r: number;
+      score: number;
+    }
+    const sectors: Array<RingSample | null> = new Array(ringSegments).fill(null);
+    for (let i = 0; i < newVerts.length; i++) {
+      const zVal = outPos[i * 3 + 2];
+      if (zVal < rearBandMinZ) continue;
+      const rx = outPos[i * 3] - rearCx;
+      const ry = outPos[i * 3 + 1] - rearCy;
+      const r = Math.hypot(rx, ry);
+      if (r < 0.012 || r > 0.115) continue;
+      let ang = Math.atan2(ry, rx);
+      if (ang < 0) ang += Math.PI * 2;
+      const bin = Math.min(ringSegments - 1, Math.floor((ang / (Math.PI * 2)) * ringSegments));
+      // Prefer outer perimeter vertices near the rear-most sleeve edge
+      const score = zVal * 1.4 + r * 0.45;
+      const cur = sectors[bin];
+      if (!cur || score > cur.score) {
+        sectors[bin] = {
+          x: outPos[i * 3],
+          y: outPos[i * 3 + 1],
+          z: zVal,
+          u: outUv ? outUv[i * 2] : 0.5,
+          v: outUv ? outUv[i * 2 + 1] : 0.5,
+          r,
+          score,
+        };
+      }
+    }
+
+    // Fill any sparse angular bin by interpolating nearest populated neighbor
+    const populatedIndices: number[] = [];
+    for (let b = 0; b < ringSegments; b++) {
+      if (sectors[b]) populatedIndices.push(b);
+    }
+    if (populatedIndices.length >= 4) {
+      let avgR = 0;
+      for (const bi of populatedIndices) avgR += sectors[bi]!.r;
+      avgR /= populatedIndices.length;
+
+      for (let b = 0; b < ringSegments; b++) {
+        if (sectors[b]) continue;
+        let nearest: RingSample | null = null;
+        let bestDist = ringSegments;
+        for (const bi of populatedIndices) {
+          const d = Math.min(Math.abs(b - bi), ringSegments - Math.abs(b - bi));
+          if (d < bestDist) {
+            bestDist = d;
+            nearest = sectors[bi];
+          }
+        }
+        const ang = ((b + 0.5) / ringSegments) * Math.PI * 2;
+        const rad = nearest ? nearest.r : avgR;
+        sectors[b] = {
+          x: rearCx + Math.cos(ang) * rad,
+          y: rearCy + Math.sin(ang) * rad,
+          z: nearest ? nearest.z : maxOutZ - 0.01,
+          u: nearest ? nearest.u : 0.5,
+          v: nearest ? nearest.v : 0.5,
+          r: rad,
+          score: 0,
+        };
+      }
+
+      // Build 3 smooth rings: tucked start (overlaps real arm by 1.8cm), mid upper-arm, and far rear off-camera end
+      const ringCount = 3;
+      extVertCount = ringSegments * ringCount;
+      extPos = new Float32Array(extVertCount * 3);
+      extNorm = new Float32Array(extVertCount * 3);
+      extUv = outUv ? new Float32Array(extVertCount * 2) : null;
+      const baseV = newVerts.length;
+
+      for (let rIdx = 0; rIdx < ringCount; rIdx++) {
+        const t = rIdx / (ringCount - 1);
+        const radMult = 1.0 + t * 0.14;
+        for (let b = 0; b < ringSegments; b++) {
+          const s = sectors[b]!;
+          const vIdx = rIdx * ringSegments + b;
+          const dx = s.x - rearCx;
+          const dy = s.y - rearCy;
+          const dLen = Math.hypot(dx, dy) || 1;
+          const zStart = Math.max(rearBandMinZ, s.z - 0.018);
+          const zCur = THREE.MathUtils.lerp(zStart, targetRearZ, t);
+          extPos[vIdx * 3] = rearCx + dx * radMult;
+          extPos[vIdx * 3 + 1] = rearCy + dy * radMult;
+          extPos[vIdx * 3 + 2] = zCur;
+          extNorm[vIdx * 3] = dx / dLen;
+          extNorm[vIdx * 3 + 1] = dy / dLen;
+          extNorm[vIdx * 3 + 2] = 0.08;
+          if (extUv) {
+            extUv[vIdx * 2] = s.u;
+            extUv[vIdx * 2 + 1] = s.v;
+          }
+        }
+      }
+
+      extIndices = [];
+      for (let rIdx = 0; rIdx < ringCount - 1; rIdx++) {
+        for (let b = 0; b < ringSegments; b++) {
+          const bNext = (b + 1) % ringSegments;
+          const a = baseV + rIdx * ringSegments + b;
+          const c = baseV + rIdx * ringSegments + bNext;
+          const d = baseV + (rIdx + 1) * ringSegments + bNext;
+          const e = baseV + (rIdx + 1) * ringSegments + b;
+          extIndices.push(a, e, c, c, e, d);
+        }
+      }
+    }
+  }
+
+  const finalVertCount = newVerts.length + extVertCount;
+  const finalPos = new Float32Array(finalVertCount * 3);
+  finalPos.set(outPos, 0);
+  if (extPos) finalPos.set(extPos, newVerts.length * 3);
+
+  const finalNorm = normAttr ? new Float32Array(finalVertCount * 3) : null;
+  if (finalNorm) {
+    finalNorm.set(outNorm, 0);
+    if (extNorm) finalNorm.set(extNorm, newVerts.length * 3);
+  }
+
+  const finalUv = outUv ? new Float32Array(finalVertCount * 2) : null;
+  if (finalUv && outUv) {
+    finalUv.set(outUv, 0);
+    if (extUv) finalUv.set(extUv, newVerts.length * 2);
+  }
+
+  if (extIndices.length > 0) {
+    const existingGroup = retainedGroups.find((g) => g.materialIndex === extMatIndex);
+    if (existingGroup) {
+      for (let k = 0; k < extIndices.length; k++) {
+        existingGroup.indices.push(extIndices[k]);
+      }
+    } else {
+      retainedGroups.push({ materialIndex: extMatIndex, indices: extIndices });
+    }
+  }
+
+  const finalTotalIndices = retainedGroups.reduce((acc, g) => acc + g.indices.length, 0);
+  const flatIndices = new Uint32Array(finalTotalIndices);
   let writeOff = 0;
   const armGeo = new THREE.BufferGeometry();
-  armGeo.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
-  if (normAttr) {
-    armGeo.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+  armGeo.setAttribute('position', new THREE.BufferAttribute(finalPos, 3));
+  if (finalNorm) {
+    armGeo.setAttribute('normal', new THREE.BufferAttribute(finalNorm, 3));
   }
-  if (outUv) {
-    armGeo.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
-    armGeo.setAttribute('uv1', new THREE.BufferAttribute(outUv, 2));
-    armGeo.setAttribute('uv2', new THREE.BufferAttribute(outUv, 2));
+  if (finalUv) {
+    armGeo.setAttribute('uv', new THREE.BufferAttribute(finalUv, 2));
+    armGeo.setAttribute('uv1', new THREE.BufferAttribute(finalUv, 2));
+    armGeo.setAttribute('uv2', new THREE.BufferAttribute(finalUv, 2));
   }
   for (const g of retainedGroups) {
     const start = writeOff;
@@ -1578,7 +1902,7 @@ export function extractNormalizedArmGeometry(
     armGeo.addGroup(start, g.indices.length, g.materialIndex);
   }
   armGeo.setIndex(new THREE.BufferAttribute(flatIndices, 1));
-  if (!normAttr) {
+  if (!finalNorm) {
     armGeo.computeVertexNormals();
   }
   armGeo.computeBoundingBox();
@@ -1587,6 +1911,7 @@ export function extractNormalizedArmGeometry(
   armGeo.userData.isExtractedArm = true;
   armGeo.userData.armLength = armLength;
   armGeo.userData.armSide = side;
+  armGeo.userData.sleeveRearZ = armGeo.boundingBox ? armGeo.boundingBox.max.z : targetRearZ;
   return armGeo;
 }
 
