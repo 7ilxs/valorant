@@ -12,7 +12,7 @@ import {
 } from '../game/progressionStore';
 import { GameMode, MapPreference } from '../game/types';
 import { RpButton, RpProgressBar } from './ui/RpUi';
-import { PlayerCardBannerArt, ValorantMark } from './ValorantArt';
+import { PlayerCardBannerArt, RankBadgeIcon, ValorantMark } from './ValorantArt';
 
 export type HomeDestinationTab =
   | 'play'
@@ -71,7 +71,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
   onOpenSocial,
   onEditProfile,
 }) => {
-  const rankInfo = getRankInfoFromRr(progression.totalRr);
+  const rankInfo = getRankInfoFromRr(progression.totalRr, progression.isRankedPlaced);
   const equippedCard = getPlayerCardById(progression.equippedCardId);
   const equippedTitle =
     PLAYER_TITLES.find((t) => t.id === progression.equippedTitleId) || PLAYER_TITLES[0];
@@ -279,14 +279,13 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
                       {rankInfo.tier.nameJa}
                     </div>
                     <div className="mt-1 font-mono text-[11px] font-semibold text-[#cbd5e1] tabular-nums">
-                      {rankInfo.rrInTier} / 100 RR
+                      {rankInfo.isUnranked ? '1戦プレイで認定' : `${rankInfo.rrInTier} / 100 RR`}
                     </div>
                   </div>
-                  <img
-                    src={rankInfo.tier.imageUrl}
+                  <RankBadgeIcon
+                    imageUrl={rankInfo.tier.imageUrl}
                     alt={rankInfo.tier.nameJa}
-                    draggable={false}
-                    className="h-12 w-12 shrink-0 object-contain drop-shadow-[0_4px_12px_rgba(0,0,0,0.5)]"
+                    className="h-12 w-12 drop-shadow-[0_4px_12px_rgba(0,0,0,0.5)]"
                   />
                 </div>
               </div>

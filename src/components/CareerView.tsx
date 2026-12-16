@@ -19,8 +19,8 @@ import {
   ProgressionState,
   RANK_TIERS,
 } from '../game/progressionStore';
-import type { AgentId, MapId, MatchQueueType, WeaponId } from '../game/types';
-import { OfficialAgentImg, PlayerCardBannerArt, ValorantMark } from './ValorantArt';
+import { isRankedQueueType, type AgentId, type MapId, type MatchQueueType, type WeaponId } from '../game/types';
+import { OfficialAgentImg, PlayerCardBannerArt, RankBadgeIcon, ValorantMark } from './ValorantArt';
 import { audioEngine } from '../game/audio';
 
 const MatchResultOverlay = lazy(() =>
@@ -103,7 +103,7 @@ export const CareerView: React.FC<CareerViewProps> = ({
   const [periodFilter, setPeriodFilter] = useState<'ALL' | '7D' | '30D'>('ALL');
 
   const [prog, setProg] = useState<ProgressionState>(() => loadProgressionState());
-  const rankInfo = getRankInfoFromRr(prog.totalRr);
+  const rankInfo = getRankInfoFromRr(prog.totalRr, prog.isRankedPlaced);
   const equippedCard = getPlayerCardById(prog.equippedCardId);
 
   const reload = useCallback(
@@ -188,7 +188,7 @@ export const CareerView: React.FC<CareerViewProps> = ({
   const allSummary = useMemo(() => computeAggregatedStats(rawRecords), [rawRecords]);
 
   const competitiveRecords = useMemo(
-    () => rawRecords.filter((r) => resolveRecordQueue(r) === 'competitive'),
+    () => rawRecords.filter((r) => isRankedQueueType(resolveRecordQueue(r))),
     [rawRecords, resolveRecordQueue]
   );
   const compSummary = useMemo(
@@ -265,9 +265,12 @@ export const CareerView: React.FC<CareerViewProps> = ({
         highestRr = r.rankAfterRr;
       }
     }
-    const peakTier = getRankInfoFromRr(highestRr).tier;
+    const peakTier = getRankInfoFromRr(
+      highestRr,
+      Boolean(prog.isRankedPlaced || competitiveRecords.length > 0)
+    ).tier;
     return { bestAcs, bestKills, peakTier, highestRr };
-  }, [rawRecords, prog.totalRr]);
+  }, [rawRecords, prog.totalRr, prog.isRankedPlaced, competitiveRecords.length]);
 
   const handleClearAll = async () => {
     await clearLocalCareerHistory();
@@ -619,6 +622,7 @@ export const CareerView: React.FC<CareerViewProps> = ({
                 >
                   <option value="ALL">全モード</option>
                   <option value="competitive">コンペ</option>
+                  <option value="swift_competitive">スイフトコンペ</option>
                   <option value="unrated">アンレート</option>
                   <option value="swiftplay">スイフト</option>
                   <option value="deathmatch">デスマッチ</option>
@@ -745,6 +749,8 @@ export const CareerView: React.FC<CareerViewProps> = ({
                   const queueLabel =
                     queueType === 'competitive'
                       ? 'コンペティティブ'
+                      : queueType === 'swift_competitive'
+                      ? 'スイフトコンペティティブ'
                       : queueType === 'unrated'
                       ? 'アンレート'
                       : queueType === 'swiftplay'
@@ -1137,6 +1143,7 @@ export const CareerView: React.FC<CareerViewProps> = ({
                   >
                     <option value="ALL">すべてのモード</option>
                     <option value="competitive">コンペティティブ</option>
+                    <option value="swift_competitive">スイフトコンペティティブ</option>
                     <option value="unrated">アンレート</option>
                     <option value="swiftplay">スイフトプレイ</option>
                     <option value="deathmatch">デスマッチ</option>
@@ -1326,20 +1333,23 @@ export const CareerView: React.FC<CareerViewProps> = ({
                     const isDefeat = rec.result === 'defeat';
                     const scoreVal = rec.acs ?? rec.kills * 220 + rec.assists * 40;
                     const recQueue = resolveRecordQueue(rec);
-                    const isCompRec = recQueue === 'competitive';
+                    const isCompRec = isRankedQueueType(recQueue);
                     const recRankInfo = getRankInfoFromRr(
-                      typeof rec.rankAfterRr === 'number' ? rec.rankAfterRr : prog.totalRr
+                      typeof rec.rankAfterRr === 'number' ? rec.rankAfterRr : prog.totalRr,
+                      isCompRec || Boolean(prog.isRankedPlaced)
                     );
                     const compRrDelta =
                       typeof rec.rrDelta === 'number'
                         ? rec.rrDelta
                         : isWin
-                          ? Math.min(32, Math.max(16, Math.round(scoreVal / 14)))
+                          ? Math.min(40, Math.max(10, Math.round(scoreVal / 14)))
                           : isDefeat
-                            ? -Math.min(24, Math.max(10, 26 - Math.round(scoreVal / 30)))
+                            ? -Math.min(30, Math.max(5, 28 - Math.round(scoreVal / 25)))
                             : 0;
                     const rrLabel = isCompRec
-                      ? `${compRrDelta >= 0 ? '+' : ''}${compRrDelta}`
+                      ? compRrDelta > 40
+                        ? '認定'
+                        : `${compRrDelta >= 0 ? '+' : ''}${compRrDelta}`
                       : recQueue === 'custom'
                         ? 'CUST'
                         : recQueue === 'deathmatch'
@@ -1398,11 +1408,10 @@ export const CareerView: React.FC<CareerViewProps> = ({
 
                         {/* Queue / Rank Emblem */}
                         <div className="flex w-[54px] shrink-0 flex-col items-center justify-center sm:w-[60px]">
-                          <img
-                            src={recRankInfo.tier.imageUrl}
+                          <RankBadgeIcon
+                            imageUrl={recRankInfo.tier.imageUrl}
                             alt={recRankInfo.tier.nameJa}
-                            draggable={false}
-                            className={`h-6 w-6 shrink-0 object-contain drop-shadow-[0_2px_6px_rgba(0,0,0,0.45)] ${
+                            className={`h-6 w-6 drop-shadow-[0_2px_6px_rgba(0,0,0,0.45)] ${
                               isCompRec ? '' : 'opacity-65'
                             }`}
                           />
@@ -1536,17 +1545,16 @@ export const CareerView: React.FC<CareerViewProps> = ({
 
                 {showRankTooltip && (
                   <div className="relative z-20 mb-2 w-full border border-[#4be6c5]/35 bg-[#0a141d]/95 p-2.5 text-left text-[11px] leading-relaxed text-[#c9d6e2]">
-                    コンペティティブ戦をプレイすると勝敗やスコアに応じて RR（ランクレーティング）が増減し、100 RR ごとに昇格します。
+                    最初はランク無しから開始し、コンペまたはスイフトコンペを1戦プレイすると戦績（K/D・キル数・スキル使用）に応じてアイアン〜プラチナに認定されます。以降は勝利 +10〜+40 RR、敗北 -5〜-30 RR が変動します。
                   </div>
                 )}
 
                 <div className="relative z-10 my-auto flex w-full flex-col items-center">
                   <div className="relative flex h-28 w-28 items-center justify-center rounded-full border border-white/12 bg-black/25 shadow-[0_10px_28px_rgba(0,0,0,0.45)]">
-                    <img
-                      src={rankInfo.tier.imageUrl}
+                    <RankBadgeIcon
+                      imageUrl={rankInfo.tier.imageUrl}
                       alt={rankInfo.tier.nameJa}
-                      draggable={false}
-                      className="h-24 w-24 object-contain drop-shadow-[0_6px_16px_rgba(0,0,0,0.65)]"
+                      className="h-24 w-24 drop-shadow-[0_6px_16px_rgba(0,0,0,0.65)]"
                     />
                   </div>
 
@@ -1554,14 +1562,12 @@ export const CareerView: React.FC<CareerViewProps> = ({
                     className="mt-4 text-2xl font-black tracking-wide"
                     style={{ color: rankInfo.tier.accent }}
                   >
-                    {competitiveRecords.length === 0 && prog.totalRr === 0
-                      ? 'ランク未確定'
-                      : rankInfo.tier.nameJa}
+                    {rankInfo.isUnranked ? 'ランク無し' : rankInfo.tier.nameJa}
                   </div>
 
-                  {competitiveRecords.length === 0 && prog.totalRr === 0 ? (
+                  {rankInfo.isUnranked ? (
                     <p className="mt-2 max-w-[230px] text-[11px] leading-relaxed text-[#9fb1c2]">
-                      コンペティティブ戦をプレイすると、現在の対戦ランク（{rankInfo.tier.nameJa} 〜 レディアント）が更新されます。
+                      コンペティティブまたはスイフトコンペティティブを1戦プレイすると、戦績に応じてアイアン〜プラチナに認定されます。
                     </p>
                   ) : (
                     <p className="mt-1 font-mono text-[11px] text-[#9fb1c2] tabular-nums">
@@ -1574,12 +1580,16 @@ export const CareerView: React.FC<CareerViewProps> = ({
                     <div className="h-[4px] w-full overflow-hidden bg-white/15">
                       <div
                         className="h-full bg-[#18e6b8] transition-all"
-                        style={{ width: `${Math.max(4, Math.min(100, rankInfo.rrInTier))}%` }}
+                        style={{
+                          width: `${rankInfo.isUnranked ? 0 : Math.max(4, Math.min(100, rankInfo.rrInTier))}%`,
+                        }}
                       />
                     </div>
                     <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-[#8ea3b8] tabular-nums">
                       <span>RANK RATING</span>
-                      <span className="font-bold text-white">{rankInfo.rrInTier} / 100</span>
+                      <span className="font-bold text-white">
+                        {rankInfo.isUnranked ? '未認定' : `${rankInfo.rrInTier} / 100`}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -1625,10 +1635,10 @@ export const CareerView: React.FC<CareerViewProps> = ({
           <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
             <div className="grid grid-cols-1 gap-4 border border-white/15 bg-[#101c27]/90 p-5 md:grid-cols-3">
               <div className="flex items-center gap-4">
-                <img
-                  src={rankInfo.tier.imageUrl}
+                <RankBadgeIcon
+                  imageUrl={rankInfo.tier.imageUrl}
                   alt={rankInfo.tier.nameJa}
-                  className="h-20 w-20 shrink-0 object-contain"
+                  className="h-20 w-20"
                 />
                 <div>
                   <div className="font-mono text-[10px] tracking-[0.2em] text-[#8ea3b8]">
@@ -1641,7 +1651,9 @@ export const CareerView: React.FC<CareerViewProps> = ({
                     {rankInfo.tier.nameJa}
                   </div>
                   <div className="mt-1 font-mono text-xs text-white/80 tabular-nums">
-                    {rankInfo.rrInTier} / 100 RR · 累計 {prog.totalRr} RR
+                    {rankInfo.isUnranked
+                      ? '1戦プレイでアイアン〜プラチナに認定'
+                      : `${rankInfo.rrInTier} / 100 RR · 累計 ${prog.totalRr} RR`}
                   </div>
                 </div>
               </div>
@@ -1658,10 +1670,10 @@ export const CareerView: React.FC<CareerViewProps> = ({
               <div className="flex flex-col justify-center border-white/10 md:border-l md:pl-5">
                 <div className="text-[11px] font-bold text-[#8ea3b8]">通算ベストハイライト</div>
                 <div className="mt-1 flex items-center gap-3 font-mono text-xs tabular-nums">
-                  <img
-                    src={legacyHighlights.peakTier.imageUrl}
+                  <RankBadgeIcon
+                    imageUrl={legacyHighlights.peakTier.imageUrl}
                     alt={legacyHighlights.peakTier.nameJa}
-                    className="h-9 w-9 object-contain"
+                    className="h-9 w-9"
                   />
                   <div>
                     <div className="font-bold text-white">
@@ -1721,10 +1733,10 @@ export const CareerView: React.FC<CareerViewProps> = ({
                   SEASON 2026 // ACT VI
                 </div>
                 <div className="mt-2 flex items-center gap-3">
-                  <img
-                    src={rankInfo.tier.imageUrl}
+                  <RankBadgeIcon
+                    imageUrl={rankInfo.tier.imageUrl}
                     alt={rankInfo.tier.nameJa}
-                    className="h-14 w-14 object-contain"
+                    className="h-14 w-14"
                   />
                   <div>
                     <div className="text-lg font-black text-white">{rankInfo.tier.nameJa}</div>

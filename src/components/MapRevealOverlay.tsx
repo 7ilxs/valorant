@@ -11,6 +11,7 @@ export function resolveModeLabelJa(mode: GameMode, queueType?: MatchQueueType): 
   if (mode === 'deathmatch') return 'デスマッチ';
   if (mode === 'practice') return '射撃場';
   if (queueType === 'competitive') return 'コンペティティブ';
+  if (queueType === 'swift_competitive') return 'スイフトコンペティティブ';
   if (queueType === 'unrated') return 'アンレート';
   if (queueType === 'custom') return 'カスタムゲーム';
   return 'スイフトプレイ';

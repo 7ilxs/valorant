@@ -1262,4 +1262,53 @@ export const PlayerCardBannerArt: React.FC<{
   );
 };
 
-
+/**
+ * Renders the official rank tier image, or a crisp tactical Unranked crest SVG when imageUrl is empty.
+ */
+export const RankBadgeIcon: React.FC<{
+  imageUrl?: string | null;
+  alt: string;
+  className?: string;
+}> = ({ imageUrl, alt, className = 'h-10 w-10' }) => {
+  if (imageUrl) {
+    return (
+      <img
+        src={imageUrl}
+        alt={alt}
+        draggable={false}
+        className={`shrink-0 object-contain ${className}`}
+      />
+    );
+  }
+  return (
+    <svg
+      viewBox="0 0 64 64"
+      fill="none"
+      role="img"
+      aria-label={alt}
+      className={`shrink-0 ${className}`}
+    >
+      <polygon
+        points="32,4 56,18 56,46 32,60 8,46 8,18"
+        fill="#15202b"
+        stroke="#64748b"
+        strokeWidth="2.5"
+      />
+      <polygon
+        points="32,11 49,21 49,43 32,53 15,43 15,21"
+        fill="#1e293b"
+        stroke="#94a3b8"
+        strokeWidth="1.5"
+        strokeOpacity="0.6"
+      />
+      <polygon
+        points="32,19 42,32 32,45 22,32"
+        fill="none"
+        stroke="#cbd5e1"
+        strokeWidth="2"
+        strokeOpacity="0.7"
+      />
+      <line x1="25" y1="32" x2="39" y2="32" stroke="#94a3b8" strokeWidth="2.2" />
+    </svg>
+  );
+};

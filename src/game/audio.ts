@@ -25,6 +25,34 @@ import {
   SoundExportResult,
   exportSoundBankToDeployZip,
 } from './soundExporter';
+import {
+  RichAudioEnv,
+  synthAbilitySfx,
+  synthAceFanfareSfx,
+  synthAgentLockInSfx,
+  synthBarrierDropSfx,
+  synthBuyConfirmSfx,
+  synthClutchFanfareSfx,
+  synthEmptyClickSfx,
+  synthFirstBloodSfx,
+  synthFlashTinnitusSfx,
+  synthImpactSurfaceSfx,
+  synthLandGearSfx,
+  synthMatchEndFanfareSfx,
+  synthMatchFoundSfx,
+  synthPingSfx,
+  synthRoundResultSfx,
+  synthShellClinkSfx,
+  synthSpikeBeepSfx,
+  synthSpikeExplodeSfx,
+  synthTrapwireHumSfx,
+  synthUiBackSfx,
+  synthUiClickSfx,
+  synthUiConfirmSfx,
+  synthUiHoverSfx,
+  synthUltimateActivationSfx,
+  synthWeaponPickupSfx,
+} from './systems/richAudioSynth';
 
 export interface FolderImportSummary {
   assignedSlots: { slotId: SoundSlotId; fileName: string; trimmed: boolean }[];
@@ -694,6 +722,7 @@ class TacticalAudioEngine {
   private compressor: DynamicsCompressorNode | null = null;
   private reverbNode: ConvolverNode | null = null;
   private reverbReturn: GainNode | null = null;
+  private uiReverbNode: ConvolverNode | null = null;
   private shaperCurve: Float32Array<ArrayBuffer> | null = null;
   private volume = 0.68;
   private masterMuted = false;
@@ -1039,6 +1068,17 @@ class TacticalAudioEngine {
       }
 
       this.rebuildMatchAudioGraph(ctx, master);
+
+      // Dedicated subtle studio reverb for UI/lobby/fanfare sounds (works even when match audio is suppressed)
+      if (typeof ctx.createConvolver === 'function') {
+        const uiConv = ctx.createConvolver();
+        uiConv.buffer = this.createArenaImpulse(ctx, 0.74, 3.0);
+        const uiRevRet = ctx.createGain();
+        uiRevRet.gain.value = 0.25;
+        uiConv.connect(uiRevRet);
+        uiRevRet.connect(master);
+        this.uiReverbNode = uiConv;
+      }
 
       this.noiseBuffer = this.createWhiteNoiseBuffer(ctx);
       this.pinkNoiseBuffer = this.createPinkNoiseBuffer(ctx);
@@ -2436,6 +2476,23 @@ class TacticalAudioEngine {
     return { ctx: this.ctx, out: fallbackBus };
   }
 
+  private makeRichEnv(
+    ctx: AudioContext,
+    out: AudioNode,
+    useUiReverb = false
+  ): RichAudioEnv {
+    return {
+      ctx,
+      out,
+      now: ctx.currentTime,
+      noiseBuffer: this.noiseBuffer,
+      pinkNoiseBuffer: this.pinkNoiseBuffer,
+      reverbNode: useUiReverb ? this.uiReverbNode : this.reverbNode,
+      trackSource: (node, cleanupNodes, extraCleanup) =>
+        this.trackSource(node, cleanupNodes, extraCleanup),
+    };
+  }
+
   private createSpatialDest(
     ctx: AudioContext,
     out: GainNode,
@@ -2991,7 +3048,6 @@ class TacticalAudioEngine {
     const ready = this.ensureReady();
     if (!ready || !this.noiseBuffer) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
     const atten = distance <= 0 ? 1 : Math.max(0.05, 1 / (1 + distance * 0.09));
     if (atten < 0.06) return;
     const spatial = this.createSpatialDest(ctx, out, {
@@ -3003,78 +3059,21 @@ class TacticalAudioEngine {
     });
     const dest = spatial.node;
     const gainAtten = spatial.usedHrtf ? 1.0 : atten;
-
-    if (material === 'metal') {
-      // Crisp ricochet ping + steel spark transient
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      const baseF = 2650 + Math.random() * 700;
-      osc.frequency.setValueAtTime(baseF, now);
-      osc.frequency.exponentialRampToValueAtTime(baseF * 0.48, now + 0.14);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.18 * gainAtten, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-      osc.connect(g).connect(dest);
-      this.trackSource(osc, [g], spatial.dispose);
-      osc.start(now);
-      osc.stop(now + 0.16);
-      return;
-    }
-
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = material === 'wood' ? 'bandpass' : 'lowpass';
-    filter.frequency.setValueAtTime(
-      material === 'wood' ? 760 : material === 'flesh' ? 580 : 1850,
-      now
-    );
-    const g = ctx.createGain();
-    g.gain.setValueAtTime((material === 'flesh' ? 0.22 : 0.17) * gainAtten, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-    src.connect(filter).connect(g).connect(dest);
-    this.trackSource(src, [filter, g], spatial.dispose);
-    src.start(now, Math.random() * 0.3);
-    src.stop(now + 0.1);
+    synthImpactSurfaceSfx(this.makeRichEnv(ctx, dest), material, gainAtten, spatial.dispose);
   }
 
   public playShellClink() {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'weapon');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    [0, 0.045].forEach((offset, i) => {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime((4800 + Math.random() * 1100) * (i === 0 ? 1 : 0.92), now + offset);
-      osc.frequency.exponentialRampToValueAtTime(3200, now + offset + 0.032);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime((i === 0 ? 0.045 : 0.025), now + offset);
-      g.gain.exponentialRampToValueAtTime(0.0006, now + offset + 0.036);
-      osc.connect(g).connect(out);
-      osc.start(now + offset);
-      osc.stop(now + offset + 0.04);
-    });
+    synthShellClinkSfx(this.makeRichEnv(ctx, out));
   }
 
   public playBarrierDrop() {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'announcer');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    // VALORANT buy-barrier dissolve hum + crisp release chime
-    [659.25, 493.88, 329.63].forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      osc.type = i === 0 ? 'sine' : 'triangle';
-      osc.frequency.setValueAtTime(freq, now + i * 0.04);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.5, now + 0.52);
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.22 / (i + 1), now + i * 0.04);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
-      osc.connect(gain).connect(out);
-      osc.start(now + i * 0.04);
-      osc.stop(now + 0.58);
-    });
+    synthBarrierDropSfx(this.makeRichEnv(ctx, out));
   }
 
   /**
@@ -3557,42 +3556,14 @@ class TacticalAudioEngine {
     const ready = this.ensureReady(false, 'announcer');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    const notes = victory
-      ? [329.63, 392.0, 493.88, 659.25] // E minor/major radiant victory rise
-      : [329.63, 293.66, 246.94, 196.0];
-    notes.forEach((freq, idx) => {
-      this.playBellTone(
-        ctx,
-        out,
-        now + idx * 0.095,
-        freq,
-        idx === notes.length - 1 ? 0.85 : 0.42,
-        victory ? 0.22 : 0.16,
-        true
-      );
-    });
+    synthRoundResultSfx(this.makeRichEnv(ctx, out), victory);
   }
 
   public playPingSound(urgent = false) {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'ui');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    const freqs = urgent ? [1180, 1560] : [880, 1175];
-    freqs.forEach((f, idx) => {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      const t0 = now + idx * 0.06;
-      osc.frequency.setValueAtTime(f, t0);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.16, t0);
-      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.14);
-      osc.connect(g).connect(out);
-      this.trackSource(osc, [g]);
-      osc.start(t0);
-      osc.stop(t0 + 0.15);
-    });
+    synthPingSfx(this.makeRichEnv(ctx, out), urgent);
   }
 
   /**
@@ -3841,7 +3812,6 @@ class TacticalAudioEngine {
     const ready = this.ensureReady(false, 'footstep');
     if (!ready || !this.pinkNoiseBuffer) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
     if (distance > 26) return;
     const atten = distance <= 0 ? 1 : Math.max(0.05, 1 - distance / 26);
     const spatial = this.createSpatialDest(ctx, out, {
@@ -3853,192 +3823,56 @@ class TacticalAudioEngine {
     });
     const dest = spatial.node;
     const gainAtten = spatial.usedHrtf ? 1.0 : atten;
-
-    const thud = ctx.createOscillator();
-    thud.type = 'sine';
-    thud.frequency.setValueAtTime(surface === 'wood' ? 145 : 118, now);
-    thud.frequency.exponentialRampToValueAtTime(34, now + 0.11);
-    const tg = ctx.createGain();
-    tg.gain.setValueAtTime(0.32 * gainAtten, now);
-    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-    thud.connect(tg).connect(dest);
-    this.trackSource(thud, [tg], spatial.dispose);
-    thud.start(now);
-    thud.stop(now + 0.13);
-
-    const scrape = ctx.createBufferSource();
-    scrape.buffer = this.pinkNoiseBuffer;
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(surface === 'sand' ? 2200 : 950, now);
-    const sg = ctx.createGain();
-    sg.gain.setValueAtTime(0.22 * gainAtten, now);
-    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
-    scrape.connect(lp).connect(sg).connect(dest);
-    this.trackSource(scrape, [lp, sg]);
-    scrape.start(now, Math.random() * 0.3);
-    scrape.stop(now + 0.12);
+    synthLandGearSfx(this.makeRichEnv(ctx, dest), surface, gainAtten, spatial.dispose);
   }
 
   public playBuySound() {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'ui');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    // Crisp VALORANT buy-menu equip confirmation (two quick metallic-glass notes)
-    [783.99, 1174.66].forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      const t0 = now + idx * 0.042;
-      osc.frequency.setValueAtTime(freq, t0);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(idx === 0 ? 0.12 : 0.15, t0);
-      g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.09);
-      osc.connect(g).connect(out);
-      osc.start(t0);
-      osc.stop(t0 + 0.1);
-    });
+    synthBuyConfirmSfx(this.makeRichEnv(ctx, out, true));
   }
 
   public playAbility(type: 'dash' | 'updraft' | 'smoke' | 'recon' | 'flash' | 'heal' | 'wall' | 'shock') {
     const ready = this.ensureReady(false, 'ability');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
+    synthAbilitySfx(this.makeRichEnv(ctx, out), type);
+  }
 
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    if (type === 'dash' || type === 'updraft') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(type === 'updraft' ? 280 : 420, now);
-      osc.frequency.exponentialRampToValueAtTime(type === 'updraft' ? 760 : 140, now + 0.22);
-      gain.gain.setValueAtTime(0.24, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    } else if (type === 'recon') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(520, now);
-      osc.frequency.exponentialRampToValueAtTime(1180, now + 0.38);
-      gain.gain.setValueAtTime(0.26, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
-    } else if (type === 'flash') {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(2200, now);
-      osc.frequency.exponentialRampToValueAtTime(640, now + 0.25);
-      gain.gain.setValueAtTime(0.25, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-    } else if (type === 'heal') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(440, now);
-      osc.frequency.linearRampToValueAtTime(660, now + 0.32);
-      gain.gain.setValueAtTime(0.2, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
-    } else {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(310, now);
-      osc.frequency.exponentialRampToValueAtTime(160, now + 0.2);
-      gain.gain.setValueAtTime(0.22, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-    }
-    osc.connect(gain).connect(out);
-    osc.start(now);
-    osc.stop(now + 0.45);
+  public playUltimateActivation(isAlly = true) {
+    const ready = this.ensureReady(false, 'ability');
+    if (!ready) return;
+    const { ctx, out } = ready;
+    synthUltimateActivationSfx(this.makeRichEnv(ctx, out), isAlly);
   }
 
   public playSpikeBeep(urgent = false) {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'ability');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(urgent ? 1320 : 880, now);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(urgent ? 0.24 : 0.16, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-    osc.connect(gain).connect(out);
-    osc.start(now);
-    osc.stop(now + 0.1);
+    synthSpikeBeepSfx(this.makeRichEnv(ctx, out), urgent);
   }
 
   public playSpikeExplode() {
-    const ready = this.ensureReady();
-    if (!ready || !this.noiseBuffer) return;
+    const ready = this.ensureReady(false, 'ability');
+    if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(680, now);
-    filter.frequency.exponentialRampToValueAtTime(55, now + 1.05);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.75, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.15);
-    src.connect(filter).connect(gain).connect(out);
-    src.start(now);
-    src.stop(now + 1.2);
+    synthSpikeExplodeSfx(this.makeRichEnv(ctx, out));
   }
 
   public playFlashTinnitus(intensity = 1.0) {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'ability');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    const clamped = Math.max(0.25, Math.min(1.0, intensity));
-    const dur = 1.5 + clamped * 1.45;
-
-    // Initial bright flashbang pop transient
-    if (this.noiseBuffer) {
-      const popSrc = ctx.createBufferSource();
-      popSrc.buffer = this.noiseBuffer;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(1850, now);
-      bp.Q.value = 1.1;
-      const popGain = ctx.createGain();
-      popGain.gain.setValueAtTime(0.32 * clamped, now);
-      popGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.22);
-      popSrc.connect(bp).connect(popGain).connect(out);
-      popSrc.start(now);
-      popSrc.stop(now + 0.24);
-    }
-
-    // Dual-oscillator high-pitched ear-ringing shimmer that smoothly decays as vision returns
-    const freqs = [3680, 3960];
-    freqs.forEach((f, idx) => {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(f, now);
-      osc.frequency.exponentialRampToValueAtTime(f * 0.94, now + dur);
-
-      const g = ctx.createGain();
-      const peak = (idx === 0 ? 0.14 : 0.08) * clamped;
-      g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(peak, now + 0.04);
-      g.gain.setValueAtTime(peak * 0.88, now + dur * 0.35);
-      g.gain.exponentialRampToValueAtTime(0.0006, now + dur);
-
-      osc.connect(g).connect(out);
-      osc.start(now);
-      osc.stop(now + dur + 0.04);
-    });
+    synthFlashTinnitusSfx(this.makeRichEnv(ctx, out), intensity);
   }
 
   public playUiClick(positive = true) {
     const ready = this.ensureReady(true, 'ui');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(positive ? 740 : 320, now);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.12, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-    osc.connect(gain).connect(out);
-    osc.start(now);
-    osc.stop(now + 0.065);
+    synthUiClickSfx(this.makeRichEnv(ctx, out, true), positive);
   }
 
   public playUiHover() {
@@ -4046,258 +3880,85 @@ class TacticalAudioEngine {
     const ready = this.ensureReady(true, 'ui');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(1180, now);
-    osc.frequency.exponentialRampToValueAtTime(920, now + 0.025);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.032, now);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.028);
-    osc.connect(gain).connect(out);
-    osc.start(now);
-    osc.stop(now + 0.032);
+    synthUiHoverSfx(this.makeRichEnv(ctx, out, true));
   }
 
   public playUiBack() {
     const ready = this.ensureReady(true, 'ui');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(420, now);
-    osc.frequency.exponentialRampToValueAtTime(240, now + 0.075);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.09, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-    osc.connect(gain).connect(out);
-    osc.start(now);
-    osc.stop(now + 0.085);
+    synthUiBackSfx(this.makeRichEnv(ctx, out, true));
   }
 
   public playUiConfirm() {
     const ready = this.ensureReady(true, 'ui');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    [523.25, 783.99].forEach((freq, idx) => {
-      const t0 = now + idx * 0.042;
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, t0);
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.11, t0);
-      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.09);
-      osc.connect(gain).connect(out);
-      osc.start(t0);
-      osc.stop(t0 + 0.1);
-    });
+    synthUiConfirmSfx(this.makeRichEnv(ctx, out, true));
   }
 
   public playMatchFoundChime() {
     const ready = this.ensureReady(true, 'announcer');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    // Crisp 3-note tactical horn chord + sub impact
-    [440, 659.25, 880].forEach((freq, idx) => {
-      const t0 = now + idx * 0.055;
-      const osc = ctx.createOscillator();
-      osc.type = 'sawtooth';
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(2400, t0);
-      filter.frequency.exponentialRampToValueAtTime(620, t0 + 0.36);
-      osc.frequency.setValueAtTime(freq, t0);
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.001, t0);
-      gain.gain.linearRampToValueAtTime(0.09, t0 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.38);
-      osc.connect(filter).connect(gain).connect(out);
-      osc.start(t0);
-      osc.stop(t0 + 0.4);
-    });
+    synthMatchFoundSfx(this.makeRichEnv(ctx, out, true));
   }
 
   public playAgentLockIn() {
     const ready = this.ensureReady(true, 'ui');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    [330, 493.88, 659.25, 987.77].forEach((freq, idx) => {
-      const t0 = now + idx * 0.036;
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, t0);
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.11, t0);
-      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.24);
-      osc.connect(gain).connect(out);
-      osc.start(t0);
-      osc.stop(t0 + 0.26);
-    });
+    synthAgentLockInSfx(this.makeRichEnv(ctx, out, true));
   }
 
   public playEmptyClick() {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'weapon');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(1450, now);
-    osc.frequency.exponentialRampToValueAtTime(480, now + 0.025);
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1800, now);
-    bp.Q.value = 2.4;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.11, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
-    osc.connect(bp).connect(gain).connect(out);
-    osc.start(now);
-    osc.stop(now + 0.036);
+    synthEmptyClickSfx(this.makeRichEnv(ctx, out));
   }
 
   public playWeaponPickup() {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'weapon');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    [290, 520].forEach((freq, idx) => {
-      const t0 = now + idx * 0.048;
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, t0);
-      osc.frequency.exponentialRampToValueAtTime(freq * 1.18, t0 + 0.065);
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.12, t0);
-      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.075);
-      osc.connect(gain).connect(out);
-      osc.start(t0);
-      osc.stop(t0 + 0.085);
-    });
+    synthWeaponPickupSfx(this.makeRichEnv(ctx, out));
   }
 
   public playFirstBloodSting() {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'announcer');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    [392.0, 587.33, 783.99].forEach((freq, idx) => {
-      const t0 = now + idx * 0.035;
-      const osc = ctx.createOscillator();
-      osc.type = 'sawtooth';
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(2200, t0);
-      lp.frequency.exponentialRampToValueAtTime(640, t0 + 0.28);
-      osc.frequency.setValueAtTime(freq, t0);
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.001, t0);
-      gain.gain.linearRampToValueAtTime(0.09, t0 + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.3);
-      osc.connect(lp).connect(gain).connect(out);
-      osc.start(t0);
-      osc.stop(t0 + 0.32);
-    });
+    synthFirstBloodSfx(this.makeRichEnv(ctx, out));
   }
 
   public playClutchFanfare() {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'announcer');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    [440, 554.37, 659.25, 880, 1108.73].forEach((freq, idx) => {
-      const t0 = now + idx * 0.065;
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, t0);
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.001, t0);
-      gain.gain.linearRampToValueAtTime(0.11, t0 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.52);
-      osc.connect(gain).connect(out);
-      osc.start(t0);
-      osc.stop(t0 + 0.56);
-    });
+    synthClutchFanfareSfx(this.makeRichEnv(ctx, out));
   }
 
   public playAceFanfare() {
-    const ready = this.ensureReady();
+    const ready = this.ensureReady(false, 'announcer');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
-    notes.forEach((freq, idx) => {
-      const t0 = now + idx * 0.072;
-      const osc = ctx.createOscillator();
-      osc.type = 'sawtooth';
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(3200, t0);
-      lp.frequency.exponentialRampToValueAtTime(880, t0 + 0.65);
-      osc.frequency.setValueAtTime(freq, t0);
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.001, t0);
-      gain.gain.linearRampToValueAtTime(0.105, t0 + 0.025);
-      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.72);
-      osc.connect(lp).connect(gain).connect(out);
-      osc.start(t0);
-      osc.stop(t0 + 0.76);
-    });
+    synthAceFanfareSfx(this.makeRichEnv(ctx, out));
   }
 
   public playMatchEndFanfare(won: boolean) {
     const ready = this.ensureReady(true, 'announcer');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    const notes = won
-      ? [261.63, 329.63, 392.0, 523.25, 659.25]
-      : [293.66, 261.63, 220.0, 174.61];
-    notes.forEach((freq, idx) => {
-      const t0 = now + idx * (won ? 0.095 : 0.14);
-      const osc = ctx.createOscillator();
-      osc.type = won ? 'triangle' : 'sawtooth';
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(won ? 2600 : 1200, t0);
-      lp.frequency.exponentialRampToValueAtTime(won ? 760 : 280, t0 + 0.9);
-      osc.frequency.setValueAtTime(freq, t0);
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.001, t0);
-      gain.gain.linearRampToValueAtTime(won ? 0.13 : 0.095, t0 + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.95);
-      osc.connect(lp).connect(gain).connect(out);
-      osc.start(t0);
-      osc.stop(t0 + 1.0);
-    });
+    synthMatchEndFanfareSfx(this.makeRichEnv(ctx, out, true), won);
   }
 
-  /** Subtle low electronic humming cue when an enemy approaches within 3m of Cypher's Trapwire */
+  /** Subtle eerie dual-detuned cyber-wire hum when an enemy approaches within 3m of Cypher's Trapwire */
   public playTrapwireHum() {
     const ready = this.ensureReady(true, 'ability');
     if (!ready) return;
     const { ctx, out } = ready;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(118, now);
-    osc.frequency.linearRampToValueAtTime(126, now + 0.35);
-    osc.frequency.linearRampToValueAtTime(114, now + 0.72);
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(240, now);
-    bp.Q.setValueAtTime(3.2, now);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.055, now + 0.14);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
-    osc.connect(bp).connect(gain).connect(out);
-    osc.start(now);
-    osc.stop(now + 0.75);
+    synthTrapwireHumSfx(this.makeRichEnv(ctx, out));
   }
 }
 

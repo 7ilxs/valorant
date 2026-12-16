@@ -158,13 +158,15 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
   const queueLabel =
     resolvedQueue === 'competitive'
       ? 'COMPETITIVE'
-      : resolvedQueue === 'unrated'
-        ? 'UNRATED'
-        : resolvedQueue === 'custom'
-          ? 'CUSTOM'
-          : resolvedQueue === 'deathmatch'
-            ? 'DEATHMATCH'
-            : 'SWIFTPLAY';
+      : resolvedQueue === 'swift_competitive'
+        ? 'SWIFT COMPETITIVE'
+        : resolvedQueue === 'unrated'
+          ? 'UNRATED'
+          : resolvedQueue === 'custom'
+            ? 'CUSTOM'
+            : resolvedQueue === 'deathmatch'
+              ? 'DEATHMATCH'
+              : 'SWIFTPLAY';
   const isLongTactical =
     resolvedQueue === 'competitive' ||
     resolvedQueue === 'unrated' ||
@@ -366,9 +368,9 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         <div
           className="fixed inset-0 transition-opacity duration-150"
           style={{
-            opacity: Math.min(0.68, hud.inSmokeIntensity ?? 0),
+            opacity: Math.min(0.76, hud.inSmokeIntensity ?? 0),
             background:
-              'radial-gradient(circle at 50% 50%, rgba(56, 72, 88, 0.36) 0%, rgba(30, 42, 54, 0.58) 78%, rgba(20, 30, 40, 0.72) 100%)',
+              'radial-gradient(circle at 50% 50%, rgba(56, 72, 88, 0.45) 0%, rgba(30, 42, 54, 0.68) 78%, rgba(20, 30, 40, 0.82) 100%)',
           }}
         />
       )}
@@ -394,6 +396,105 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           }}
         />
       )}
+      {showPlayerHud && hud.ultimateBanner && (() => {
+        const ult = hud.ultimateBanner;
+        const progress = Math.max(
+          0,
+          Math.min(1, ult.remainingSec / Math.max(0.1, ult.maxDurationSec))
+        );
+        const elapsed = ult.maxDurationSec - ult.remainingSec;
+        const fadeIn = Math.min(1, elapsed / 0.18);
+        const fadeOut = Math.min(1, ult.remainingSec / 0.55);
+        const alpha = Math.max(0, Math.min(1, fadeIn * fadeOut));
+        const edgeAlpha = Math.min(0.68, alpha * (0.28 + progress * 0.42));
+        const accent = ult.isAlly ? ult.accentHex || '#18E6B8' : '#FF4655';
+        const secondary = ult.accentHex || '#F59E0B';
+        return (
+          <>
+            {/* Screen-edge radiant ultimate surge (center 62% stays crystal clear for aiming) */}
+            <div
+              key={`ult-edge-${ult.id}`}
+              className="pointer-events-none fixed inset-0"
+              style={{
+                opacity: edgeAlpha,
+                background: `radial-gradient(ellipse at 50% 50%, transparent 58%, ${accent}44 82%, ${secondary}99 100%)`,
+                boxShadow: `inset 0 0 90px ${accent}77`,
+              }}
+            />
+            {/* Upper-center tactical cut-in banner */}
+            <div
+              key={`ult-banner-${ult.id}`}
+              className="pointer-events-none fixed left-1/2 top-[84px] z-30 -translate-x-1/2"
+              style={{
+                opacity: alpha,
+                transform: `translate(-50%, ${Math.round((1 - fadeIn) * -14)}px) scale(${
+                  0.96 + fadeIn * 0.04
+                })`,
+              }}
+            >
+              <div
+                className="relative flex min-w-[360px] max-w-[520px] items-center gap-3.5 overflow-hidden px-5 py-2.5 shadow-2xl"
+                style={{
+                  background: `linear-gradient(105deg, rgba(10, 15, 25, 0.96) 0%, rgba(15, 23, 38, 0.94) 68%, ${accent}38 100%)`,
+                  borderTop: `2px solid ${accent}`,
+                  borderBottom: `1px solid ${accent}88`,
+                  clipPath: 'polygon(14px 0, 100% 0, calc(100% - 14px) 100%, 0 100%)',
+                }}
+              >
+                {/* Left high-contrast accent bar */}
+                <div
+                  className="h-11 w-1.5 shrink-0"
+                  style={{
+                    background: `linear-gradient(180deg, #FFFFFF 0%, ${accent} 55%, ${secondary} 100%)`,
+                  }}
+                />
+                {/* Agent icon */}
+                <div
+                  className="relative h-12 w-12 shrink-0 overflow-hidden border bg-[#0b1019]"
+                  style={{ borderColor: `${accent}cc` }}
+                >
+                  <OfficialAgentImg
+                    agentId={ult.agentId}
+                    alt={ult.agentNameJa}
+                    className="h-full w-full object-cover object-top"
+                  />
+                </div>
+                {/* Text callout */}
+                <div className="min-w-0 flex-1 pr-2">
+                  <div className="flex items-center gap-2 text-[10px] font-black tracking-[0.22em]">
+                    <span style={{ color: accent }}>
+                      {ult.isLocal
+                        ? 'ULTIMATE // 必殺技発動'
+                        : ult.isAlly
+                        ? 'ALLY ULTIMATE // 味方必殺技'
+                        : 'ENEMY ULTIMATE // 敵必殺技警戒'}
+                    </span>
+                    <span className="truncate font-mono text-[10px] text-[#ECE8E1]/70">
+                      {ult.agentNameJa} ({ult.casterName})
+                    </span>
+                  </div>
+                  <div className="truncate text-[22px] font-black leading-tight tracking-[0.06em] text-[#FFFFFF] val-text-shadow">
+                    {ult.abilityNameJa}
+                  </div>
+                  <div className="truncate font-mono text-[10px] font-semibold tracking-[0.24em] text-[#ECE8E1]/65">
+                    {ult.abilityNameEn}
+                  </div>
+                </div>
+                {/* Duration progress gauge along bottom edge */}
+                <div className="absolute bottom-0 left-0 right-0 h-[3px] bg-white/10">
+                  <div
+                    className="h-full"
+                    style={{
+                      width: `${Math.round(progress * 100)}%`,
+                      background: `linear-gradient(90deg, ${secondary} 0%, ${accent} 70%, #FFFFFF 100%)`,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          </>
+        );
+      })()}
 
       {/* Operator / Marshal / Outlaw / Tour De Force Sniper Scope Overlay */}
       {showPlayerHud && hud.isScoped && hud.playerAlive && (
@@ -1302,8 +1403,24 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 </div>
               )}
               {hud.duelistHudState.jettKnivesRemaining !== undefined && (
-                <div className="border border-cyan-300 bg-[#0a1d2b]/95 px-2.5 py-1 font-mono text-[11px] font-bold text-cyan-200 tabular-nums">
-                  ブレードストーム {hud.duelistHudState.jettKnivesRemaining}/5
+                <div className="flex items-center gap-2 border border-cyan-300/90 bg-[#081a28]/95 px-3 py-1.5 font-mono text-[11px] font-bold text-cyan-100 shadow-[0_0_16px_rgba(56,189,248,0.35)] tabular-nums">
+                  <span className="tracking-wider text-cyan-200">ブレードストーム</span>
+                  <div className="flex items-center gap-1" aria-label={`クナイ残数 ${hud.duelistHudState.jettKnivesRemaining}/5`}>
+                    {[0, 1, 2, 3, 4].map((idx) => {
+                      const active = idx < (hud.duelistHudState?.jettKnivesRemaining ?? 0);
+                      return (
+                        <span
+                          key={idx}
+                          className={`inline-block h-3.5 w-1.5 rotate-12 transition-all duration-150 [clip-path:polygon(50%_0%,100%_65%,50%_100%,0%_65%)] ${
+                            active
+                              ? 'bg-gradient-to-b from-white via-cyan-300 to-sky-500 shadow-[0_0_8px_rgba(56,189,248,0.9)]'
+                              : 'bg-slate-700/70 opacity-40'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <span className="text-cyan-300">{hud.duelistHudState.jettKnivesRemaining}/5</span>
                 </div>
               )}
               {hud.duelistHudState.razeRocketRemainingSec !== undefined && (

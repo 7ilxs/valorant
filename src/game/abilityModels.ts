@@ -1586,7 +1586,7 @@ export function buildDeployableModel(
 
     case 'custom_tpose_dome': {
       const r = opts?.radius ?? 5;
-      const dome = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 2), crystalMat(0x312e81, 0x4f46e5, 0.55, 0.65));
+      const dome = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 2), crystalMat(0x312e81, 0x4f46e5, 1.0, 0.65));
       dome.material.side = THREE.DoubleSide;
       const cage = new THREE.Mesh(new THREE.IcosahedronGeometry(r * 1.01, 1), glowMat(0x818cf8, 1.05, 0.75));
       cage.material.wireframe = true;
@@ -1706,9 +1706,8 @@ export function buildAbilityWallModel(
     return root;
   }
 
-  // Energy / Flame / Toxic / Water / Cosmic Curtain Walls
-  const opacity =
-    kind === 'phoenix_blaze' ? 0.94 : kind === 'viper_toxic' ? 0.92 : kind === 'astra_divide' ? 0.9 : 0.88;
+  // Energy / Flame / Toxic / Water / Cosmic Curtain Walls (opaque sight blockers)
+  const opacity = 1.0;
   const curtain = new THREE.Mesh(
     new THREE.BoxGeometry(length, height, thickness),
     crystalMat(color, accent, opacity, 0.68)
@@ -1763,89 +1762,133 @@ export function buildAbilityZoneModel(
   root.name = `ability_zone_${kind}`;
 
   if (kind === 'orbital_beam') {
-    const h = 18.0;
+    const h = 34.0;
     const outer = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius, radius, h, 28, 1, true),
-      glowMat(color, 1.15, 0.34, THREE.DoubleSide)
+      new THREE.CylinderGeometry(radius * 1.06, radius * 1.12, h, 32, 1, true),
+      glowMat(color, 1.45, 0.44, THREE.DoubleSide)
     );
     outer.position.y = h * 0.5;
+    const midSheath = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius * 0.72, radius * 0.82, h, 24, 1, true),
+      glowMat(color, 1.75, 0.56, THREE.DoubleSide)
+    );
+    midSheath.position.y = h * 0.5;
     const inner = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius * 0.48, radius * 0.58, h, 20, 1, true),
-      glowMat(0xfef08a, 1.45, 0.62, THREE.DoubleSide)
+      new THREE.CylinderGeometry(radius * 0.42, radius * 0.54, h, 20, 1, true),
+      glowMat(0xfef9c3, 2.1, 0.82, THREE.DoubleSide)
     );
     inner.position.y = h * 0.5;
     const scorch = new THREE.Mesh(
-      new THREE.RingGeometry(radius * 0.86, radius * 1.05, 36),
-      glowMat(color, 1.2, 0.85, THREE.DoubleSide)
+      new THREE.RingGeometry(radius * 0.84, radius * 1.12, 40),
+      glowMat(color, 1.5, 0.92, THREE.DoubleSide)
     );
     scorch.rotation.x = -Math.PI / 2;
     scorch.position.y = 0.08;
-    const halo = new THREE.Mesh(
-      new THREE.TorusGeometry(radius * 0.96, 0.14, 8, 32),
-      glowMat(0xfef08a, 1.25, 0.82)
+    const scorchOuter = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 1.14, radius * 1.28, 40),
+      glowMat(0xfef08a, 1.35, 0.62, THREE.DoubleSide)
     );
-    halo.rotation.x = Math.PI / 2;
-    halo.position.y = 0.55;
-    halo.userData.animSpinZ = 3.2;
-    root.add(outer, inner, scorch, halo);
+    scorchOuter.rotation.x = -Math.PI / 2;
+    scorchOuter.position.y = 0.09;
+
+    const haloHeights = [0.65, 5.5, 12.0];
+    const halos = haloHeights.map((hy, idx) => {
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(radius * (1.02 - idx * 0.08), 0.17 - idx * 0.02, 10, 36),
+        glowMat(idx === 1 ? color : 0xfef08a, 1.6, 0.88)
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = hy;
+      ring.userData.animSpinZ = (idx % 2 === 0 ? 1 : -1) * (3.4 + idx * 0.9);
+      ring.userData.animBobY = 3.2 + idx * 0.8;
+      ring.userData.animAmp = 0.35;
+      ring.userData.animPhase = idx * 1.6;
+      return ring;
+    });
+    root.add(outer, midSheath, inner, scorch, scorchOuter, ...halos);
     return root;
   }
 
   if (kind === 'slow_field') {
     const disc = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius, radius, 0.05, 24),
-      crystalMat(color, color, 0.44, 0.45)
+      new THREE.CylinderGeometry(radius, radius, 0.06, 28),
+      crystalMat(color, color, 0.52, 0.62)
     );
     disc.position.y = 0.03;
     const rim = new THREE.Mesh(
-      new THREE.RingGeometry(Math.max(0.2, radius - 0.24), radius, 32),
-      glowMat(color, 1.0, 0.82, THREE.DoubleSide)
+      new THREE.RingGeometry(Math.max(0.2, radius - 0.34), radius + 0.06, 36),
+      glowMat(color, 1.35, 0.9, THREE.DoubleSide)
     );
     rim.rotation.x = -Math.PI / 2;
-    rim.position.y = 0.07;
+    rim.position.y = 0.08;
+    // Translucent vertical perimeter aura wall so hazard edge is unmistakably readable
+    const auraWall = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius, radius * 0.98, 0.78, 32, 1, true),
+      glowMat(color, 1.15, 0.28, THREE.DoubleSide)
+    );
+    auraWall.position.y = 0.4;
+    const topRing = new THREE.Mesh(
+      new THREE.TorusGeometry(radius, 0.055, 8, 36),
+      glowMat(0xe0f2fe, 1.35, 0.75)
+    );
+    topRing.rotation.x = Math.PI / 2;
+    topRing.position.y = 0.72;
+    topRing.userData.animSpinZ = 1.6;
     // Clustered translucent frost/nanowire shards around the perimeter
-    const shardCount = Math.min(10, Math.max(5, Math.round(radius * 1.8)));
+    const shardCount = Math.min(12, Math.max(6, Math.round(radius * 2.1)));
     for (let i = 0; i < shardCount; i++) {
       const a = (i * Math.PI * 2) / shardCount + 0.25;
-      const dist = radius * (0.45 + (i % 3) * 0.2);
+      const dist = radius * (0.45 + (i % 3) * 0.22);
       const shard = new THREE.Mesh(
-        new THREE.ConeGeometry(0.16, 0.38, 4),
-        crystalMat(color, 0xe0f2fe, 0.78, 0.55)
+        new THREE.ConeGeometry(0.19, 0.58, 4),
+        crystalMat(color, 0xe0f2fe, 0.86, 0.72)
       );
-      shard.position.set(Math.cos(a) * dist, 0.19, Math.sin(a) * dist);
+      shard.position.set(Math.cos(a) * dist, 0.29, Math.sin(a) * dist);
       shard.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.22;
       root.add(shard);
     }
-    root.add(disc, rim);
+    root.add(disc, rim, auraWall, topRing);
     return root;
   }
 
   // Dot pool (Phoenix Hot Hands, Brimstone Incendiary, Viper Snake Bite, Killjoy Nanoswarm, Vyse Razorvine)
   const disc = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius, radius, 0.07, 26),
-    crystalMat(color, color, 0.56, 0.85)
+    new THREE.CylinderGeometry(radius, radius, 0.08, 28),
+    crystalMat(color, color, 0.65, 1.05)
   );
   disc.position.y = 0.04;
   const rim = new THREE.Mesh(
-    new THREE.RingGeometry(Math.max(0.2, radius - 0.28), radius, 32),
-    glowMat(color, 1.2, 0.88, THREE.DoubleSide)
+    new THREE.RingGeometry(Math.max(0.2, radius - 0.36), radius + 0.08, 36),
+    glowMat(color, 1.45, 0.94, THREE.DoubleSide)
   );
   rim.rotation.x = -Math.PI / 2;
   rim.position.y = 0.09;
-  const accentCount = Math.min(10, Math.max(5, Math.round(radius * 2)));
+  const auraWall = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius * 1.02, radius, 1.15, 32, 1, true),
+    glowMat(color, 1.3, 0.32, THREE.DoubleSide)
+  );
+  auraWall.position.y = 0.58;
+  const heatRing = new THREE.Mesh(
+    new THREE.TorusGeometry(radius * 0.96, 0.065, 8, 36),
+    glowMat(0xfef08a, 1.4, 0.76)
+  );
+  heatRing.rotation.x = Math.PI / 2;
+  heatRing.position.y = 0.92;
+  heatRing.userData.animSpinZ = -2.2;
+  const accentCount = Math.min(12, Math.max(6, Math.round(radius * 2.2)));
   for (let i = 0; i < accentCount; i++) {
     const a = (i * Math.PI * 2) / accentCount;
     const dist = radius * (0.35 + (i % 3) * 0.24);
     const ember = new THREE.Mesh(
-      new THREE.ConeGeometry(0.13, 0.42, 4),
-      glowMat(color, 1.25, 0.82)
+      new THREE.ConeGeometry(0.17, 0.68, 4),
+      glowMat(color, 1.5, 0.88)
     );
-    ember.position.set(Math.cos(a) * dist, 0.22, Math.sin(a) * dist);
-    ember.userData.animBobY = 7.0 + (i % 3) * 2.0;
-    ember.userData.animAmp = 0.08;
+    ember.position.set(Math.cos(a) * dist, 0.34, Math.sin(a) * dist);
+    ember.userData.animBobY = 7.5 + (i % 3) * 2.2;
+    ember.userData.animAmp = 0.14;
     ember.userData.animPhase = i * 1.1;
     root.add(ember);
   }
-  root.add(disc, rim);
+  root.add(disc, rim, auraWall, heatRing);
   return root;
 }

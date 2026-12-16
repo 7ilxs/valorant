@@ -16,7 +16,7 @@ export const AIMPRO_MOVEMENT = {
   },
   states: {
     walk: { accel: 0.55, brakingFriction: 0.55, maxSpeed: 0.55 },
-    air: { accel: 4, maxSpeed: 1.05 },
+    air: { accel: 4, maxSpeed: 1.0 },
     crouch: { accel: 0.4, friction: 0.8, frictionMin: 0.85, maxSpeed: 0.3 },
   },
   jump: {
@@ -309,6 +309,7 @@ export interface HorizontalMoveStepInput {
   walking: boolean;
   crouching: boolean;
   extraSpeedMult?: number;
+  airDashSpeedBonus?: boolean;
   dt: number;
 }
 
@@ -328,6 +329,7 @@ function stepHorizontalOnce(
   walking: boolean,
   crouching: boolean,
   extraSpeedMult: number,
+  airDashSpeedBonus: boolean,
   dt: number
 ): { vx: number; vz: number } {
   const wishLen = Math.hypot(wishX, wishZ);
@@ -410,23 +412,40 @@ function stepHorizontalOnce(
       }
     }
   } else if (hasWish) {
-    // Mid-air strafe control & counter-steer dampening (AimPro jump tuning)
+    // Mid-air strafe control: normal jumps NEVER accelerate beyond max(curSpeed, maxSpeed) when flicking view.
+    // Exclusively during Neon E dash (airDashSpeedBonus), allow half-rate air acceleration up to a clean dash cap.
     const curSpeed = Math.hypot(nextVx, nextVz);
     const cosCounterStart = Math.cos((AIMPRO_MOVEMENT.jump.counterSteerStartAngleDeg * Math.PI) / 180);
     const dotNorm = curSpeed > 0.1 ? (nextVx * dirX + nextVz * dirZ) / curSpeed : 1;
     const isCounterSteer = curSpeed > 0.25 && dotNorm <= cosCounterStart;
     const steerMult = isCounterSteer ? AIMPRO_MOVEMENT.jump.counterSteerMultiplier : 1.0;
-    const airWishLimit = Math.min(
-      runSpeed * AIMPRO_MOVEMENT.states.air.maxSpeed * extraSpeedMult,
-      AIMPRO_MOVEMENT.jump.accelSpeedLimit + curSpeed
-    );
+
+    const airAccelRateMult = airDashSpeedBonus ? 0.5 : 1.0;
+    const airSpeedLimit = airDashSpeedBonus
+      ? maxSpeed * 1.5
+      : runSpeed * AIMPRO_MOVEMENT.states.air.maxSpeed * extraSpeedMult;
+    const airSpeedGainStep = airDashSpeedBonus
+      ? AIMPRO_MOVEMENT.jump.accelSpeedLimit * 0.5
+      : AIMPRO_MOVEMENT.jump.accelSpeedLimit;
+    const airWishLimit = Math.min(airSpeedLimit, airSpeedGainStep + curSpeed);
+
     const projSpeed = nextVx * dirX + nextVz * dirZ;
     const addSpeed = airWishLimit - projSpeed;
     if (addSpeed > 0) {
-      const airAccel = AIMPRO_MOVEMENT.base.accel * AIMPRO_MOVEMENT.states.air.accel * steerMult;
+      const airAccel =
+        AIMPRO_MOVEMENT.base.accel * AIMPRO_MOVEMENT.states.air.accel * steerMult * airAccelRateMult;
       const accelDelta = Math.min(addSpeed, airAccel * dt);
       nextVx += dirX * accelDelta;
       nextVz += dirZ * accelDelta;
+    }
+
+    // Hard magnitude clamp eliminates camera-flick air-strafe speed exploits completely
+    const hardAirCap = Math.max(curSpeed, airDashSpeedBonus ? airSpeedLimit : maxSpeed);
+    const postSpeed = Math.hypot(nextVx, nextVz);
+    if (postSpeed > hardAirCap) {
+      const s = hardAirCap / postSpeed;
+      nextVx *= s;
+      nextVz *= s;
     }
   }
 
@@ -454,6 +473,7 @@ export function stepAimProHorizontalVelocity(
   let vx = input.vx;
   let vz = input.vz;
   const extra = input.extraSpeedMult ?? 1.0;
+  const airDashBonus = Boolean(input.airDashSpeedBonus);
   for (let i = 0; i < substeps; i++) {
     const stepped = stepHorizontalOnce(
       vx,
@@ -465,6 +485,7 @@ export function stepAimProHorizontalVelocity(
       input.walking,
       input.crouching,
       extra,
+      airDashBonus,
       subDt
     );
     vx = stepped.vx;

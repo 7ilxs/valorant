@@ -72,7 +72,19 @@ import { HomeHubView, HomeDestinationTab } from './HomeHubView';
 import { SettingsModal } from './SettingsModal';
 import { MatchmakingQueueModal } from './MatchmakingQueueModal';
 import { RpErrorBanner, RpPlayerCard } from './ui/RpUi';
-import { AgentPortraitSvg, OfficialAgentImg, PlayerCardBannerArt, ValorantMark, WeaponSilhouetteSvg } from './ValorantArt';
+import {
+  AgentPortraitSvg,
+  OfficialAgentImg,
+  PlayerCardBannerArt,
+  RankBadgeIcon,
+  ValorantMark,
+  WeaponSilhouetteSvg,
+} from './ValorantArt';
+import {
+  isRankedQueueType,
+  isSwiftLengthQueueType,
+  type TacticalQueueType,
+} from '../game/types';
 import { audioEngine } from '../game/audio';
 import {
   AGENT_CONTRACT_TIERS,
@@ -118,7 +130,7 @@ interface MenuOverlayProps {
   fillBots: boolean;
   selectedMode: GameMode;
   tacticalRoundsToWin?: 5 | 13;
-  tacticalQueueType?: 'competitive' | 'unrated' | 'swiftplay';
+  tacticalQueueType?: TacticalQueueType;
   selectedTeam: TeamPreference;
   selectedMap: MapPreference;
   settings: GameSettings;
@@ -128,7 +140,7 @@ interface MenuOverlayProps {
   onChangeRoomId: (id: string) => void;
   onChangeFillBots: (fill: boolean) => void;
   onSelectMode: (mode: GameMode) => void;
-  onSelectTacticalQueueType?: (queue: 'competitive' | 'unrated' | 'swiftplay') => void;
+  onSelectTacticalQueueType?: (queue: TacticalQueueType) => void;
   onSelectTacticalRoundsToWin?: (rounds: 5 | 13) => void;
   onSelectTeam: (team: TeamPreference) => void;
   onSelectMap: (map: MapPreference) => void;
@@ -185,6 +197,7 @@ export type MenuNavTab =
 type LobbyQueueDisplayKey =
   | 'unrated'
   | 'competitive'
+  | 'swift_competitive'
   | 'swiftplay'
   | 'premier'
   | 'gauntlet'
@@ -321,6 +334,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
   const [selectedQueueLabelKey, setSelectedQueueLabelKey] = useState<LobbyQueueDisplayKey>(() => {
     if (selectedMode === 'deathmatch') return 'deathmatch';
     if (tacticalQueueType === 'competitive') return 'competitive';
+    if (tacticalQueueType === 'swift_competitive') return 'swift_competitive';
     if (tacticalQueueType === 'swiftplay') return 'swiftplay';
     return 'unrated';
   });
@@ -609,19 +623,19 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
   const equippedCard = getPlayerCardById(progression.equippedCardId);
   const equippedTitle =
     PLAYER_TITLES.find((t) => t.id === progression.equippedTitleId) || PLAYER_TITLES[0];
-  const rankInfo = getRankInfoFromRr(progression.totalRr);
-  const effectiveTacticalQueue: 'competitive' | 'unrated' | 'swiftplay' =
+  const rankInfo = getRankInfoFromRr(progression.totalRr, progression.isRankedPlaced);
+  const effectiveTacticalQueue: TacticalQueueType =
     tacticalQueueType ?? (tacticalRoundsToWin === 13 ? 'unrated' : 'swiftplay');
 
-  const selectTacticalQueue = (q: 'competitive' | 'unrated' | 'swiftplay') => {
+  const selectTacticalQueue = (q: TacticalQueueType) => {
     onSelectPlayCategory('solo');
     onSelectMode('tactical');
     if (onSelectTacticalQueueType) {
       onSelectTacticalQueueType(q);
     } else {
-      onSelectTacticalRoundsToWin?.(q === 'swiftplay' ? 5 : 13);
+      onSelectTacticalRoundsToWin?.(isSwiftLengthQueueType(q) ? 5 : 13);
     }
-    if (q === 'competitive') {
+    if (isRankedQueueType(q)) {
       onSelectTeam('random');
     }
     setSelectedQueueLabelKey(q);
@@ -693,7 +707,10 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
       return { title: 'エスカレーション', subtitle: 'ウェポンリレー形式' };
     }
     if (effectiveTacticalQueue === 'competitive') {
-      return { title: 'コンペティティブ', subtitle: `ランク戦 // ${rankInfo.tier.nameJa}` };
+      return { title: 'コンペティティブ', subtitle: `13ラウンド先取ランク戦 // ${rankInfo.tier.nameJa}` };
+    }
+    if (effectiveTacticalQueue === 'swift_competitive') {
+      return { title: 'スイフトコンペティティブ', subtitle: `5ラウンド先取ランク戦 // ${rankInfo.tier.nameJa}` };
     }
     if (effectiveTacticalQueue === 'swiftplay') {
       return { title: 'スイフトプレイ', subtitle: '5ラウンド先取' };
@@ -708,6 +725,8 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
       selectTacticalQueue('unrated');
     } else if (key === 'competitive') {
       selectTacticalQueue('competitive');
+    } else if (key === 'swift_competitive') {
+      selectTacticalQueue('swift_competitive');
     } else if (key === 'swiftplay' || key === 'gauntlet' || key === 'spikerush') {
       selectTacticalQueue('swiftplay');
       setSelectedQueueLabelKey(key);
@@ -1286,6 +1305,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                               [
                                 { key: 'unrated', label: 'アンレート' },
                                 { key: 'competitive', label: 'コンペティティブ' },
+                                { key: 'swift_competitive', label: 'スイフトコンペティティブ' },
                                 { key: 'swiftplay', label: 'スイフトプレイ' },
                                 { key: 'premier', label: 'PREMIER' },
                               ] as const
@@ -1503,7 +1523,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                             rankName={rankInfo.tier.nameJa}
                             rankColor={rankInfo.tier.color}
                             rankImageUrl={rankInfo.tier.imageUrl}
-                            rrText={`${rankInfo.rrInTier} RR`}
+                            rrText={rankInfo.isUnranked ? '1戦プレイで認定' : `${rankInfo.rrInTier} RR`}
                             titleText={equippedTitle.text}
                             bannerFrom={equippedCard.accentFrom}
                             bannerTo={equippedCard.accentTo}
@@ -1552,17 +1572,16 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                         </span>
                       </div>
 
-                      {selectedMode === 'tactical' && effectiveTacticalQueue === 'competitive' && (
+                      {selectedMode === 'tactical' && isRankedQueueType(effectiveTacticalQueue) && (
                         <div className="flex items-center gap-1.5">
-                          <img
-                            src={rankInfo.tier.imageUrl}
+                          <RankBadgeIcon
+                            imageUrl={rankInfo.tier.imageUrl}
                             alt={rankInfo.tier.nameJa}
-                            draggable={false}
-                            className="h-4 w-4 object-contain"
+                            className="h-4 w-4"
                           />
                           <span className="font-bold text-[#f5d16c]">{rankInfo.tier.nameJa}</span>
                           <span className="font-mono text-[10px] text-white tabular-nums">
-                            {rankInfo.rrInTier} RR
+                            {rankInfo.isUnranked ? '1戦プレイで認定' : `${rankInfo.rrInTier} RR`}
                           </span>
                         </div>
                       )}
@@ -3143,7 +3162,9 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
             selectedMode === 'deathmatch'
               ? 'デスマッチ'
               : effectiveTacticalQueue === 'competitive'
-              ? 'コンペティティブ (ランク戦)'
+              ? 'コンペティティブ (ランク戦 · 13勝)'
+              : effectiveTacticalQueue === 'swift_competitive'
+              ? 'スイフトコンペティティブ (ランク戦 · 5勝)'
               : effectiveTacticalQueue === 'unrated'
               ? 'アンレート (13勝)'
               : 'スイフトプレイ (5勝)'

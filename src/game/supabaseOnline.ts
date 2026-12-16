@@ -23,14 +23,15 @@ import {
   sanitizeAccountUserId,
   sanitizeGameSettings,
 } from './settingsSanitizer';
-import type {
-  CustomModePreset,
-  CustomRoomVisibility,
-  GameMode,
-  GameSettings,
-  MapId,
-  MapPreference,
-  MatchQueueType,
+import {
+  isRankedQueueType,
+  type CustomModePreset,
+  type CustomRoomVisibility,
+  type GameMode,
+  type GameSettings,
+  type MapId,
+  type MapPreference,
+  type MatchQueueType,
 } from './types';
 
 export interface SupabaseMatchResult {
@@ -2092,7 +2093,7 @@ export class SupabaseMatchmaker {
         : params.mode === 'deathmatch'
         ? 'deathmatch'
         : 'swiftplay');
-    const isComp = resolvedQueueType === 'competitive';
+    const isComp = isRankedQueueType(resolvedQueueType);
     this.activeMode = params.mode;
     this.activeQueueType = resolvedQueueType;
     this.activeIsCompetitive = isComp;
@@ -2213,7 +2214,7 @@ export class SupabaseMatchmaker {
             mapId: matchedMapId,
             mode: params.mode,
             queueType: matchedQueue,
-            isCompetitive: Boolean(payload.isCompetitive ?? matchedQueue === 'competitive'),
+            isCompetitive: Boolean(payload.isCompetitive ?? isRankedQueueType(matchedQueue)),
             fillBots: Boolean(payload.fillBots),
             expectedHumanCount,
             autoStartAgentSelect: true,

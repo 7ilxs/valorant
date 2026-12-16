@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getWeaponMuzzleFlashProfile } from './ballisticEffects';
 import { AGENTS } from './constants';
+import { buildValorantFirstPersonArms, FirstPersonArmArchetype } from './systems/firstPersonArmModel';
 import type { ProceduralTextureSet } from './textures';
 import { AgentId, Team, WeaponId } from './types';
 import { AGENT_PBR_MANIFEST, AgentSlotPbrTextures } from './agentTextureManifest';
@@ -960,111 +961,121 @@ interface WeaponVmeshPose {
 function getFirstPersonWeaponPose(weaponId: WeaponId): WeaponVmeshPose {
   switch (weaponId) {
     case 'knife':
-      // knife.vmesh is vertical along +Y (34cm); tilt forward into authentic VALORANT tactical slash grip
+      // Matches VALORANT knife stance: right fist holds handle in bottom-right with blade angled up-left,
+      // left open guard hand enters cleanly from bottom-left.
       return {
-        pos: [-0.012, 0.018, -0.175],
-        rot: [-1.08, 0.34, -0.28],
-        scale: [1.06, 1.06, 1.06],
-        rightGripPos: [0.008, -0.055, -0.045],
-        leftSupportPos: null,
+        pos: [-0.022, -0.036, -0.125],
+        rot: [-1.14, 0.56, -0.48],
+        scale: [1.04, 1.04, 1.04],
+        rightGripPos: [0.032, -0.064, -0.032],
+        leftSupportPos: [-0.345, -0.054, -0.095],
       };
     case 'classic':
     case 'frenzy':
+      // Seated low & flush in two-handed thumbs-forward pistol grip
       return {
-        pos: [0, 0.012, -0.175],
+        pos: [0, -0.024, -0.175],
         rot: [0, 0, 0],
         scale: [1.08, 1.08, 1.08],
-        rightGripPos: [0.004, -0.068, -0.032],
-        leftSupportPos: [-0.018, -0.072, -0.045],
+        rightGripPos: [0.006, -0.066, -0.036],
+        leftSupportPos: [-0.010, -0.068, -0.048],
       };
     case 'ghost':
-    case 'sheriff':
       return {
-        pos: [0, 0.008, -0.215],
+        pos: [0, -0.032, -0.215],
         rot: [0, 0, 0],
         scale: [1.05, 1.05, 1.05],
-        rightGripPos: [0.004, -0.072, -0.032],
-        leftSupportPos: [-0.018, -0.074, -0.048],
+        rightGripPos: [0.006, -0.070, -0.036],
+        leftSupportPos: [-0.010, -0.072, -0.050],
+      };
+    case 'sheriff':
+      return {
+        pos: [0, -0.026, -0.215],
+        rot: [0, 0, 0],
+        scale: [1.05, 1.05, 1.05],
+        rightGripPos: [0.006, -0.070, -0.036],
+        leftSupportPos: [-0.010, -0.072, -0.050],
       };
     case 'shorty':
       return {
-        pos: [0, 0.015, -0.215],
+        pos: [0, -0.018, -0.215],
         rot: [0, 0, 0],
         scale: [1.05, 1.05, 1.05],
         rightGripPos: [0.004, -0.062, -0.025],
-        leftSupportPos: [-0.012, -0.022, -0.235],
+        leftSupportPos: [-0.010, -0.028, -0.225],
       };
     case 'stinger':
     case 'spectre':
       return {
-        pos: [0, 0.010, -0.275],
+        pos: [0, -0.022, -0.275],
         rot: [0, 0, 0],
         scale: [1.02, 1.02, 1.02],
         rightGripPos: [0.004, -0.068, -0.045],
-        leftSupportPos: [-0.015, -0.030, -0.295],
+        leftSupportPos: [-0.012, -0.036, -0.285],
       };
     case 'bucky':
     case 'judge':
       return {
-        pos: [0, 0.008, -0.315],
+        pos: [0, -0.024, -0.315],
         rot: [0, 0, 0],
         scale: [1.0, 1.0, 1.0],
         rightGripPos: [0.004, -0.068, -0.035],
-        leftSupportPos: [-0.015, -0.032, -0.345],
+        leftSupportPos: [-0.012, -0.036, -0.335],
       };
     case 'bulldog':
       return {
-        pos: [0, 0.008, -0.305],
+        pos: [0, -0.024, -0.305],
         rot: [0, 0, 0],
         scale: [1.0, 1.0, 1.0],
         rightGripPos: [0.004, -0.068, -0.105],
-        leftSupportPos: [-0.015, -0.028, -0.355],
+        leftSupportPos: [-0.012, -0.034, -0.345],
       };
     case 'guardian':
     case 'marshal':
     case 'outlaw':
       return {
-        pos: [0, 0.006, -0.365],
+        pos: [0, -0.026, -0.365],
         rot: [0, 0, 0],
         scale: [0.98, 0.98, 0.98],
         rightGripPos: [0.004, -0.068, -0.045],
-        leftSupportPos: [-0.015, -0.028, -0.375],
+        leftSupportPos: [-0.012, -0.034, -0.365],
       };
     case 'operator':
       // Keep rear stock clear of camera near plane (near = 0.08)
       return {
-        pos: [0, 0.004, -0.435],
+        pos: [0, -0.026, -0.435],
         rot: [0, 0, 0],
         scale: [0.96, 0.96, 0.96],
         rightGripPos: [0.004, -0.068, -0.055],
-        leftSupportPos: [-0.016, -0.028, -0.395],
+        leftSupportPos: [-0.014, -0.034, -0.385],
       };
     case 'odin':
       return {
-        pos: [0.012, -0.012, -0.385],
+        pos: [0.012, -0.038, -0.385],
         rot: [0, 0, 0],
         scale: [0.96, 0.96, 0.96],
         rightGripPos: [0.012, -0.072, -0.045],
-        leftSupportPos: [-0.032, -0.034, -0.365],
+        leftSupportPos: [-0.028, -0.040, -0.355],
       };
     case 'ares':
       // Sleeker scaled LMG profile on top of odin.vmesh
       return {
-        pos: [0.008, -0.008, -0.365],
+        pos: [0.008, -0.034, -0.365],
         rot: [0, 0, 0],
         scale: [0.84, 0.90, 0.88],
         rightGripPos: [0.008, -0.070, -0.045],
-        leftSupportPos: [-0.025, -0.032, -0.345],
+        leftSupportPos: [-0.022, -0.038, -0.335],
       };
     case 'vandal':
     case 'phantom':
     default:
+      // Lowered relative to hands so handguard rests snug in left palm with thumb riding up the left flank
       return {
-        pos: [0, 0.008, -0.315],
+        pos: [0, -0.024, -0.315],
         rot: [0, 0, 0],
         scale: [1.0, 1.0, 1.0],
         rightGripPos: [0.004, -0.068, -0.045],
-        leftSupportPos: [-0.015, -0.028, -0.355],
+        leftSupportPos: [-0.012, -0.034, -0.345],
       };
   }
 }
@@ -2676,136 +2687,69 @@ export function buildWeaponViewModel(
     weaponId === 'ghost' ||
     weaponId === 'sheriff';
 
-  // Sculpted Tapered Right Forearm, Cuff, Gauntlet Collar & Articulated Black Tactical Glove
-  const [rgX, rgY, rgZ] = fpPose.rightGripPos;
-  const rightArmGroup = new THREE.Group();
-  const rightForearm = new THREE.Mesh(
-    createTaperedForearmGeometry(0.030, 0.045, 0.35),
-    rightSleeveMat
-  );
-  rightForearm.rotation.x = Math.PI / 2 - 0.15;
-  rightForearm.rotation.z = -0.22;
-  rightForearm.position.set(rgX + 0.052, rgY - 0.048, rgZ + 0.165);
+  const isFullGloveAgent =
+    traits.build === 'robot' ||
+    isRoboGlove ||
+    agentId === 'omen' ||
+    agentId === 'viper' ||
+    agentId === 'cypher' ||
+    agentId === 'brimstone' ||
+    agentId === 'vyse';
 
-  const rightJacketFold = new THREE.Mesh(
-    new THREE.TorusGeometry(0.033, 0.0062, 8, 18),
-    rightSleeveMat
-  );
-  rightJacketFold.rotation.y = -0.22;
-  rightJacketFold.scale.set(1.0, 0.84, 1.0);
-  rightJacketFold.position.set(rgX + 0.027, rgY - 0.028, rgZ + 0.068);
-
-  const rightCuff = new THREE.Mesh(
-    createTaperedForearmGeometry(0.0305, 0.033, 0.024),
-    cuffMat
-  );
-  rightCuff.rotation.x = Math.PI / 2 - 0.15;
-  rightCuff.rotation.z = -0.22;
-  rightCuff.position.set(rgX + 0.021, rgY - 0.022, rgZ + 0.052);
-
-  const rightWrist = new THREE.Mesh(
-    createTaperedForearmGeometry(0.024, 0.028, 0.046),
-    gloveMat
-  );
-  rightWrist.rotation.x = Math.PI / 2 - 0.12;
-  rightWrist.rotation.z = -0.18;
-  rightWrist.position.set(rgX + 0.011, rgY - 0.012, rgZ + 0.026);
-
-  const rightHand = createSculptedFirstPersonHand(
-    'right',
-    gloveMat,
-    padMat,
-    knuckleTrimMat,
-    false
-  );
-  rightHand.position.set(rgX, rgY, rgZ);
-  const proceduralRightArmParts: THREE.Object3D[] = [
-    rightForearm,
-    rightJacketFold,
-    rightCuff,
-    rightWrist,
-    rightHand,
-  ];
-  rightArmGroup.add(rightForearm, rightJacketFold, rightCuff, rightWrist, rightHand);
-
-  // Special agent forearm straps (Omen shadow wraps)
-  if (traits.armTrait === 'shadow_straps') {
-    for (let s = 0; s < 3; s++) {
-      const band = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.0045, 6, 16), cuffMat);
-      band.position.set(rgX + 0.036 + s * 0.01, rgY - 0.032 - s * 0.006, rgZ + 0.08 + s * 0.04);
-      rightArmGroup.add(band);
-      proceduralRightArmParts.push(band);
-    }
-  }
-  rightArmGroup.traverse((o) => {
-    o.userData.isHandPart = true;
-    o.userData.isProceduralArmFallback = true;
+  const skinMat = new THREE.MeshStandardMaterial({
+    color: traits.skinHex,
+    roughness: 0.62,
+    metalness: 0.04,
+    emissive: traits.skinHex,
+    emissiveIntensity: 0.08,
   });
-  rightArmGroup.userData.isHandPart = true;
-  group.add(rightArmGroup);
+  attachAimProGameContrastShader(skinMat, 0.32);
 
-  // Sculpted Left Support Arm & Hand (including two-handed pistol grip on Classic/Ghost/Sheriff/Frenzy!)
-  let leftArmGroup: THREE.Group | null = null;
-  const proceduralLeftArmParts: THREE.Object3D[] = [];
-  if (fpPose.leftSupportPos) {
-    const [lsX, lsY, lsZ] = fpPose.leftSupportPos;
-    const isCuppingSidearm = isSidearm && weaponId !== 'shorty';
-    leftArmGroup = new THREE.Group();
+  const accessoryMat = new THREE.MeshStandardMaterial({
+    color: 0xdbe4f0,
+    roughness: 0.24,
+    metalness: 0.82,
+  });
 
-    const leftForearm = new THREE.Mesh(
-      createTaperedForearmGeometry(0.029, 0.044, 0.38),
-      leftSleeveMat
-    );
-    if (isCuppingSidearm) {
-      leftForearm.rotation.x = Math.PI / 2 - 0.15;
-      leftForearm.rotation.z = 0.42;
-      leftForearm.position.set(lsX - 0.085, lsY - 0.045, lsZ + 0.16);
-    } else {
-      leftForearm.rotation.x = Math.PI / 2 - 0.08;
-      leftForearm.rotation.z = 0.56;
-      leftForearm.position.set(lsX - 0.125, lsY - 0.056, lsZ + 0.185);
-    }
+  const armArchetype: FirstPersonArmArchetype =
+    weaponId === 'knife'
+      ? 'knife'
+      : isSidearm && weaponId !== 'shorty'
+      ? 'pistol'
+      : 'rifle';
 
-    const leftCuff = new THREE.Mesh(
-      createTaperedForearmGeometry(0.030, 0.0325, 0.024),
-      cuffMat
-    );
-    leftCuff.rotation.copy(leftForearm.rotation);
-    leftCuff.position.set(
-      isCuppingSidearm ? lsX - 0.036 : lsX - 0.056,
-      isCuppingSidearm ? lsY - 0.020 : lsY - 0.026,
-      isCuppingSidearm ? lsZ + 0.062 : lsZ + 0.072
-    );
-
-    const leftWrist = new THREE.Mesh(
-      createTaperedForearmGeometry(0.0235, 0.0275, 0.045),
-      gloveMat
-    );
-    leftWrist.rotation.copy(leftForearm.rotation);
-    leftWrist.position.set(
-      isCuppingSidearm ? lsX - 0.018 : lsX - 0.026,
-      isCuppingSidearm ? lsY - 0.009 : lsY - 0.012,
-      isCuppingSidearm ? lsZ + 0.030 : lsZ + 0.034
-    );
-
-    const leftHand = createSculptedFirstPersonHand(
-      'left',
+  const [rgX, rgY, rgZ] = fpPose.rightGripPos;
+  const builtArms = buildValorantFirstPersonArms({
+    archetype: armArchetype,
+    rightGripPos: fpPose.rightGripPos,
+    leftSupportPos: fpPose.leftSupportPos,
+    materials: {
+      rightSleeveMat,
+      leftSleeveMat,
+      cuffMat,
       gloveMat,
       padMat,
       knuckleTrimMat,
-      isCuppingSidearm
-    );
-    leftHand.position.set(lsX, lsY, lsZ);
+      skinMat,
+      accessoryMat,
+      fingerlessGloves: !isFullGloveAgent,
+      bareKnifeLeftHand: !isFullGloveAgent,
+      shadowStraps: traits.armTrait === 'shadow_straps',
+    },
+  });
 
-    proceduralLeftArmParts.push(leftForearm, leftCuff, leftWrist, leftHand);
-    leftArmGroup.add(leftForearm, leftCuff, leftWrist, leftHand);
-    leftArmGroup.traverse((o) => {
-      o.userData.isHandPart = true;
-      o.userData.isProceduralArmFallback = true;
-    });
-    leftArmGroup.userData.isHandPart = true;
+  const rightArmGroup = builtArms.rightArmGroup;
+  const proceduralRightArmParts: THREE.Object3D[] = builtArms.proceduralRightParts;
+  group.add(rightArmGroup);
+
+  const leftArmGroup: THREE.Group | null = builtArms.leftArmGroup;
+  const proceduralLeftArmParts: THREE.Object3D[] = builtArms.proceduralLeftParts;
+  if (leftArmGroup) {
     group.add(leftArmGroup);
   }
+  group.userData.fpArmArchetype = armArchetype;
+  group.userData.rightSleeveRearZ = builtArms.rightSleeveRearZ;
+  group.userData.leftSleeveRearZ = builtArms.leftSleeveRearZ;
 
   const brassMat = new THREE.MeshStandardMaterial({
     color: 0xd9a441,
@@ -2817,16 +2761,22 @@ export function buildWeaponViewModel(
 
   // Dedicated animatable weapon hierarchy (weaponBodyGroup + magazineGroup + boltGroup)
   const weaponBodyGroup = new THREE.Group();
+  const proceduralWeaponHolder = new THREE.Group();
+  // Match the lowered .vmesh/.glb weapon vertical seat inside the hands even when procedural fallback is shown
+  proceduralWeaponHolder.position.y = weaponId === 'knife' ? -0.028 : -0.030;
+  if (weaponId === 'knife') {
+    proceduralWeaponHolder.rotation.set(0.04, 0.42, -0.34);
+  }
   const magazineGroup = new THREE.Group();
   const boltGroup = new THREE.Group();
-  weaponBodyGroup.add(magazineGroup, boltGroup);
+  weaponBodyGroup.add(proceduralWeaponHolder, magazineGroup, boltGroup);
   group.add(weaponBodyGroup);
 
   const proceduralFallbackParts: THREE.Object3D[] = [];
   const registerBodyPart = (...objs: THREE.Object3D[]) => {
     for (const o of objs) {
       o.userData.isProceduralWeaponFallback = true;
-      weaponBodyGroup.add(o);
+      proceduralWeaponHolder.add(o);
       proceduralFallbackParts.push(o);
     }
   };
@@ -3607,14 +3557,15 @@ export function buildWeaponViewModel(
       : [0.010, 0.025, -0.012];
 
   // Center optic reticle / front tritium post directly on camera sightline (Y=0) at full ADS
+  // (Compensates for the lowered weapon seat inside the hands so ADS sightline stays dead-center)
   const adsPos: [number, number, number] =
     weaponCategory === 'sidearm'
-      ? [0.0, -0.056, -0.245]
+      ? [0.0, -0.024, -0.245]
       : weaponCategory === 'sniper'
-      ? [0.0, -0.078, -0.24]
+      ? [0.0, -0.048, -0.24]
       : weaponCategory === 'heavy'
-      ? [0.0, -0.088, -0.26]
-      : [0.0, -0.076, -0.25];
+      ? [0.0, -0.058, -0.26]
+      : [0.0, -0.044, -0.25];
 
   const adsRot: [number, number, number] = [0, 0, 0];
 
@@ -4239,58 +4190,10 @@ export function buildWeaponViewModel(
     };
 
     vmResult.mountAgentArmVmesh = mountAgentArmVmesh;
-
-    // 1) Google Drive user override model (if mapped for this agent)
-    const driveOverride = getAgentDriveModelOverride(agentId);
-    if (driveOverride && mountAgentArmGlb(driveOverride.templateGroup)) {
-      // Mounted synchronously from Drive custom 3D model
-    } else if (isCustomGlbAgent(agentId)) {
-      // 2) Built-in custom .glb agent (oishi.glb / ube.glb / ito.glb)
-      const syncCustom = getCachedCustomGlbAgentSync(agentId);
-      if (syncCustom) {
-        mountAgentArmGlb(syncCustom.templateGroup);
-      } else if (typeof window !== 'undefined') {
-        loadCustomGlbAgent(agentId, priority, signal).then((loaded) => {
-          if (loaded && !group.userData.disposed && !signal?.aborted) {
-            mountAgentArmGlb(loaded.templateGroup);
-          }
-        });
-      }
-    } else {
-      // 3) Optional <agentId>.glb -> 4) Standard official VALORANT <agentId>.vmesh
-      const syncOptGlb = getCachedOptionalAgentGlbSync(agentId);
-      if (syncOptGlb && mountAgentArmGlb(syncOptGlb.scene)) {
-        // Mounted synchronously from optional agent GLB
-      } else {
-        const mountVmeshArms = () => {
-          if (vmResult.hasRealAgentArms || group.userData.disposed || signal?.aborted) return;
-          const syncVmesh = getCachedAgentVmeshSync(agentId);
-          if (syncVmesh) {
-            mountAgentArmVmesh(syncVmesh);
-          } else if (typeof window !== 'undefined') {
-            loadAgentVmesh(agentId, priority, signal).then((vmesh) => {
-              if (vmesh && !vmResult.hasRealAgentArms && !group.userData.disposed && !signal?.aborted) {
-                mountAgentArmVmesh(vmesh);
-              }
-            });
-          }
-        };
-
-        if (typeof window !== 'undefined' && !isOptionalAgentGlbKnownUnavailable(agentId)) {
-          loadOptionalAgentGlb(agentId, priority, signal)
-            .then((glbAsset) => {
-              if (group.userData.disposed || signal?.aborted) return;
-              if (glbAsset && mountAgentArmGlb(glbAsset.scene)) return;
-              mountVmeshArms();
-            })
-            .catch(() => {
-              mountVmeshArms();
-            });
-        } else {
-          mountVmeshArms();
-        }
-      }
-    }
+    // Keep our purpose-sculpted VALORANT-style 1P anatomical arms active by default
+    // (avoids overwriting posed rifle/pistol/knife fingers with flat A-pose 3P arm stumps
+    // and prevents short elbow cutoffs from appearing during wide knife slashes).
+    void mountAgentArmGlb;
   }
 
   return vmResult;

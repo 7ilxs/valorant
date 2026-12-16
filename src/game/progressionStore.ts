@@ -1,5 +1,5 @@
 import { AGENT_IDS, AGENTS } from './constants';
-import type { AgentId, MatchQueueType, WeaponId } from './types';
+import { isRankedQueueType, type AgentId, type MatchQueueType, type WeaponId } from './types';
 import { unlockSkin } from './weaponSkinsData';
 
 const PROGRESSION_STORAGE_KEY = 'radiant_point_progression_v2';
@@ -14,6 +14,20 @@ export interface RankTierInfo {
   accent: string;
   imageUrl: string;
 }
+
+export const UNRANKED_TIER: RankTierInfo = {
+  id: 'unranked',
+  name: 'UNRANKED',
+  nameJa: 'ランク無し',
+  minRr: 0,
+  maxRr: 0,
+  color: '#64748b',
+  accent: '#cbd5e1',
+  imageUrl: '',
+};
+
+export const PLACEMENT_MIN_RR = 20; // IRON I (20 RR)
+export const PLACEMENT_MAX_RR = 1465; // PLATINUM III (65 RR, strictly <= 1499)
 
 export const RANK_TIERS: RankTierInfo[] = [
   { id: 'iron_1', name: 'IRON I', nameJa: 'アイアン 1', minRr: 0, maxRr: 99, color: '#6b7280', accent: '#9ca3af', imageUrl: '/assets/aistudio/Iron_1_Rank_e5fdf4f3.png' },
@@ -43,11 +57,106 @@ export const RANK_TIERS: RankTierInfo[] = [
   { id: 'radiant', name: 'RADIANT', nameJa: 'レディアント', minRr: 2400, maxRr: 9999, color: '#fef08a', accent: '#ffffff', imageUrl: '/assets/aistudio/Radiant_Rank_f1629f24.png' },
 ];
 
-export function getRankInfoFromRr(totalRr: number): {
+export interface RankedPerformanceInput {
+  kills: number;
+  deaths: number;
+  assists?: number;
+  abilitiesUsed?: number;
+  roundsPlayed: number;
+  result: 'victory' | 'defeat' | 'draw';
+}
+
+function clamp01(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.min(1, v));
+}
+
+/**
+ * Computes normalized match performance in [0, 1] driven primarily by:
+ * - K/D ratio (45%)
+ * - Kill count (35%, combining kills-per-round and match-length-aware raw kills)
+ * - Ability / skill usage (20%, combining abilities-per-round and total casts)
+ */
+export function computeMatchPerformanceScore(input: RankedPerformanceInput): number {
+  const safeKills = Math.max(0, Number(input.kills) || 0);
+  const safeDeaths = Math.max(0, Number(input.deaths) || 0);
+  const safeAssists = Math.max(0, Number(input.assists) || 0);
+  const safeAbilities = Math.max(0, Number(input.abilitiesUsed) || 0);
+  const rounds = Math.max(1, Number(input.roundsPlayed) || 1);
+
+  // 1. K/D Ratio (45%): 0.20 -> 0.0, 1.00 -> 0.40, 2.20+ -> 1.0
+  const kd = safeKills === 0 ? 0 : safeKills / Math.max(1, safeDeaths);
+  const kdScore = clamp01((kd - 0.2) / 2.0);
+
+  // 2. Kill Count (35%): blends KPR with match-length-aware total kills (fair across Swiftplay 5-9R and Standard 13-24R)
+  const kpr = safeKills / rounds;
+  const kprScore = clamp01((kpr - 0.15) / 1.45);
+  const rawKillTarget = rounds <= 10 ? 12 : 24;
+  const rawKillScore = clamp01(safeKills / rawKillTarget);
+  const killScore = kprScore * 0.65 + rawKillScore * 0.35;
+
+  // 3. Skill / Ability Usage (20%): blends casts-per-round with match-length-aware total casts
+  const apr = safeAbilities / rounds;
+  const aprScore = clamp01(apr / 2.2);
+  const rawAbilityTarget = rounds <= 10 ? 14 : 28;
+  const rawAbilityScore = clamp01(safeAbilities / rawAbilityTarget);
+  const abilityScore = aprScore * 0.7 + rawAbilityScore * 0.3;
+
+  // Slight assist tiebreaker (max +0.05) without overshadowing K/D, kills, and skill usage
+  const assistsBonus = Math.min(0.05, (safeAssists / rounds) * 0.08);
+
+  return clamp01(kdScore * 0.45 + killScore * 0.35 + abilityScore * 0.2 + assistsBonus);
+}
+
+/**
+ * Computes initial placement RR after the 1st ranked match.
+ * Strictly maps performance within IRON I (0 RR) to PLATINUM III (1499 RR).
+ */
+export function computePlacementRr(input: RankedPerformanceInput): number {
+  const perf = computeMatchPerformanceScore(input);
+  const resultShift =
+    input.result === 'victory' ? 0.12 : input.result === 'defeat' ? -0.1 : 0;
+  const placementFactor = clamp01(perf * 0.94 + resultShift);
+  const rawRr = Math.round(
+    PLACEMENT_MIN_RR + placementFactor * (PLACEMENT_MAX_RR - PLACEMENT_MIN_RR)
+  );
+  return Math.max(0, Math.min(1499, rawRr));
+}
+
+/**
+ * Computes post-placement RR delta based on match outcome & performance:
+ * - Victory: +10 to +40 RR (higher performance -> larger gain)
+ * - Defeat: -5 to -30 RR (higher performance -> smaller loss)
+ * - Draw: 0 to +10 RR
+ */
+export function computeRankedRrDelta(input: RankedPerformanceInput): number {
+  const perf = computeMatchPerformanceScore(input);
+  if (input.result === 'victory') {
+    return Math.max(10, Math.min(40, Math.round(10 + perf * 30)));
+  }
+  if (input.result === 'defeat') {
+    return -Math.max(5, Math.min(30, Math.round(30 - perf * 25)));
+  }
+  return Math.max(0, Math.min(10, Math.round(perf * 10)));
+}
+
+export function getRankInfoFromRr(
+  totalRr: number,
+  isPlaced = true
+): {
   tier: RankTierInfo;
   tierIndex: number;
   rrInTier: number;
+  isUnranked: boolean;
 } {
+  if (!isPlaced) {
+    return {
+      tier: UNRANKED_TIER,
+      tierIndex: -1,
+      rrInTier: 0,
+      isUnranked: true,
+    };
+  }
   const clamped = Math.max(0, Math.round(totalRr));
   let idx = 0;
   for (let i = 0; i < RANK_TIERS.length; i++) {
@@ -59,16 +168,28 @@ export function getRankInfoFromRr(totalRr: number): {
     tier.id === 'radiant'
       ? clamped - tier.minRr
       : Math.min(99, Math.floor(((clamped - tier.minRr) / span) * 100));
-  return { tier, tierIndex: idx, rrInTier };
+  return { tier, tierIndex: idx, rrInTier, isUnranked: false };
 }
 
-export function getTierForRr(totalRr: number): RankTierInfo {
-  return getRankInfoFromRr(totalRr).tier;
+export function getPlayerRankInfo(
+  prog: Pick<ProgressionState, 'totalRr' | 'isRankedPlaced'>
+): {
+  tier: RankTierInfo;
+  tierIndex: number;
+  rrInTier: number;
+  isUnranked: boolean;
+} {
+  return getRankInfoFromRr(prog.totalRr, prog.isRankedPlaced);
+}
+
+export function getTierForRr(totalRr: number, isPlaced = true): RankTierInfo {
+  return getRankInfoFromRr(totalRr, isPlaced).tier;
 }
 
 export function getRankImageByTierName(tierName?: string): string {
-  if (!tierName) return RANK_TIERS[0].imageUrl;
+  if (!tierName) return '';
   const normalized = tierName.trim().toUpperCase();
+  if (normalized === 'UNRANKED' || tierName.trim() === 'ランク無し') return '';
   const exact = RANK_TIERS.find(
     (t) => t.name.toUpperCase() === normalized || t.nameJa === tierName.trim()
   );
@@ -380,6 +501,10 @@ export interface MatchProgressionRewardSummary {
   completedMissionTitles?: string[];
   queueType?: MatchQueueType;
   isCompetitive?: boolean;
+  isPlacementMatch?: boolean;
+  prevIsRankedPlaced?: boolean;
+  performanceScore?: number;
+  abilitiesUsed?: number;
 }
 
 export interface ProgressionState {
@@ -390,7 +515,9 @@ export interface ProgressionState {
   xp: number;
   dailyCheckpoints: number; // 0..4 daily diamond checkpoints
   dailyCheckpointProgress: number; // 0..1000 progress toward next checkpoint
-  totalRr: number; // Local provisional competitive RR
+  isRankedPlaced: boolean; // false until player completes 1st ranked match
+  rankedMatchesPlayed: number;
+  totalRr: number; // Competitive RR (0 while unranked)
   peakRr: number; // Season peak RR
   seasonWins: number;
   seasonMatches: number;
@@ -659,8 +786,10 @@ function createInitialProgression(): ProgressionState {
     xp: 420,
     dailyCheckpoints: 0,
     dailyCheckpointProgress: 0,
-    totalRr: 945, // Gold I 45 RR provisional local start
-    peakRr: 945,
+    isRankedPlaced: false,
+    rankedMatchesPlayed: 0,
+    totalRr: 0, // Starts Unranked; placed Iron I - Platinum III after 1st ranked match
+    peakRr: 0,
     seasonWins: 0,
     seasonMatches: 0,
     lastRrDelta: 0,
@@ -725,7 +854,28 @@ export function loadProgressionState(): ProgressionState {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<ProgressionState>;
       const base = createInitialProgression();
-      const totalRr = typeof parsed.totalRr === 'number' ? parsed.totalRr : base.totalRr;
+      const hasExplicitPlacementFlag = typeof parsed.isRankedPlaced === 'boolean';
+      const legacyPlayedRanked =
+        (typeof parsed.rankedMatchesPlayed === 'number' && parsed.rankedMatchesPlayed > 0) ||
+        (typeof parsed.lastRrDelta === 'number' && parsed.lastRrDelta !== 0) ||
+        Boolean(parsed.lastMatchRewardSummary?.isCompetitive);
+      const isRankedPlaced = hasExplicitPlacementFlag
+        ? Boolean(parsed.isRankedPlaced)
+        : legacyPlayedRanked;
+      const totalRr = isRankedPlaced
+        ? typeof parsed.totalRr === 'number'
+          ? parsed.totalRr
+          : base.totalRr
+        : 0;
+      const peakRr = isRankedPlaced
+        ? Math.max(typeof parsed.peakRr === 'number' ? parsed.peakRr : totalRr, totalRr)
+        : 0;
+      const rankedMatchesPlayed =
+        typeof parsed.rankedMatchesPlayed === 'number'
+          ? parsed.rankedMatchesPlayed
+          : isRankedPlaced
+            ? Math.max(1, parsed.seasonMatches ?? 1)
+            : 0;
       const rawCardId =
         typeof parsed.equippedCardId === 'string' && parsed.equippedCardId.length > 0
           ? parsed.equippedCardId
@@ -744,8 +894,10 @@ export function loadProgressionState(): ProgressionState {
         unlockedCardIds: Array.isArray(parsed.unlockedCardIds)
           ? Array.from(new Set([DEFAULT_PLAYER_CARD_ID, ...parsed.unlockedCardIds]))
           : base.unlockedCardIds,
+        isRankedPlaced,
+        rankedMatchesPlayed,
         totalRr,
-        peakRr: Math.max(typeof parsed.peakRr === 'number' ? parsed.peakRr : totalRr, totalRr),
+        peakRr,
         missions:
           Array.isArray(parsed.missions) && parsed.missions.length > 0
             ? parsed.missions
@@ -1103,8 +1255,12 @@ function addXpToState(st: ProgressionState, xpGain: number): number {
 
 const rewardedMatchKeys = new Set<string>();
 
+export function clearRewardedMatchKeysCache(): void {
+  rewardedMatchKeys.clear();
+}
+
 /**
- * Applies real match statistics to XP, Level, Battle Pass, Missions, Agent Contract, and Local Provisional RR.
+ * Applies real match statistics to XP, Level, Battle Pass, Missions, Agent Contract, and Competitive RR.
  * Deduplicated per matchKey so re-renders never double-grant rewards.
  */
 export function recordMatchProgression(params: {
@@ -1116,6 +1272,7 @@ export function recordMatchProgression(params: {
   headshots: number;
   damageDealt: number;
   roundsPlayed: number;
+  abilitiesUsed?: number;
   agentId: AgentId;
   queueType?: MatchQueueType;
   isCompetitive?: boolean;
@@ -1123,7 +1280,7 @@ export function recordMatchProgression(params: {
   const st = loadProgressionState();
   const isCompetitive =
     params.isCompetitive ??
-    (params.queueType ? params.queueType === 'competitive' : true);
+    (params.queueType ? isRankedQueueType(params.queueType) : false);
   const storedKeys = Array.isArray(st.recentRewardedMatchKeys)
     ? st.recentRewardedMatchKeys
     : [];
@@ -1141,13 +1298,16 @@ export function recordMatchProgression(params: {
       levelAfter: st.level,
       queueType: params.queueType,
       isCompetitive,
+      isPlacementMatch: false,
+      prevIsRankedPlaced: st.isRankedPlaced,
     };
   }
   rewardedMatchKeys.add(params.matchKey);
 
   const prevLevel = st.level;
   const prevTotalRr = st.totalRr;
-  const prevRank = getRankInfoFromRr(prevTotalRr);
+  const prevIsRankedPlaced = Boolean(st.isRankedPlaced);
+  const prevRank = getRankInfoFromRr(prevTotalRr, prevIsRankedPlaced);
   const contractAgentId = st.activeContractAgentId || params.agentId;
   const contractXpBefore = st.agentContractXp[contractAgentId] || 0;
   const contractTierBefore = getAgentContractTierInfo(contractXpBefore).currentTier;
@@ -1160,29 +1320,54 @@ export function recordMatchProgression(params: {
     (params.result === 'victory' ? 300 : 120);
   const vpGained = params.result === 'victory' ? 180 : 90;
 
+  const abilitiesUsed = Math.max(0, Math.round(params.abilitiesUsed ?? 0));
+  const perfInput: RankedPerformanceInput = {
+    kills: params.kills,
+    deaths: params.deaths,
+    assists: params.assists,
+    abilitiesUsed,
+    roundsPlayed: params.roundsPlayed,
+    result: params.result,
+  };
+  const performanceScore = computeMatchPerformanceScore(perfInput);
+
   let rrDelta = 0;
+  let isPlacementMatch = false;
   let rankChange: { fromTier: string; toTier: string; direction: 'up' | 'down' } | null = null;
   if (isCompetitive) {
-    // Performance-weighted RR delta (only applied in Competitive)
-    const perfBonus = Math.min(10, Math.floor((params.kills - params.deaths) * 1.2));
-    rrDelta =
-      params.result === 'victory'
-        ? Math.max(14, Math.min(32, 20 + perfBonus))
-        : params.result === 'defeat'
-        ? -Math.max(10, Math.min(24, 17 - Math.floor(perfBonus * 0.5)))
-        : Math.max(0, perfBonus);
+    if (!prevIsRankedPlaced) {
+      // 1st ranked match: place player between Iron I (0) and Platinum III (1499)
+      const placedRr = computePlacementRr(perfInput);
+      isPlacementMatch = true;
+      rrDelta = placedRr;
+      st.isRankedPlaced = true;
+      st.totalRr = placedRr;
+      st.peakRr = Math.max(st.peakRr || 0, placedRr);
+      st.lastRrDelta = placedRr;
 
-    st.totalRr = Math.max(0, st.totalRr + rrDelta);
-    st.peakRr = Math.max(st.peakRr || 0, st.totalRr);
-    st.lastRrDelta = rrDelta;
+      const nextRank = getRankInfoFromRr(st.totalRr, true);
+      rankChange = {
+        fromTier: UNRANKED_TIER.name,
+        toTier: nextRank.tier.name,
+        direction: 'up',
+      };
+      st.lastRankUp = rankChange;
+    } else {
+      // Post-placement performance-weighted RR delta (+10..+40 win, -5..-30 loss)
+      rrDelta = computeRankedRrDelta(perfInput);
+      st.totalRr = Math.max(0, st.totalRr + rrDelta);
+      st.peakRr = Math.max(st.peakRr || 0, st.totalRr);
+      st.lastRrDelta = rrDelta;
 
-    const nextRank = getRankInfoFromRr(st.totalRr);
-    if (nextRank.tierIndex > prevRank.tierIndex) {
-      rankChange = { fromTier: prevRank.tier.name, toTier: nextRank.tier.name, direction: 'up' };
-    } else if (nextRank.tierIndex < prevRank.tierIndex) {
-      rankChange = { fromTier: prevRank.tier.name, toTier: nextRank.tier.name, direction: 'down' };
+      const nextRank = getRankInfoFromRr(st.totalRr, true);
+      if (nextRank.tierIndex > prevRank.tierIndex) {
+        rankChange = { fromTier: prevRank.tier.name, toTier: nextRank.tier.name, direction: 'up' };
+      } else if (nextRank.tierIndex < prevRank.tierIndex) {
+        rankChange = { fromTier: prevRank.tier.name, toTier: nextRank.tier.name, direction: 'down' };
+      }
+      st.lastRankUp = rankChange;
     }
-    st.lastRankUp = rankChange;
+    st.rankedMatchesPlayed = (st.rankedMatchesPlayed || 0) + 1;
   }
 
   st.seasonMatches = (st.seasonMatches || 0) + 1;
@@ -1247,6 +1432,10 @@ export function recordMatchProgression(params: {
     completedMissionTitles,
     queueType: params.queueType,
     isCompetitive,
+    isPlacementMatch,
+    prevIsRankedPlaced,
+    performanceScore,
+    abilitiesUsed,
   };
 
   st.recentRewardedMatchKeys = [...storedKeys.filter((k) => k !== params.matchKey), params.matchKey].slice(-50);

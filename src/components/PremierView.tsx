@@ -110,8 +110,8 @@ export const PremierView: React.FC<PremierViewProps> = ({
   const [draftName, setDraftName] = useState(team.name || 'RADIANT SQUAD');
   const [draftTag, setDraftTag] = useState(team.tag || 'RAD1');
 
-  const rankInfo = getRankInfoFromRr(prog.totalRr);
-  const hasPlayedPlacement = prog.seasonMatches > 0;
+  const rankInfo = getRankInfoFromRr(prog.totalRr, prog.isRankedPlaced);
+  const hasPlayedPlacement = Boolean(prog.isRankedPlaced);
 
   const saveTeamUpdate = (partial: Partial<typeof team>) => {
     const next = updatePremierTeam(partial);
@@ -366,9 +366,9 @@ export const PremierView: React.FC<PremierViewProps> = ({
                       <div className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-white/25 bg-white/10 font-valorant text-3xl font-bold text-white/80">
                         ?
                       </div>
-                      <div className="mt-2 text-base font-bold text-white">ランクなし</div>
+                      <div className="mt-2 text-base font-bold text-white">ランク無し</div>
                       <p className="mt-1 text-[10px] leading-snug text-[#9fb2c5]">
-                        あと {Math.max(1, 5 - prog.seasonMatches)} 回振り分け戦をプレイすると対戦ランクが表示されます。
+                        コンペティティブまたはスイフトコンペティティブを1戦プレイするとランクが認定されます。
                       </p>
                     </div>
                   )}

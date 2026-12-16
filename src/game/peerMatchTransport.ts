@@ -28,11 +28,12 @@ import type {
   ServerToClientMessage,
 } from './netTypes';
 import { getSupabaseClient } from './supabaseConfig';
-import type {
-  AgentId,
-  CustomMatchConfig,
-  CustomModePreset,
-  CustomRoomVisibility,
+import {
+  isRankedQueueType,
+  type AgentId,
+  type CustomMatchConfig,
+  type CustomModePreset,
+  type CustomRoomVisibility,
   GameMode,
   KillFeedEntry,
   MapId,
@@ -332,9 +333,10 @@ function defaultCustomConfig(
   const isDm = mode === 'deathmatch';
   const resolvedQueue: MatchQueueType =
     queueType || (isDm ? 'deathmatch' : 'swiftplay');
-  const isComp = resolvedQueue === 'competitive';
+  const isComp = isRankedQueueType(resolvedQueue);
+  const isStandardComp = resolvedQueue === 'competitive';
   const isUnrated = resolvedQueue === 'unrated';
-  const isLong = isComp || isUnrated;
+  const isLong = isStandardComp || isUnrated;
   return {
     mapPref,
     mode: isDm ? 'deathmatch' : 'tactical',
@@ -353,7 +355,7 @@ function defaultCustomConfig(
     infiniteCredits: false,
     invulnerable: false,
     allowCheats: false,
-    overtimeWinByTwo: isDm ? false : isComp ? true : isUnrated ? false : true,
+    overtimeWinByTwo: isDm ? false : isStandardComp,
     autoBalance: fillBots,
     roomVisibility: visibility,
     roundTimeSec: isLong ? 100 : 95,
@@ -1128,7 +1130,7 @@ export class PeerMatchTransport {
         ? 'deathmatch'
         : opts.customConfig?.queueType ||
           (opts.customConfig ? 'custom' : 'swiftplay'));
-    const initialCompetitive = initialQueue === 'competitive';
+    const initialCompetitive = isRankedQueueType(initialQueue);
 
     let customConfig: CustomMatchConfig = {
       ...defaultCustomConfig(opts.mode, opts.fillBots, mapPref, visibility, initialQueue),

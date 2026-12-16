@@ -112,11 +112,14 @@ import {
   GameMode,
   GameSettings,
   HudSnapshot,
+  isRankedQueueType,
+  isSwiftLengthQueueType,
   MapId,
   MapPreference,
   MatchQueueType,
   PingType,
   PracticeConfig,
+  TacticalQueueType,
   TeamPreference,
   WeaponId,
 } from './game/types';
@@ -192,8 +195,8 @@ export default function App() {
   const [matchIntroActive, setMatchIntroActive] = useState(false);
   const prevHudPhaseRef = useRef<HudSnapshot['phase'] | null>(null);
   const [menuNavTab, setMenuNavTab] = useState<string>('play');
-  const [tacticalQueueType, setTacticalQueueType] = useState<'competitive' | 'unrated' | 'swiftplay'>('swiftplay');
-  const tacticalRoundsToWin: 5 | 13 = tacticalQueueType === 'swiftplay' ? 5 : 13;
+  const [tacticalQueueType, setTacticalQueueType] = useState<TacticalQueueType>('swiftplay');
+  const tacticalRoundsToWin: 5 | 13 = isSwiftLengthQueueType(tacticalQueueType) ? 5 : 13;
   const wasPointerLockedRef = useRef(false);
 
   const triggerMatchFound = useCallback(
@@ -1237,7 +1240,7 @@ export default function App() {
               ? 'deathmatch'
               : tacticalQueueType);
       const resolvedIsCompetitive =
-        params.isCompetitive ?? resolvedQueueType === 'competitive';
+        params.isCompetitive ?? isRankedQueueType(resolvedQueueType);
       const resolvedMapPref: MapPreference =
         params.mapPref ?? params.customConfig?.mapPref ?? params.mapId ?? 'random';
       const resolvedInitialMapId: MapId | undefined =
@@ -1624,7 +1627,7 @@ export default function App() {
     const hasPartyMates = (party?.members.length || 1) > 1;
     const resolvedQueueType: MatchQueueType =
       selectedMode === 'deathmatch' ? 'deathmatch' : tacticalQueueType;
-    const resolvedIsCompetitive = resolvedQueueType === 'competitive';
+    const resolvedIsCompetitive = isRankedQueueType(resolvedQueueType);
 
     void mm.startQueue({
       userId: identityRef.current.userId,
@@ -1638,7 +1641,7 @@ export default function App() {
       onStatus: (st) => setMatchmakingStatus(st),
       onMatched: (res) => {
         const finalQueueType: MatchQueueType = res.queueType ?? resolvedQueueType;
-        const finalIsCompetitive = res.isCompetitive ?? finalQueueType === 'competitive';
+        const finalIsCompetitive = res.isCompetitive ?? isRankedQueueType(finalQueueType);
         const isLongMatch = finalQueueType === 'competitive' || finalQueueType === 'unrated';
         const rolledMapId: MapId = MAP_IDS.includes(res.mapId) ? res.mapId : pickRandomMapId();
         if (res.isHost && hasPartyMates) {
@@ -1673,7 +1676,7 @@ export default function App() {
                   {
                     queueType: finalQueueType,
                     maxRoundsToWin: res.mode === 'deathmatch' ? 1 : isLongMatch ? 13 : 5,
-                    overtimeWinByTwo: finalIsCompetitive,
+                    overtimeWinByTwo: finalQueueType === 'competitive',
                     roundTimeSec: isLongMatch ? 100 : 85,
                     buyTimeSec: isLongMatch ? 25 : 12,
                   }
@@ -2897,9 +2900,11 @@ export default function App() {
                 ? 'PRACTICE RANGE'
                 : tacticalQueueType === 'competitive'
                   ? 'COMPETITIVE · RANKED (FIRST TO 13)'
-                  : tacticalQueueType === 'unrated'
-                    ? 'UNRATED · FIRST TO 13'
-                    : 'SWIFTPLAY · FIRST TO 5'
+                  : tacticalQueueType === 'swift_competitive'
+                    ? 'SWIFT COMPETITIVE · RANKED (FIRST TO 5)'
+                    : tacticalQueueType === 'unrated'
+                      ? 'UNRATED · FIRST TO 13'
+                      : 'SWIFTPLAY · FIRST TO 5'
           }
           mapLabel={
             selectedMap === 'random'

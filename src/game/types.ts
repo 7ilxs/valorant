@@ -189,13 +189,24 @@ export type MapPreference = MapId | 'random';
 export type SiteId = 'A' | 'B' | 'C';
 
 export type GameMode = 'tactical' | 'deathmatch' | 'practice';
-export type MatchQueueType =
+export type TacticalQueueType =
   | 'competitive'
+  | 'swift_competitive'
   | 'unrated'
-  | 'swiftplay'
+  | 'swiftplay';
+export type MatchQueueType =
+  | TacticalQueueType
   | 'deathmatch'
   | 'custom'
   | 'practice';
+
+export function isRankedQueueType(queueType?: MatchQueueType | null): boolean {
+  return queueType === 'competitive' || queueType === 'swift_competitive';
+}
+
+export function isSwiftLengthQueueType(queueType?: MatchQueueType | null): boolean {
+  return queueType === 'swiftplay' || queueType === 'swift_competitive';
+}
 export type Team = 'attackers' | 'defenders';
 export type TeamPreference = Team | 'random';
 export type RoundPhase = 'agentSelect' | 'buy' | 'combat' | 'planted' | 'roundEnd' | 'matchEnd';
@@ -1059,6 +1070,19 @@ export interface HudSnapshot {
   roundHistory?: RoundHistoryEntry[];
   inSmokeIntensity?: number;
   dashSpeedEffect?: number;
+  ultimateBanner?: {
+    id: number;
+    agentId: AgentId;
+    agentNameJa: string;
+    abilityNameJa: string;
+    abilityNameEn: string;
+    casterName: string;
+    isAlly: boolean;
+    isLocal: boolean;
+    accentHex: string;
+    remainingSec: number;
+    maxDurationSec: number;
+  } | null;
   refundableBuy?: RefundableBuyState;
   weaponRequests?: WeaponRequestEntry[];
   halftimeRoundsPlayed?: number;

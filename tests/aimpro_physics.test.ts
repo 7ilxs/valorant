@@ -133,6 +133,63 @@ describe('AimPro 128Hz Movement Physics', () => {
     }
     assert.equal(stoppedVx, 0);
   });
+
+  it('prevents camera-flick air-strafe acceleration while allowing half-rate capped bonus exclusively for Neon E', () => {
+    // Normal weapon (Vandal 5.4 m/s) and knife (6.75 m/s): swinging camera while airborne NEVER increases speed above cap
+    for (const runSpeed of [AIMPRO_WEAPON_RUN_SPEEDS.vandal, AIMPRO_WEAPON_RUN_SPEEDS.knife]) {
+      let vx = runSpeed;
+      let vz = 0;
+      for (let f = 0; f < 120; f++) {
+        const angle = Math.sin(f * 0.3) * 1.4;
+        const res = stepAimProHorizontalVelocity({
+          vx,
+          vz,
+          wishX: Math.cos(angle),
+          wishZ: Math.sin(angle),
+          runSpeed,
+          grounded: false,
+          walking: false,
+          crouching: false,
+          extraSpeedMult: 1.0,
+          airDashSpeedBonus: false,
+          dt: 1 / 60,
+        });
+        vx = res.vx;
+        vz = res.vz;
+        assert.ok(
+          res.speed <= runSpeed + 1e-6,
+          `expected no jump acceleration above ${runSpeed}, got ${res.speed}`
+        );
+      }
+    }
+
+    // Neon E airborne dash bonus: accelerates gently at half rate and stays cleanly capped (~12.45 m/s)
+    let nvx = AIMPRO_WEAPON_RUN_SPEEDS.knife * 1.46;
+    let nvz = 0;
+    for (let f = 0; f < 120; f++) {
+      const angle = f * 0.04;
+      const res = stepAimProHorizontalVelocity({
+        vx: nvx,
+        vz: nvz,
+        wishX: Math.cos(angle),
+        wishZ: Math.sin(angle),
+        runSpeed: AIMPRO_WEAPON_RUN_SPEEDS.knife,
+        grounded: false,
+        walking: false,
+        crouching: false,
+        extraSpeedMult: 1.23,
+        airDashSpeedBonus: true,
+        dt: 1 / 60,
+      });
+      nvx = res.vx;
+      nvz = res.vz;
+    }
+    const finalNeonSpeed = Math.hypot(nvx, nvz);
+    assert.ok(
+      finalNeonSpeed > AIMPRO_WEAPON_RUN_SPEEDS.knife * 1.46 && finalNeonSpeed <= 12.5,
+      `expected controlled Neon E jump dash bonus around 12.45 m/s, got ${finalNeonSpeed}`
+    );
+  });
 });
 
 describe('AimPro Ballistics Curves & RK4 Viewmodel Spring', () => {

@@ -13,18 +13,19 @@ import {
   MatchProgressionRewardSummary,
   recordMatchProgression,
 } from '../game/progressionStore';
-import type {
-  AbilityKey,
-  AgentId,
-  CombatReportEntry,
-  HudSnapshot,
-  MapId,
-  MatchQueueType,
-  ScoreboardEntry,
-  Team,
-  WeaponId,
+import {
+  isRankedQueueType,
+  type AbilityKey,
+  type AgentId,
+  type CombatReportEntry,
+  type HudSnapshot,
+  type MapId,
+  type MatchQueueType,
+  type ScoreboardEntry,
+  type Team,
+  type WeaponId,
 } from '../game/types';
-import { OfficialAgentImg, OfficialWeaponIcon } from './ValorantArt';
+import { OfficialAgentImg, OfficialWeaponIcon, RankBadgeIcon } from './ValorantArt';
 
 const ModelPreview3D = lazy(() =>
   import('./ModelPreview3D').then((m) => ({ default: m.ModelPreview3D }))
@@ -125,18 +126,21 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
           ? 'deathmatch'
           : 'swiftplay');
   const isCompetitiveMatch =
-    (resolvedQueueType === 'competitive' || Boolean(hud?.isCompetitive ?? storedMatch?.isCompetitive)) &&
+    (isRankedQueueType(resolvedQueueType) ||
+      Boolean(hud?.isCompetitive ?? storedMatch?.isCompetitive)) &&
     resolvedQueueType !== 'custom';
   const queueHeaderLabel =
     resolvedQueueType === 'competitive'
       ? 'COMPETITIVE'
-      : resolvedQueueType === 'unrated'
-        ? 'UNRATED'
-        : resolvedQueueType === 'custom'
-          ? 'CUSTOM MATCH'
-          : resolvedQueueType === 'deathmatch'
-            ? 'DEATHMATCH'
-            : 'SWIFTPLAY';
+      : resolvedQueueType === 'swift_competitive'
+        ? 'SWIFT COMPETITIVE'
+        : resolvedQueueType === 'unrated'
+          ? 'UNRATED'
+          : resolvedQueueType === 'custom'
+            ? 'CUSTOM MATCH'
+            : resolvedQueueType === 'deathmatch'
+              ? 'DEATHMATCH'
+              : 'SWIFTPLAY';
   const playerTeam: Team = hud?.playerTeam || storedMatch?.playerTeam || 'attackers';
   const playerAgent: AgentId = hud?.playerAgent || storedMatch?.agentId || 'jett';
   const attackersScore = hud?.attackersScore ?? storedMatch?.attackersScore ?? 0;
@@ -307,6 +311,9 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
     const totalHs =
       hud.matchSummaryTelemetry?.headshots ??
       (hud.combatReport || []).reduce((acc, r) => acc + r.hitsDealt.head, 0);
+    const totalAbilitiesUsed = Object.values(
+      hud.matchSummaryTelemetry?.abilityUsage || {}
+    ).reduce((sum, count) => sum + (Number(count) || 0), 0);
     const summary = recordMatchProgression({
       matchKey,
       result,
@@ -316,6 +323,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
       headshots: totalHs,
       damageDealt: Math.max(myRow?.damageDealt ?? 0, totalDealt),
       roundsPlayed: Math.max(1, hud.roundNumber),
+      abilitiesUsed: totalAbilitiesUsed,
       agentId: hud.playerAgent,
       queueType: resolvedQueueType,
       isCompetitive: isCompetitiveMatch,
@@ -331,8 +339,17 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
     (isStoredReview && typeof storedMatch?.rankAfterRr === 'number'
       ? storedMatch.rankAfterRr
       : prog.totalRr);
-  const rankInfo = getRankInfoFromRr(displayTotalRr);
-  const peakRankInfo = getRankInfoFromRr(prog.peakRr || prog.totalRr);
+  const isPlacementResult = Boolean(reward?.isPlacementMatch);
+  const isPlacedForDisplay = Boolean(
+    isPlacementResult ||
+      prog.isRankedPlaced ||
+      (isStoredReview && isCompetitiveMatch && typeof storedMatch?.rankAfterRr === 'number')
+  );
+  const rankInfo = getRankInfoFromRr(displayTotalRr, isPlacedForDisplay);
+  const peakRankInfo = getRankInfoFromRr(
+    prog.peakRr || prog.totalRr,
+    Boolean(prog.isRankedPlaced || isPlacementResult)
+  );
   const showCompetitiveRr = reward ? Boolean(reward.isCompetitive ?? isCompetitiveMatch) : isCompetitiveMatch;
   const contractAgentId = reward?.contractAgentId || prog.activeContractAgentId || playerAgent;
   const contractXp = prog.agentContractXp[contractAgentId] || 0;
@@ -976,11 +993,10 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <img
-                      src={rankInfo.tier.imageUrl}
+                    <RankBadgeIcon
+                      imageUrl={rankInfo.tier.imageUrl}
                       alt={rankInfo.tier.nameJa}
-                      draggable={false}
-                      className="h-12 w-12 shrink-0 object-contain drop-shadow-[0_4px_12px_rgba(0,0,0,0.45)]"
+                      className="h-12 w-12 drop-shadow-[0_4px_12px_rgba(0,0,0,0.45)]"
                     />
                     <div>
                       <div
@@ -990,7 +1006,11 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                         {rankInfo.tier.name} ({rankInfo.tier.nameJa})
                       </div>
                       <div className="font-mono text-xs text-[#9fb2c5] tabular-nums">
-                        {rankInfo.rrInTier} / 100 RR
+                        {rankInfo.isUnranked
+                          ? '1戦プレイでランク認定'
+                          : isPlacementResult
+                            ? `初回認定完了 · ${rankInfo.rrInTier} / 100 RR`
+                            : `${rankInfo.rrInTier} / 100 RR`}
                       </div>
                     </div>
                   </div>
@@ -1512,32 +1532,31 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                         : 'border-[#ff4655] bg-[#ff4655]/18 text-[#ff8b94]'
                     }`}
                   >
-                    <img
-                      src={getRankImageByTierName(reward.rankChange.fromTier)}
+                    <RankBadgeIcon
+                      imageUrl={getRankImageByTierName(reward.rankChange.fromTier)}
                       alt={reward.rankChange.fromTier}
-                      draggable={false}
-                      className="h-6 w-6 object-contain"
+                      className="h-6 w-6"
                     />
                     <span>
-                      {reward.rankChange.direction === 'up'
-                        ? `RANK UP! ${reward.rankChange.fromTier} → ${reward.rankChange.toTier}`
-                        : `RANK DOWN · ${reward.rankChange.fromTier} → ${reward.rankChange.toTier}`}
+                      {isPlacementResult
+                        ? `ランク認定! ${reward.rankChange.fromTier} → ${reward.rankChange.toTier}`
+                        : reward.rankChange.direction === 'up'
+                          ? `RANK UP! ${reward.rankChange.fromTier} → ${reward.rankChange.toTier}`
+                          : `RANK DOWN · ${reward.rankChange.fromTier} → ${reward.rankChange.toTier}`}
                     </span>
-                    <img
-                      src={getRankImageByTierName(reward.rankChange.toTier)}
+                    <RankBadgeIcon
+                      imageUrl={getRankImageByTierName(reward.rankChange.toTier)}
                       alt={reward.rankChange.toTier}
-                      draggable={false}
-                      className="h-6 w-6 object-contain"
+                      className="h-6 w-6"
                     />
                   </div>
                 )}
 
                 <div className="my-5 flex flex-col items-center">
-                  <img
-                    src={rankInfo.tier.imageUrl}
+                  <RankBadgeIcon
+                    imageUrl={rankInfo.tier.imageUrl}
                     alt={rankInfo.tier.nameJa}
-                    draggable={false}
-                    className={`h-24 w-24 object-contain drop-shadow-[0_10px_24px_rgba(0,0,0,0.55)] ${
+                    className={`h-24 w-24 drop-shadow-[0_10px_24px_rgba(0,0,0,0.55)] ${
                       showCompetitiveRr ? '' : 'opacity-75'
                     }`}
                   />
@@ -1549,11 +1568,10 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                   </div>
                   <div className="mt-1 flex items-center justify-center gap-1.5 font-mono text-xs text-[#9fb2c5]">
                     <span>シーズン最高ランク:</span>
-                    <img
-                      src={peakRankInfo.tier.imageUrl}
+                    <RankBadgeIcon
+                      imageUrl={peakRankInfo.tier.imageUrl}
                       alt={peakRankInfo.tier.nameJa}
-                      draggable={false}
-                      className="h-5 w-5 object-contain"
+                      className="h-5 w-5"
                     />
                     <strong className="text-white">{peakRankInfo.tier.name}</strong>
                   </div>
@@ -1561,7 +1579,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
 
                 {!showCompetitiveRr && (
                   <div className="mb-3 border border-white/12 bg-white/5 px-3 py-1.5 font-mono text-[11px] text-[#9fb2c5]">
-                    コンペティティブ戦のみでランクレーティング (RR) が変動します
+                    コンペティティブ / スイフトコンペティティブでランクレーティング (RR) が変動します
                   </div>
                 )}
 
@@ -1569,18 +1587,26 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                   <div className="mb-1 flex items-center justify-between text-xs">
                     <span className="text-[#9fb2c5]">RANK RATING</span>
                     <span className="font-bold text-white">
-                      {rankInfo.rrInTier} / 100 RR{' '}
-                      {showCompetitiveRr ? (
-                        <span
-                          className={
-                            effectiveRrDelta >= 0 ? 'text-[#18e6b8]' : 'text-[#ff4655]'
-                          }
-                        >
-                          ({effectiveRrDelta >= 0 ? '+' : ''}
-                          {effectiveRrDelta} RR)
-                        </span>
+                      {rankInfo.isUnranked ? (
+                        <span className="text-white/65">ランク無し (1戦プレイで認定)</span>
                       ) : (
-                        <span className="text-white/55">(±0 · 変動対象外)</span>
+                        <>
+                          {rankInfo.rrInTier} / 100 RR{' '}
+                          {isPlacementResult ? (
+                            <span className="text-[#18e6b8]">(初回ランク認定)</span>
+                          ) : showCompetitiveRr ? (
+                            <span
+                              className={
+                                effectiveRrDelta >= 0 ? 'text-[#18e6b8]' : 'text-[#ff4655]'
+                              }
+                            >
+                              ({effectiveRrDelta >= 0 ? '+' : ''}
+                              {effectiveRrDelta} RR)
+                            </span>
+                          ) : (
+                            <span className="text-white/55">(±0 · 変動対象外)</span>
+                          )}
+                        </>
                       )}
                     </span>
                   </div>
@@ -1588,7 +1614,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                     <div
                       className="h-full transition-all duration-500"
                       style={{
-                        width: `${Math.min(100, rankInfo.rrInTier)}%`,
+                        width: `${rankInfo.isUnranked ? 0 : Math.min(100, rankInfo.rrInTier)}%`,
                         backgroundColor: rankInfo.tier.color,
                       }}
                     />

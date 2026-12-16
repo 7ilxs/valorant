@@ -64,6 +64,8 @@ export const MOCK_PROGRESSION: ProgressionState = {
   dailyCheckpoints: 2,
   dailyCheckpointProgress: 450,
   equippedSprayWheel: ['spray_gg', 'spray_ace', 'spray_hs', 'spray_vanguard'],
+  isRankedPlaced: true,
+  rankedMatchesPlayed: 42,
   totalRr: 1465,
   peakRr: 1510,
   seasonWins: 42,

@@ -30,7 +30,7 @@ import {
   unlockSkin,
 } from '../game/weaponSkinsData';
 import { audioEngine } from '../game/audio';
-import { OfficialWeaponIcon, PlayerCardBannerArt } from './ValorantArt';
+import { OfficialWeaponIcon, PlayerCardBannerArt, RankBadgeIcon } from './ValorantArt';
 
 const ModelPreview3D = lazy(() =>
   import('./ModelPreview3D').then((m) => ({ default: m.ModelPreview3D }))
@@ -125,7 +125,7 @@ export const CollectionView: React.FC<CollectionViewProps> = ({ previewAgentId =
   const equippedCard = getPlayerCardById(prog.equippedCardId);
   const equippedTitle =
     PLAYER_TITLES.find((t) => t.id === prog.equippedTitleId) || PLAYER_TITLES[0];
-  const rankInfo = getRankInfoFromRr(prog.totalRr);
+  const rankInfo = getRankInfoFromRr(prog.totalRr, prog.isRankedPlaced);
 
   const filteredBannerCards = useMemo(() => {
     return PLAYER_CARDS.filter((card) => {
@@ -374,11 +374,10 @@ export const CollectionView: React.FC<CollectionViewProps> = ({ previewAgentId =
                 {prog.level}
               </div>
               <div className="relative z-10 mt-auto flex w-full flex-col items-center bg-gradient-to-t from-[#081018]/92 via-[#081018]/75 to-transparent px-1 pb-2 pt-6">
-                <img
-                  src={rankInfo.tier.imageUrl}
+                <RankBadgeIcon
+                  imageUrl={rankInfo.tier.imageUrl}
                   alt={rankInfo.tier.nameJa}
-                  draggable={false}
-                  className="h-9 w-9 object-contain drop-shadow-[0_4px_12px_rgba(0,0,0,0.75)]"
+                  className="h-9 w-9 drop-shadow-[0_4px_12px_rgba(0,0,0,0.75)]"
                 />
                 <div className="mt-1 truncate font-valorant text-sm font-bold tracking-wider text-white">
                   {equippedCard.nameJa}
