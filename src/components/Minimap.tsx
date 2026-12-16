@@ -557,6 +557,36 @@ const MinimapInner: React.FC<MinimapProps> = ({
               );
             })}
 
+            {/* Allied Cypher Trapwires (anchor-to-anchor line) */}
+            {(hud.minimapTrapwires || []).map((tw) => {
+              const pA = toSvgPos(tw.ax, tw.az);
+              const pB = toSvgPos(tw.bx, tw.bz);
+              const stroke = tw.disabled
+                ? '#94a3b8'
+                : tw.state === 'TRIGGERED' || tw.state === 'ZAPPED'
+                  ? '#ff4655'
+                  : tw.state === 'REARMING'
+                    ? '#fbbf24'
+                    : '#38bdf8';
+              const dashed = tw.disabled || tw.state === 'REARMING' || tw.state === 'DEPLOYING';
+              return (
+                <g key={tw.id}>
+                  <line
+                    x1={pA.x}
+                    y1={pA.y}
+                    x2={pB.x}
+                    y2={pB.y}
+                    stroke={stroke}
+                    strokeWidth={tw.state === 'TRIGGERED' ? '2.1' : '1.45'}
+                    strokeOpacity={tw.disabled ? '0.55' : '0.92'}
+                    strokeDasharray={dashed ? '2.2 1.8' : undefined}
+                  />
+                  <circle cx={pA.x} cy={pA.y} r={2.2} fill={stroke} stroke="#0b1520" strokeWidth="0.6" />
+                  <circle cx={pB.x} cy={pB.y} r={2.2} fill={stroke} stroke="#0b1520" strokeWidth="0.6" />
+                </g>
+              );
+            })}
+
             {/* Spike Marker */}
             {hud.spikePosition && (() => {
               const sk = toSvgPos(hud.spikePosition.x, hud.spikePosition.z);

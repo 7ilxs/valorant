@@ -251,6 +251,7 @@ export interface DriveRaycastHit {
   dist: number;
   point: THREE.Vector3;
   normal: THREE.Vector3;
+  isBackface?: boolean;
 }
 
 // Triangle record layout inside Float32Array (stride = 14 floats):
@@ -1798,12 +1799,18 @@ export class DriveMapPhysics {
   /**
    * 2D DDA grid raycast against all triangles of the real Google Drive 3D map.
    */
-  public raycast(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): DriveRaycastHit | null {
+  public raycast(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    minDist = 0.02
+  ): DriveRaycastHit | null {
     const ox = origin.x, oy = origin.y, oz = origin.z;
     const dx = dir.x, dy = dir.y, dz = dir.z;
 
     let bestDist = maxDist;
     let hitNx = 0, hitNy = 1, hitNz = 0;
+    let hitBackface = false;
     let found = false;
 
     this.stampCounter++;
@@ -1868,12 +1875,13 @@ export class DriveMapPhysics {
           if (v < 0 || u + v > 1) continue;
 
           const tHit = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-          if (tHit > 0.02 && tHit < bestDist) {
+          if (tHit > minDist && tHit < bestDist) {
             bestDist = tHit;
             hitNx = this.tris[o + 9];
             hitNy = this.tris[o + 10];
             hitNz = this.tris[o + 11];
-            if (det < 0) {
+            hitBackface = det < 0;
+            if (hitBackface) {
               hitNx = -hitNx;
               hitNy = -hitNy;
               hitNz = -hitNz;
@@ -1899,6 +1907,7 @@ export class DriveMapPhysics {
       dist: bestDist,
       point: new THREE.Vector3(ox + dx * bestDist, oy + dy * bestDist, oz + dz * bestDist),
       normal: new THREE.Vector3(hitNx, hitNy, hitNz),
+      isBackface: hitBackface,
     };
   }
 

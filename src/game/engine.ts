@@ -11,6 +11,29 @@ import {
   computePhasedSmokeCameraPosition,
   PhasedSmokeRealmController,
 } from './systems/phasedSmokeRealm';
+import {
+  buildChamberSkillViewModel,
+  ChamberSkillWeaponKind,
+  updateChamberAdsSight,
+} from './systems/chamberWeaponModels';
+import {
+  getPlacementPreviewSpec,
+  PlacementPreviewController,
+} from './systems/placementPreview';
+import {
+  applyDamageToTrapwire,
+  buildTrapwireVisual,
+  canRecallTrapwire,
+  computeTrapwirePlacement,
+  createTrapwireState,
+  type StaticSurfaceHit,
+  stepTrapwireState,
+  syncTrapwireVisual,
+  TRAPWIRE_SPEC,
+  type TrapwireStateInstance,
+  type TrapwireTargetCandidate,
+  type TrapwireVisualHandles,
+} from './systems/cypherTrapwire';
 import { assetManager, AssetPriority, isCustomGlbAgent } from './assetManager';
 import { findPlantSiteAt, isPointInSitePlantZone } from './officialMinimap';
 import {
@@ -173,6 +196,7 @@ import {
   RoundHistoryEntry as HudRoundHistoryEntry,
   RoundPhase,
   ScoreboardEntry,
+  MinimapTrapwire,
   SiteId,
   SpectatorTargetAbilitySummary,
   TacticalPing,
@@ -223,6 +247,19 @@ import {
   resolveGroundProjectileHit,
   type SurfaceClass,
 } from './abilityProjectilePhysics';
+import {
+  FLASH_FLOOR_CLEARANCE,
+  FLASH_SPAWN_CLEARANCE,
+  FLASH_SURFACE_CLEARANCE,
+  isPointInsideAnyCollider,
+  resolveFlashImpactStandOff,
+  resolveFlashPostBounceSlideVelocity,
+  resolveSafeFlashDetonationPos,
+  resolveSafeProjectileSpawnPos,
+  resolveWallPierceExitPoint,
+  type FlashRaycastHit,
+  type Vec3Like as FlashVec3,
+} from './systems/flashPhysics';
 import {
   INITIATOR_CONSTANTS,
   computeBreachFaultLineRange,
@@ -328,6 +365,7 @@ interface ActiveProjectile {
     | 'levitate_orb';
   mesh: THREE.Object3D;
   pos: THREE.Vector3;
+  lastSafePos?: THREE.Vector3;
   vel: THREE.Vector3;
   life: number;
   gravity: number;
@@ -701,6 +739,7 @@ export class TacticalGameEngine {
 
   // Viewmodels (lazy on-demand + priority prefetch)
   private viewModels: Partial<Record<WeaponId, WeaponViewModel>> = {};
+  private chamberViewModels: Partial<Record<ChamberSkillWeaponKind, WeaponViewModel>> = {};
   private viewModelLoadController: AbortController | null = null;
   private activeViewModel: WeaponViewModel | null = null;
   private muzzleFlashTimer = 0;
@@ -1395,6 +1434,7 @@ export class TacticalGameEngine {
   private phasedSmokeCamPos = new THREE.Vector3();
   private phasedSmokeCamTarget = new THREE.Vector3();
   private controllerMarkerMesh: THREE.Mesh | null = null;
+  private placementPreview = new PlacementPreviewController();
   private viperOrbState: {
     pos: THREE.Vector3;
     active: boolean;
@@ -1643,6 +1683,19 @@ export class TacticalGameEngine {
     hp: number;
     mesh: THREE.Object3D;
   }> = [];
+
+  private cypherTrapwires: Array<{
+    state: TrapwireStateInstance;
+    visual: TrapwireVisualHandles;
+  }> = [];
+  private cypherTrapwirePlacementValid = false;
+  private cypherTrapwireRecallState: {
+    wireId: string;
+    remainingSec: number;
+  } | null = null;
+  /** Tracks Trapwire charges recalled after buy phase ends so they expire at next round start */
+  private cypherTempRoundCharges = 0;
+  private sentinelIntelAlert: { textJa: string; timer: number } | null = null;
 
   private customModsCache = {
     moveSpeedMult: 1,
@@ -2276,6 +2329,37 @@ export class TacticalGameEngine {
     }
   }
 
+  private ensureChamberViewModel(kind: ChamberSkillWeaponKind): WeaponViewModel | null {
+    if (!this.weaponCameraGroup) return null;
+    const existing = this.chamberViewModels[kind];
+    if (existing) return existing;
+
+    const vm = buildChamberSkillViewModel(kind);
+    vm.group.visible = false;
+    vm.group.position.set(vm.restPos[0], vm.restPos[1], vm.restPos[2]);
+    vm.group.rotation.set(vm.restRot[0], vm.restRot[1], vm.restRot[2]);
+    this.weaponCameraGroup.add(vm.group);
+    this.chamberViewModels[kind] = vm;
+    return vm;
+  }
+
+  private hideChamberViewModels(): void {
+    (Object.keys(this.chamberViewModels) as ChamberSkillWeaponKind[]).forEach((k) => {
+      const vm = this.chamberViewModels[k];
+      if (vm) vm.group.visible = false;
+    });
+  }
+
+  private disposeChamberViewModels(): void {
+    (Object.keys(this.chamberViewModels) as ChamberSkillWeaponKind[]).forEach((k) => {
+      const old = this.chamberViewModels[k];
+      if (!old) return;
+      this.weaponCameraGroup?.remove(old.group);
+      disposeObject3D(old.group);
+    });
+    this.chamberViewModels = {};
+  }
+
   private rebuildViewModels(agentId: AgentId) {
     if (!this.weaponCameraGroup) return;
     this.viewModelLoadController?.abort();
@@ -2288,6 +2372,7 @@ export class TacticalGameEngine {
       disposeObject3D(old.group);
     });
     this.viewModels = {};
+    this.disposeChamberViewModels();
     this.viewModelAgentId = agentId;
 
     // P0: Build ONLY the currently equipped weapon immediately; prefetch secondary/knife at P1/P2
@@ -2423,6 +2508,7 @@ export class TacticalGameEngine {
       for (let i = 0; i < this.droppedWeapons.length; i++) this.droppedWeapons[i].mesh.visible = false;
       for (let i = 0; i < this.turrets.length; i++) this.turrets[i].mesh.visible = false;
       for (let i = 0; i < this.seekers.length; i++) this.seekers[i].mesh.visible = false;
+      this.placementPreview.setVisible(false);
       return;
     }
 
@@ -4967,7 +5053,11 @@ export class TacticalGameEngine {
           a.initialCharges,
           a.isSignature
         );
-        const carried = resetPaidAbilities ? 0 : prevMap.get(a.key) ?? 0;
+        const rawCarried = resetPaidAbilities ? 0 : prevMap.get(a.key) ?? 0;
+        const carried =
+          a.id === 'cypher_c'
+            ? Math.max(0, rawCarried - this.cypherTempRoundCharges)
+            : rawCarried;
         charges = Math.min(a.maxCharges, Math.max(freeBase, carried));
       }
       return {
@@ -4978,6 +5068,7 @@ export class TacticalGameEngine {
         active: false,
       };
     });
+    this.cypherTempRoundCharges = 0;
     (Object.keys(WEAPONS) as WeaponId[]).forEach((wId) => {
       this.magAmmo[wId] = WEAPONS[wId].magSize;
       this.reserveAmmo[wId] = WEAPONS[wId].reserveAmmo;
@@ -4998,6 +5089,16 @@ export class TacticalGameEngine {
 
   private getEffectiveHorizontalFov(): number {
     const baseH = this.settings.horizontalFov || VALORANT_HORIZONTAL_FOV_DEG;
+    if (this.chamberWeaponEquipped === 'tour_de_force' && this.isScoped) {
+      const zoom =
+        this.scopeZoomLevel > 1
+          ? this.scopeZoomLevel
+          : SENTINEL_CONSTANTS.chamber.tourDeForceZoom1;
+      return baseH / zoom;
+    }
+    if (this.chamberWeaponEquipped === 'headhunter' && this.isAds) {
+      return baseH / SENTINEL_CONSTANTS.chamber.headhunterAdsZoom;
+    }
     const wId = this.getCurrentWeaponId();
     const cfg = WEAPONS[wId];
     if (this.isScoped && cfg?.hasScope) {
@@ -6022,6 +6123,7 @@ export class TacticalGameEngine {
       this.omenShadowState = null;
     }
     this.clear3dSmokePlacement();
+    this.placementPreview.clear(this.scene);
     if (this.controllerMarkerMesh) {
       this.disposeObj(this.controllerMarkerMesh);
       this.controllerMarkerMesh = null;
@@ -6134,6 +6236,11 @@ export class TacticalGameEngine {
     this.vetoLastCombatTimer = 0;
     this.sentinelRemoteDeployables.forEach((d) => this.disposeObj(d.mesh));
     this.sentinelRemoteDeployables = [];
+    this.cypherTrapwires.forEach((tw) => this.disposeObj(tw.visual.root));
+    this.cypherTrapwires = [];
+    this.cypherTrapwireRecallState = null;
+    this.cypherTrapwirePlacementValid = false;
+    this.sentinelIntelAlert = null;
 
     if (this.reconWaveMesh) {
       this.disposeObj(this.reconWaveMesh);
@@ -6583,6 +6690,7 @@ export class TacticalGameEngine {
     if (this.isReloading) {
       this.resetViewModelReloadPose(this.activeViewModel);
     }
+    const wasTrapwireArmed = this.armedAbility?.abilityId === 'cypher_c';
     // Equipping a weapon cancels armed abilities, stows Jett X knives / Raze X rocket, exits Neon High Gear / Initiator modes
     this.armedAbility = null;
     this.jettKnivesEquipped = false;
@@ -6633,7 +6741,10 @@ export class TacticalGameEngine {
         : this.brimstoneStimTimer > 0
         ? CONTROLLER_CONSTANTS.brimstone.stimHandlingMult
         : 1.0;
-    this.equipTimer = WEAPONS[wId].equipTime * empressEquipMult;
+    this.equipTimer = Math.max(
+      WEAPONS[wId].equipTime * empressEquipMult,
+      wasTrapwireArmed ? TRAPWIRE_SPEC.unequipTimeSec : 0
+    );
     if (this.mode === 'practice') {
       this.practiceController.setWeaponUsed(wId);
     }
@@ -6642,6 +6753,7 @@ export class TacticalGameEngine {
     this.resetViewModelReloadPose(ensured);
     ensured?.playGlbClip?.('draw', WEAPONS[wId].equipTime);
     const vmEnabled = this.isViewModelEnabled();
+    this.hideChamberViewModels();
     (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
       const vm = this.viewModels[k];
       if (vm) vm.group.visible = k === wId && !this.isScoped && vmEnabled;
@@ -7127,7 +7239,11 @@ export class TacticalGameEngine {
     // 1b. Chamber Q Headhunter ADS / X Tour De Force 2-level zoom scope
     if (this.chamberWeaponEquipped === 'headhunter') {
       this.isAds = !this.isAds;
+      this.isScoped = false;
+      this.scopeZoomLevel = 1;
       this.updateCameraFov();
+      audioEngine.playUiClick(true);
+      this.emitHud();
       return;
     }
     if (this.chamberWeaponEquipped === 'tour_de_force') {
@@ -7140,7 +7256,10 @@ export class TacticalGameEngine {
         this.isScoped = false;
         this.scopeZoomLevel = 1;
       }
+      this.isAds = false;
       this.updateCameraFov();
+      audioEngine.playUiClick(true);
+      this.emitHud();
       return;
     }
 
@@ -8551,18 +8670,10 @@ export class TacticalGameEngine {
       const proj = this.projectiles[this.projectiles.length - 1];
       if (proj) {
         // Raycast forward from camera so peeking tightly against a corner never spawns the flash inside a wall
-        let spawnDist = 0.52;
-        if (this.driveArena) {
-          const wallHit = this.driveArena.physics.raycast(this.camera.position, horizDir, 0.65);
-          if (wallHit) spawnDist = Math.max(0.14, wallHit.dist - 0.14);
-        } else if (this.map) {
-          _raycaster.set(this.camera.position, horizDir);
-          _raycaster.far = 0.65;
-          const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
-          if (hits.length > 0) spawnDist = Math.max(0.14, hits[0].distance - 0.14);
-        }
+        const safeSpawn = this.resolveSafeFlashSpawn(this.camera.position, horizDir, 0.52);
         proj.abilityId = 'phoenix_e';
-        proj.pos.copy(this.camera.position).addScaledVector(horizDir, spawnDist);
+        proj.pos.copy(safeSpawn);
+        proj.lastSafePos = safeSpawn.clone();
         proj.mesh.position.copy(proj.pos);
         proj.vel.set(initCurve.vx, initCurve.vy, initCurve.vz);
         proj.gravity = 0;
@@ -11820,10 +11931,18 @@ export class TacticalGameEngine {
         ? `${casterAgentId}_${sourceAbilityKey.toLowerCase()}`
         : '';
     const mesh = buildAbilityProjectileModel(kind, inferredAbilityId, spec);
-    const startPos = originPos
-      .clone()
-      .add(new THREE.Vector3(0, 1.45, 0))
-      .addScaledVector(dir, 0.7);
+    const eyeAnchor = ownerIsLocal
+      ? this.camera.position.clone()
+      : originPos.clone().add(new THREE.Vector3(0, 1.45, 0));
+    const startPos =
+      kind === 'wave_blind' || kind === 'levitate_orb'
+        ? eyeAnchor.clone().addScaledVector(dir, 0.7)
+        : this.resolveSafeFlashSpawn(
+            eyeAnchor,
+            dir,
+            0.7,
+            kind === 'flash' ? FLASH_SPAWN_CLEARANCE : 0.22
+          );
     const initVel = dir
       .clone()
       .multiplyScalar(speed)
@@ -11836,6 +11955,7 @@ export class TacticalGameEngine {
       kind,
       mesh,
       pos: startPos,
+      lastSafePos: startPos.clone(),
       vel: initVel,
       life:
         kind === 'flash'
@@ -14643,6 +14763,23 @@ export class TacticalGameEngine {
       return;
     }
 
+    // Destructible Cypher Trapwire (20 HP shared across both anchors; immune to allied damage)
+    const twIdx = this.cypherTrapwires.findIndex((tw) => tw.state.depId === deployableId);
+    if (twIdx >= 0) {
+      const tw = this.cypherTrapwires[twIdx];
+      if (attackerTeam && attackerTeam === tw.state.ownerTeam) {
+        return;
+      }
+      const res = applyDamageToTrapwire(tw.state, damage, attackerTeam);
+      this.spawnImpact(tw.state.posA.clone().add(tw.state.posB).multiplyScalar(0.5), 0x38bdf8);
+      const depMatch = this.deployables.find((d) => d.id === deployableId);
+      if (depMatch) depMatch.hp = tw.state.hp;
+      if (res.destroyed) {
+        this.destroyCypherTrapwireAt(twIdx, res.clearDebuffsForTargetId, true);
+      }
+      return;
+    }
+
     const idx = this.deployables.findIndex((d) => d.id === deployableId);
     if (idx < 0) return;
     const dep = this.deployables[idx];
@@ -15036,6 +15173,7 @@ export class TacticalGameEngine {
     this.updateInitiatorStates(dt);
     this.updateControllerStates(dt);
     this.updateSentinelStates(dt);
+    this.updateArmedPlacementPreview();
     for (let dIdx = this.deployables.length - 1; dIdx >= 0; dIdx--) {
       const dep = this.deployables[dIdx];
       dep.life -= dt;
@@ -15303,6 +15441,7 @@ export class TacticalGameEngine {
     });
 
     // Hide local viewmodels unless POV mode is active
+    this.hideChamberViewModels();
     (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
       const vm = this.viewModels[k];
       if (vm) vm.group.visible = false;
@@ -16313,15 +16452,9 @@ export class TacticalGameEngine {
         this.emitHud();
         return;
       }
-      // Project through the wall to emerge cleanly on the opposite side (step along lookDir up to 6m)
-      breachExitPoint = hitPt.clone().addScaledVector(lookDir, 1.8);
-      for (let step = 0.8; step <= 6.5; step += 0.45) {
-        const probe = hitPt.clone().addScaledVector(lookDir, step);
-        if (!this.isPointInsideWall(probe)) {
-          breachExitPoint = probe;
-          break;
-        }
-      }
+      // Project cleanly through the wall to emerge on the opposite open-air side
+      // (supports both hollow Drive 3D triangle walls and solid procedural colliders)
+      breachExitPoint = this.resolveWallPierceExit(hitPt, lookDir);
     }
 
     // Consume charge now
@@ -17245,16 +17378,17 @@ export class TacticalGameEngine {
   private detonateSkyeHawk(projIdx: number) {
     const p = this.projectiles[projIdx];
     if (!p) return;
+    const safePos = this.resolveSafeFlashPos(p.pos, p.lastSafePos);
     // Count blinded enemies before/after flash to play Skye's signature confirmation audio & HUD banner!
     let hitEnemies = 0;
     this.actors.forEach((b) => {
       if (!b.alive || b.team === p.ownerTeam) return;
       const botEye = new THREE.Vector3(b.pos.x, b.pos.y + (b.crouching ? 1.05 : 1.55), b.pos.z);
-      if (botEye.distanceTo(p.pos) < 55 && this.hasPointLineOfSight(botEye, p.pos, true)) {
+      if (botEye.distanceTo(safePos) < 55 && this.hasPointLineOfSight(botEye, safePos, true)) {
         hitEnemies += 1;
       }
     });
-    this.detonateFlash(p.pos, 0x22c55e, INITIATOR_CONSTANTS.skye.guidingLightBlindSec, undefined, 'skye');
+    this.detonateFlash(safePos, 0x22c55e, INITIATOR_CONSTANTS.skye.guidingLightBlindSec, undefined, 'skye', p.lastSafePos);
     if (hitEnemies > 0 && p.ownerIsLocal) {
       this.initiatorIntelAlert = { textJa: `フラッシュ命中！(敵 ${hitEnemies}名 視界奪取)`, timer: 2.6 };
       audioEngine.playPingSound(true);
@@ -17341,23 +17475,22 @@ export class TacticalGameEngine {
 
   private isPointInsideWall(p: THREE.Vector3): boolean {
     if (this.driveArena) {
-      const hit = this.driveArena.physics.raycast(p, new THREE.Vector3(0, 1, 0), 0.2);
-      return Boolean(hit);
+      // On hollow Drive 3D wall meshes, probe multiple horizontal directions for an enclosing backface
+      const probeDirs = [
+        new THREE.Vector3(1, 0, 0),
+        new THREE.Vector3(-1, 0, 0),
+        new THREE.Vector3(0, 0, 1),
+        new THREE.Vector3(0, 0, -1),
+      ];
+      let backfaceHits = 0;
+      for (const d of probeDirs) {
+        const hit = this.driveArena.physics.raycast(p, d, 2.2, 0.001);
+        if (hit && hit.isBackface) backfaceHits++;
+      }
+      return backfaceHits >= 2;
     }
     if (!this.map) return false;
-    for (const col of this.map.staticColliders) {
-      if (
-        p.x >= col.minX &&
-        p.x <= col.maxX &&
-        p.y >= col.minY &&
-        p.y <= col.maxY &&
-        p.z >= col.minZ &&
-        p.z <= col.maxZ
-      ) {
-        return true;
-      }
-    }
-    return false;
+    return isPointInsideAnyCollider(p, this.map.staticColliders, 0);
   }
 
   private updateInitiatorStates(dt: number) {
@@ -17808,29 +17941,8 @@ export class TacticalGameEngine {
       this.update3dSmokeMarkerPosition();
     }
 
-    // 4. Ground marker preview for Omen C (Shroud Step) and Viper X (Viper's Pit)
-    const wantsGroundMarker =
-      this.playerAlive &&
-      (this.armedAbility?.abilityId === 'omen_c' || this.armedAbility?.abilityId === 'viper_x');
-    if (wantsGroundMarker) {
-      const range =
-        this.armedAbility?.abilityId === 'omen_c' ? CONTROLLER_CONSTANTS.omen.shroudRange : 9.0;
-      const mPos = this.computeControllerGroundMarkerPos(range);
-      if (!this.controllerMarkerMesh) {
-        this.controllerMarkerMesh = new THREE.Mesh(
-          new THREE.RingGeometry(0.45, 0.72, 24),
-          new THREE.MeshBasicMaterial({
-            color: this.armedAbility?.abilityId === 'omen_c' ? 0x818cf8 : 0x22c55e,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.85,
-          })
-        );
-        this.controllerMarkerMesh.rotation.x = -Math.PI / 2;
-        this.scene.add(this.controllerMarkerMesh);
-      }
-      this.controllerMarkerMesh.position.set(mPos.x, mPos.y + 0.09, mPos.z);
-    } else if (this.controllerMarkerMesh) {
+    // 4. Legacy controllerMarkerMesh cleanup (Omen C & Viper X now use unified translucent blue PlacementPreviewController)
+    if (this.controllerMarkerMesh) {
       this.disposeObj(this.controllerMarkerMesh);
       this.controllerMarkerMesh = null;
     }
@@ -18223,11 +18335,13 @@ export class TacticalGameEngine {
     eye: THREE.Vector3,
     dir: THREE.Vector3,
     maxRange: number
-  ): { dist: number; point: THREE.Vector3 } | null {
+  ): { dist: number; point: THREE.Vector3; normal?: THREE.Vector3 } | null {
     if (this.driveArena) {
       const hit = this.driveArena.physics.raycast(eye, dir, maxRange);
       if (hit) {
-        return { dist: hit.dist, point: eye.clone().addScaledVector(dir, hit.dist) };
+        const normal = hit.normal.clone();
+        if (normal.dot(dir) > 0) normal.negate();
+        return { dist: hit.dist, point: eye.clone().addScaledVector(dir, hit.dist), normal };
       }
       return null;
     }
@@ -18235,7 +18349,13 @@ export class TacticalGameEngine {
     _raycaster.far = maxRange;
     const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
     if (hits.length > 0) {
-      return { dist: hits[0].distance, point: hits[0].point.clone() };
+      const first = hits[0];
+      let normal: THREE.Vector3 | undefined;
+      if (first.face?.normal) {
+        normal = first.face.normal.clone().transformDirection(first.object.matrixWorld).normalize();
+        if (normal.dot(dir) > 0) normal.negate();
+      }
+      return { dist: first.distance, point: first.point.clone(), normal };
     }
     return null;
   }
@@ -18325,6 +18445,13 @@ export class TacticalGameEngine {
         state.charges = Math.max(0, state.charges - 1);
       }
       this.chamberFireCooldown = 0.25;
+      this.vmKickZVel += 1.65;
+      this.vmKickPitchVel += 3.2;
+      this.vmKickRollVel += (Math.random() - 0.5) * 1.1;
+      this.muzzleFlashDuration = 0.055;
+      this.muzzleFlashTimer = this.muzzleFlashDuration;
+      this.muzzleFlashPeakLight = 3.2;
+      this.muzzleFlashCoreOpacity = 0.95;
       this.fireRayWeaponCustom({
         headDmg: SENTINEL_CONSTANTS.chamber.headhunterHeadDamage,
         bodyDmg: SENTINEL_CONSTANTS.chamber.headhunterBodyDamage,
@@ -18351,6 +18478,13 @@ export class TacticalGameEngine {
       }
       this.chamberTourDeForceBullets = Math.max(0, this.chamberTourDeForceBullets - 1);
       this.chamberFireCooldown = 1.15;
+      this.vmKickZVel += 2.6;
+      this.vmKickPitchVel += 4.4;
+      this.vmKickRollVel += (Math.random() - 0.5) * 1.4;
+      this.muzzleFlashDuration = 0.075;
+      this.muzzleFlashTimer = this.muzzleFlashDuration;
+      this.muzzleFlashPeakLight = 4.6;
+      this.muzzleFlashCoreOpacity = 1.0;
       this.fireRayWeaponCustom({
         headDmg: SENTINEL_CONSTANTS.chamber.tourDeForceDamage,
         bodyDmg: SENTINEL_CONSTANTS.chamber.tourDeForceDamage,
@@ -18539,6 +18673,8 @@ export class TacticalGameEngine {
       }
       this.armedAbility = null;
       this.chamberWeaponEquipped = 'headhunter';
+      this.ensureChamberViewModel('headhunter');
+      this.equipTimer = 0.2;
       this.isScoped = false;
       this.isAds = false;
       this.updateCameraFov();
@@ -18561,6 +18697,8 @@ export class TacticalGameEngine {
       if (this.chamberTourDeForceBullets > 0) {
         this.armedAbility = null;
         this.chamberWeaponEquipped = 'tour_de_force';
+        this.ensureChamberViewModel('tour_de_force');
+        this.equipTimer = 0.32;
         audioEngine.playUiClick(true);
         this.emitHud();
         return;
@@ -18575,6 +18713,8 @@ export class TacticalGameEngine {
       this.armedAbility = null;
       this.chamberTourDeForceBullets = SENTINEL_CONSTANTS.chamber.tourDeForceBullets;
       this.chamberWeaponEquipped = 'tour_de_force';
+      this.ensureChamberViewModel('tour_de_force');
+      this.equipTimer = 0.36;
       audioEngine.playAbility('shock');
       this.emitHud();
       return;
@@ -18654,8 +18794,12 @@ export class TacticalGameEngine {
 
     // Toggle off if pressing the same armed key again (except Sage C while holding for rotation)
     if (this.armedAbility && this.armedAbility.key === key) {
+      const wasTrapwire = this.armedAbility.abilityId === 'cypher_c';
       this.armedAbility = null;
       this.disposeSageWallPreview();
+      if (wasTrapwire) {
+        this.equipTimer = Math.max(this.equipTimer, TRAPWIRE_SPEC.unequipTimeSec);
+      }
       audioEngine.playUiClick(true);
       this.emitHud();
       return;
@@ -18680,11 +18824,17 @@ export class TacticalGameEngine {
     if (def.id === 'sage_c') {
       this.sageWallYawOffset = 0;
     }
+    if (def.id === 'cypher_c') {
+      this.equipTimer = TRAPWIRE_SPEC.equipTimeSec;
+    }
     this.armedAbility = {
       key,
       abilityId: def.id,
       nameJa: def.nameJa,
-      hintJa: ctrl?.hintJa ?? `${def.nameJa}を構え中：左クリックで発動`,
+      hintJa:
+        def.id === 'cypher_c'
+          ? '設置可能（青）で左クリック配置 / 対向面15m以内・最大20m'
+          : ctrl?.hintJa ?? `${def.nameJa}を構え中：左クリックで発動`,
       expireTimer: 15.0,
     };
     audioEngine.playUiClick(true);
@@ -18850,24 +19000,22 @@ export class TacticalGameEngine {
       // ======================================================================
       case 'cypher_c': {
         if (mode === 'secondary') return;
-        const hit = this.raycastWorld(eye, lookDir, 10.0);
-        const pA = hit
-          ? hit.point.clone()
-          : this.playerPos
-              .clone()
-              .addScaledVector(
-                new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)),
-                3.2
-              )
-              .setY(0.85);
-        const pB = pA
-          .clone()
-          .addScaledVector(
-            new THREE.Vector3(Math.cos(this.playerYaw), 0, -Math.sin(this.playerYaw)),
-            3.6
-          );
-        this.spawnSentinelRemoteDeployable('cypher_tripwire', pA, pB);
+        if (this.equipTimer > 0) return;
+        const placement = computeTrapwirePlacement(eye, lookDir, (o, d, r) =>
+          this.raycastStaticWorldForTrapwire(o, d, r)
+        );
+        if (!placement.valid) {
+          this.sentinelIntelAlert = {
+            textJa: '設置不可：20m以内の地形面と15m以内の対向面が必要です',
+            timer: 1.6,
+          };
+          audioEngine.playUiClick(false);
+          this.emitHud();
+          return;
+        }
+        this.spawnCypherTrapwire(placement.posA, placement.posB, placement.normal ?? undefined);
         consumeAbility();
+        this.equipTimer = Math.max(this.equipTimer, TRAPWIRE_SPEC.unequipTimeSec);
         return;
       }
 
@@ -19135,12 +19283,21 @@ export class TacticalGameEngine {
       }
 
       case 'vyse_e': {
-        // LMB places on near surface, RMB places through thin wall on opposite surface
+        // LMB places cleanly off near wall normal; RMB pierces cleanly through to opposite open-air wall face
         const hit = this.raycastWorld(eye, lookDir, 10.0);
-        const throughOffset = mode === 'secondary' ? 0.55 : -0.15;
-        const pos = hit
-          ? hit.point.clone().addScaledVector(lookDir, throughOffset)
-          : eye.clone().addScaledVector(lookDir, 3.8);
+        let pos: THREE.Vector3;
+        if (hit) {
+          if (mode === 'secondary') {
+            pos = this.resolveWallPierceExit(hit.point, lookDir);
+          } else {
+            const rawNear = hit.normal
+              ? hit.point.clone().addScaledVector(hit.normal, 0.34)
+              : hit.point.clone().addScaledVector(lookDir, -0.34);
+            pos = this.resolveSafeFlashPos(rawNear, eye);
+          }
+        } else {
+          pos = this.resolveSafeFlashPos(eye.clone().addScaledVector(lookDir, 3.8), eye);
+        }
         if (this.vyseArcRoseState) {
           this.disposeObj(this.vyseArcRoseState.mesh);
         }
@@ -19323,12 +19480,16 @@ export class TacticalGameEngine {
           return true;
         }
       }
-      // Cypher C Tripwire pickup with F
-      if (d.kind === 'cypher_tripwire' && this.playerPos.distanceTo(d.pos) <= 4.5) {
-        this.disposeObj(d.mesh);
-        this.sentinelRemoteDeployables.splice(i, 1);
-        const st = this.abilities.find((a) => a.key === 'C');
-        if (st) st.charges = Math.min(2, st.charges + 1);
+    }
+
+    // 3b. Cypher C Trapwire F-key recall (0.5s channel, 0s cooldown, IDLE & recallable wires only)
+    if (this.playerAgent === 'cypher' && !this.cypherTrapwireRecallState) {
+      const targetWire = this.findLookedAtRecallableTrapwire(eye, lookDir);
+      if (targetWire) {
+        this.cypherTrapwireRecallState = {
+          wireId: targetWire.state.id,
+          remainingSec: TRAPWIRE_SPEC.recallDurationSec,
+        };
         audioEngine.playUiClick(true);
         this.emitHud();
         return true;
@@ -19712,28 +19873,329 @@ export class TacticalGameEngine {
       );
   }
 
+  private updateArmedPlacementPreview() {
+    if (
+      !this.scene ||
+      !this.playerAlive ||
+      !this.armedAbility ||
+      this.isPhasedSmokeViewActive() ||
+      this.isSpectating()
+    ) {
+      this.placementPreview.clear(this.scene);
+      return;
+    }
+
+    const abilityId = this.armedAbility.abilityId;
+    const spec = getPlacementPreviewSpec(abilityId);
+    if (!spec) {
+      this.placementPreview.clear(this.scene);
+      return;
+    }
+
+    const eye = new THREE.Vector3(this.playerPos.x, this.playerPos.y + this.eyeHeight, this.playerPos.z);
+    const lookDir = this.getPlayerLookDir();
+    let position: THREE.Vector3;
+    let yaw = this.playerYaw;
+    let surfaceNormal: THREE.Vector3 | null = null;
+    let secondaryPosition: THREE.Vector3 | null = null;
+
+    let previewValid = true;
+    switch (abilityId) {
+      case 'sage_c': {
+        const placeDist = 4.5;
+        const tx = this.playerPos.x - Math.sin(this.playerYaw) * placeDist;
+        const tz = this.playerPos.z - Math.cos(this.playerYaw) * placeDist;
+        const gy = this.resolveGroundDeployY(tx, this.playerPos.y + 1.5, tz);
+        position = new THREE.Vector3(tx, gy, tz);
+        yaw =
+          this.playerYaw +
+          (this.sageWallHorizontal ? 0 : Math.PI * 0.5) +
+          this.sageWallYawOffset;
+        break;
+      }
+
+      case 'cypher_c': {
+        const placement = computeTrapwirePlacement(eye, lookDir, (o, d, r) =>
+          this.raycastStaticWorldForTrapwire(o, d, r)
+        );
+        position = placement.posA;
+        secondaryPosition = placement.posB;
+        surfaceNormal = placement.normal;
+        previewValid = placement.valid;
+        if (this.cypherTrapwirePlacementValid !== placement.valid) {
+          this.cypherTrapwirePlacementValid = placement.valid;
+          this.emitHud();
+        }
+        break;
+      }
+
+      case 'cypher_e': {
+        const hit = this.raycastWorld(eye, lookDir, spec.maxRange);
+        position = hit
+          ? hit.point.clone().addScaledVector(lookDir, -0.18)
+          : eye.clone().addScaledVector(lookDir, 4.5);
+        position.y = Math.max(1.8, position.y);
+        surfaceNormal = hit?.normal ?? null;
+        break;
+      }
+
+      case 'deadlock_q': {
+        const hit = this.raycastWorld(eye, lookDir, spec.maxRange);
+        if (hit) {
+          position = hit.point.clone();
+          surfaceNormal = hit.normal ?? null;
+        } else {
+          position = this.computeSentinelFloorTarget(5.0);
+        }
+        break;
+      }
+
+      case 'vyse_e': {
+        const hit = this.raycastWorld(eye, lookDir, spec.maxRange);
+        position = hit
+          ? hit.point.clone().addScaledVector(lookDir, -0.12)
+          : eye.clone().addScaledVector(lookDir, 3.8);
+        surfaceNormal = hit?.normal ?? null;
+        break;
+      }
+
+      case 'breach_c':
+      case 'breach_q': {
+        const hit = this.raycastWorld(eye, lookDir, spec.maxRange);
+        if (!hit) {
+          this.placementPreview.clear(this.scene);
+          return;
+        }
+        position = hit.point.clone();
+        surfaceNormal = hit.normal ?? null;
+        break;
+      }
+
+      case 'killjoy_e': {
+        position = this.computeSentinelFloorTarget(spec.maxRange);
+        yaw = this.playerYaw + (this.killjoyTurretFlip180 ? Math.PI : 0);
+        break;
+      }
+
+      case 'brimstone_c': {
+        const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+        const activeBounds = this.getActiveMapBounds();
+        const bx = THREE.MathUtils.clamp(
+          this.playerPos.x + fwd.x * spec.maxRange,
+          activeBounds.minX + 1.5,
+          activeBounds.maxX - 1.5
+        );
+        const bz = THREE.MathUtils.clamp(
+          this.playerPos.z + fwd.z * spec.maxRange,
+          activeBounds.minZ + 1.5,
+          activeBounds.maxZ - 1.5
+        );
+        const gy = this.resolveGroundDeployY(bx, this.playerPos.y + 1.5, bz);
+        position = new THREE.Vector3(bx, gy, bz);
+        break;
+      }
+
+      case 'omen_c':
+      case 'viper_x': {
+        position = this.computeControllerGroundMarkerPos(spec.maxRange);
+        break;
+      }
+
+      case 'viper_e': {
+        const gy = this.resolveGroundDeployY(this.playerPos.x, this.playerPos.y + 1.5, this.playerPos.z);
+        position = new THREE.Vector3(this.playerPos.x, gy, this.playerPos.z);
+        break;
+      }
+
+      default: {
+        position = this.computeSentinelFloorTarget(spec.maxRange);
+        break;
+      }
+    }
+
+    this.placementPreview.update(this.scene, {
+      abilityId,
+      position,
+      yaw,
+      surfaceNormal,
+      secondaryPosition,
+      elapsedSec: performance.now() * 0.001,
+      valid: previewValid,
+    });
+  }
+
+  /**
+   * Raycasts strictly against static map surfaces for Cypher Trapwire placement.
+   * Explicitly forbids mounting on OR piercing through temporary generated walls (e.g. Sage Barrier Orb).
+   */
+  private raycastStaticWorldForTrapwire(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxRange: number
+  ): StaticSurfaceHit | null {
+    // Check if any temporary generated wall (e.g. Sage ice wall) blocks the ray first
+    let tempWallDist = Infinity;
+    const tempWallMeshes: THREE.Object3D[] = [];
+    for (let i = 0; i < this.sageActiveWalls.length; i++) {
+      tempWallMeshes.push(this.sageActiveWalls[i].mesh);
+    }
+    if (this.map) {
+      for (let i = 0; i < this.map.staticColliders.length; i++) {
+        const col = this.map.staticColliders[i];
+        if (col.isDynamicWall && col.mesh && !tempWallMeshes.includes(col.mesh)) {
+          tempWallMeshes.push(col.mesh);
+        }
+      }
+    }
+    if (tempWallMeshes.length > 0) {
+      _raycaster.set(origin, dir);
+      _raycaster.far = maxRange;
+      const tempHits = _raycaster.intersectObjects(tempWallMeshes, true);
+      if (tempHits.length > 0) {
+        tempWallDist = tempHits[0].distance;
+      }
+    }
+
+    if (this.driveArena) {
+      const hit = this.driveArena.physics.raycast(origin, dir, maxRange);
+      if (!hit || hit.dist >= tempWallDist - 0.02) {
+        return null;
+      }
+      const normal = hit.normal.clone().normalize();
+      if (normal.dot(dir) > 0) normal.negate();
+      return {
+        dist: hit.dist,
+        point: origin.clone().addScaledVector(dir, hit.dist),
+        normal,
+      };
+    }
+
+    if (!this.map) return null;
+    const staticMeshes = this.map.raycastMeshes.filter((m) => !tempWallMeshes.includes(m));
+    _raycaster.set(origin, dir);
+    _raycaster.far = maxRange;
+    const hits = _raycaster.intersectObjects(staticMeshes, false);
+    if (hits.length === 0) return null;
+    const first = hits[0];
+    if (first.distance >= tempWallDist - 0.02) {
+      return null;
+    }
+    const normal = first.face?.normal
+      ? first.face.normal.clone().transformDirection(first.object.matrixWorld).normalize()
+      : dir.clone().negate();
+    if (normal.dot(dir) > 0) normal.negate();
+    return {
+      dist: first.distance,
+      point: first.point.clone(),
+      normal,
+    };
+  }
+
+  private spawnCypherTrapwire(posA: THREE.Vector3, posB: THREE.Vector3, normalA?: THREE.Vector3) {
+    const id = `cypher_tw_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const depId = `dep_${id}`;
+    const state = createTrapwireState({
+      id,
+      depId,
+      ownerTeam: this.playerTeam,
+      ownerIsLocal: true,
+      posA,
+      posB,
+      normalA,
+    });
+    const visual = buildTrapwireVisual(posA, posB, depId);
+    this.scene.add(visual.root);
+    this.cypherTrapwires.push({ state, visual });
+    const mid = posA.clone().add(posB).multiplyScalar(0.5);
+    this.deployables.push({
+      id: depId,
+      abilityId: 'cypher_c',
+      ownerTeam: this.playerTeam,
+      ownerName: 'YOU',
+      pos: mid,
+      hp: TRAPWIRE_SPEC.hp,
+      maxHp: TRAPWIRE_SPEC.hp,
+      life: 999, // Lasts until round end unless destroyed or recalled
+      mesh: visual.root,
+    });
+    audioEngine.playAbility('recon');
+    this.emitHud();
+  }
+
+  private findLookedAtRecallableTrapwire(
+    eye: THREE.Vector3,
+    lookDir: THREE.Vector3
+  ): { state: TrapwireStateInstance; visual: TrapwireVisualHandles } | null {
+    let best: { state: TrapwireStateInstance; visual: TrapwireVisualHandles } | null = null;
+    let bestScore = -1;
+    for (let i = 0; i < this.cypherTrapwires.length; i++) {
+      const tw = this.cypherTrapwires[i];
+      if (!tw.state.ownerIsLocal || !canRecallTrapwire(tw.state)) continue;
+      const mid = tw.state.posA.clone().add(tw.state.posB).multiplyScalar(0.5);
+      const pts = [tw.state.posA, tw.state.posB, mid];
+      for (let p = 0; p < pts.length; p++) {
+        const d = eye.distanceTo(pts[p]);
+        if (d > TRAPWIRE_SPEC.recallMaxRangeMeters) continue;
+        const toPt = pts[p].clone().sub(eye).normalize();
+        const dot = toPt.dot(lookDir);
+        if (dot >= 0.9 || d <= 4.0) {
+          const score = dot - d * 0.01;
+          if (score > bestScore) {
+            bestScore = score;
+            best = tw;
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  private destroyCypherTrapwireAt(
+    idx: number,
+    clearDebuffsForTargetId: string | null,
+    notifyAllies: boolean
+  ) {
+    const tw = this.cypherTrapwires[idx];
+    if (!tw) return;
+    if (clearDebuffsForTargetId) {
+      const actor = this.actors.find((a) => a.id === clearDebuffsForTargetId);
+      if (actor) {
+        actor.slowTimer = 0;
+        actor.reconTimer = 0;
+      }
+    }
+    if (this.cypherTrapwireRecallState?.wireId === tw.state.id) {
+      this.cypherTrapwireRecallState = null;
+    }
+    this.disposeObj(tw.visual.root);
+    this.cypherTrapwires.splice(idx, 1);
+    const depIdx = this.deployables.findIndex((d) => d.id === tw.state.depId);
+    if (depIdx >= 0) {
+      this.deployables.splice(depIdx, 1);
+    }
+    if (notifyAllies && tw.state.ownerTeam === this.playerTeam) {
+      this.sentinelIntelAlert = {
+        textJa: 'トラップワイヤーが破壊された！',
+        timer: 2.2,
+      };
+      audioEngine.playUiClick(false);
+    }
+    this.emitHud();
+  }
+
   private updateSentinelStates(dt: number) {
+    if (this.sentinelIntelAlert) {
+      this.sentinelIntelAlert.timer -= dt;
+      if (this.sentinelIntelAlert.timer <= 0) {
+        this.sentinelIntelAlert = null;
+      }
+    }
     if (this.chamberFireCooldown > 0) {
       this.chamberFireCooldown = Math.max(0, this.chamberFireCooldown - dt);
     }
 
-    // 1. Sage C Barrier Orb preview mesh & active walls hardening (3.3s -> 400HP to 800HP)
-    if (this.armedAbility?.abilityId === 'sage_c' && this.playerAlive) {
-      if (!this.sageWallPreviewMesh) {
-        this.sageWallPreviewMesh = buildAbilityWallModel('sage_ice', 7.2, 2.65, 0.72, 0x38bdf8, 0x0284c7, true);
-        this.scene.add(this.sageWallPreviewMesh);
-      }
-      const placeDist = 4.5;
-      this.sageWallPreviewMesh.position.set(
-        this.playerPos.x - Math.sin(this.playerYaw) * placeDist,
-        this.playerPos.y + 1.325,
-        this.playerPos.z - Math.cos(this.playerYaw) * placeDist
-      );
-      this.sageWallPreviewMesh.rotation.y =
-        this.playerYaw +
-        (this.sageWallHorizontal ? 0 : Math.PI * 0.5) +
-        this.sageWallYawOffset;
-    } else if (this.sageWallPreviewMesh) {
+    // 1. Legacy Sage preview mesh cleanup (Sage C & all wall/floor deployables now render via PlacementPreviewController)
+    if (this.sageWallPreviewMesh) {
       this.disposeSageWallPreview();
     }
 
@@ -20153,37 +20615,143 @@ export class TacticalGameEngine {
       }
     }
 
-    // 8. Cypher Tripwire proximity tether -> 0.7s concuss + reveal, and remote deployable expiry
-    for (let i = this.sentinelRemoteDeployables.length - 1; i >= 0; i--) {
-      const d = this.sentinelRemoteDeployables[i];
-      if (d.kind === 'cypher_tripwire') {
-        if (!d.tetheredActorId) {
-          this.forEachEnemyActor((actorId, a) => {
-            if (!a.alive) return;
-            const mid = d.posB
-              ? d.pos.clone().add(d.posB).multiplyScalar(0.5)
-              : d.pos;
-            if (a.pos.distanceTo(mid) <= 2.3) {
-              d.tetheredActorId = actorId;
-              d.tetherTimer = SENTINEL_CONSTANTS.cypher.tripwireConcussDelaySec;
-              this.revealEnemiesNear(a.pos, 3.5, 2.0);
-              audioEngine.playAbility('shock');
+    // 8. Cypher Trapwire full state machine (DEPLOYING -> IDLE -> TRIGGERED -> ZAPPED -> REARMING -> IDLE | DESTROYED)
+    if (this.cypherTrapwireRecallState) {
+      const rIdx = this.cypherTrapwires.findIndex(
+        (tw) => tw.state.id === this.cypherTrapwireRecallState?.wireId
+      );
+      if (
+        rIdx < 0 ||
+        !this.playerAlive ||
+        this.playerSuppressTimer > 0 ||
+        !canRecallTrapwire(this.cypherTrapwires[rIdx].state)
+      ) {
+        this.cypherTrapwireRecallState = null;
+      } else {
+        this.cypherTrapwireRecallState.remainingSec -= dt;
+        if (this.cypherTrapwireRecallState.remainingSec <= 0) {
+          this.destroyCypherTrapwireAt(rIdx, null, false);
+          const st = this.abilities.find((a) => a.key === 'C');
+          if (st && st.charges < st.maxCharges) {
+            st.charges = Math.min(st.maxCharges, st.charges + 1);
+            if (this.phase !== 'buy') {
+              this.cypherTempRoundCharges = Math.min(
+                TRAPWIRE_SPEC.maxCharges,
+                this.cypherTempRoundCharges + 1
+              );
             }
-          });
-        } else {
-          d.tetherTimer = (d.tetherTimer ?? 0) - dt;
-          if ((d.tetherTimer ?? 0) <= 0) {
-            this.forEachEnemyActor((actorId, a) => {
-              if (actorId === d.tetheredActorId && a.alive) {
-                a.concussTimer = Math.max(a.concussTimer ?? 0, 3.0);
-              }
+          }
+          this.cypherTrapwireRecallState = null;
+          audioEngine.playUiClick(true);
+          this.emitHud();
+        }
+      }
+    }
+
+    if (this.cypherTrapwires.length > 0) {
+      const nowSec = performance.now() * 0.001;
+      for (let i = this.cypherTrapwires.length - 1; i >= 0; i--) {
+        const tw = this.cypherTrapwires[i];
+        const casterDisabled = tw.state.ownerIsLocal
+          ? !this.playerAlive || this.playerSuppressTimer > 0
+          : false;
+
+        // Collect living enemy players + mobile physical skill entities (NOT stationary cameras or turrets)
+        const enemyTargets: TrapwireTargetCandidate[] = [];
+        for (let aIdx = 0; aIdx < this.actors.length; aIdx++) {
+          const a = this.actors[aIdx];
+          if (a.team !== tw.state.ownerTeam) {
+            enemyTargets.push({
+              id: a.id,
+              kind: 'actor',
+              pos: a.pos,
+              alive: a.alive,
+              height: 1.75,
+              radius: 0.46,
             });
-            this.disposeObj(d.mesh);
-            this.sentinelRemoteDeployables.splice(i, 1);
-            continue;
           }
         }
-      } else if (d.active) {
+        for (let sIdx = 0; sIdx < this.seekers.length; sIdx++) {
+          const sk = this.seekers[sIdx];
+          if (sk.ownerTeam !== tw.state.ownerTeam && (sk.hp ?? 1) > 0 && sk.life > 0) {
+            enemyTargets.push({
+              id: sk.deployableId ?? `seeker_${sIdx}`,
+              kind: 'mobile_skill',
+              pos: sk.pos,
+              alive: true,
+              height: 0.75,
+              radius: 0.5,
+            });
+          }
+        }
+
+        const stepRes = stepTrapwireState(tw.state, dt, {
+          casterDisabled,
+          enemyTargets,
+        });
+
+        let destroyedInStep = false;
+        for (let eIdx = 0; eIdx < stepRes.events.length; eIdx++) {
+          const ev = stepRes.events[eIdx];
+          if (ev.type === 'PROXIMITY_HUM') {
+            audioEngine.playTrapwireHum();
+          } else if (ev.type === 'TRIGGERED') {
+            if (ev.targetKind === 'actor') {
+              const actor = this.actors.find((a) => a.id === ev.targetId);
+              if (actor && actor.alive) {
+                actor.slowTimer = Math.max(actor.slowTimer ?? 0, ev.slowDurationSec);
+                actor.reconTimer = Math.max(actor.reconTimer ?? 0, TRAPWIRE_SPEC.windupSec);
+              }
+            }
+            if (tw.state.ownerTeam === this.playerTeam) {
+              this.sentinelIntelAlert = {
+                textJa: 'トラップワイヤーが敵を捕捉！',
+                timer: 2.0,
+              };
+            }
+            audioEngine.playAbility('shock');
+            this.emitHud();
+          } else if (ev.type === 'ZAPPED') {
+            if (ev.targetKind === 'actor') {
+              const actor = this.actors.find((a) => a.id === ev.targetId);
+              if (actor && actor.alive) {
+                // 5 damage + 1.0s slow + 1.0s real-time wallhack reveal (NO stun, NO pull-back!)
+                this.applyAbilityDamageToEnemy(actor, ev.damage, false);
+                actor.slowTimer = Math.max(actor.slowTimer ?? 0, ev.debuffDurationSec);
+                actor.reconTimer = Math.max(actor.reconTimer ?? 0, ev.debuffDurationSec);
+              }
+            } else {
+              const skIdx = this.seekers.findIndex(
+                (s, idx) => (s.deployableId ?? `seeker_${idx}`) === ev.targetId
+              );
+              if (skIdx >= 0) {
+                const sk = this.seekers[skIdx];
+                sk.hp = (sk.hp ?? 60) - ev.damage;
+                if (sk.hp <= 0) {
+                  this.disposeObj(sk.mesh);
+                  this.seekers.splice(skIdx, 1);
+                }
+              }
+            }
+            audioEngine.playAbility('recon');
+            this.emitHud();
+          } else if (ev.type === 'DESTROYED') {
+            this.destroyCypherTrapwireAt(i, ev.clearDebuffsForTargetId, true);
+            destroyedInStep = true;
+            break;
+          }
+        }
+
+        if (!destroyedInStep) {
+          syncTrapwireVisual(tw.visual, tw.state, this.playerTeam, nowSec);
+        }
+      }
+    }
+
+    // 8b. Remote deployable expiry (Cypher Cage, Killjoy Nanoswarm, Vyse Razorvine)
+    for (let i = this.sentinelRemoteDeployables.length - 1; i >= 0; i--) {
+      const d = this.sentinelRemoteDeployables[i];
+      if (d.active) {
         d.activeTimer -= dt;
         if (d.activeTimer <= 0) {
           this.disposeObj(d.mesh);
@@ -21424,13 +21992,27 @@ export class TacticalGameEngine {
       }
     }
 
-    const ensuredActive = this.ensureViewModel(wId, AssetPriority.CRITICAL);
-    this.activeViewModel = ensuredActive;
     const vmEnabled = this.isViewModelEnabled();
-    (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
-      const vm = this.viewModels[k];
-      if (vm) vm.group.visible = k === wId && !this.isScoped && vmEnabled;
-    });
+    if (this.chamberWeaponEquipped) {
+      const chamberVm = this.ensureChamberViewModel(this.chamberWeaponEquipped);
+      this.activeViewModel = chamberVm;
+      (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
+        const vm = this.viewModels[k];
+        if (vm) vm.group.visible = false;
+      });
+      (Object.keys(this.chamberViewModels) as ChamberSkillWeaponKind[]).forEach((k) => {
+        const vm = this.chamberViewModels[k];
+        if (vm) vm.group.visible = k === this.chamberWeaponEquipped && !this.isScoped && vmEnabled;
+      });
+    } else {
+      const ensuredActive = this.ensureViewModel(wId, AssetPriority.CRITICAL);
+      this.activeViewModel = ensuredActive;
+      this.hideChamberViewModels();
+      (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
+        const vm = this.viewModels[k];
+        if (vm) vm.group.visible = k === wId && !this.isScoped && vmEnabled;
+      });
+    }
 
     if (this.inspectTimer > 0) {
       this.inspectTimer = Math.max(0, this.inspectTimer - dt);
@@ -21443,6 +22025,11 @@ export class TacticalGameEngine {
       const vm = this.activeViewModel;
       const handSign = this.isLeftHanded() ? -1 : 1;
       const easedAds = this.adsBlend * this.adsBlend * (3 - 2 * this.adsBlend);
+      updateChamberAdsSight(
+        vm,
+        this.chamberWeaponEquipped === 'headhunter' ? easedAds : 0,
+        performance.now() * 0.001
+      );
       const isWalking = this.isActionHeld('walk');
       const isCrouching = this.isActionHeld('crouch');
       const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
@@ -22059,12 +22646,13 @@ export class TacticalGameEngine {
       this.spawnSmokeSphere(new THREE.Vector3(aimPos.x, aimPos.y + 1.5, aimPos.z), 3.6, 13.5, accentNum, 0x0f172a);
       audioEngine.playAbility('smoke');
     } else if (kind === 'flash') {
+      const botEye = new THREE.Vector3(bot.pos.x, bot.pos.y + 1.55, bot.pos.z);
       const flashCenter = new THREE.Vector3(aimPos.x, aimPos.y + 2.0, aimPos.z);
       const botFlashSpec =
         getAbilitySpec(`${bot.agentId}_q`, 'flash').mechanic === 'flash'
           ? getAbilitySpec(`${bot.agentId}_q`, 'flash')
           : getAbilitySpec(`${bot.agentId}_e`, 'flash');
-      this.detonateFlash(flashCenter, botFlashSpec.color ?? accentNum, 2.2, undefined, bot.agentId);
+      this.detonateFlash(flashCenter, botFlashSpec.color ?? accentNum, 2.2, undefined, bot.agentId, botEye);
       audioEngine.playAbility('flash');
     } else if (kind === 'recon') {
       this.spawnReconWave(aimPos, bot.team, accentNum, 4.5);
@@ -22456,6 +23044,7 @@ export class TacticalGameEngine {
       if (bot.alertTimer > 0) bot.alertTimer = Math.max(0, bot.alertTimer - dt);
       if (bot.utilityCooldown > 0) bot.utilityCooldown = Math.max(0, bot.utilityCooldown - dt);
       if ((bot.vulnerableTimer ?? 0) > 0) bot.vulnerableTimer = Math.max(0, (bot.vulnerableTimer ?? 0) - dt);
+      if ((bot.slowTimer ?? 0) > 0) bot.slowTimer = Math.max(0, (bot.slowTimer ?? 0) - dt);
       if ((bot.stunTimer ?? 0) > 0) bot.stunTimer = Math.max(0, (bot.stunTimer ?? 0) - dt);
       if ((bot.suppressTimer ?? 0) > 0) bot.suppressTimer = Math.max(0, (bot.suppressTimer ?? 0) - dt);
       if ((bot.hinderTimer ?? 0) > 0) bot.hinderTimer = Math.max(0, (bot.hinderTimer ?? 0) - dt);
@@ -23302,17 +23891,35 @@ export class TacticalGameEngine {
     const dz = eyePos.z - targetPoint.z;
     const len = Math.hypot(dx, dy, dz);
     if (len > 0.6) {
-      const pull = 0.35 / len;
-      return this.hasLineOfSightRay(
-        eyePos.x,
-        eyePos.y,
-        eyePos.z,
-        targetPoint.x + dx * pull,
-        targetPoint.y + dy * pull,
-        targetPoint.z + dz * pull,
-        smokeScale,
-        0.16
-      );
+      const pullDist = 0.28;
+      const pull = pullDist / len;
+      const pulledX = targetPoint.x + dx * pull;
+      const pulledY = targetPoint.y + dy * pull;
+      const pulledZ = targetPoint.z + dz * pull;
+      // Only use the pulled probe if no solid wall separates targetPoint from the pulled point
+      if (
+        this.hasLineOfSightRay(
+          targetPoint.x,
+          targetPoint.y,
+          targetPoint.z,
+          pulledX,
+          pulledY,
+          pulledZ,
+          0,
+          0.02
+        )
+      ) {
+        return this.hasLineOfSightRay(
+          eyePos.x,
+          eyePos.y,
+          eyePos.z,
+          pulledX,
+          pulledY,
+          pulledZ,
+          smokeScale,
+          0.16
+        );
+      }
     }
     return false;
   }
@@ -24206,11 +24813,13 @@ export class TacticalGameEngine {
       }
     }
 
-    const slowMult = this.slowFields.some(
+    const fieldSlowMult = this.slowFields.some(
       (f) => Math.hypot(bot.pos.x - f.pos.x, bot.pos.z - f.pos.z) <= f.radius
     )
       ? 0.45
       : 1.0;
+    const debuffSlowMult = (bot.slowTimer ?? 0) > 0 ? TRAPWIRE_SPEC.contactSlowRatio : 1.0;
+    const slowMult = Math.min(fieldSlowMult, debuffSlowMult);
     // Shift-Walk stealth speed (2.55 m/s, zero footsteps) vs Run speed (4.95 m/s, emits footsteps)
     const baseMoveSpeed = decision.shouldWalk ? BOT_SHIFT_WALK_SPEED : BOT_RUN_SPEED;
     const speed = baseMoveSpeed * bot.speedMult * slowMult;
@@ -24523,6 +25132,7 @@ export class TacticalGameEngine {
         }
       }
 
+      const prevPos = p.pos.clone();
       p.vel.y -= p.gravity * dt;
       const stepVec = p.vel.clone().multiplyScalar(dt);
       const stepLen = stepVec.length();
@@ -24535,10 +25145,18 @@ export class TacticalGameEngine {
       let stepDir: THREE.Vector3 | null = null;
       let hitSurfaceClass: SurfaceClass | null = null;
       const isGroundDeploy = isGroundDeployingProjectile(p);
+      const isFlashProj = p.kind === 'flash';
       if (!p.piercesWalls && stepLen > 0.001) {
         stepDir = stepVec.clone().divideScalar(stepLen);
+        const sweepMargin = isFlashProj ? 0.2 : 0.14;
         if (this.driveArena) {
-          const hit = this.driveArena.physics.raycast(p.pos, stepDir, stepLen + 0.14);
+          // Use minDist=0.001 for flashes so close-wall skims never tunnel through triangles!
+          const hit = this.driveArena.physics.raycast(
+            p.pos,
+            stepDir,
+            stepLen + sweepMargin,
+            isFlashProj ? 0.001 : 0.02
+          );
           if (hit) {
             hitMapSurface = true;
             hitNormal = hit.normal.clone();
@@ -24546,7 +25164,7 @@ export class TacticalGameEngine {
           }
         } else {
           _raycaster.set(p.pos, stepDir);
-          _raycaster.far = stepLen + 0.14;
+          _raycaster.far = stepLen + sweepMargin;
           const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
           if (hits.length > 0) {
             hitMapSurface = true;
@@ -24575,36 +25193,79 @@ export class TacticalGameEngine {
             curveAgeSec: p.curveAge ?? 0,
           });
           if (cbAction === 'graze_slide') {
-            p.pos.copy(hitPoint).addScaledVector(hitNormal, 0.28);
+            const safeGraze = resolveFlashImpactStandOff({
+              prevPos,
+              hitPoint,
+              hitNormal,
+              raycast: (o, d, m) => this.flashRaycast(o, d, m),
+              floorHeight: (x, y, z) => this.getProjectileFloorHeight(x, y, z),
+              colliders: this.driveArena ? undefined : this.map?.staticColliders,
+              clearance: 0.32,
+            });
+            p.pos.set(safeGraze.x, safeGraze.y, safeGraze.z);
             hitMapSurface = false;
             hitSurfaceClass = null;
           } else if (cbAction === 'glide_floor') {
-            p.pos.set(hitPoint.x, hitPoint.y + 0.26, hitPoint.z);
+            p.pos.set(hitPoint.x, hitPoint.y + 0.32, hitPoint.z);
             p.curveBaseVelY = Math.max(0, p.curveBaseVelY ?? 0);
             hitMapSurface = false;
             hitSurfaceClass = null;
           } else if (cbAction === 'glide_ceiling') {
-            p.pos.set(hitPoint.x, hitPoint.y - 0.26, hitPoint.z);
+            p.pos.set(hitPoint.x, hitPoint.y - 0.32, hitPoint.z);
             p.curveBaseVelY = Math.min(0, p.curveBaseVelY ?? 0);
             hitMapSurface = false;
             hitSurfaceClass = null;
           } else {
-            p.pos.copy(hitPoint).addScaledVector(hitNormal, 0.36);
+            const safeImpact = resolveFlashImpactStandOff({
+              prevPos,
+              hitPoint,
+              hitNormal,
+              raycast: (o, d, m) => this.flashRaycast(o, d, m),
+              floorHeight: (x, y, z) => this.getProjectileFloorHeight(x, y, z),
+              colliders: this.driveArena ? undefined : this.map?.staticColliders,
+              clearance: FLASH_SURFACE_CLEARANCE,
+            });
+            p.pos.set(safeImpact.x, safeImpact.y, safeImpact.z);
           }
         } else if (isGroundDeploy && hitSurfaceClass === 'floor') {
           p.pos.set(hitPoint.x, hitPoint.y + 0.04, hitPoint.z);
+        } else if (isFlashProj) {
+          // Corner-safe stand-off outside the hit wall/floor so flashes NEVER embed into adjacent walls or floors
+          const safeNormal =
+            hitNormal ?? (stepDir ? stepDir.clone().negate() : new THREE.Vector3(0, 1, 0));
+          const safeImpact = resolveFlashImpactStandOff({
+            prevPos,
+            hitPoint,
+            hitNormal: safeNormal,
+            raycast: (o, d, m) => this.flashRaycast(o, d, m),
+            floorHeight: (x, y, z) => this.getProjectileFloorHeight(x, y, z),
+            colliders: this.driveArena ? undefined : this.map?.staticColliders,
+            clearance: FLASH_SURFACE_CLEARANCE,
+          });
+          p.pos.set(safeImpact.x, safeImpact.y, safeImpact.z);
         } else if (hitNormal) {
-          // Keep impact position cleanly OUTSIDE the wall so flashes/bounces never embed inside geometry!
-          const pullDist = p.kind === 'flash' ? 0.36 : 0.16;
-          p.pos.copy(hitPoint).addScaledVector(hitNormal, pullDist);
+          p.pos.copy(hitPoint).addScaledVector(hitNormal, 0.16);
         } else if (stepDir) {
-          const pullDist = p.kind === 'flash' ? 0.36 : 0.16;
-          p.pos.copy(hitPoint).addScaledVector(stepDir, -pullDist);
+          p.pos.copy(hitPoint).addScaledVector(stepDir, -0.16);
         } else {
           p.pos.copy(hitPoint);
         }
       } else {
         p.pos.add(stepVec);
+        // Guard procedural flashes against stepping into any static collider lacking a visual raycastMesh
+        if (isFlashProj && !this.driveArena && this.map && isPointInsideAnyCollider(p.pos, this.map.staticColliders, 0.06)) {
+          hitMapSurface = true;
+          hitSurfaceClass = 'wall';
+          const fallbackNormal = stepDir ? stepDir.clone().negate() : new THREE.Vector3(0, 1, 0);
+          hitNormal = fallbackNormal;
+          hitPoint = prevPos.clone();
+          const safePos = this.resolveSafeFlashPos(p.pos, prevPos);
+          p.pos.copy(safePos);
+        }
+      }
+      if (!hitMapSurface) {
+        if (!p.lastSafePos) p.lastSafePos = p.pos.clone();
+        else p.lastSafePos.copy(p.pos);
       }
       p.mesh.position.copy(p.pos);
       orientAbilityProjectileAlongVelocity(p.mesh, p.pos, p.vel);
@@ -24748,14 +25409,19 @@ export class TacticalGameEngine {
         p.bouncedCount = (p.bouncedCount ?? 0) + 1;
         if (hitFloor) {
           const floorRef = hitSurfaceFloor && hitPoint ? hitPoint.y : projFloorY ?? p.pos.y;
-          p.pos.y = floorRef + 0.18;
+          p.pos.y = Math.max(p.pos.y, floorRef + (p.kind === 'flash' ? 0.34 : 0.18));
           p.vel.y = Math.abs(p.vel.y) * 0.62;
-        } else if (hitNormal) {
+        }
+        if (hitWall && hitNormal) {
           const dot = p.vel.dot(hitNormal);
           if (dot < 0) p.vel.addScaledVector(hitNormal, -2 * dot * 0.78);
-        } else {
+        } else if (hitWall) {
           if (hitWallX) p.vel.x *= -0.82;
           if (hitWallZ) p.vel.z *= -0.82;
+        }
+        if (p.kind === 'flash') {
+          p.lastSafePos = p.pos.clone();
+          p.mesh.position.copy(p.pos);
         }
         if (p.isNeonRelay) {
           // Neon Q Relay Bolt: 1st stun zone at bounce point (1.1s delay, 0 dmg, 2.5s wall-piercing stun)
@@ -24801,16 +25467,17 @@ export class TacticalGameEngine {
           p.dizzyChargeTimer = (p.dizzyChargeTimer ?? 0.5) - dt;
           if (p.dizzyChargeTimer <= 0) {
             p.dizzyFired = true;
+            const dizzyEye = this.resolveSafeFlashPos(p.pos, p.lastSafePos);
             let hitAny = false;
             this.actors.forEach((b) => {
               if (!b.alive || b.team === p.ownerTeam) return;
               const botEye = new THREE.Vector3(b.pos.x, b.pos.y + (b.crouching ? 1.05 : 1.55), b.pos.z);
               if (
-                botEye.distanceTo(p.pos) <= INITIATOR_CONSTANTS.gekko.dizzySightRange &&
-                this.hasPointLineOfSight(p.pos, botEye, true)
+                botEye.distanceTo(dizzyEye) <= INITIATOR_CONSTANTS.gekko.dizzySightRange &&
+                this.hasPointLineOfSight(dizzyEye, botEye, true)
               ) {
                 b.blindTimer = Math.max(b.blindTimer, INITIATOR_CONSTANTS.gekko.dizzyBlindSec);
-                this.spawnTracer(p.pos.clone(), b.pos.clone().setY(b.pos.y + 1.4), 0x38bdf8, { isAbilityBeam: true });
+                this.spawnTracer(dizzyEye.clone(), b.pos.clone().setY(b.pos.y + 1.4), 0x38bdf8, { isAbilityBeam: true });
                 hitAny = true;
               }
             });
@@ -24844,26 +25511,50 @@ export class TacticalGameEngine {
         }
       }
 
-      // Flash detonation (Phoenix E stops on dead-on wall hit too; Yoru Q only flashes if bounced; Hush Q flashes on timeout/final impact)
-      if (
-        p.kind === 'flash' &&
-        (p.life <= 0 || (p.abilityId === 'phoenix_e' && (hitWall || hitFloor)) || (p.abilityId === 'hush_q' && (hitWall || hitFloor)))
-      ) {
-        const shouldFlash = !p.requireBounceToFlash || (p.bouncedCount ?? 0) > 0;
-        if (shouldFlash) {
-          const flashPos = p.pos.clone();
-          if (hitFloor && projFloorY !== null) {
-            flashPos.y = Math.max(flashPos.y, projFloorY + 0.36);
+      // Flash handling: ALL `p.kind === 'flash'` projectiles stay in this branch so timed bouncing flashes
+      // (Yoru Blindside, KAY/O FLASH/drive) NEVER fall through into the generic non-flash deletion block
+      // if they touch a floor/wall after exhausting `bouncesLeft` while their fuse is still counting down!
+      if (p.kind === 'flash') {
+        const shouldDetonateNow =
+          p.life <= 0 ||
+          (p.abilityId === 'phoenix_e' && (hitWall || hitFloor)) ||
+          (p.abilityId === 'hush_q' && (hitWall || hitFloor));
+        if (shouldDetonateNow) {
+          const shouldFlash = !p.requireBounceToFlash || (p.bouncedCount ?? 0) > 0;
+          if (shouldFlash) {
+            const flashPos = p.pos.clone();
+            if (hitFloor && projFloorY !== null) {
+              flashPos.y = Math.max(flashPos.y, projFloorY + FLASH_FLOOR_CLEARANCE);
+            }
+            this.detonateFlash(
+              flashPos,
+              p.spec.color,
+              p.spec.applyBlind || 1.75,
+              p.spec.applyRecon,
+              p.casterAgentId,
+              p.lastSafePos
+            );
           }
-          this.detonateFlash(flashPos, p.spec.color, p.spec.applyBlind || 1.75, p.spec.applyRecon, p.casterAgentId);
+          if (p.spec.recoverableOrb && p.ownerIsLocal && p.sourceAbilityKey) {
+            const orbPos = p.pos.clone();
+            orbPos.y = this.resolveGroundDeployY(orbPos.x, orbPos.y, orbPos.z) + 0.12;
+            this.spawnGekkoRecoveryOrb(orbPos, p.sourceAbilityKey);
+          }
+          this.disposeObj(p.mesh);
+          this.projectiles.splice(i, 1);
+        } else if (hitFloor || hitWall) {
+          // Post-bounce contact while fuse is still running: slide/settle cleanly OUTSIDE the surface!
+          const nextVel = resolveFlashPostBounceSlideVelocity(p.vel, hitNormal, hitFloor);
+          p.vel.set(nextVel.x, nextVel.y, nextVel.z);
+          if (hitFloor && projFloorY !== null) {
+            p.pos.y = Math.max(p.pos.y, projFloorY + 0.34);
+          }
+          p.pos.x = THREE.MathUtils.clamp(p.pos.x, activeBounds.minX + 0.55, activeBounds.maxX - 0.55);
+          p.pos.z = THREE.MathUtils.clamp(p.pos.z, activeBounds.minZ + 0.55, activeBounds.maxZ - 0.55);
+          p.lastSafePos = p.pos.clone();
+          p.mesh.position.copy(p.pos);
         }
-        if (p.spec.recoverableOrb && p.ownerIsLocal && p.sourceAbilityKey) {
-          const orbPos = p.pos.clone();
-          orbPos.y = this.resolveGroundDeployY(orbPos.x, orbPos.y, orbPos.z) + 0.12;
-          this.spawnGekkoRecoveryOrb(orbPos, p.sourceAbilityKey);
-        }
-        this.disposeObj(p.mesh);
-        this.projectiles.splice(i, 1);
+        continue;
       } else if (p.kind === 'wave_blind') {
         if (p.isFadeNightfall) {
           // Fade X Nightfall: giant 16m wide wall/floor piercing nightmare wave (12s decay 75, deafen, recon + trail)
@@ -26196,25 +26887,105 @@ export class TacticalGameEngine {
     this.blindFlashAgentId = null;
   }
 
+  private flashRaycast(origin: FlashVec3, dir: FlashVec3, maxDist: number): FlashRaycastHit | null {
+    const o = new THREE.Vector3(origin.x, origin.y, origin.z);
+    const d = new THREE.Vector3(dir.x, dir.y, dir.z);
+    if (d.lengthSq() < 1e-10) return null;
+    d.normalize();
+    if (this.driveArena) {
+      const hit = this.driveArena.physics.raycast(o, d, maxDist, 0.001);
+      if (!hit) return null;
+      return {
+        dist: hit.dist,
+        point: { x: hit.point.x, y: hit.point.y, z: hit.point.z },
+        normal: { x: hit.normal.x, y: hit.normal.y, z: hit.normal.z },
+        isBackface: hit.isBackface,
+      };
+    }
+    if (!this.map) return null;
+    _raycaster.set(o, d);
+    _raycaster.far = maxDist;
+    const hits = _raycaster.intersectObjects(this.map.raycastMeshes, false);
+    if (hits.length === 0) return null;
+    const first = hits[0];
+    let normal = d.clone().negate();
+    if (first.face?.normal) {
+      normal = first.face.normal.clone().transformDirection(first.object.matrixWorld).normalize();
+      if (normal.dot(d) > 0) normal.negate();
+    }
+    return {
+      dist: first.distance,
+      point: { x: first.point.x, y: first.point.y, z: first.point.z },
+      normal: { x: normal.x, y: normal.y, z: normal.z },
+    };
+  }
+
+  private resolveSafeFlashSpawn(
+    eyePos: THREE.Vector3,
+    dir: THREE.Vector3,
+    desiredDist: number,
+    clearance = FLASH_SPAWN_CLEARANCE
+  ): THREE.Vector3 {
+    const res = resolveSafeProjectileSpawnPos({
+      eyePos,
+      dir,
+      desiredDist,
+      clearance,
+      raycast: (o, d, m) => this.flashRaycast(o, d, m),
+      floorHeight: (x, y, z) => this.getProjectileFloorHeight(x, y, z),
+      colliders: this.driveArena ? undefined : this.map?.staticColliders,
+    });
+    return new THREE.Vector3(res.x, res.y, res.z);
+  }
+
+  private resolveSafeFlashPos(
+    rawPos: THREE.Vector3,
+    lastSafePos?: THREE.Vector3 | null
+  ): THREE.Vector3 {
+    const res = resolveSafeFlashDetonationPos(rawPos, {
+      lastSafePos: lastSafePos ?? null,
+      raycast: (o, d, m) => this.flashRaycast(o, d, m),
+      floorHeight: (x, y, z) => this.getProjectileFloorHeight(x, y, z),
+      colliders: this.driveArena ? undefined : this.map?.staticColliders,
+      clearance: FLASH_SURFACE_CLEARANCE,
+      floorClearance: FLASH_FLOOR_CLEARANCE,
+    });
+    return new THREE.Vector3(res.x, res.y, res.z);
+  }
+
+  private resolveWallPierceExit(hitPoint: THREE.Vector3, lookDir: THREE.Vector3): THREE.Vector3 {
+    const res = resolveWallPierceExitPoint({
+      hitPoint,
+      lookDir,
+      raycast: (o, d, m) => this.flashRaycast(o, d, m),
+      floorHeight: (x, y, z) => this.getProjectileFloorHeight(x, y, z),
+      colliders: this.driveArena ? undefined : this.map?.staticColliders,
+    });
+    return new THREE.Vector3(res.x, res.y, res.z);
+  }
+
   private detonateFlash(
     pos: THREE.Vector3,
     colorHex = 0xfef08a,
     blindTime: number = STATUS_CONSTANTS.BLIND_FACING_DURATION_SEC,
     reconTime?: number,
-    casterAgentId?: AgentId
+    casterAgentId?: AgentId,
+    lastSafePos?: THREE.Vector3 | null
   ) {
-    this.spawnImpact(pos, colorHex);
+    // Always sanitize detonation center so flashes NEVER misfire from embedding in walls/floors/trims
+    const safePos = this.resolveSafeFlashPos(pos, lastSafePos);
+    this.spawnImpact(safePos, colorHex);
     const maxFlashRange = 55;
     this.actors.forEach((b) => {
       if (!b.alive) return;
       const botEye = new THREE.Vector3(b.pos.x, b.pos.y + (b.crouching ? 1.05 : 1.55), b.pos.z);
-      const dist = botEye.distanceTo(pos);
-      if (dist < maxFlashRange && (dist < 0.85 || this.hasPointLineOfSight(botEye, pos, true))) {
+      const dist = botEye.distanceTo(safePos);
+      if (dist < maxFlashRange && (dist < 0.85 || this.hasPointLineOfSight(botEye, safePos, true))) {
         const lookDir = { x: -Math.sin(b.yaw), y: 0, z: -Math.cos(b.yaw) };
         const flashRes = computeFlashBlindDuration(
           { x: botEye.x, y: botEye.y, z: botEye.z },
           lookDir,
-          { x: pos.x, y: pos.y, z: pos.z },
+          { x: safePos.x, y: safePos.y, z: safePos.z },
           blindTime,
           STATUS_CONSTANTS.BLIND_LOOK_AWAY_DURATION_SEC
         );
@@ -26223,13 +26994,13 @@ export class TacticalGameEngine {
       }
     });
     if (this.playerAlive && this.playerAbilityImmuneTimer <= 0) {
-      const dist = this.camera.position.distanceTo(pos);
-      if (dist < maxFlashRange && (dist < 0.85 || this.hasPointLineOfSight(this.camera.position, pos, true))) {
+      const dist = this.camera.position.distanceTo(safePos);
+      if (dist < maxFlashRange && (dist < 0.85 || this.hasPointLineOfSight(this.camera.position, safePos, true))) {
         const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
         const flashRes = computeFlashBlindDuration(
           { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
           { x: camDir.x, y: camDir.y, z: camDir.z },
-          { x: pos.x, y: pos.y, z: pos.z },
+          { x: safePos.x, y: safePos.y, z: safePos.z },
           blindTime,
           STATUS_CONSTANTS.BLIND_LOOK_AWAY_DURATION_SEC
         );
@@ -26567,6 +27338,19 @@ export class TacticalGameEngine {
         colorHex: s.colorHex,
       })),
       minimapAbilityZones,
+      minimapTrapwires: this.cypherTrapwires
+        .filter((tw) => tw.state.ownerTeam === this.playerTeam && tw.state.state !== 'DESTROYED')
+        .map(
+          (tw): MinimapTrapwire => ({
+            id: tw.state.id,
+            ax: tw.state.posA.x,
+            az: tw.state.posA.z,
+            bx: tw.state.posB.x,
+            bz: tw.state.posB.z,
+            state: tw.state.state,
+            disabled: tw.state.disabled,
+          })
+        ),
       pings: [...this.pings],
       playerPos: { x: this.playerPos.x, z: this.playerPos.z, yaw: this.playerYaw },
       replayState,
@@ -26882,6 +27666,25 @@ export class TacticalGameEngine {
                     ).toFixed(2)
                   )
                 : undefined,
+              intelAlertJa: this.sentinelIntelAlert?.textJa ?? null,
+              cypherTrapwirePlacementValid:
+                this.armedAbility?.abilityId === 'cypher_c'
+                  ? this.cypherTrapwirePlacementValid
+                  : undefined,
+              cypherTrapwireRecallProgress: this.cypherTrapwireRecallState
+                ? Number(
+                    (
+                      1 -
+                      Math.max(0, this.cypherTrapwireRecallState.remainingSec) /
+                        TRAPWIRE_SPEC.recallDurationSec
+                    ).toFixed(2)
+                  )
+                : undefined,
+              cypherTrapwireRecallTarget:
+                this.playerAgent === 'cypher' &&
+                this.playerAlive &&
+                !this.cypherTrapwireRecallState &&
+                this.cypherTrapwires.some((tw) => tw.state.ownerIsLocal && canRecallTrapwire(tw.state)),
               cypherSpycamActive: Boolean(this.cypherSpycamState?.viewing),
               cypherSpycamPlaced: Boolean(this.cypherSpycamState),
               cypherTaggedByDart: this.playerCypherDartTagged,
@@ -26944,6 +27747,13 @@ export class TacticalGameEngine {
               fKeyPromptJa:
                 this.playerAgent === 'veto' && this.findLookedAtVetoVortex()
                   ? '[F / C] クロスカット渦へ即時テレポート'
+                  : this.cypherTrapwireRecallState
+                  ? 'トラップワイヤー回収中...'
+                  : this.playerAgent === 'cypher' &&
+                    this.cypherTrapwires.some(
+                      (tw) => tw.state.ownerIsLocal && canRecallTrapwire(tw.state)
+                    )
+                  ? '[F] 稼働中トラップワイヤーに照準を合わせて回収 (0.5秒)'
                   : this.sentinelRemoteDeployables.some((d) => !d.active)
                   ? '[F] 設置済みトラップ／ケージ／ナノスワーム／ヴァインを遠隔起動・回収'
                   : this.cypherSpycamState && !this.cypherSpycamState.viewing
@@ -27026,6 +27836,7 @@ export class TacticalGameEngine {
     this.unlockPointer();
 
     this.clear3dSmokePlacement();
+    this.placementPreview.dispose(this.scene);
     this.phasedSmokeRealm.dispose(this.scene);
     this.clearDynamicRoundEffects();
     this.clearDroppedWeapons();
@@ -27084,6 +27895,7 @@ export class TacticalGameEngine {
       disposeObject3D(vm.group);
     });
     this.viewModels = {};
+    this.disposeChamberViewModels();
     this.activeViewModel = null;
 
     if (this.spikeMesh) {

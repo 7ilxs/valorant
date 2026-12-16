@@ -4275,6 +4275,30 @@ class TacticalAudioEngine {
       osc.stop(t0 + 1.0);
     });
   }
+
+  /** Subtle low electronic humming cue when an enemy approaches within 3m of Cypher's Trapwire */
+  public playTrapwireHum() {
+    const ready = this.ensureReady(true, 'ability');
+    if (!ready) return;
+    const { ctx, out } = ready;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(118, now);
+    osc.frequency.linearRampToValueAtTime(126, now + 0.35);
+    osc.frequency.linearRampToValueAtTime(114, now + 0.72);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(240, now);
+    bp.Q.setValueAtTime(3.2, now);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.055, now + 0.14);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+    osc.connect(bp).connect(gain).connect(out);
+    osc.start(now);
+    osc.stop(now + 0.75);
+  }
 }
 
 export const audioEngine = new TacticalAudioEngine();

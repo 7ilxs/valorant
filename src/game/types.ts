@@ -617,6 +617,16 @@ export interface MinimapAbilityZone {
   colorHex: number;
 }
 
+export interface MinimapTrapwire {
+  id: string;
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  state: 'DEPLOYING' | 'IDLE' | 'TRIGGERED' | 'ZAPPED' | 'REARMING' | 'DESTROYED';
+  disabled: boolean;
+}
+
 export interface DamageIndicatorEntry {
   id: number;
   angleDeg: number; // 0 = straight ahead, +90 = right, -90 = left, 180 = behind
@@ -795,6 +805,7 @@ export interface HudSnapshot {
   minimapEntities: MinimapEntity[];
   minimapSmokes?: MinimapSmoke[];
   minimapAbilityZones?: MinimapAbilityZone[];
+  minimapTrapwires?: MinimapTrapwire[];
   pings: TacticalPing[];
   playerPos: { x: number; z: number; yaw: number };
   callout: string;
@@ -999,6 +1010,10 @@ export interface HudSnapshot {
     sageResurrectProgress?: number;
     sageHealRemainingSec?: number;
     sageResChannelSec?: number;
+    /** Cypher C Trapwire placement indicator + F-recall channel progress */
+    cypherTrapwirePlacementValid?: boolean;
+    cypherTrapwireRecallProgress?: number;
+    cypherTrapwireRecallTarget?: boolean;
     /** Cypher E Spycam remote POV active + dart cooldown */
     cypherSpycamActive?: boolean;
     cypherSpycamPlaced?: boolean;

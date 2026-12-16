@@ -1623,7 +1623,10 @@ describe('AimPro Part 2: Weapon Skins, Gloves/GLB Priority, Audio Balance & Prac
     const vm = buildWeaponViewModel('vandal', 'jett', undefined, undefined, undefined, 'reaver', 'test_p2', true);
     assert.ok(Array.isArray(vm.restPos) && vm.restPos.length === 3);
     assert.ok(Array.isArray(vm.adsPos) && vm.adsPos.length === 3);
-    assert.ok(vm.restPos[0] > 0.12 && vm.restPos[1] < -0.1, 'Expected 70 deg Model FOV right-hand framing');
+    assert.ok(
+      vm.restPos[0] > 0.12 && vm.restPos[1] < -0.04 && vm.restPos[1] > -0.14,
+      'Expected elevated 70 deg Model FOV right-hand framing with visible character arms'
+    );
 
     let handPartCount = 0;
     let latheArmCount = 0;

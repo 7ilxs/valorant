@@ -655,9 +655,9 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
         "id": "cypher_c",
         "name": "Trapwire",
         "nameJa": "トラップワイヤー",
-        "description": "Cで壁間にステルスワイヤーを設置（F回収可）。接触した敵の位置表示＋0.7秒スタン／拘束。",
+        "description": "Cで壁・地形間にステルスワイヤーを設置（20m設置/最大15m長/HP20/F回収0.5秒）。接触で50%スロウ、0.7秒後または4m離脱で5ダメージ＋位置特定（2秒で再起動）。",
         "effect": "slow",
-        "cooldown": 2,
+        "cooldown": 0,
         "maxCharges": 2,
         "initialCharges": 0,
         "creditCost": 200,
@@ -2119,7 +2119,7 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
     "roleJa": "センチネル",
     "accentHex": "#22d3ee",
     "iconUrl": "/images/agents/oishi_icon.png?v=7",
-    "portraitUrl": "/images/agents/oishi_portrait.png?v=6",
+    "portraitUrl": "/images/agents/oishi_portrait.png?v=7",
     "tagline": "元SEの堅牢なシステム防衛とサポートを担うセンチネル「ユリ」。バグトラップとファイアウォールで侵攻を封じ、味方を支える。",
     "abilities": [
       {
@@ -2178,7 +2178,7 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
     "roleJa": "コントローラー",
     "accentHex": "#6366f1",
     "iconUrl": "/images/agents/ube_icon.png?v=7",
-    "portraitUrl": "/images/agents/ube_portrait.png?v=6",
+    "portraitUrl": "/images/agents/ube_portrait.png?v=7",
     "tagline": "両手を真横に広げたTポーズによる圧倒的な空間制圧と視線遮断を操るコントローラー「ウベ」。戦場の射線を一挙に封鎖する。",
     "abilities": [
       {
@@ -2237,7 +2237,7 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
     "roleJa": "イニシエーター",
     "accentHex": "#38bdf8",
     "iconUrl": "/images/agents/ito_icon.png?v=7",
-    "portraitUrl": "/images/agents/ito_portrait.png?v=6",
+    "portraitUrl": "/images/agents/ito_portrait.png?v=7",
     "tagline": "元アナウンサーの「声（索敵・音波）」と「風（エントリー加速）」で戦況を動かすイニシエーター「シンペイ」。",
     "abilities": [
       {

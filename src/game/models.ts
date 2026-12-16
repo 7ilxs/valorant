@@ -3586,17 +3586,18 @@ export function buildWeaponViewModel(
     }
   }
 
-  // Per-weapon-class resting & ADS camera poses calibrated to AimPro/VALORANT 70° Model FOV screen occupancy
+  // Per-weapon-class resting & ADS camera poses calibrated so both character arms (gloves/cuffs/sleeves)
+  // and weapon receivers sit clearly visible above the bottom HUD at 70° Model FOV without obscuring crosshair
   const restPos: [number, number, number] =
     weaponCategory === 'melee'
-      ? [0.19, -0.20, -0.30]
+      ? [0.195, -0.075, -0.42]
       : weaponCategory === 'sidearm'
-      ? [0.185, -0.175, -0.31]
+      ? [0.185, -0.068, -0.44]
       : weaponCategory === 'sniper'
-      ? [0.215, -0.195, -0.31]
+      ? [0.215, -0.082, -0.44]
       : weaponCategory === 'heavy'
-      ? [0.225, -0.21, -0.34]
-      : [0.205, -0.185, -0.32];
+      ? [0.225, -0.09, -0.45]
+      : [0.205, -0.072, -0.44];
 
   const restRot: [number, number, number] =
     weaponCategory === 'melee'

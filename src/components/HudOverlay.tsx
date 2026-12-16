@@ -395,7 +395,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         />
       )}
 
-      {/* Operator / Marshal / Outlaw Sniper Scope Overlay */}
+      {/* Operator / Marshal / Outlaw / Tour De Force Sniper Scope Overlay */}
       {showPlayerHud && hud.isScoped && hud.playerAlive && (
         <div className="fixed inset-0 flex items-center justify-center">
           <div
@@ -423,6 +423,83 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
           </div>
         </div>
       )}
+
+      {/* Chamber Headhunter (Q) 1.5x Golden Holographic Reflex Sight (ADS) */}
+      {showPlayerHud &&
+        hud.playerAlive &&
+        hud.isAds &&
+        !hud.isScoped &&
+        hud.sentinelHudState?.chamberWeaponEquipped === 'headhunter' && (
+          <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
+            {/* Subtle peripheral optical focus vignette */}
+            <div
+              className="fixed inset-0"
+              style={{
+                background:
+                  'radial-gradient(circle at center, rgba(250, 204, 21, 0.035) 0%, transparent 24%, rgba(8, 10, 16, 0.24) 72%, rgba(5, 7, 12, 0.42) 100%)',
+              }}
+            />
+            <svg
+              viewBox="0 0 280 280"
+              className="h-[252px] w-[252px] drop-shadow-[0_0_10px_rgba(250,204,21,0.45)]"
+              aria-hidden="true"
+            >
+              {/* Outer faceted octagonal gold reflex frame */}
+              <polygon
+                points="82,22 198,22 258,82 258,198 198,258 82,258 22,198 22,82"
+                fill="rgba(254, 243, 199, 0.035)"
+                stroke="rgba(255, 224, 130, 0.42)"
+                strokeWidth="1.25"
+              />
+              {/* Four sculpted beveled champagne-gold corner brackets */}
+              <path
+                d="M 52 94 L 52 68 L 68 52 L 94 52"
+                fill="none"
+                stroke="#FFE48A"
+                strokeWidth="2.2"
+                strokeLinecap="square"
+              />
+              <path
+                d="M 186 52 L 212 52 L 228 68 L 228 94"
+                fill="none"
+                stroke="#FFE48A"
+                strokeWidth="2.2"
+                strokeLinecap="square"
+              />
+              <path
+                d="M 228 186 L 228 212 L 212 228 L 186 228"
+                fill="none"
+                stroke="#FFE48A"
+                strokeWidth="2.2"
+                strokeLinecap="square"
+              />
+              <path
+                d="M 94 228 L 68 228 L 52 212 L 52 186"
+                fill="none"
+                stroke="#FFE48A"
+                strokeWidth="2.2"
+                strokeLinecap="square"
+              />
+              {/* Precision inner holographic diamond-octagonal aperture */}
+              <polygon
+                points="126,112 154,112 168,126 168,154 154,168 126,168 112,154 112,126"
+                fill="none"
+                stroke="rgba(253, 224, 71, 0.58)"
+                strokeWidth="1.1"
+              />
+              {/* Fine horizontal & vertical gold stadia ticks */}
+              <line x1="76" y1="140" x2="104" y2="140" stroke="#FDE047" strokeWidth="1.35" opacity="0.82" />
+              <line x1="176" y1="140" x2="204" y2="140" stroke="#FDE047" strokeWidth="1.35" opacity="0.82" />
+              <line x1="140" y1="78" x2="140" y2="102" stroke="#FDE047" strokeWidth="1.2" opacity="0.65" />
+              <line x1="140" y1="178" x2="140" y2="204" stroke="#FDE047" strokeWidth="1.35" opacity="0.82" />
+              {/* Center glowing holographic precision dot */}
+              <circle cx="140" cy="140" r="2.2" fill="#FEF08A" />
+            </svg>
+            <div className="fixed left-1/2 top-[calc(50%+144px)] -translate-x-1/2 font-mono-tabular text-[10px] font-bold tracking-[0.26em] text-[#FFE48A]/85 val-text-shadow">
+              HEADHUNTER · 1.5X
+            </div>
+          </div>
+        )}
 
       {/* Top-Left: Frameless Circular Tactical Radar + Subtle Ping Callouts */}
       <div className="fixed left-4 top-3 flex flex-col gap-1.5">
@@ -772,8 +849,56 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         })}
       </div>
 
-      {/* Center Authentic VALORANT Crosshair + AimPro Counter-Strafe Precision Ticks */}
-      {((showPlayerHud && hud.playerAlive && !hud.isScoped) ||
+      {/* Center Authentic VALORANT Crosshair + AimPro Counter-Strafe Precision Ticks (or Cypher Trapwire Placement Indicator) */}
+      {showPlayerHud && hud.playerAlive && !hud.isScoped && hud.armedAbility?.abilityId === 'cypher_c' ? (
+        (() => {
+          const canPlace = Boolean(hud.sentinelHudState?.cypherTrapwirePlacementValid);
+          const stroke = canPlace ? '#38bdf8' : '#ef4444';
+          const glow = canPlace ? 'rgba(56, 189, 248, 0.55)' : 'rgba(239, 68, 68, 0.55)';
+          return (
+            <div className="pointer-events-none fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center">
+              <svg
+                width="68"
+                height="34"
+                viewBox="0 0 68 34"
+                style={{ filter: `drop-shadow(0 0 6px ${glow})` }}
+                aria-hidden="true"
+              >
+                {/* Left wall anchor node */}
+                <circle cx="10" cy="17" r="4.2" fill="none" stroke={stroke} strokeWidth="2" />
+                <circle cx="10" cy="17" r="1.6" fill={stroke} />
+                {/* Wire line indicator */}
+                <line
+                  x1="15"
+                  y1="17"
+                  x2="53"
+                  y2="17"
+                  stroke={stroke}
+                  strokeWidth="1.8"
+                  strokeDasharray={canPlace ? undefined : '4 3'}
+                />
+                {/* Center reticle diamond */}
+                <polygon
+                  points="34,11 39,17 34,23 29,17"
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth="1.6"
+                />
+                <circle cx="34" cy="17" r="1.5" fill={stroke} />
+                {/* Right wall anchor node */}
+                <circle cx="58" cy="17" r="4.2" fill="none" stroke={stroke} strokeWidth="2" />
+                <circle cx="58" cy="17" r="1.6" fill={stroke} />
+              </svg>
+              <div
+                className="mt-1 font-mono-tabular text-[10px] font-bold tracking-[0.18em] val-text-shadow"
+                style={{ color: stroke }}
+              >
+                {canPlace ? '設置可能 [左クリック]' : '設置不可'}
+              </div>
+            </div>
+          );
+        })()
+      ) : ((showPlayerHud && hud.playerAlive && !hud.isScoped) ||
         (hud.spectating && hud.spectateCameraMode === 'pov' && hud.spectateTargetId)) && (
         <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
           {(() => {
@@ -1517,6 +1642,26 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                     <div
                       className="h-full bg-emerald-400 transition-all"
                       style={{ width: `${Math.round(hud.sentinelHudState.sageResurrectProgress * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {hud.sentinelHudState.intelAlertJa && (
+                <div className="border border-cyan-400 bg-[#071a29]/95 px-3.5 py-1 font-mono text-xs font-bold text-cyan-200 shadow-lg">
+                  {hud.sentinelHudState.intelAlertJa}
+                </div>
+              )}
+              {hud.sentinelHudState.cypherTrapwireRecallProgress !== undefined && (
+                <div className="w-52 border border-cyan-400 bg-[#061826]/95 px-3 py-1 text-center">
+                  <div className="text-[11px] font-bold text-cyan-200">
+                    トラップワイヤー回収中 (0.5s)
+                  </div>
+                  <div className="mt-1 h-1.5 w-full bg-black/60">
+                    <div
+                      className="h-full bg-cyan-400 transition-all"
+                      style={{
+                        width: `${Math.round((hud.sentinelHudState.cypherTrapwireRecallProgress ?? 0) * 100)}%`,
+                      }}
                     />
                   </div>
                 </div>
