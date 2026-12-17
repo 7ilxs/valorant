@@ -153,16 +153,16 @@ export const ABILITY_SPECS: Record<string, AbilitySpec> = {
   neon_x: { mechanic: 'lightning_beam', color: 0x38bdf8, damage: 18, range: 45, duration: 10.0 },
 
   // 7. ISO (Patch 13.11: C=Double Tap 200, Q=Contingency, E=Undercut 1 charge 2-kill, X=Kill Contract 15s 7pt)
-  iso_c: { mechanic: 'shield_buff', color: 0xa5b4fc, shieldAmount: 0, duration: 12.0, hitsNullifyShield: true },
-  iso_q: { mechanic: 'moving_wall', color: 0x818cf8, secondaryColor: 0x3730a3, wallWidth: 5.4, wallHeight: 3.1, duration: 5.5, speed: 5.8, blocksBullets: true },
-  iso_e: { mechanic: 'wave_blind', color: 0x818cf8, radius: 3.8, speed: 26, duration: 1.6, piercesWalls: true, applyVulnerable: 4.0 },
-  iso_x: { mechanic: 'overclock', color: 0x6366f1, duration: 15.0, isoDuelContract: true },
+  iso_c: { mechanic: 'shield_buff', color: 0xa855f7, secondaryColor: 0xc084fc, shieldAmount: 0, duration: 12.0, hitsNullifyShield: true },
+  iso_q: { mechanic: 'moving_wall', color: 0x8b5cf6, secondaryColor: 0x4c1d95, wallWidth: 5.4, wallHeight: 3.1, duration: 5.5, speed: 5.8, blocksBullets: true },
+  iso_e: { mechanic: 'wave_blind', color: 0xa855f7, secondaryColor: 0x7e22ce, radius: 3.8, speed: 26, duration: 1.6, piercesWalls: true, applyVulnerable: 4.0 },
+  iso_x: { mechanic: 'overclock', color: 0x7c3aed, secondaryColor: 0xc4b5fd, duration: 15.0, isoDuelContract: true },
 
   // 8. WAYLAY (Patch 13.11: C=Saturate 3s Hinder, Q=Lightspeed 1 charge double dash, E=Refract 9s, X=Convergent Paths 6s Hinder + 10% speed)
-  waylay_c: { mechanic: 'shock_bolt', color: 0x38bdf8, damage: 0, radius: 5.2, duration: 3.0, speed: 26, bounces: 1, applyHinder: 3.0 },
-  waylay_q: { mechanic: 'double_dash', color: 0x67e8f9, speed: 22, duration: 0.22 },
-  waylay_e: { mechanic: 'anchor_teleport', color: 0x22d3ee, range: 0, duration: 9.0, invulnDuration: 0.55 },
-  waylay_x: { mechanic: 'barrage', color: 0x06b6d4, damage: 0, radius: 6.75, range: 36, applyHinder: 6.0, duration: 6.0 },
+  waylay_c: { mechanic: 'shock_bolt', color: 0xfbbf24, secondaryColor: 0xfef3c7, damage: 0, radius: 5.2, duration: 3.0, speed: 26, bounces: 1, applyHinder: 3.0 },
+  waylay_q: { mechanic: 'double_dash', color: 0xfde047, secondaryColor: 0xfffbeb, speed: 22, duration: 0.22 },
+  waylay_e: { mechanic: 'anchor_teleport', color: 0xf59e0b, secondaryColor: 0xfef08a, range: 0, duration: 9.0, invulnDuration: 0.55 },
+  waylay_x: { mechanic: 'barrage', color: 0xfbbf24, secondaryColor: 0xfef9c3, damage: 0, radius: 6.75, range: 36, applyHinder: 6.0, duration: 6.0 },
 
   // 9. HUSH (Patch 13.11: Passive Telekinesis 30s CD, C=Flow anchor leap, Q=Flashbulb 2.5s flight 1.5s pink flash, E=Displacement 0dmg pull+collision stun, X=Suspension 6s/50m orb -> 4s 0dmg Levitate/Suspend)
   hush_c: { mechanic: 'anchor_teleport', color: 0xf472b6, range: 16, duration: 0.36 },
@@ -204,10 +204,10 @@ export const ABILITY_SPECS: Record<string, AbilitySpec> = {
   fade_x: { mechanic: 'wave_blind', color: 0x7e22ce, radius: 8.5, speed: 24, duration: 12.0, piercesWalls: true, applyDecay: 75, applyDeafen: 12.0, applyRecon: 12.0 },
 
   // 15. GEKKO (パッシブ: クリーチャー回収 / X=6s drive -> 6s detain)
-  gekko_c: { mechanic: 'molotov', color: 0xa3e635, radius: 5.0, duration: 3.0, damage: 150 },
-  gekko_q: { mechanic: 'seeker', color: 0x84cc16, radius: 3.8, duration: 5.0, damage: 0, applyStun: 2.5, recoverableOrb: true, destructibleHp: 80 },
-  gekko_e: { mechanic: 'flash', color: 0xbef264, radius: 28, duration: 2.0, speed: 24, applyBlind: 2.0, recoverableOrb: true, destructibleHp: 40 },
-  gekko_x: { mechanic: 'seeker', color: 0x65a30d, radius: 5.0, duration: 6.0, damage: 0, applyDetain: 6.0, applyStun: 6.0, applyRecon: 4.0, recoverableOrb: true, destructibleHp: 180 },
+  gekko_c: { mechanic: 'molotov', color: 0xa3e635, secondaryColor: 0x65a30d, radius: 5.0, duration: 3.0, damage: 150 },
+  gekko_q: { mechanic: 'seeker', color: 0x84cc16, secondaryColor: 0xfacc15, radius: 3.8, duration: 5.0, damage: 0, applyStun: 2.5, recoverableOrb: true, destructibleHp: 80 },
+  gekko_e: { mechanic: 'flash', color: 0x38bdf8, secondaryColor: 0xbae6fd, radius: 28, duration: 2.0, speed: 24, applyBlind: 2.0, recoverableOrb: true, destructibleHp: 40 },
+  gekko_x: { mechanic: 'seeker', color: 0xf43f5e, secondaryColor: 0xfb7185, radius: 5.0, duration: 6.0, damage: 0, applyDetain: 6.0, applyStun: 6.0, applyRecon: 4.0, recoverableOrb: true, destructibleHp: 180 },
 
   // 16. TEJO (C=6s drone 16m 8s suppress, Q=20-35dmg 2.5s stun, E=45m AR map 3x65dmg, X=wave 60dmg)
   tejo_c: { mechanic: 'seeker', color: 0xf59e0b, radius: 16.0, duration: 6.0, damage: 0, applyRecon: 6.0, applySuppress: 8.0, destructibleHp: 80 },
@@ -243,67 +243,67 @@ export const ABILITY_SPECS: Record<string, AbilitySpec> = {
   astra_x: { mechanic: 'curtain_wall', color: 0xa855f7, secondaryColor: 0x4c1d95, wallWidth: 60.0, wallHeight: 6.0, duration: 21.0, damage: 0, blocksBullets: true },
 
   // 21. HARBOR REWORK (Patch 13.11: C=Storm Surge 0.6s nearsight+2s slow, Q=High Tide 15s steerable water wall, E=Cove signature 40s 15s smoke + recast bulletproof shield, X=Reckoning advancing wave nearsight+2s slow)
-  harbor_c: { mechanic: 'slow_orb', color: 0x2dd4bf, radius: 4.5, duration: 2.0, slowFactor: 0.50, applyNearsight: 2.5 },
-  harbor_q: { mechanic: 'curtain_wall', color: 0x14b8a6, secondaryColor: 0x0f766e, wallWidth: 40.0, wallHeight: 5.0, duration: 15.0, damage: 0, guided: true, slowFactor: 0.50 },
-  harbor_e: { mechanic: 'smoke', color: 0x2dd4bf, secondaryColor: 0x115e59, radius: 4.0, duration: 15.0, blocksBullets: true, destructibleHp: 500 },
-  harbor_x: { mechanic: 'barrage', color: 0x2dd4bf, damage: 0, radius: 6.5, range: 28, duration: 7.0, slowFactor: 0.50, applyNearsight: 2.5, multiShots: 3 },
+  harbor_c: { mechanic: 'slow_orb', color: 0x0ea5e9, secondaryColor: 0x2dd4bf, radius: 4.5, duration: 2.0, slowFactor: 0.50, applyNearsight: 2.5 },
+  harbor_q: { mechanic: 'curtain_wall', color: 0x0284c7, secondaryColor: 0x2dd4bf, wallWidth: 40.0, wallHeight: 5.0, duration: 15.0, damage: 0, guided: true, slowFactor: 0.50 },
+  harbor_e: { mechanic: 'smoke', color: 0x0ea5e9, secondaryColor: 0x0c4a6e, radius: 4.0, duration: 15.0, blocksBullets: true, destructibleHp: 500 },
+  harbor_x: { mechanic: 'barrage', color: 0x0ea5e9, secondaryColor: 0x7dd3fc, damage: 0, radius: 6.5, range: 28, duration: 7.0, slowFactor: 0.50, applyNearsight: 2.5, multiShots: 3 },
 
   // 22. CLOVE (C=+50 overheal 9s, Q=4m 5s decay, E=40s CD, X=10s revive window)
-  clove_c: { mechanic: 'overheal', color: 0xf472b6, damage: 50, duration: 9.0, overheal: true, speed: 10 },
-  clove_q: { mechanic: 'slow_orb', color: 0xe879f9, radius: 4.0, duration: 5.0, slowFactor: 0.85, applyDecay: 90 },
-  clove_e: { mechanic: 'smoke', color: 0xf472b6, secondaryColor: 0x831843, radius: 4.0, duration: 13.5 },
-  clove_x: { mechanic: 'self_revive', color: 0xf472b6, shieldAmount: 0, duration: 10.0 },
+  clove_c: { mechanic: 'overheal', color: 0xf472b6, secondaryColor: 0xd946ef, damage: 50, duration: 9.0, overheal: true, speed: 10 },
+  clove_q: { mechanic: 'slow_orb', color: 0xe879f9, secondaryColor: 0xa21caf, radius: 4.0, duration: 5.0, slowFactor: 0.85, applyDecay: 90 },
+  clove_e: { mechanic: 'smoke', color: 0xec4899, secondaryColor: 0x831843, radius: 4.0, duration: 13.5 },
+  clove_x: { mechanic: 'self_revive', color: 0xf472b6, secondaryColor: 0xe879f9, shieldAmount: 0, duration: 10.0 },
 
   // 23. MIKS (C=M-Pulse 3 pulses stun/heal toggle, Q=Harmonize 8s stim, E=Waveform 40s CD, X=Bassquake knockback+deafen+slow NO accuracy/vision stun)
-  miks_c: { mechanic: 'pulse_device', color: 0x34d399, secondaryColor: 0xfbbf24, radius: 5.0, duration: 7.0, applyStun: 2.2, damage: 20, destructibleHp: 60 },
-  miks_q: { mechanic: 'stim_beacon', color: 0x10b981, radius: 14.0, duration: 8.0, stimAllies: true },
-  miks_e: { mechanic: 'smoke', color: 0x34d399, secondaryColor: 0x6d28d9, radius: 4.0, duration: 15.0 },
-  miks_x: { mechanic: 'wave_blind', color: 0x10b981, radius: 8.5, speed: 24, duration: 5.0, piercesWalls: true, applyKnockback: 11, slowFactor: 0.50, applyDeafen: 5.0 },
+  miks_c: { mechanic: 'pulse_device', color: 0xf97316, secondaryColor: 0x34d399, radius: 5.0, duration: 7.0, applyStun: 2.2, damage: 20, destructibleHp: 60 },
+  miks_q: { mechanic: 'stim_beacon', color: 0x10b981, secondaryColor: 0x8b5cf6, radius: 14.0, duration: 8.0, stimAllies: true },
+  miks_e: { mechanic: 'smoke', color: 0x6d28d9, secondaryColor: 0x10b981, radius: 4.0, duration: 15.0 },
+  miks_x: { mechanic: 'wave_blind', color: 0x8b5cf6, secondaryColor: 0x34d399, radius: 8.5, speed: 24, duration: 5.0, piercesWalls: true, applyKnockback: 11, slowFactor: 0.50, applyDeafen: 5.0 },
 
   // =========================================================================
   // 4. SENTINELS (7) — Patch 13.11
   // =========================================================================
   // 24. SAGE
-  sage_c: { mechanic: 'solid_wall', color: 0x5eead4, secondaryColor: 0x0f766e, wallWidth: 10.0, wallHeight: 3.0, duration: 40.0, destructibleHp: 800 },
-  sage_q: { mechanic: 'slow_orb', color: 0x5eead4, radius: 5.0, duration: 7.0, slowFactor: 0.50 },
-  sage_e: { mechanic: 'heal', color: 0x4ade80, damage: 100, duration: 5.0 },
-  sage_x: { mechanic: 'resurrect', color: 0x34d399, shieldAmount: 0 },
+  sage_c: { mechanic: 'solid_wall', color: 0x7dd3fc, secondaryColor: 0x0284c7, wallWidth: 10.0, wallHeight: 3.0, duration: 40.0, destructibleHp: 800 },
+  sage_q: { mechanic: 'slow_orb', color: 0x7dd3fc, secondaryColor: 0xe0f2fe, radius: 5.0, duration: 7.0, slowFactor: 0.50 },
+  sage_e: { mechanic: 'heal', color: 0x4ade80, secondaryColor: 0x67e8f9, damage: 100, duration: 5.0 },
+  sage_x: { mechanic: 'resurrect', color: 0x38bdf8, secondaryColor: 0xbae6fd, shieldAmount: 0 },
 
   // 25. CYPHER (C=0.7s stun/tether, X=7pt)
-  cypher_c: { mechanic: 'trap_slow', color: 0x38bdf8, radius: 4.0, duration: 60.0, slowFactor: 0.45, damage: 5, applyRecon: 4.5, applyStun: 0.7, destructibleHp: 20 },
-  cypher_q: { mechanic: 'smoke', color: 0x06b6d4, secondaryColor: 0x083344, radius: 3.0, duration: 7.0 },
-  cypher_e: { mechanic: 'recon_dart', color: 0x38bdf8, radius: 24, duration: 5.0, speed: 36, applyRecon: 5.5, destructibleHp: 30 },
-  cypher_x: { mechanic: 'recon_wave', color: 0x38bdf8, duration: 4.0, applyRecon: 4.0 },
+  cypher_c: { mechanic: 'trap_slow', color: 0xef4444, secondaryColor: 0x991b1b, radius: 4.0, duration: 60.0, slowFactor: 0.45, damage: 5, applyRecon: 4.5, applyStun: 0.7, destructibleHp: 20 },
+  cypher_q: { mechanic: 'smoke', color: 0xf8fafc, secondaryColor: 0xbae6fd, radius: 3.0, duration: 7.0 },
+  cypher_e: { mechanic: 'recon_dart', color: 0x38bdf8, secondaryColor: 0xfacc15, radius: 24, duration: 5.0, speed: 36, applyRecon: 5.5, destructibleHp: 30 },
+  cypher_x: { mechanic: 'recon_wave', color: 0x38bdf8, secondaryColor: 0xfacc15, duration: 4.0, applyRecon: 4.0 },
 
   // 26. KILLJOY (C=5s DoT)
-  killjoy_c: { mechanic: 'molotov', color: 0xfacc15, radius: 4.5, duration: 5.0, damage: 45, destructibleHp: 20 },
-  killjoy_q: { mechanic: 'trap_slow', color: 0xfacc15, radius: 4.8, duration: 4.0, slowFactor: 0.50, damage: 25, applyVulnerable: 4.0, destructibleHp: 50 },
-  killjoy_e: { mechanic: 'turret', color: 0xfacc15, duration: 60.0, damage: 12, range: 28, destructibleHp: 100 },
-  killjoy_x: { mechanic: 'trap_slow', color: 0xeab308, radius: 15.0, duration: 13.0, slowFactor: 0.15, applyDetain: 8.0, applyStun: 8.0, applySuppress: 8.0, applyRecon: 5.0, destructibleHp: 200 },
+  killjoy_c: { mechanic: 'molotov', color: 0xef4444, secondaryColor: 0xf97316, radius: 4.5, duration: 5.0, damage: 45, destructibleHp: 20 },
+  killjoy_q: { mechanic: 'trap_slow', color: 0xfacc15, secondaryColor: 0xa855f7, radius: 4.8, duration: 4.0, slowFactor: 0.50, damage: 25, applyVulnerable: 4.0, destructibleHp: 50 },
+  killjoy_e: { mechanic: 'turret', color: 0xfacc15, secondaryColor: 0x18181b, duration: 60.0, damage: 12, range: 28, destructibleHp: 100 },
+  killjoy_x: { mechanic: 'trap_slow', color: 0xeab308, secondaryColor: 0xfef08a, radius: 15.0, duration: 13.0, slowFactor: 0.15, applyDetain: 8.0, applyStun: 8.0, applySuppress: 8.0, applyRecon: 5.0, destructibleHp: 200 },
 
   // 27. CHAMBER
-  chamber_c: { mechanic: 'trap_slow', color: 0xfbbf24, radius: 5.0, duration: 4.0, slowFactor: 0.50, applyRecon: 3.0, destructibleHp: 30 },
-  chamber_q: { mechanic: 'golden_gun', color: 0xfbbf24, damage: 55, range: 70 },
-  chamber_e: { mechanic: 'anchor_teleport', color: 0xf59e0b, range: 15, duration: 60.0, destructibleHp: 50 },
-  chamber_x: { mechanic: 'golden_sniper', color: 0xfef08a, damage: 150, radius: 5.0, range: 85, multiShots: 5 },
+  chamber_c: { mechanic: 'trap_slow', color: 0xfbbf24, secondaryColor: 0x38bdf8, radius: 5.0, duration: 4.0, slowFactor: 0.50, applyRecon: 3.0, destructibleHp: 30 },
+  chamber_q: { mechanic: 'golden_gun', color: 0xfbbf24, secondaryColor: 0xa855f7, damage: 55, range: 70 },
+  chamber_e: { mechanic: 'anchor_teleport', color: 0xf59e0b, secondaryColor: 0x60a5fa, range: 15, duration: 60.0, destructibleHp: 50 },
+  chamber_x: { mechanic: 'golden_sniper', color: 0xfef08a, secondaryColor: 0xa855f7, damage: 150, radius: 5.0, range: 85, multiShots: 5 },
 
   // 28. DEADLOCK (Patch 13.11: C=GravNet 200, Q=Sonic Sensor, E=Barrier Mesh signature free, X=Annihilation 8pt)
-  deadlock_c: { mechanic: 'slow_orb', color: 0x94a3b8, radius: 5.0, duration: 6.0, slowFactor: 0.50, forceCrouch: true },
-  deadlock_q: { mechanic: 'trap_slow', color: 0x38bdf8, radius: 10.0, duration: 25.0, slowFactor: 0.50, applyStun: 3.5, applyRecon: 3.0, destructibleHp: 30 },
-  deadlock_e: { mechanic: 'x_barrier_mesh', color: 0x94a3b8, secondaryColor: 0x334155, wallWidth: 5.0, wallHeight: 3.3, duration: 30.0, destructibleHp: 570 },
-  deadlock_x: { mechanic: 'shock_bolt', color: 0x64748b, damage: 180, radius: 3.8, duration: 3.0, speed: 34, bounces: 1, applyPull: true, applyDetain: 3.0, destructibleHp: 600 },
+  deadlock_c: { mechanic: 'slow_orb', color: 0x93c5fd, secondaryColor: 0xe0f2fe, radius: 5.0, duration: 6.0, slowFactor: 0.50, forceCrouch: true },
+  deadlock_q: { mechanic: 'trap_slow', color: 0x38bdf8, secondaryColor: 0xbae6fd, radius: 10.0, duration: 25.0, slowFactor: 0.50, applyStun: 3.5, applyRecon: 3.0, destructibleHp: 30 },
+  deadlock_e: { mechanic: 'x_barrier_mesh', color: 0x60a5fa, secondaryColor: 0x1d4ed8, wallWidth: 5.0, wallHeight: 3.3, duration: 30.0, destructibleHp: 570 },
+  deadlock_x: { mechanic: 'shock_bolt', color: 0x94a3b8, secondaryColor: 0x67e8f9, damage: 180, radius: 3.8, duration: 3.0, speed: 34, bounces: 1, applyPull: true, applyDetain: 3.0, destructibleHp: 600 },
 
   // 29. VYSE (C=6s, Q=6s, E=2.0s flash, X=28m 8s primary jam)
-  vyse_c: { mechanic: 'trap_slow', color: 0xa855f7, radius: 4.5, duration: 6.0, slowFactor: 0.50, damage: 25, destructibleHp: 40 },
-  vyse_q: { mechanic: 'solid_wall', color: 0x9333ea, secondaryColor: 0x3b0764, wallWidth: 6.4, wallHeight: 3.2, duration: 6.0 },
-  vyse_e: { mechanic: 'flash', color: 0xa855f7, radius: 26, speed: 28, piercesWalls: true, applyBlind: 2.0, destructibleHp: 20 },
-  vyse_x: { mechanic: 'trap_slow', color: 0x7e22ce, radius: 28.0, duration: 8.0, slowFactor: 0.75, applyDisarm: 8.0, applyRecon: 4.0 },
+  vyse_c: { mechanic: 'trap_slow', color: 0xa855f7, secondaryColor: 0xcbd5e1, radius: 4.5, duration: 6.0, slowFactor: 0.50, damage: 25, destructibleHp: 40 },
+  vyse_q: { mechanic: 'solid_wall', color: 0x9333ea, secondaryColor: 0x94a3b8, wallWidth: 6.4, wallHeight: 3.2, duration: 6.0 },
+  vyse_e: { mechanic: 'flash', color: 0xa855f7, secondaryColor: 0xf3e8ff, radius: 26, speed: 28, piercesWalls: true, applyBlind: 2.0, destructibleHp: 20 },
+  vyse_x: { mechanic: 'trap_slow', color: 0x7e22ce, secondaryColor: 0xcbd5e1, radius: 28.0, duration: 8.0, slowFactor: 0.75, applyDisarm: 8.0, applyRecon: 4.0 },
 
   // 30. VETO (C=30m TP, Q=Chokehold, E=Interceptor 9s active 20s recall, X=Evolution full-round mutation until death)
-  veto_c: { mechanic: 'anchor_teleport', color: 0x38bdf8, range: 30, duration: 90.0 },
-  veto_q: { mechanic: 'trap_slow', color: 0x64748b, radius: 5.0, duration: 4.0, slowFactor: 0.25, applyDetain: 4.0, applyDeafen: 4.0, applyDecay: 45, destructibleHp: 30 },
-  veto_e: { mechanic: 'interceptor', color: 0x38bdf8, duration: 9.0, range: 8.0, destructibleHp: 80 },
-  veto_x: { mechanic: 'evolution_ult', color: 0xfbbf24, duration: 100.0, abilityImmuneDuration: 100.0 },
+  veto_c: { mechanic: 'anchor_teleport', color: 0x9333ea, secondaryColor: 0xec4899, range: 30, duration: 90.0 },
+  veto_q: { mechanic: 'trap_slow', color: 0x6b21a8, secondaryColor: 0x1e1b4b, radius: 5.0, duration: 4.0, slowFactor: 0.25, applyDetain: 4.0, applyDeafen: 4.0, applyDecay: 45, destructibleHp: 30 },
+  veto_e: { mechanic: 'interceptor', color: 0xa855f7, secondaryColor: 0xf472b6, duration: 9.0, range: 8.0, destructibleHp: 80 },
+  veto_x: { mechanic: 'evolution_ult', color: 0x7e22ce, secondaryColor: 0xc084fc, duration: 100.0, abilityImmuneDuration: 100.0 },
 
   // =========================================================================
   // 5. CUSTOM PLAYABLE AGENTS (3 — ユリ / シンペイ / ウベ)

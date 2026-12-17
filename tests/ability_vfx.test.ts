@@ -147,4 +147,80 @@ describe('AbilityVfxManager — Flashy Skill & Massive Ultimate Spectacle VFX', 
     const dot = buildAbilityZoneModel('dot_pool', 4.5, 0xf97316);
     assert.ok(dot.children.length >= 10, 'DoT pool should include vertical aura & animated embers');
   });
+
+  it('provides Patch 13.11 VFX profiles for all 30 official agents (120 abilities) with accurate smoke & color rules', async () => {
+    const {
+      AGENT_ABILITY_VFX_PROFILES,
+      OFFICIAL_30_AGENT_IDS,
+      getAgentAbilityVfxProfile,
+    } = await import('../src/game/systems/agentVfxProfiles');
+
+    assert.equal(OFFICIAL_30_AGENT_IDS.length, 30, 'Must cover all 30 official VALORANT agents');
+    for (const agentId of OFFICIAL_30_AGENT_IDS) {
+      for (const slot of ['c', 'q', 'e', 'x'] as const) {
+        const key = `${agentId}_${slot}`;
+        const p = getAgentAbilityVfxProfile(key);
+        assert.ok(p, `Missing VFX profile for ${key}`);
+        assert.equal(p.agentId, agentId);
+        assert.equal(typeof p.primaryHex, 'number');
+        assert.equal(typeof p.secondaryHex, 'number');
+      }
+    }
+
+    // Hollow vs dense smoke rules
+    assert.equal(AGENT_ABILITY_VFX_PROFILES.brimstone_e.isDenseSmoke, true);
+    assert.equal(AGENT_ABILITY_VFX_PROFILES.viper_x.isDenseSmoke, true);
+    for (const hollowId of ['jett_c', 'omen_e', 'viper_q', 'astra_e', 'harbor_e', 'clove_e', 'miks_e', 'cypher_q']) {
+      assert.equal(AGENT_ABILITY_VFX_PROFILES[hollowId].isDenseSmoke, false, `${hollowId} must be hollow smoke`);
+    }
+    assert.equal(AGENT_ABILITY_VFX_PROFILES.cypher_q.smokeShape, 'cylinder');
+    assert.equal(AGENT_ABILITY_VFX_PROFILES.brimstone_x.worldPillarOnUlt, true);
+    assert.equal(AGENT_ABILITY_VFX_PROFILES.jett_x.worldPillarOnUlt, false);
+  });
+
+  it('keeps local-caster skills and ultimates strictly free of eye-level blinding cores and pillars', () => {
+    const scene = new THREE.Scene();
+    const mgr = new AbilityVfxManager(scene, false);
+
+    mgr.spawnSkillBurst({
+      pos: new THREE.Vector3(0, 0.9, 0),
+      colorHex: 0x38bdf8,
+      category: 'dash',
+      isLocalCaster: true,
+      abilityId: 'jett_e',
+    });
+
+    mgr.spawnUltimateSpectacle({
+      pos: new THREE.Vector3(0, 0, 0),
+      colorHex: 0x7e22ce,
+      isLocalCaster: true,
+      abilityId: 'veto_x',
+      followPos: () => new THREE.Vector3(0, 0, 0),
+    });
+
+    const vfxContainer = scene.children.find((c) => c.name === 'ability_vfx_container');
+    assert.ok(vfxContainer);
+    const burstRoots = vfxContainer.children.filter((c) => c instanceof THREE.Group);
+    assert.equal(burstRoots.length, 2);
+
+    // Neither local-caster burst should have visible towering cylinders (> 3m) or blinding cores (> 0.5 opacity)
+    for (const root of burstRoots) {
+      root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.visible) return;
+        const mat = mesh.material as THREE.MeshBasicMaterial;
+        assert.ok(
+          mat.opacity <= 0.5,
+          `Local caster VFX mesh opacity (${mat.opacity}) must stay <= 0.5 to avoid glare`
+        );
+        if (mesh.geometry instanceof THREE.CylinderGeometry) {
+          const h = mesh.geometry.parameters.height;
+          assert.ok(h <= 3.0, `Local caster VFX must not render towering pillar (height=${h})`);
+        }
+      });
+    }
+
+    mgr.dispose();
+  });
 });
+

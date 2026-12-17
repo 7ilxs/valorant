@@ -368,9 +368,13 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         <div
           className="fixed inset-0 transition-opacity duration-150"
           style={{
-            opacity: Math.min(0.76, hud.inSmokeIntensity ?? 0),
-            background:
-              'radial-gradient(circle at 50% 50%, rgba(56, 72, 88, 0.45) 0%, rgba(30, 42, 54, 0.68) 78%, rgba(20, 30, 40, 0.82) 100%)',
+            opacity: Math.min(
+              hud.inSmokeDense ? 0.86 : 0.34,
+              hud.inSmokeIntensity ?? 0
+            ),
+            background: hud.inSmokeColorHex
+              ? `radial-gradient(circle at 50% 50%, ${hud.inSmokeColorHex}66 0%, ${hud.inSmokeColorHex}aa 74%, ${hud.inSmokeColorHex}dd 100%)`
+              : 'radial-gradient(circle at 50% 50%, rgba(56, 72, 88, 0.42) 0%, rgba(30, 42, 54, 0.65) 78%, rgba(20, 30, 40, 0.8) 100%)',
           }}
         />
       )}
@@ -406,19 +410,19 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
         const fadeIn = Math.min(1, elapsed / 0.18);
         const fadeOut = Math.min(1, ult.remainingSec / 0.55);
         const alpha = Math.max(0, Math.min(1, fadeIn * fadeOut));
-        const edgeAlpha = Math.min(0.68, alpha * (0.28 + progress * 0.42));
+        const edgeAlpha = Math.min(0.32, alpha * (0.14 + progress * 0.2));
         const accent = ult.isAlly ? ult.accentHex || '#18E6B8' : '#FF4655';
         const secondary = ult.accentHex || '#F59E0B';
         return (
           <>
-            {/* Screen-edge radiant ultimate surge (center 62% stays crystal clear for aiming) */}
+            {/* Screen-edge radiant ultimate surge (center 70%+ stays crystal clear for aiming) */}
             <div
               key={`ult-edge-${ult.id}`}
               className="pointer-events-none fixed inset-0"
               style={{
                 opacity: edgeAlpha,
-                background: `radial-gradient(ellipse at 50% 50%, transparent 58%, ${accent}44 82%, ${secondary}99 100%)`,
-                boxShadow: `inset 0 0 90px ${accent}77`,
+                background: `radial-gradient(ellipse at 50% 50%, transparent 68%, ${accent}33 88%, ${secondary}66 100%)`,
+                boxShadow: `inset 0 0 56px ${accent}55`,
               }}
             />
             {/* Upper-center tactical cut-in banner */}

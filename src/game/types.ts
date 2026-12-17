@@ -1069,6 +1069,8 @@ export interface HudSnapshot {
   fps?: number;
   roundHistory?: RoundHistoryEntry[];
   inSmokeIntensity?: number;
+  inSmokeColorHex?: string | null;
+  inSmokeDense?: boolean;
   dashSpeedEffect?: number;
   ultimateBanner?: {
     id: number;

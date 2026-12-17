@@ -100,6 +100,7 @@ import {
   loadValTrainerCombatArena,
 } from './driveMapArena';
 import { getAimProMapEntry } from './aimProMaps';
+import { getAgentAbilityVfxProfile } from './systems/agentVfxProfiles';
 import {
   buildTacticalMap,
   isPointInPlayableProceduralMap,
@@ -366,6 +367,9 @@ interface ActiveSmoke {
   maxLife: number;
   age: number;
   colorHex: number;
+  interiorHex?: number;
+  isDense?: boolean;
+  shape?: 'sphere' | 'cylinder';
 }
 
 interface ActiveProjectile {
@@ -1200,6 +1204,8 @@ export class TacticalGameEngine {
   private currentHorizontalFov = VALORANT_HORIZONTAL_FOV_DEG;
   private currentFps = 60;
   private inSmokeIntensity = 0;
+  private inSmokeColorHex: string | null = null;
+  private inSmokeDense = false;
   private dashSpeedEffect = 0;
   private reloadTotalDuration = 2.0;
   private meleeSwingTimer = 0;
@@ -8244,7 +8250,8 @@ export class TacticalGameEngine {
         this.mapEffectToVfxCategory(def.effect),
         Math.max(3.6, (castSpec.radius ?? 4.2) * 0.85),
         castSpec.secondaryColor,
-        _dir
+        _dir,
+        { isLocalCaster: true, abilityId: def.id }
       );
     }
 
@@ -8288,7 +8295,12 @@ export class TacticalGameEngine {
     category: AbilityVfxCategory = 'shock',
     radius?: number,
     secondaryHex?: number,
-    dir?: THREE.Vector3
+    dir?: THREE.Vector3,
+    extra?: {
+      isLocalCaster?: boolean;
+      abilityId?: string;
+      showPillar?: boolean;
+    }
   ) {
     this.abilityVfx?.spawnSkillBurst({
       pos,
@@ -8297,6 +8309,9 @@ export class TacticalGameEngine {
       category,
       radius,
       dir,
+      isLocalCaster: extra?.isLocalCaster,
+      abilityId: extra?.abilityId,
+      showPillar: extra?.showPillar,
     });
   }
 
@@ -8322,12 +8337,15 @@ export class TacticalGameEngine {
       agentCfg.abilities.find((a) => a.key === 'X') ??
       agentCfg.abilities[0];
     const spec = getAbilitySpec(abilityId, abilityDef?.effect ?? 'damage');
+    const vfxProfile = getAgentAbilityVfxProfile(abilityId);
     const accentColor = new THREE.Color(agentCfg.accentHex || '#ff4655');
-    const primaryHex = opts?.colorHex ?? spec.color ?? accentColor.getHex();
-    const secondaryHex = opts?.secondaryHex ?? spec.secondaryColor ?? 0xfef08a;
+    const primaryHex = opts?.colorHex ?? vfxProfile?.primaryHex ?? spec.color ?? accentColor.getHex();
+    const secondaryHex = opts?.secondaryHex ?? vfxProfile?.secondaryHex ?? spec.secondaryColor ?? 0xfef08a;
     const isAlly = casterTeam === this.playerTeam;
     const durationSec = opts?.durationSec ?? 4.8;
     const radius = opts?.radius ?? Math.max(9.2, (spec.radius ?? 6.5) * 1.35);
+    const isAnchoredOnLocalPlayer =
+      isLocal && (Boolean(opts?.followCaster) || pos.distanceToSquared(this.playerPos) < 9.0);
 
     this.abilityVfx?.spawnUltimateSpectacle({
       pos,
@@ -8337,6 +8355,9 @@ export class TacticalGameEngine {
       durationSec,
       pillarHeight: 34.0,
       isAlly,
+      isLocalCaster: isAnchoredOnLocalPlayer,
+      abilityId,
+      showPillar: isAnchoredOnLocalPlayer ? false : vfxProfile?.worldPillarOnUlt,
       followPos:
         opts?.followCaster && isLocal
           ? () => (this.playerAlive ? this.playerPos : null)
@@ -8420,7 +8441,9 @@ export class TacticalGameEngine {
         castSpec.color,
         this.mapEffectToVfxCategory(def.effect),
         Math.max(3.6, (castSpec.radius ?? 4.0) * 0.85),
-        castSpec.secondaryColor
+        castSpec.secondaryColor,
+        undefined,
+        { isLocalCaster: true, abilityId: def.id }
       );
     }
     return true;
@@ -10242,8 +10265,9 @@ export class TacticalGameEngine {
           smokePos,
           CONTROLLER_CONSTANTS.miks.waveformRadius,
           CONTROLLER_CONSTANTS.miks.waveformDurationSec,
-          0xa855f7,
-          0x4ade80
+          0x6d28d9,
+          0x10b981,
+          { isDense: false, interiorHex: 0x10b981 }
         );
       }
     }
@@ -10836,7 +10860,8 @@ export class TacticalGameEngine {
         this.mapEffectToVfxCategory(def.effect),
         Math.max(3.8, (spec.radius ?? 4.2) * 0.85),
         spec.secondaryColor,
-        dir
+        dir,
+        { isLocalCaster: true, abilityId: def.id }
       );
     }
 
@@ -10950,7 +10975,12 @@ export class TacticalGameEngine {
     ];
     for (const [ox, oz] of offsets) {
       const sp = new THREE.Vector3(center.x + ox, center.y + 1.8, center.z + oz);
-      smokeIds.push(this.spawnSmokeSphere(sp, 5.2, 120.0, 0x15803d, 0x052e16));
+      smokeIds.push(
+        this.spawnSmokeSphere(sp, 5.2, 120.0, 0x15803d, 0x052e16, {
+          isDense: true,
+          interiorHex: 0x052e16,
+        })
+      );
     }
     this.viperPitState = {
       center: center.clone(),
@@ -15492,22 +15522,36 @@ export class TacticalGameEngine {
       }
     }
 
-    // Hollow smoke interior haze check (smooth fade from rim so it never flashes black suddenly)
+    // Hollow vs. Dense smoke interior haze check (Brimstone & Viper's Pit are dense; others are hollow domes)
     let targetSmoke = 0;
+    let activeSmokeColor: string | null = null;
+    let activeSmokeIsDense = false;
     if (this.playerAlive && this.smokes.length > 0) {
       const camX = this.playerPos.x;
       const camY = this.playerPos.y + this.eyeHeight;
       const camZ = this.playerPos.z;
       for (let i = 0; i < this.smokes.length; i++) {
         const s = this.smokes[i];
-        const d = Math.hypot(camX - s.pos.x, camY - s.pos.y, camZ - s.pos.z);
-        if (d < s.radius * 0.96) {
+        const d =
+          s.shape === 'cylinder'
+            ? Math.hypot(camX - s.pos.x, camZ - s.pos.z)
+            : Math.hypot(camX - s.pos.x, camY - s.pos.y, camZ - s.pos.z);
+        const verticalOk = s.shape !== 'cylinder' || Math.abs(camY - s.pos.y) <= 2.3;
+        if (verticalOk && d < s.radius * 0.96) {
           const depth = THREE.MathUtils.clamp(1 - d / (s.radius * 0.96), 0, 1);
-          targetSmoke = Math.max(targetSmoke, Math.pow(depth, 0.85) * 0.82);
+          const maxHaze = s.isDense ? 0.86 : 0.3;
+          const haze = Math.pow(depth, s.isDense ? 0.65 : 0.9) * maxHaze;
+          if (haze > targetSmoke) {
+            targetSmoke = haze;
+            activeSmokeIsDense = Boolean(s.isDense);
+            activeSmokeColor = `#${new THREE.Color(s.interiorHex ?? s.colorHex).getHexString()}`;
+          }
         }
       }
     }
     this.inSmokeIntensity = THREE.MathUtils.damp(this.inSmokeIntensity, targetSmoke, 8, dt);
+    this.inSmokeColorHex = targetSmoke > 0.02 ? activeSmokeColor : this.inSmokeIntensity > 0.04 ? this.inSmokeColorHex : null;
+    this.inSmokeDense = targetSmoke > 0.02 ? activeSmokeIsDense : this.inSmokeIntensity > 0.04 ? this.inSmokeDense : false;
 
     // Strict isolation during lobby & agentSelect: NEVER run movement, combat, chasm death, or bots
     // so Agent Select stays open reliably until the player locks in or the timer runs out!
@@ -18639,13 +18683,14 @@ export class TacticalGameEngine {
           this.controllerBeacons.splice(i, 1);
         }
       } else if (cb.kind === 'brimstone_smoke_drop') {
-        // 1.0s delay completed -> deploy 19.25s dense dark-gray opaque smoke
+        // 1.0s delay completed -> deploy 19.25s dense (non-hollow) dark-gray opaque smoke
         this.spawnSmokeSphere(
           cb.pos.clone().setY(cb.pos.y + 1.4),
           cb.radius,
           CONTROLLER_CONSTANTS.brimstone.skySmokeDurationSec,
           0x475569,
-          0x1e293b
+          0x1e293b,
+          { isDense: true, interiorHex: 0x334155 }
         );
         audioEngine.playAbility('smoke');
         this.disposeObj(cb.mesh);
@@ -19496,7 +19541,8 @@ export class TacticalGameEngine {
           this.mapEffectToVfxCategory(def.effect),
           Math.max(3.6, (castSpec.radius ?? 4.0) * 0.85),
           castSpec.secondaryColor,
-          lookDir
+          lookDir,
+          { isLocalCaster: true, abilityId: def.id }
         );
       }
       this.armedAbility = null;
@@ -20323,13 +20369,14 @@ export class TacticalGameEngine {
     d.active = true;
     if (d.kind === 'cypher_cage') {
       d.activeTimer = SENTINEL_CONSTANTS.cypher.cyberCageDurationSec;
-      // Spawn hollow white cylinder cage blocking vision
+      // Spawn hollow white high-tech cylinder cage blocking vision
       this.spawnSmokeSphere(
         d.pos.clone(),
         3.6,
         SENTINEL_CONSTANTS.cypher.cyberCageDurationSec,
         0xf8fafc,
-        0xcbd5e1
+        0xbae6fd,
+        { isDense: false, shape: 'cylinder', interiorHex: 0xcbd5e1 }
       );
       audioEngine.playAbility('smoke');
     } else if (d.kind === 'killjoy_nanoswarm') {
@@ -20341,7 +20388,7 @@ export class TacticalGameEngine {
         SENTINEL_CONSTANTS.killjoy.nanoswarmDps,
         this.playerTeam,
         'YOU',
-        0xfacc15,
+        0xef4444,
         false,
         undefined,
         true
@@ -27561,16 +27608,27 @@ export class TacticalGameEngine {
     radius = 3.4,
     duration = 8.5,
     colorHex = 0x38bdf8,
-    emissiveHex = 0x0c4a6e
+    emissiveHex = 0x0c4a6e,
+    opts?: {
+      isDense?: boolean;
+      shape?: 'sphere' | 'cylinder';
+      interiorHex?: number;
+    }
   ) {
-    const outerGeo = new THREE.SphereGeometry(radius, 28, 22);
+    const shape = opts?.shape ?? 'sphere';
+    const isDense = Boolean(opts?.isDense);
+    const interiorHex = opts?.interiorHex ?? emissiveHex;
+    const outerGeo =
+      shape === 'cylinder'
+        ? new THREE.CylinderGeometry(radius, radius, 3.4, 28, 1, true)
+        : new THREE.SphereGeometry(radius, 28, 22);
     const outerMat = new THREE.MeshStandardMaterial({
       color: colorHex,
       map: this.textures?.smokePatternTexture ?? null,
       emissive: emissiveHex,
-      emissiveIntensity: 0.42,
+      emissiveIntensity: shape === 'cylinder' ? 0.34 : 0.42,
       roughness: 0.88,
-      metalness: 0.05,
+      metalness: shape === 'cylinder' ? 0.12 : 0.05,
       transparent: false,
       opacity: 1.0,
       depthWrite: true,
@@ -27578,14 +27636,23 @@ export class TacticalGameEngine {
     });
     const mesh = new THREE.Mesh(outerGeo, outerMat);
     const smokeFloorY = this.resolveGroundDeployY(pos.x, pos.y, pos.z);
-    const groundPos = new THREE.Vector3(pos.x, Math.max(smokeFloorY + 1.25, pos.y), pos.z);
+    const groundPos =
+      shape === 'cylinder'
+        ? new THREE.Vector3(pos.x, smokeFloorY + 1.7, pos.z)
+        : new THREE.Vector3(pos.x, Math.max(smokeFloorY + 1.25, pos.y), pos.z);
     mesh.position.copy(groundPos);
     mesh.scale.setScalar(0.14);
     this.scene.add(mesh);
 
-    // Hollow VALORANT interior shell (BackSide) so entering the smoke creates a completely opaque smoky dome interior
-    const innerGeo = new THREE.SphereGeometry(radius, 22, 16);
-    const innerColor = new THREE.Color(colorHex).lerp(new THREE.Color(emissiveHex), 0.55);
+    // Interior shell (BackSide) so entering the smoke creates a true VALORANT hollow dome/cylinder interior
+    const innerGeo =
+      shape === 'cylinder'
+        ? new THREE.CylinderGeometry(radius, radius, 3.4, 24, 1, true)
+        : new THREE.SphereGeometry(radius, 22, 16);
+    const innerColor = new THREE.Color(interiorHex).lerp(
+      new THREE.Color(colorHex),
+      isDense ? 0.18 : 0.32
+    );
     const innerMat = new THREE.MeshBasicMaterial({
       color: innerColor,
       map: this.textures?.smokePatternTexture ?? null,
@@ -27611,6 +27678,9 @@ export class TacticalGameEngine {
       maxLife: duration,
       age: 0,
       colorHex,
+      interiorHex,
+      isDense,
+      shape,
     });
     return smokeId;
   }
@@ -28555,6 +28625,8 @@ export class TacticalGameEngine {
       fps: this.perfController.getMovingAverageFps() || Math.round(this.currentFps),
       roundHistory: [...this.hudRoundHistory],
       inSmokeIntensity: this.inSmokeIntensity,
+      inSmokeColorHex: this.inSmokeColorHex,
+      inSmokeDense: this.inSmokeDense,
       dashSpeedEffect: this.dashSpeedEffect,
       ultimateBanner: this.ultimateBannerState ? { ...this.ultimateBannerState } : null,
       refundableBuy:

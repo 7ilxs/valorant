@@ -470,19 +470,19 @@ const DEFAULT_FLASH_PALETTE: AgentFlashPalette = {
 };
 
 export const AGENT_FLASH_PALETTES: Partial<Record<AgentId, AgentFlashPalette>> = {
-  // フェニックス：赤
+  // フェニックス：オレンジがかった白（炎の閃光）
   phoenix: {
     colorName: 'red',
-    veilMid: '#7d2f2a',
-    veilOuter: '#54211e',
-    veilEdge: '#3b1614',
-    softMid: '#612a26',
-    softOuter: '#421d1a',
-    softEdge: '#2e1412',
-    rayGlow: '#dc2626',
-    rayPrimary: '#ff4b3e',
-    rayHot: '#ffd4c7',
-    core: '#fff6f0',
+    veilMid: '#944722',
+    veilOuter: '#662f18',
+    veilEdge: '#421e0f',
+    softMid: '#73381d',
+    softOuter: '#4f2614',
+    softEdge: '#33180c',
+    rayGlow: '#ea580c',
+    rayPrimary: '#fb923c',
+    rayHot: '#ffedd5',
+    core: '#fff9f2',
   },
   // スカイ：緑
   skye: {
@@ -526,19 +526,19 @@ export const AGENT_FLASH_PALETTES: Partial<Record<AgentId, AgentFlashPalette>> =
     rayHot: '#f3e0ff',
     core: '#fbf5ff',
   },
-  // ブリーチ：オレンジ
+  // ブリーチ：黄白色の閃光
   breach: {
     colorName: 'orange',
-    veilMid: '#8a5532',
-    veilOuter: '#613c27',
-    veilEdge: '#472c1e',
-    softMid: '#6b4730',
-    softOuter: '#4c3323',
-    softEdge: '#362419',
-    rayGlow: '#ea580c',
-    rayPrimary: '#fb923c',
-    rayHot: '#ffedd5',
-    core: '#fffbe8',
+    veilMid: '#8a6c28',
+    veilOuter: '#614a1c',
+    veilEdge: '#423212',
+    softMid: '#6b5422',
+    softOuter: '#4a3918',
+    softEdge: '#332710',
+    rayGlow: '#eab308',
+    rayPrimary: '#facc15',
+    rayHot: '#fef9c3',
+    core: '#fffff5',
   },
   // ハッシュ：ピンク
   hush: {
@@ -568,19 +568,19 @@ export const AGENT_FLASH_PALETTES: Partial<Record<AgentId, AgentFlashPalette>> =
     rayHot: '#e0f2fe',
     core: '#f4fbff',
   },
-  // ゲッコー：ライムグリーン
+  // ゲッコー（ディジー）：青いプラズマ液体スプラッター
   gekko: {
-    colorName: 'lime',
-    veilMid: '#516e29',
-    veilOuter: '#384d1c',
-    veilEdge: '#263612',
-    softMid: '#425923',
-    softOuter: '#2e3e18',
-    softEdge: '#1f2b10',
-    rayGlow: '#65a30d',
-    rayPrimary: '#bef264',
-    rayHot: '#ecfccb',
-    core: '#f9ffe8',
+    colorName: 'blue',
+    veilMid: '#1f547a',
+    veilOuter: '#163b57',
+    veilEdge: '#0e273b',
+    softMid: '#1b4563',
+    softOuter: '#123047',
+    softEdge: '#0b1f2e',
+    rayGlow: '#0284c7',
+    rayPrimary: '#38bdf8',
+    rayHot: '#e0f2fe',
+    core: '#f4fbff',
   },
   // レイナ：マゼンタパープル
   reyna: {
