@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { optimizeTextureInPlace } from './textureOptimizer';
+import { freezeStaticMapSubtree } from './staticMeshOptimizer';
 import {
   WorldBoxInput,
   applyWorldScaleBoxUVs,
@@ -617,10 +619,14 @@ export async function loadDroppedLocalMapFile(file: File): Promise<BuiltValTrain
   let rawObject: THREE.Object3D;
 
   if (ext === 'glb' || ext === 'gltf') {
-    const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
-    const loader = new GLTFLoader();
-    const gltf = await loader.parseAsync(buffer, '');
-    rawObject = gltf.scene;
+    const { createConfiguredGltfLoaderAsync } = await import('./gltfLoaderFactory');
+    const { loader, dispose: disposeLoader } = await createConfiguredGltfLoaderAsync();
+    try {
+      const gltf = await loader.parseAsync(buffer, '');
+      rawObject = gltf.scene;
+    } finally {
+      disposeLoader();
+    }
   } else if (ext === 'obj') {
     const { OBJLoader } = await import('three/addons/loaders/OBJLoader.js');
     const loader = new OBJLoader();
@@ -719,18 +725,20 @@ export async function loadDroppedLocalMapFile(file: File): Promise<BuiltValTrain
           if (m instanceof THREE.MeshStandardMaterial) {
             m.side = THREE.DoubleSide;
             if (m.map) {
-              m.map.colorSpace = THREE.SRGBColorSpace;
-              m.map.anisotropy = 16;
-              m.map.generateMipmaps = true;
-              m.map.minFilter = THREE.LinearMipmapLinearFilter;
-              m.map.magFilter = THREE.LinearFilter;
-              m.map.needsUpdate = true;
+              optimizeTextureInPlace(m.map, {
+                role: 'map',
+                nameOrUrl: `${child.name || ''} ${m.name || ''}`,
+                isColorTexture: true,
+                maxAnisotropy: 4,
+              });
             }
           }
         }
       }
     }
   });
+
+  freezeStaticMapSubtree(rawObject);
 
   const finalBounds = new THREE.Box3().setFromObject(root);
   const finalCenter = new THREE.Vector3();

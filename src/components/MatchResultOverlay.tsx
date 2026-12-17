@@ -1258,13 +1258,31 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                             ROUND {selectedRound.round} DETAIL
                           </span>
                           <span
-                            className={`px-2.5 py-0.5 font-mono text-xs font-bold ${
-                              selectedRound.winner === playerTeam
-                                ? 'bg-[#18e6b8]/20 text-[#18e6b8]'
-                                : 'bg-[#ff4655]/20 text-[#ff4655]'
+                            className={`font-mono text-xs font-bold tracking-wider ${
+                              selectedRound.roundOutcome === 'ACE' ||
+                              selectedRound.roundOutcome === 'TEAM_ACE' ||
+                              selectedRound.roundOutcome === 'THRIFTY'
+                                ? 'text-amber-300'
+                                : selectedRound.roundOutcome === 'CLUTCH'
+                                ? 'text-sky-300'
+                                : selectedRound.winner === playerTeam
+                                ? 'text-[#18e6b8]'
+                                : 'text-[#ff4655]'
                             }`}
                           >
-                            {selectedRound.winner === playerTeam ? 'ROUND WON' : 'ROUND LOST'}
+                            {selectedRound.roundOutcome === 'ACE'
+                              ? 'ACE · エース'
+                              : selectedRound.roundOutcome === 'TEAM_ACE'
+                              ? 'TEAM ACE · チームエース'
+                              : selectedRound.roundOutcome === 'PERFECT'
+                              ? 'PERFECT · パーフェクト'
+                              : selectedRound.roundOutcome === 'CLUTCH'
+                              ? 'CLUTCH · クラッチ'
+                              : selectedRound.roundOutcome === 'THRIFTY'
+                              ? 'THRIFTY · スリフティ'
+                              : selectedRound.winner === playerTeam
+                              ? 'WON · ラウンド勝利'
+                              : 'LOST · ラウンド敗北'}
                           </span>
                         </div>
 
@@ -1312,23 +1330,36 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                           </div>
                         </div>
 
-                        <div className="mt-3 flex flex-wrap gap-1.5">
-                          {selectedRound.isAce && (
-                            <span className="bg-amber-400 px-2 py-0.5 font-mono text-[10px] font-black text-[#09111a]">
-                              ★ ACE
-                            </span>
-                          )}
-                          {selectedRound.isClutch && (
-                            <span className="bg-[#18e6b8] px-2 py-0.5 font-mono text-[10px] font-black text-[#09111a]">
-                              ★ CLUTCH
-                            </span>
-                          )}
-                          {selectedRound.isFlawless && (
-                            <span className="border border-[#18e6b8] px-2 py-0.5 font-mono text-[10px] font-bold text-[#18e6b8]">
-                              FLAWLESS
-                            </span>
-                          )}
-                        </div>
+                        {(selectedRound.isAce ||
+                          selectedRound.isTeamAce ||
+                          selectedRound.isPerfect ||
+                          selectedRound.isFlawless ||
+                          selectedRound.isClutch ||
+                          selectedRound.isThrifty) && (
+                          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-white/10 pt-2.5 font-mono text-[11px] font-bold tracking-wider">
+                            {selectedRound.isAce && (
+                              <span className="text-amber-300">ACE / エース</span>
+                            )}
+                            {selectedRound.isTeamAce && (
+                              <span className="text-amber-300">TEAM ACE / チームエース</span>
+                            )}
+                            {(selectedRound.isPerfect || selectedRound.isFlawless) && (
+                              <span className="text-[#18e6b8]">PERFECT / パーフェクト</span>
+                            )}
+                            {selectedRound.isClutch && (
+                              <span className="text-sky-300">CLUTCH / クラッチ</span>
+                            )}
+                            {selectedRound.isThrifty && (
+                              <span className="text-amber-300">
+                                THRIFTY / スリフティ
+                                {typeof selectedRound.loadoutDiffCredits === 'number' &&
+                                selectedRound.loadoutDiffCredits >= 2500
+                                  ? ` (-¤${selectedRound.loadoutDiffCredits.toLocaleString()})`
+                                  : ''}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <div className="border border-white/12 bg-[#09111a] p-4 lg:col-span-7">

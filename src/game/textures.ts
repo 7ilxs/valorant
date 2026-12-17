@@ -40,7 +40,7 @@ function configureTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = Math.max(1, anisotropy);
+  tex.anisotropy = Math.min(4, Math.max(1, anisotropy));
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
@@ -579,7 +579,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = Math.max(1, maxAnisotropy);
+    tex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
     tex.generateMipmaps = true;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.magFilter = THREE.LinearFilter;
@@ -665,9 +665,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       }
     },
     setAnisotropy: (aniso: number) => {
+      const capped = Math.min(4, Math.max(1, aniso));
       for (const t of allTextures) {
-        if (t.anisotropy !== aniso) {
-          t.anisotropy = aniso;
+        if (t.anisotropy !== capped) {
+          t.anisotropy = capped;
           t.needsUpdate = true;
         }
       }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AgentId } from './types';
 import { disposeObject3D } from './webglUtils';
+import { loadOptimizedTexture, optimizeObjectTextures } from './textureOptimizer';
 
 export enum AssetPriority {
   /** P0: Active character, equipped weapon, active map required data, essential UI */
@@ -1166,43 +1167,27 @@ export function loadCustomGlbAgent(
       const loadProjTex = (): Promise<THREE.Texture | null> => {
         if (!spec.projTextureUrl || taskSignal.aborted) return Promise.resolve(null);
         const resolvedProjUrl = resolvePublicAssetUrl(spec.projTextureUrl);
-        return new Promise((resolve) => {
-          const texLoader = new THREE.TextureLoader();
-          texLoader.load(
-            resolvedProjUrl,
-            (tex) => {
-              if (taskSignal.aborted) {
-                tex.dispose();
-                resolve(null);
-                return;
-              }
-              tex.colorSpace = THREE.SRGBColorSpace;
-              tex.flipY = true;
-              tex.wrapS = THREE.ClampToEdgeWrapping;
-              tex.wrapT = THREE.ClampToEdgeWrapping;
-              tex.anisotropy = 16;
-              tex.userData.sharedCache = true;
-              tex.needsUpdate = true;
-              resolve(tex);
-            },
-            undefined,
-            () => resolve(null)
-          );
+        return loadOptimizedTexture(resolvedProjUrl, {
+          role: 'char_face',
+          isColorTexture: true,
+          flipY: true,
+          wrapS: THREE.ClampToEdgeWrapping,
+          wrapT: THREE.ClampToEdgeWrapping,
+          maxAnisotropy: 4,
+          signal: taskSignal,
         });
       };
 
-      const [{ GLTFLoader }, res, projTex] = await Promise.all([
-        import('three/addons/loaders/GLTFLoader.js'),
+      const [{ createConfiguredGltfLoaderAsync }, res, projTex] = await Promise.all([
+        import('./gltfLoaderFactory'),
         fetch(resolvePublicAssetUrl(spec.glbUrl), { signal: taskSignal }),
         loadProjTex(),
       ]);
       if (!res.ok || taskSignal.aborted) {
-        projTex?.dispose();
         return null;
       }
       const buf = await res.arrayBuffer();
       if (taskSignal.aborted) {
-        projTex?.dispose();
         return null;
       }
       const faceBundle =
@@ -1212,14 +1197,23 @@ export function loadCustomGlbAgent(
               spec.projCalib
             )
           : null;
-      const loader = new GLTFLoader();
-      const gltf = await loader.parseAsync(buf, '');
+      const { loader, dispose: disposeLoader } = await createConfiguredGltfLoaderAsync();
+      let gltf;
+      try {
+        gltf = await loader.parseAsync(buf, '');
+      } finally {
+        disposeLoader();
+      }
       if (taskSignal.aborted) {
-        projTex?.dispose();
         faceBundle?.texture.dispose();
         disposeObject3D(gltf.scene, { disposeShared: true });
         return null;
       }
+      optimizeObjectTextures(gltf.scene, {
+        defaultColorRole: 'char_body',
+        defaultDataRole: 'char_data',
+        maxAnisotropy: 4,
+      });
       return normalizeGlbAgentScene(
         agentId,
         gltf.scene,

@@ -25,8 +25,13 @@ export interface RoundHistoryEntry {
   spikePlanted?: boolean;
   spikeDefused?: boolean;
   isAce?: boolean;
+  isTeamAce?: boolean;
+  isPerfect?: boolean;
   isClutch?: boolean;
+  isThrifty?: boolean;
   isFlawless?: boolean;
+  roundOutcome?: 'ACE' | 'TEAM_ACE' | 'PERFECT' | 'CLUTCH' | 'THRIFTY' | 'WON' | 'LOST';
+  loadoutDiffCredits?: number;
   events?: RoundHistoryEventEntry[];
 }
 

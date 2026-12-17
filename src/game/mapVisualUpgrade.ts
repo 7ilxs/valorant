@@ -869,7 +869,7 @@ function configurePbrTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = Math.max(1, maxAniso);
+  tex.anisotropy = Math.min(4, Math.max(1, maxAniso));
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;

@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import {
+  freezeStaticMapSubtree,
+  mergeGuardedStaticMeshes,
+  optimizeStaticMapMaterials,
+} from './staticMeshOptimizer';
 import {
   ChasmZoneDef,
   MAP_BOUNDS,
@@ -902,15 +906,15 @@ export function buildTacticalMap(
   markSkipSubtree(skyDome);
 
   group.updateMatrixWorld(true);
-  mergeStaticMapMeshesSpatially(group, raycastMeshes, skipMergeSet);
-
-  group.updateMatrixWorld(true);
-  group.traverse((obj) => {
-    if (obj !== group && !barrierMeshSet.has(obj)) {
-      obj.matrixAutoUpdate = false;
-      obj.updateMatrix();
-    }
+  optimizeStaticMapMaterials(group, { disposeReplaced: true });
+  mergeGuardedStaticMeshes(group, {
+    chunkSize: 28,
+    maxVertsPerChunk: 50000,
+    raycastMeshes,
+    skipSet: skipMergeSet,
   });
+
+  freezeStaticMapSubtree(group, barrierMeshSet);
 
   // Mount interactive yellow ropes, Fracture ziplines & teleporter portals AFTER static freeze so doors/portals animate
   const ropes = getProceduralMapRopes(def.id);
@@ -1182,220 +1186,6 @@ function addThemedSkylineProps(
   }
 }
 
-const PROCEDURAL_MERGE_CELL_M = 28;
-const PROCEDURAL_MERGE_MAX_VERTS = 50000;
+// Static mesh spatial merging is centralized in ./staticMeshOptimizer.ts (mergeGuardedStaticMeshes).
 
-function mergeStaticMapMeshesSpatially(
-  rootGroup: THREE.Group,
-  raycastMeshes: THREE.Object3D[],
-  skipSet: Set<THREE.Object3D>
-): void {
-  const raycastSet = new Set<THREE.Object3D>(raycastMeshes);
-  const candidates: THREE.Mesh[] = [];
-
-  rootGroup.traverse((obj) => {
-    if (skipSet.has(obj)) return;
-    if (!(obj instanceof THREE.Mesh)) return;
-    if (obj instanceof THREE.InstancedMesh || (obj as THREE.SkinnedMesh).isSkinnedMesh) return;
-    if (Array.isArray(obj.material) || !obj.material) return;
-    const geo = obj.geometry;
-    if (!geo || !geo.attributes?.position || !geo.attributes?.normal) return;
-    if (geo.morphAttributes && Object.keys(geo.morphAttributes).length > 0) return;
-    candidates.push(obj);
-  });
-
-  if (candidates.length < 2) return;
-
-  interface Bucket {
-    material: THREE.Material;
-    isRaycast: boolean;
-    castShadow: boolean;
-    receiveShadow: boolean;
-    surf: unknown;
-    isCollidable: unknown;
-    hasUv: boolean;
-    meshes: THREE.Mesh[];
-  }
-
-  const buckets = new Map<string, Bucket>();
-  const tmpBox = new THREE.Box3();
-  const tmpCenter = new THREE.Vector3();
-
-  for (const mesh of candidates) {
-    const geo = mesh.geometry;
-    if (!geo.boundingBox) geo.computeBoundingBox();
-    if (!geo.boundingBox || geo.boundingBox.isEmpty()) continue;
-
-    tmpBox.copy(geo.boundingBox).applyMatrix4(mesh.matrixWorld);
-    tmpBox.getCenter(tmpCenter);
-
-    const cx = Math.floor(tmpCenter.x / PROCEDURAL_MERGE_CELL_M);
-    const cz = Math.floor(tmpCenter.z / PROCEDURAL_MERGE_CELL_M);
-    const mat = mesh.material as THREE.Material;
-    const isRaycast = raycastSet.has(mesh);
-    const hasUv = Boolean(geo.attributes.uv);
-    const surf = mesh.userData.surf;
-    const isCollidable = mesh.userData.__isCollidable;
-
-    const key = `${mat.uuid}|${isRaycast ? 1 : 0}|${mesh.castShadow ? 1 : 0}|${
-      mesh.receiveShadow ? 1 : 0
-    }|${String(surf ?? '')}|${String(isCollidable ?? '')}|${hasUv ? 1 : 0}|${cx},${cz}`;
-
-    let bucket = buckets.get(key);
-    if (!bucket) {
-      bucket = {
-        material: mat,
-        isRaycast,
-        castShadow: mesh.castShadow,
-        receiveShadow: mesh.receiveShadow,
-        surf,
-        isCollidable,
-        hasUv,
-        meshes: [],
-      };
-      buckets.set(key, bucket);
-    }
-    bucket.meshes.push(mesh);
-  }
-
-  const removedRaycast = new Set<THREE.Object3D>();
-  const addedRaycast: THREE.Object3D[] = [];
-
-  const bakeForMerge = (mesh: THREE.Mesh, keepUv: boolean): THREE.BufferGeometry | null => {
-    const src = mesh.geometry;
-    const base = src.index ? src.toNonIndexed() : src.clone();
-    const kept = keepUv ? ['position', 'normal', 'uv'] : ['position', 'normal'];
-
-    for (const attrName of Object.keys(base.attributes)) {
-      if (!kept.includes(attrName)) {
-        base.deleteAttribute(attrName);
-      }
-    }
-    if (!base.attributes.position || !base.attributes.normal) {
-      base.dispose();
-      return null;
-    }
-    if (keepUv && !base.attributes.uv) {
-      base.dispose();
-      return null;
-    }
-
-    // De-interleave any interleaved buffer attributes before baking
-    for (const attrName of kept) {
-      const attr = base.attributes[attrName];
-      if (attr && (attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) {
-        const count = attr.count;
-        const itemSize = attr.itemSize;
-        const arr = new Float32Array(count * itemSize);
-        for (let i = 0; i < count; i++) {
-          arr[i * itemSize] = attr.getX(i);
-          if (itemSize > 1) arr[i * itemSize + 1] = attr.getY(i);
-          if (itemSize > 2) arr[i * itemSize + 2] = attr.getZ(i);
-          if (itemSize > 3) arr[i * itemSize + 3] = attr.getW(i);
-        }
-        base.setAttribute(attrName, new THREE.BufferAttribute(arr, itemSize));
-      }
-    }
-
-    base.applyMatrix4(mesh.matrixWorld);
-
-    // Flip triangle winding if negative scale mirror transform is present
-    if (mesh.matrixWorld.determinant() < 0) {
-      for (const attrName of kept) {
-        const attr = base.attributes[attrName] as THREE.BufferAttribute;
-        if (!attr) continue;
-        const arr = attr.array as Float32Array;
-        const itemSize = attr.itemSize;
-        const triCount = Math.floor(attr.count / 3);
-        for (let t = 0; t < triCount; t++) {
-          const i1 = (t * 3 + 1) * itemSize;
-          const i2 = (t * 3 + 2) * itemSize;
-          for (let k = 0; k < itemSize; k++) {
-            const tmp = arr[i1 + k];
-            arr[i1 + k] = arr[i2 + k];
-            arr[i2 + k] = tmp;
-          }
-        }
-        attr.needsUpdate = true;
-      }
-    }
-
-    return base;
-  };
-
-  for (const bucket of buckets.values()) {
-    if (bucket.meshes.length < 2) continue;
-
-    let chunkGeos: THREE.BufferGeometry[] = [];
-    let chunkMeshes: THREE.Mesh[] = [];
-    let chunkVerts = 0;
-
-    const flushChunk = () => {
-      if (chunkGeos.length < 2) {
-        for (const g of chunkGeos) g.dispose();
-        chunkGeos = [];
-        chunkMeshes = [];
-        chunkVerts = 0;
-        return;
-      }
-      const mergedGeo = mergeGeometries(chunkGeos, false);
-      for (const g of chunkGeos) g.dispose();
-
-      if (mergedGeo) {
-        mergedGeo.computeBoundingBox();
-        mergedGeo.computeBoundingSphere();
-        const mergedMesh = new THREE.Mesh(mergedGeo, bucket.material);
-        mergedMesh.name = 'static_map_merged_chunk';
-        mergedMesh.castShadow = bucket.castShadow;
-        mergedMesh.receiveShadow = bucket.receiveShadow;
-        mergedMesh.frustumCulled = true;
-        mergedMesh.userData.isMergedStaticChunk = true;
-        if (bucket.surf !== undefined) mergedMesh.userData.surf = bucket.surf;
-        if (bucket.isCollidable !== undefined) {
-          mergedMesh.userData.__isCollidable = bucket.isCollidable;
-        }
-        rootGroup.add(mergedMesh);
-
-        for (const srcMesh of chunkMeshes) {
-          srcMesh.parent?.remove(srcMesh);
-          if (srcMesh.geometry && !srcMesh.geometry.userData?.sharedVmesh) {
-            srcMesh.geometry.dispose();
-          }
-          if (bucket.isRaycast) removedRaycast.add(srcMesh);
-        }
-        if (bucket.isRaycast) addedRaycast.push(mergedMesh);
-      }
-
-      chunkGeos = [];
-      chunkMeshes = [];
-      chunkVerts = 0;
-    };
-
-    for (const mesh of bucket.meshes) {
-      const baked = bakeForMerge(mesh, bucket.hasUv);
-      if (!baked) continue;
-      const vCount = baked.attributes.position.count;
-      if (chunkGeos.length > 0 && chunkVerts + vCount > PROCEDURAL_MERGE_MAX_VERTS) {
-        flushChunk();
-      }
-      chunkGeos.push(baked);
-      chunkMeshes.push(mesh);
-      chunkVerts += vCount;
-    }
-    flushChunk();
-  }
-
-  if (removedRaycast.size > 0) {
-    let writeIdx = 0;
-    for (let i = 0; i < raycastMeshes.length; i++) {
-      if (!removedRaycast.has(raycastMeshes[i])) {
-        raycastMeshes[writeIdx++] = raycastMeshes[i];
-      }
-    }
-    raycastMeshes.length = writeIdx;
-    for (const m of addedRaycast) {
-      raycastMeshes.push(m);
-    }
-  }
-}
 

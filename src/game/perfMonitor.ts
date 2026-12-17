@@ -1,5 +1,7 @@
 import type * as THREE from 'three';
 import { assetManager } from './assetManager';
+import { getStaticOptimizationMetrics } from './staticMeshOptimizer';
+import { getTextureOptimizerMetrics } from './textureOptimizer';
 import type { GraphicsQuality, PerfTelemetry, ResolvedGraphicsQuality } from './types';
 
 const RING_CAPACITY = 240;
@@ -330,6 +332,8 @@ export class PerformanceAndAutoQualityController {
 
     const info = params.renderer?.info;
     const assetStats = assetManager.getStats();
+    const texOptStats = getTextureOptimizerMetrics();
+    const staticOptStats = getStaticOptimizationMetrics();
 
     // Chromium-only performance.memory (explicitly null when unavailable)
     let jsHeapUsedMb: number | null = null;
@@ -360,6 +364,12 @@ export class PerformanceAndAutoQualityController {
       triangles: info?.render.triangles ?? 0,
       geometries: info?.memory.geometries ?? 0,
       textures: info?.memory.textures ?? 0,
+      programs: info?.programs?.length ?? 0,
+      estimatedTextureVramSavedMb: texOptStats.estimatedVramSavedMb,
+      downscaledTextures: texOptStats.downscaledCount,
+      mergedStaticDrawCallsSaved: staticOptStats.drawCallsSaved,
+      convertedLambertMaterials: staticOptStats.convertedLambertMaterialsCount,
+      dedupedMaterials: staticOptStats.dedupedMaterialsCount,
       renderedObjects: params.renderedObjects ?? info?.render.calls ?? 0,
       activeLoads: assetStats.activeLoads + assetStats.queuedCount,
       cachedAssets: assetStats.cachedCount,

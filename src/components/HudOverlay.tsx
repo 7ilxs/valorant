@@ -2244,15 +2244,47 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
 
       {/* Round / Match Banner (High-Impact Tactical Presentation) */}
       {hud.roundBanner && (() => {
-        const bannerText = `${hud.roundBanner.title} ${hud.roundBanner.subtitle}`.toUpperCase();
-        const specialTag =
-          hud.roundBanner.badge ||
-          (bannerText.includes('CLUTCH')
-            ? 'CLUTCH'
-            : bannerText.includes('FLAWLESS')
-            ? 'FLAWLESS'
-            : bannerText.includes('ACE')
-            ? 'ACE'
+        const banner = hud.roundBanner;
+        const bannerText = `${banner.title} ${banner.subtitle}`.toUpperCase();
+        const outcome = banner.outcome;
+        const isGoldAccolade =
+          outcome === 'ACE' || outcome === 'TEAM_ACE' || outcome === 'THRIFTY';
+        const isClutchOutcome = outcome === 'CLUTCH';
+        const isPerfectOrWon = outcome === 'PERFECT' || outcome === 'WON';
+        const isLostOutcome = outcome === 'LOST';
+
+        const accentBorderClass = isGoldAccolade
+          ? 'border-[#f5c542] shadow-[#f5c542]/25'
+          : isClutchOutcome
+          ? 'border-[#38bdf8] shadow-[#38bdf8]/25'
+          : isPerfectOrWon
+          ? 'border-[#18e6b8] shadow-[#18e6b8]/25'
+          : isLostOutcome
+          ? 'border-[#ff4655] shadow-[#ff4655]/25'
+          : banner.tone === 'attackers'
+          ? 'border-[#4fd1c5] shadow-[#4fd1c5]/20'
+          : banner.tone === 'defenders'
+          ? 'border-[#ff4655] shadow-[#ff4655]/25'
+          : 'border-[#ece8e1]/45';
+
+        const accentTextClass = isGoldAccolade
+          ? 'text-[#f5c542]'
+          : isClutchOutcome
+          ? 'text-[#38bdf8]'
+          : isPerfectOrWon
+          ? 'text-[#18e6b8]'
+          : isLostOutcome
+          ? 'text-[#ff4655]'
+          : banner.tone === 'attackers'
+          ? 'text-[#65e8cb]'
+          : banner.tone === 'defenders'
+          ? 'text-[#ff4655]'
+          : 'text-white/70';
+
+        const secondaryKicker =
+          banner.labelJa ||
+          (banner.badge && banner.badge !== banner.title
+            ? banner.badge.replace('_', ' ')
             : bannerText.includes('OVERTIME')
             ? 'OVERTIME'
             : bannerText.includes('MATCH POINT') || bannerText.includes('マッチポイント')
@@ -2260,44 +2292,39 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
             : bannerText.includes('SWAP') || bannerText.includes('攻守交代')
             ? 'SIDE SWAP'
             : null);
+
         return (
           <div
-            key={hud.roundBanner.eventId ?? hud.roundBanner.title}
+            key={banner.eventId ?? banner.title}
             className="pointer-events-none fixed left-1/2 top-24 -translate-x-1/2 text-center rp-banner-enter"
           >
             <div
-              className={`relative border-y-2 px-14 py-3.5 shadow-2xl ${
-                hud.roundBanner.tone === 'attackers'
-                  ? 'border-[#4fd1c5] shadow-[#4fd1c5]/20'
-                  : hud.roundBanner.tone === 'defenders'
-                  ? 'border-[#ff4655] shadow-[#ff4655]/25'
-                  : 'border-[#ece8e1]/45'
-              }`}
-              style={{ backgroundColor: 'rgba(11, 18, 28, 0.94)' }}
+              className={`relative border-y-2 px-14 py-3.5 shadow-2xl bg-[#0b121c]/95 ${accentBorderClass}`}
             >
-              <div className="flex items-center justify-center gap-2.5">
-                <span
-                  className={`text-[10px] font-mono font-bold tracking-[0.34em] uppercase ${
-                    hud.roundBanner.tone === 'attackers'
-                      ? 'text-[#65e8cb]'
-                      : hud.roundBanner.tone === 'defenders'
-                      ? 'text-[#ff4655]'
-                      : 'text-white/60'
-                  }`}
-                >
+              <div className="flex items-center justify-center gap-2.5 text-[11px] font-mono font-bold tracking-[0.28em] tabular-nums">
+                <span className={accentTextClass}>
                   {hud.phase === 'matchEnd' ? 'MATCH RESULT' : `ROUND ${hud.roundNumber}`}
                 </span>
-                {specialTag && (
-                  <span className="border border-amber-300/60 bg-amber-300/15 px-1.5 py-0.5 font-mono text-[9px] font-black tracking-[0.2em] text-amber-300">
-                    {specialTag}
-                  </span>
+                {secondaryKicker && (
+                  <>
+                    <span className="text-white/30" aria-hidden="true">·</span>
+                    <span className={accentTextClass}>{secondaryKicker}</span>
+                  </>
                 )}
               </div>
-              <div className="mt-0.5 font-valorant text-5xl font-bold leading-none tracking-[0.14em] text-[#ece8e1]">
-                {hud.roundBanner.title}
+              <div
+                className={`mt-1 font-valorant text-5xl font-bold leading-none tracking-[0.14em] ${
+                  isGoldAccolade
+                    ? 'text-[#fde68a]'
+                    : isLostOutcome
+                    ? 'text-[#ffccd1]'
+                    : 'text-[#ece8e1]'
+                }`}
+              >
+                {banner.title}
               </div>
               <div className="mt-1.5 text-xs font-semibold tracking-wider text-[#cbd5e1]">
-                {hud.roundBanner.subtitle}
+                {banner.subtitle}
               </div>
             </div>
           </div>

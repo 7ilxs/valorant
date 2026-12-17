@@ -183,6 +183,12 @@ import { PerformanceAndAutoQualityController } from './perfMonitor';
 import { recordMatchProgression } from './progressionStore';
 import { PRACTICE_DIFFICULTY_PRESETS, PracticeRangeController } from './practiceRange';
 import { RecordedRoundReplay, RoundReplayRecorder } from './replayRecorder';
+import {
+  computeParticipantLoadoutValue,
+  resolveRoundBannerForViewer,
+  RoundAccoladeTracker,
+  TeamLoadoutEntry,
+} from './roundAccolades';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import {
   AbilityChargeState,
@@ -1082,6 +1088,7 @@ export class TacticalGameEngine {
   >();
   private firstBloodTakenThisRound = false;
   private playerEnteredClutchThisRound = false;
+  private roundAccoladeTracker = new RoundAccoladeTracker();
   private droppedWeapons: Array<{
     id: number;
     weaponId: WeaponId;
@@ -3007,6 +3014,7 @@ export class TacticalGameEngine {
       if (this.renderer && this.sunLight) {
         this.renderer.shadowMap.needsUpdate = true;
       }
+      this.prewarmSceneShaders();
 
       // Clear loading status ONLY after the 3D arena group is safely mounted in the scene
       this.driveMapLoadingStatus = null;
@@ -3546,6 +3554,7 @@ export class TacticalGameEngine {
     this.scene.add(this.map.group);
     if (this.map.group.visible) {
       this.visibilityCuller.rebuildFromRoot(this.map.group);
+      this.prewarmSceneShaders();
     } else {
       this.visibilityCuller.clear();
     }
@@ -3553,6 +3562,26 @@ export class TacticalGameEngine {
     this.applyBiomeLightingForMap(resolved);
     this.syncVisualGuides();
     this.loadDrive3DMapForCurrent(resolved);
+  }
+
+  private prewarmSceneShaders(): void {
+    if (!this.renderer || !this.scene || !this.camera || this.isSoftwareGl || this.contextLost) {
+      return;
+    }
+    const rendererAny = this.renderer as THREE.WebGLRenderer & {
+      compileAsync?: (scene: THREE.Object3D, camera: THREE.Camera) => Promise<THREE.Object3D>;
+    };
+    try {
+      if (typeof rendererAny.compileAsync === 'function') {
+        void rendererAny.compileAsync(this.scene, this.camera).catch(() => {
+          // Non-fatal if context resets during async prewarm
+        });
+      } else {
+        this.renderer.compile(this.scene, this.camera);
+      }
+    } catch {
+      // Ignore compile errors in headless/unmounted WebGL environments
+    }
   }
 
   public updateSettings(partial: Partial<GameSettings>) {
@@ -4837,7 +4866,31 @@ export class TacticalGameEngine {
     }
 
     if (snap.roundBanner) {
-      this.roundBanner = snap.roundBanner;
+      if (snap.roundBanner.roundEvaluation && snap.phase === 'roundEnd') {
+        const viewerTeam =
+          snap.players.find((p) => p.id === this.myClientId)?.team ?? this.playerTeam;
+        const resolved = resolveRoundBannerForViewer(
+          snap.roundBanner.roundEvaluation,
+          viewerTeam,
+          snap.roundBanner.reason || snap.roundBanner.subtitle,
+          snap.roundBanner.nextRoundNotice
+        );
+        this.roundBanner = {
+          eventId:
+            this.lastRoomPhase !== 'roundEnd'
+              ? this.bannerEventSeq++
+              : this.roundBanner?.eventId,
+          title: resolved.title,
+          labelJa: resolved.labelJa,
+          subtitle: resolved.subtitle,
+          outcome: resolved.outcome,
+          viewerWon: resolved.viewerWon,
+          badge: resolved.badge,
+          tone: resolved.tone,
+        };
+      } else {
+        this.roundBanner = snap.roundBanner;
+      }
       this.roundBannerTimer = 2.2;
     } else if (this.phase === 'combat' && this.roundBannerTimer <= 0) {
       this.roundBanner = null;
@@ -4894,14 +4947,33 @@ export class TacticalGameEngine {
       (snap.roundBanner.tone === 'attackers' || snap.roundBanner.tone === 'defenders')
     ) {
       if (!this.matchRoundResults.some((r) => r.round === snap.roundNumber)) {
-        const roundDetail = snap.roundBanner.subtitle || snap.roundBanner.title;
+        const evalRes = snap.roundBanner.roundEvaluation;
+        const viewerTeam =
+          snap.players.find((p) => p.id === this.myClientId)?.team ?? this.playerTeam;
+        const resolved = evalRes
+          ? resolveRoundBannerForViewer(
+              evalRes,
+              viewerTeam,
+              snap.roundBanner.reason || snap.roundBanner.subtitle,
+              snap.roundBanner.nextRoundNotice
+            )
+          : null;
+        const roundDetail = snap.roundBanner.reason || snap.roundBanner.subtitle || snap.roundBanner.title;
         this.matchRoundResults.push({
           round: snap.roundNumber,
           winner: snap.roundBanner.tone,
           reason: roundDetail,
-          playerSide: this.playerTeam,
+          playerSide: viewerTeam,
           attackersScore: snap.attackersScore,
           defendersScore: snap.defendersScore,
+          isAce: evalRes?.isAce,
+          isTeamAce: evalRes?.isTeamAce,
+          isPerfect: evalRes?.isPerfect,
+          isClutch: evalRes?.isClutch,
+          isThrifty: evalRes?.isThrifty,
+          isFlawless: evalRes?.isPerfect,
+          roundOutcome: resolved?.outcome,
+          loadoutDiffCredits: evalRes?.loadoutDiffCredits,
         });
         const hudReason: HudRoundHistoryEntry['reason'] = roundDetail.includes('解除')
           ? 'defuse'
@@ -4916,9 +4988,17 @@ export class TacticalGameEngine {
             winner: snap.roundBanner.tone,
             reason: hudReason,
             reasonDetail: roundDetail,
-            playerSide: this.playerTeam,
+            playerSide: viewerTeam,
             attackersScore: snap.attackersScore,
             defendersScore: snap.defendersScore,
+            isAce: evalRes?.isAce,
+            isTeamAce: evalRes?.isTeamAce,
+            isPerfect: evalRes?.isPerfect,
+            isClutch: evalRes?.isClutch,
+            isThrifty: evalRes?.isThrifty,
+            isFlawless: evalRes?.isPerfect,
+            roundOutcome: resolved?.outcome,
+            loadoutDiffCredits: evalRes?.loadoutDiffCredits,
           });
         }
       }
@@ -6813,6 +6893,11 @@ export class TacticalGameEngine {
         weaponCategory: getWeaponAnimCategory(bot.weaponId),
       });
     });
+
+    this.roundAccoladeTracker.reset([
+      { id: 'player', name: 'YOU', team: this.playerTeam },
+      ...this.actors.map((a) => ({ id: a.id, name: a.name, team: a.team })),
+    ]);
 
     this.generateSoloAllyWeaponRequests();
 
@@ -14372,6 +14457,15 @@ export class TacticalGameEngine {
           killer.ultPoints = Math.min(7, (killer.ultPoints ?? 0) + 1);
         }
       }
+      if (this.mode === 'tactical') {
+        this.roundAccoladeTracker.recordKill({
+          killerId: attackerId || null,
+          killerTeam: attackerTeam,
+          victimId: bot.id,
+          victimTeam: bot.team,
+          aliveIdsByTeam: this.getSoloAliveIdsByTeam(),
+        });
+      }
 
       // Award real assists to teammates who damaged this victim within the last 7s
       const nowMs = Date.now();
@@ -14676,6 +14770,15 @@ export class TacticalGameEngine {
         killer.kills += 1;
         killer.ultPoints = Math.min(7, (killer.ultPoints ?? 0) + 1);
       }
+      if (this.mode === 'tactical') {
+        this.roundAccoladeTracker.recordKill({
+          killerId: killer?.id ?? null,
+          killerTeam: attackerTeam,
+          victimId: 'player',
+          victimTeam: this.playerTeam,
+          aliveIdsByTeam: this.getSoloAliveIdsByTeam(),
+        });
+      }
       this.isScoped = false;
       this.isAds = false;
       this.scopeZoomLevel = 1;
@@ -14802,6 +14905,52 @@ export class TacticalGameEngine {
     }
   }
 
+  private getSoloAliveIdsByTeam(): Record<Team, string[]> {
+    const attackers: string[] = [];
+    const defenders: string[] = [];
+    if (this.playerAlive) {
+      if (this.playerTeam === 'attackers') attackers.push('player');
+      else defenders.push('player');
+    }
+    for (const a of this.actors) {
+      if (!a.alive) continue;
+      if (a.team === 'attackers') attackers.push(a.id);
+      else defenders.push(a.id);
+    }
+    return { attackers, defenders };
+  }
+
+  private collectSoloLoadoutEntries(): TeamLoadoutEntry[] {
+    const entries: TeamLoadoutEntry[] = [
+      {
+        id: 'player',
+        team: this.playerTeam,
+        loadoutValue: computeParticipantLoadoutValue({
+          primaryWeapon: this.primaryWeapon,
+          secondaryWeapon: this.secondaryWeapon,
+          shield: this.shield,
+          agentId: this.playerAgent,
+          abilities: this.abilities,
+        }),
+      },
+    ];
+    for (const b of this.actors) {
+      const utilCount = b.utility
+        ? b.utility.smoke + b.utility.flash + b.utility.recon + b.utility.delay
+        : 0;
+      entries.push({
+        id: b.id,
+        team: b.team,
+        loadoutValue: computeParticipantLoadoutValue({
+          activeWeapon: b.weaponId,
+          shield: b.shield,
+          botUtilityCharges: utilCount,
+        }),
+      });
+    }
+    return entries;
+  }
+
   private endSoloRound(winner: Team, reason: string) {
     if (this.phase === 'agentSelect' || this.phase === 'lobby' || this.phase === 'roundEnd' || this.phase === 'matchEnd') return;
     this.endIsoKillContractDuel();
@@ -14818,17 +14967,17 @@ export class TacticalGameEngine {
       this.attackersLossStreak += 1;
     }
 
-    // Evaluate Flawless (zero deaths on winning team) and Clutch (player won 1vN)
-    const winningTeamTotal =
-      (this.playerTeam === winner ? 1 : 0) +
-      this.actors.filter((b) => b.team === winner).length;
-    const winningTeamAlive =
-      (this.playerTeam === winner && this.playerAlive ? 1 : 0) +
-      this.actors.filter((b) => b.team === winner && b.alive).length;
-    const isFlawless = winningTeamTotal >= 2 && winningTeamAlive === winningTeamTotal;
-    const isClutch =
-      winner === this.playerTeam && this.playerAlive && this.playerEnteredClutchThisRound;
-    const isAce = winner === this.playerTeam && this.roundKillStreak >= 5;
+    // Evaluate all 7 official round outcomes (ACE, TEAM ACE, PERFECT, CLUTCH, THRIFTY, WON, LOST)
+    const evalResult = this.roundAccoladeTracker.evaluate({
+      winner,
+      aliveIdsByTeam: this.getSoloAliveIdsByTeam(),
+      fallbackLoadouts: this.collectSoloLoadoutEntries(),
+    });
+    const isAce = evalResult.isAce;
+    const isTeamAce = evalResult.isTeamAce;
+    const isPerfect = evalResult.isPerfect;
+    const isClutch = evalResult.isClutch;
+    const isThrifty = evalResult.isThrifty;
 
     if (!this.playerAlive) {
       this.primaryWeapon = null;
@@ -14842,11 +14991,45 @@ export class TacticalGameEngine {
     this.replayRecorder.recordEvent('roundEnd', reason, winner);
     this.replayRecorder.finalizeCurrentRoundIfValid();
 
+    const otEnabled = this.isOvertimeWinByTwoEnabled();
+    const reachedTarget =
+      this.attackersScore >= this.maxRoundsToWin || this.defendersScore >= this.maxRoundsToWin;
+    const soloMatchDecided = otEnabled
+      ? reachedTarget && Math.abs(this.attackersScore - this.defendersScore) >= 2
+      : reachedTarget;
+
+    const nextRound = this.roundNumber + 1;
+    const halftimeAfter = this.getEffectiveHalftimeRounds();
+    const enteringHalftime = nextRound === halftimeAfter + 1;
+    const enteringOvertime =
+      otEnabled &&
+      this.attackersScore >= this.maxRoundsToWin - 1 &&
+      this.defendersScore >= this.maxRoundsToWin - 1;
+    const enteringSuddenDeath =
+      !otEnabled &&
+      this.attackersScore === this.maxRoundsToWin - 1 &&
+      this.defendersScore === this.maxRoundsToWin - 1;
+
+    const nextRoundNotice = enteringHalftime
+      ? '次ラウンド：ハーフタイム攻守交代'
+      : enteringOvertime
+      ? '次ラウンド：オーバータイム (2本差決着 / ¤5,000)'
+      : enteringSuddenDeath
+      ? '次ラウンド：サドンデス (¤5,000)'
+      : undefined;
+
+    const resolvedBanner = resolveRoundBannerForViewer(
+      evalResult,
+      this.playerTeam,
+      reason,
+      nextRoundNotice
+    );
+
     const roundEventsSnapshot = [
       ...this.currentRoundEvents,
       {
         kind: 'roundEnd' as const,
-        description: `ラウンド ${this.roundNumber} 終了: ${reason} (${winner === 'attackers' ? 'ATK' : 'DEF'} 勝利)`,
+        description: `ラウンド ${this.roundNumber} 終了 [${resolvedBanner.title} / ${resolvedBanner.labelJa}]: ${reason} (${winner === 'attackers' ? 'ATK' : 'DEF'} 勝利)`,
       },
     ];
     this.matchRoundResults.push({
@@ -14862,8 +15045,13 @@ export class TacticalGameEngine {
       spikePlanted: this.currentRoundSpikePlanted,
       spikeDefused: this.currentRoundSpikeDefused,
       isAce,
+      isTeamAce,
+      isPerfect,
       isClutch,
-      isFlawless,
+      isThrifty,
+      isFlawless: isPerfect,
+      roundOutcome: resolvedBanner.outcome,
+      loadoutDiffCredits: evalResult.loadoutDiffCredits,
       events: roundEventsSnapshot,
     });
     const hudReason: HudRoundHistoryEntry['reason'] = reason.includes('解除')
@@ -14887,34 +15075,20 @@ export class TacticalGameEngine {
       spikePlanted: this.currentRoundSpikePlanted,
       spikeDefused: this.currentRoundSpikeDefused,
       isAce,
+      isTeamAce,
+      isPerfect,
       isClutch,
-      isFlawless,
+      isThrifty,
+      isFlawless: isPerfect,
+      roundOutcome: resolvedBanner.outcome,
+      loadoutDiffCredits: evalResult.loadoutDiffCredits,
       events: roundEventsSnapshot,
     });
-
-    const otEnabled = this.isOvertimeWinByTwoEnabled();
-    const reachedTarget =
-      this.attackersScore >= this.maxRoundsToWin || this.defendersScore >= this.maxRoundsToWin;
-    const soloMatchDecided = otEnabled
-      ? reachedTarget && Math.abs(this.attackersScore - this.defendersScore) >= 2
-      : reachedTarget;
 
     if (soloMatchDecided) {
       this.finishSoloMatch(winner);
       return;
     }
-
-    const nextRound = this.roundNumber + 1;
-    const halftimeAfter = this.getEffectiveHalftimeRounds();
-    const enteringHalftime = nextRound === halftimeAfter + 1;
-    const enteringOvertime =
-      otEnabled &&
-      this.attackersScore >= this.maxRoundsToWin - 1 &&
-      this.defendersScore >= this.maxRoundsToWin - 1;
-    const enteringSuddenDeath =
-      !otEnabled &&
-      this.attackersScore === this.maxRoundsToWin - 1 &&
-      this.defendersScore === this.maxRoundsToWin - 1;
 
     // Authentic VALORANT standard 5v5 economy (+3000 win, 1900 / 2400 / 2900 loss streak bonus)
     const applyStandardEconomy = (current: number, team: Team) => {
@@ -14941,38 +15115,23 @@ export class TacticalGameEngine {
       b.credits = applyStandardEconomy(b.credits, b.team);
     });
 
-    if (isClutch) {
+    if (resolvedBanner.outcome === 'ACE' || resolvedBanner.outcome === 'TEAM_ACE') {
+      audioEngine.playAceFanfare();
+    } else if (resolvedBanner.outcome === 'CLUTCH') {
       audioEngine.playClutchFanfare();
     } else {
       audioEngine.playRoundResult(winner === this.playerTeam);
     }
 
-    const roundBadge = isAce
-      ? 'ACE'
-      : isClutch
-      ? 'CLUTCH'
-      : isFlawless
-      ? 'FLAWLESS'
-      : undefined;
-
     this.roundBanner = {
       eventId: this.bannerEventSeq++,
-      title: isClutch
-        ? 'CLUTCH'
-        : isFlawless && winner === this.playerTeam
-        ? 'FLAWLESS'
-        : winner === this.playerTeam
-        ? 'ROUND WON'
-        : 'ROUND LOST',
-      subtitle: enteringHalftime
-        ? `${reason} — 次ラウンド：ハーフタイム攻守交代`
-        : enteringOvertime
-        ? `${reason} — 次ラウンド：オーバータイム (2本差決着 / ¤5,000)`
-        : enteringSuddenDeath
-        ? `${reason} — 次ラウンド：サドンデス (¤5,000)`
-        : reason,
-      badge: roundBadge,
-      tone: winner,
+      title: resolvedBanner.title,
+      labelJa: resolvedBanner.labelJa,
+      subtitle: resolvedBanner.subtitle,
+      outcome: resolvedBanner.outcome,
+      viewerWon: resolvedBanner.viewerWon,
+      badge: resolvedBanner.badge,
+      tone: resolvedBanner.tone,
     };
     this.roundBannerTimer = 3.8;
   }
@@ -15624,6 +15783,7 @@ export class TacticalGameEngine {
         this.phaseTimer -= dt;
         if (this.phaseTimer <= 0) {
           this.phase = 'combat';
+          this.roundAccoladeTracker.snapshotLoadouts(this.collectSoloLoadoutEntries());
           const combatNowSec = performance.now() * 0.001;
           this.teamBlackboards.attackers.roundCombatStartSec = combatNowSec;
           this.teamBlackboards.defenders.roundCombatStartSec = combatNowSec;
@@ -15664,7 +15824,12 @@ export class TacticalGameEngine {
             this.hp = 0;
             this.shield = 0;
             this.playerDeaths += 1;
+            this.currentRoundPlayerDied = true;
             this.damageFlash = 1.0;
+            this.roundAccoladeTracker.recordNonPlayerDeath({
+              victimTeam: this.playerTeam,
+              aliveIdsByTeam: this.getSoloAliveIdsByTeam(),
+            });
             this.pushKillFeed('SPIKE', 'attackers', 'YOU', this.playerTeam, 'spike', false);
           }
           for (const b of this.actors) {
@@ -15678,6 +15843,10 @@ export class TacticalGameEngine {
               b.deaths += 1;
               b.deathAnimTimer = 0.001;
               b.deathFallDir = Math.random() < 0.5 ? 1 : -1;
+              this.roundAccoladeTracker.recordNonPlayerDeath({
+                victimTeam: b.team,
+                aliveIdsByTeam: this.getSoloAliveIdsByTeam(),
+              });
               const spikeMarkerY = this.resolveSpikeGroundY(b.pos.x, b.pos.y, b.pos.z);
               const spikeMarkerHex =
                 b.team === this.playerTeam

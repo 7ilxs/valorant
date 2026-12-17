@@ -504,6 +504,12 @@ export interface PerfTelemetry {
   triangles: number;
   geometries: number;
   textures: number;
+  programs?: number;
+  estimatedTextureVramSavedMb?: number;
+  downscaledTextures?: number;
+  mergedStaticDrawCallsSaved?: number;
+  convertedLambertMaterials?: number;
+  dedupedMaterials?: number;
   activeLoads: number;
   cachedAssets: number;
   jsHeapUsedMb: number | null;
@@ -578,8 +584,13 @@ export interface RoundHistoryEntry {
   spikePlanted?: boolean;
   spikeDefused?: boolean;
   isAce?: boolean;
+  isTeamAce?: boolean;
+  isPerfect?: boolean;
   isClutch?: boolean;
+  isThrifty?: boolean;
   isFlawless?: boolean;
+  roundOutcome?: 'ACE' | 'TEAM_ACE' | 'PERFECT' | 'CLUTCH' | 'THRIFTY' | 'WON' | 'LOST';
+  loadoutDiffCredits?: number;
   events?: Array<{
     t?: number;
     kind: 'kill' | 'plant' | 'defuse' | 'roundEnd' | 'info';
@@ -795,8 +806,23 @@ export interface HudSnapshot {
   roundBanner: {
     eventId?: number;
     title: string;
+    labelJa?: string;
     subtitle: string;
-    badge?: 'CLUTCH' | 'FLAWLESS' | 'ACE' | 'MATCH POINT' | 'OVERTIME' | 'SIDE SWAP' | 'BUY PHASE' | 'ROUND START';
+    outcome?: 'ACE' | 'TEAM_ACE' | 'PERFECT' | 'CLUTCH' | 'THRIFTY' | 'WON' | 'LOST';
+    viewerWon?: boolean;
+    badge?:
+      | 'ACE'
+      | 'TEAM_ACE'
+      | 'TEAM ACE'
+      | 'PERFECT'
+      | 'CLUTCH'
+      | 'THRIFTY'
+      | 'FLAWLESS'
+      | 'MATCH POINT'
+      | 'OVERTIME'
+      | 'SIDE SWAP'
+      | 'BUY PHASE'
+      | 'ROUND START';
     tone: 'attackers' | 'defenders' | 'neutral';
   } | null;
 

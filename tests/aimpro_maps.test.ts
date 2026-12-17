@@ -1868,14 +1868,14 @@ describe('Full .glb Character & Weapon Replacement Pipeline (SkeletonUtils, Anim
         `Normalized character height should be ~1.75m, got ${height}`
       );
 
-      // Verify PBR texture color spaces and anisotropy=8 are preserved
+      // Verify PBR texture color spaces and capped anisotropy (<= 4) are preserved
       let verifiedPbr = false;
       cachedJett.scene.traverse((obj) => {
         if (obj instanceof THREE.SkinnedMesh && obj.material instanceof THREE.MeshStandardMaterial) {
           assert.equal(obj.material.map?.colorSpace, THREE.SRGBColorSpace);
           assert.equal(obj.material.emissiveMap?.colorSpace, THREE.SRGBColorSpace);
           assert.equal(obj.material.normalMap?.colorSpace, THREE.NoColorSpace);
-          assert.equal(obj.material.map?.anisotropy, 8);
+          assert.equal(obj.material.map?.anisotropy, 4);
           verifiedPbr = true;
         }
       });
@@ -2641,7 +2641,7 @@ describe('Matchmaking & 11-Map 3D Pool: Random Map Selection, Random Sides, PvP 
 });
 
 describe('Yuri (oishi) Custom 3D GLB with Baked Front + Back Textures', () => {
-  it('ships valid GLB 2.0 under 25 MiB with embedded front/back atlas texture, full UVs, and extractable 1st-person arms', () => {
+  it('ships valid GLB 2.0 under 25 MiB with embedded front/back atlas texture, full UVs, and extractable 1st-person arms', async () => {
     const spec = CUSTOM_GLB_AGENTS.oishi;
     assert.ok(spec, 'CUSTOM_GLB_AGENTS.oishi must be defined');
     assert.equal(spec.projTextureUrl, undefined, 'Stale old-mesh frontal projection must be removed');
@@ -2654,39 +2654,76 @@ describe('Yuri (oishi) Custom 3D GLB with Baked Front + Back Textures', () => {
     assert.ok(buf.byteLength < 25 * 1024 * 1024, 'oishi.glb must remain under Cloudflare Pages 25 MiB limit');
     assert.equal(buf.subarray(0, 4).toString('ascii'), 'glTF', 'Must have valid glTF binary magic');
 
-    const jsonLen = buf.readUInt32LE(12);
-    const gltf = JSON.parse(buf.subarray(20, 20 + jsonLen).toString('utf8'));
-    assert.ok(gltf.images?.length >= 1, 'GLB must embed baseColor texture image');
-    assert.equal(gltf.images[0].mimeType, 'image/jpeg');
-    const prim = gltf.meshes[0].primitives[0];
-    assert.notEqual(prim.attributes.TEXCOORD_0, undefined, 'GLB must include TEXCOORD_0 UVs');
+    const [{ NodeIO }, { ALL_EXTENSIONS }, { MeshoptDecoder }] = await Promise.all([
+      import('@gltf-transform/core'),
+      import('@gltf-transform/extensions'),
+      import('meshoptimizer'),
+    ]);
+    await MeshoptDecoder.ready;
+    const io = new NodeIO()
+      .registerExtensions(ALL_EXTENSIONS)
+      .registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
+    const doc = await io.read(glbPath);
+    const rootDoc = doc.getRoot();
+    const textures = rootDoc.listTextures();
+    assert.ok(textures.length >= 1, 'GLB must embed baseColor texture image');
+    assert.ok(
+      textures[0].getMimeType() === 'image/webp' || textures[0].getMimeType() === 'image/jpeg',
+      `Expected embedded WebP or JPEG texture, got ${textures[0].getMimeType()}`
+    );
 
-    const bin = buf.subarray(20 + jsonLen + 8);
-    const readAttr = (accIdx: number) => {
-      const acc = gltf.accessors[accIdx];
-      const bv = gltf.bufferViews[acc.bufferView];
-      const off = (bv.byteOffset || 0) + (acc.byteOffset || 0);
-      const comp = acc.type === 'VEC3' ? 3 : acc.type === 'VEC2' ? 2 : 1;
-      if (acc.componentType === 5126) return new Float32Array(bin.buffer, bin.byteOffset + off, acc.count * comp);
-      if (acc.componentType === 5123) return new Uint16Array(bin.buffer, bin.byteOffset + off, acc.count * comp);
-      return new Uint32Array(bin.buffer, bin.byteOffset + off, acc.count * comp);
-    };
+    const meshNode = rootDoc.listNodes().find((n) => n.getMesh() !== null);
+    assert.ok(meshNode, 'oishi.glb must contain a mesh node');
+    const prim = meshNode.getMesh()!.listPrimitives()[0];
+    const uvAcc = prim.getAttribute('TEXCOORD_0');
+    const posAcc = prim.getAttribute('POSITION');
+    const normAcc = prim.getAttribute('NORMAL');
+    const idxAcc = prim.getIndices();
+    assert.ok(uvAcc, 'GLB must include TEXCOORD_0 UVs');
+    assert.ok(posAcc && normAcc && idxAcc, 'GLB must include POSITION, NORMAL, and indices');
 
-    const uvs = readAttr(prim.attributes.TEXCOORD_0) as Float32Array;
+    const worldMat = new THREE.Matrix4().fromArray(meshNode.getWorldMatrix());
+    const normalMat = new THREE.Matrix3().getNormalMatrix(worldMat);
+
+    const vCount = posAcc.getCount();
+    const uvs = new Float32Array(vCount * 2);
+    const pos = new Float32Array(vCount * 3);
+    const norms = new Float32Array(vCount * 3);
+    const tmpUv: [number, number] = [0, 0];
+    const tmpV = new THREE.Vector3();
+    const tmpArr: [number, number, number] = [0, 0, 0];
     let frontUvVerts = 0;
     let backUvVerts = 0;
-    for (let i = 0; i < uvs.length; i += 2) {
-      if (uvs[i] < 0.5) frontUvVerts++;
+    for (let i = 0; i < vCount; i++) {
+      uvAcc.getElement(i, tmpUv);
+      uvs[i * 2] = tmpUv[0];
+      uvs[i * 2 + 1] = tmpUv[1];
+      if (tmpUv[0] < 0.5) frontUvVerts++;
       else backUvVerts++;
+
+      posAcc.getElement(i, tmpArr);
+      tmpV.set(tmpArr[0], tmpArr[1], tmpArr[2]).applyMatrix4(worldMat);
+      pos[i * 3] = tmpV.x;
+      pos[i * 3 + 1] = tmpV.y;
+      pos[i * 3 + 2] = tmpV.z;
+
+      normAcc.getElement(i, tmpArr);
+      tmpV.set(tmpArr[0], tmpArr[1], tmpArr[2]).applyMatrix3(normalMat).normalize();
+      norms[i * 3] = tmpV.x;
+      norms[i * 3 + 1] = tmpV.y;
+      norms[i * 3 + 2] = tmpV.z;
     }
     assert.ok(frontUvVerts > 3000, `Expected front-side UVs (<0.5), got ${frontUvVerts}`);
     assert.ok(backUvVerts > 3000, `Expected back-side UVs (>=0.5), got ${backUvVerts}`);
 
+    const idxRaw = idxAcc.getArray() as Uint16Array | Uint32Array;
+    const idx = idxRaw instanceof Uint32Array ? new Uint32Array(idxRaw) : new Uint16Array(idxRaw);
+
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(readAttr(prim.attributes.POSITION) as Float32Array, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(readAttr(prim.attributes.NORMAL) as Float32Array, 3));
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(norms, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    geo.setIndex(new THREE.BufferAttribute(readAttr(prim.indices) as Uint16Array, 1));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
     const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ roughness: 0.82, metalness: 0.02 }));
     const group = new THREE.Group();
     group.add(mesh);
@@ -2700,9 +2737,6 @@ describe('Yuri (oishi) Custom 3D GLB with Baked Front + Back Textures', () => {
     assert.ok(arms.right.geometry.getAttribute('uv'), 'Right arm must preserve UVs');
 
     // Verify BOTH hands are topologically detached from hips/cargo pants below Y=1.10 (fixes stretched pants)
-    const pos = readAttr(prim.attributes.POSITION) as Float32Array;
-    const idx = readAttr(prim.indices) as Uint16Array | Uint32Array;
-    const vCount = pos.length / 3;
     const adj: number[][] = Array.from({ length: vCount }, () => []);
     for (let t = 0; t < idx.length; t += 3) {
       const a = idx[t], b = idx[t + 1], c = idx[t + 2];

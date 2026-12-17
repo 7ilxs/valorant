@@ -1,8 +1,13 @@
 import * as THREE from 'three';
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createConfiguredGltfLoaderAsync } from './gltfLoaderFactory';
+import { optimizeTextureInPlace } from './textureOptimizer';
+import {
+  freezeStaticMapSubtree,
+  getGeometryAttributeSignature,
+  optimizeStaticMapMaterials,
+  recordStaticOptimizationMetrics,
+} from './staticMeshOptimizer';
 import { MapId } from './types';
 import {
   VALTRAINER_MAP_CATALOG,
@@ -3653,12 +3658,12 @@ function configureHighQualityTexture(
   isColorTexture: boolean
 ): void {
   if (!tex) return;
-  tex.colorSpace = isColorTexture ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  tex.anisotropy = Math.max(1, maxAniso);
-  tex.generateMipmaps = true;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.needsUpdate = true;
+  optimizeTextureInPlace(tex, {
+    role: 'map',
+    nameOrUrl: tex.name || '',
+    isColorTexture,
+    maxAnisotropy: Math.min(4, Math.max(1, maxAniso)),
+  });
 }
 
 /**
@@ -4357,10 +4362,36 @@ function buildInstancedSceneGroup(
 
   const tmpSingleBox = new THREE.Box3();
   const tmpSingleCenter = new THREE.Vector3();
+  const unmergeableSingles: Array<{
+    item: SingleStaticEntry;
+    mat: THREE.Material;
+    collidable: boolean;
+    castShadow: boolean;
+  }> = [];
 
   buckets.forEach(({ geo, mat, matrices, castShadow, collidable, hasNegativeScale }) => {
     if (matrices.length === 1) {
       const m0 = matrices[0];
+      const hasMorphTargets = Boolean(
+        geo.morphAttributes && Object.keys(geo.morphAttributes).length > 0
+      );
+      // Strict anti-corruption guards: never merge negative-scale mirrored meshes (det < 0)
+      // or morph-target geometries into static batches.
+      if (hasNegativeScale || hasMorphTargets) {
+        recordStaticOptimizationMetrics(
+          hasNegativeScale
+            ? { skippedMirroredMeshes: 1 }
+            : { skippedDynamicOrSpecialMeshes: 1 }
+        );
+        unmergeableSingles.push({
+          item: { geo, worldMat: m0, hasNegativeScale },
+          mat,
+          collidable,
+          castShadow,
+        });
+        return;
+      }
+
       let cx = m0.elements[12];
       let cz = m0.elements[14];
       if (geo.boundingBox) {
@@ -4369,14 +4400,15 @@ function buildInstancedSceneGroup(
         cx = tmpSingleCenter.x;
         cz = tmpSingleCenter.z;
       }
-      const mergeBase = `${mat.uuid}_${collidable ? 'c' : 'n'}_${castShadow ? 's' : '0'}`;
+      const attrSig = getGeometryAttributeSignature(geo);
+      const mergeBase = `${mat.uuid}_${collidable ? 'c' : 'n'}_${castShadow ? 's' : '0'}_${attrSig}`;
       const mergeKey = buildSpatialChunkKey(mergeBase, cx, cz, 28);
       let mb = staticMergeBuckets.get(mergeKey);
       if (!mb) {
         mb = { mat, collidable, castShadow, items: [] };
         staticMergeBuckets.set(mergeKey, mb);
       }
-      mb.items.push({ geo, worldMat: m0, hasNegativeScale });
+      mb.items.push({ geo, worldMat: m0, hasNegativeScale: false });
     } else {
       const im = new THREE.InstancedMesh(geo, mat, matrices.length);
       for (let i = 0; i < matrices.length; i++) {
@@ -4545,7 +4577,13 @@ function buildInstancedSceneGroup(
     return raw;
   };
 
+  for (const entry of unmergeableSingles) {
+    addFallbackSingleMesh(entry.item, entry.mat, entry.collidable, entry.castShadow);
+  }
+
   const MAX_MERGED_VERTS = 60000;
+  let mergedSourceTotal = 0;
+  let mergedOutputTotal = 0;
 
   staticMergeBuckets.forEach(({ mat, collidable, castShadow, items }) => {
     if (items.length === 1) {
@@ -4580,6 +4618,8 @@ function buildInstancedSceneGroup(
           mesh.receiveShadow = !isSoftwareGl;
           mesh.castShadow = !isSoftwareGl && castShadow;
           outGroup.add(mesh);
+          mergedSourceTotal += batchItems.length;
+          mergedOutputTotal += 1;
         } else {
           for (const it of batchItems) {
             addFallbackSingleMesh(it, mat, collidable, castShadow);
@@ -4614,6 +4654,19 @@ function buildInstancedSceneGroup(
     }
     flushBatch();
   });
+
+  if (mergedSourceTotal > mergedOutputTotal) {
+    recordStaticOptimizationMetrics({
+      mergedSourceMeshes: mergedSourceTotal,
+      mergedOutputMeshes: mergedOutputTotal,
+      drawCallsSaved: mergedSourceTotal - mergedOutputTotal,
+    });
+  }
+
+  // Convert qualifying pure-matte non-metallic albedo/solid static materials to MeshLambertMaterial
+  // (strictly preserving PBR materials with normal/roughness/metalness/ao maps and metals/glass)
+  optimizeStaticMapMaterials(outGroup, { disposeReplaced: true });
+  freezeStaticMapSubtree(outGroup);
 
   outGroup.updateMatrixWorld(true);
   return outGroup;
@@ -5022,13 +5075,8 @@ function createDriveBuyBarriersGroup(
   return barriersGroup;
 }
 
-function createGltfLoader(): { loader: GLTFLoader; draco: DRACOLoader } {
-  const loader = new GLTFLoader();
-  const draco = new DRACOLoader();
-  draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
-  loader.setDRACOLoader(draco);
-  loader.setMeshoptDecoder(MeshoptDecoder);
-  return { loader, draco };
+function createGltfLoaderAsync() {
+  return createConfiguredGltfLoaderAsync();
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -5208,7 +5256,7 @@ export async function loadDriveMapArena(
   onProgress?: (status: string, percent: number) => void
 ): Promise<DriveMapLoadResult> {
   const mapId = resolveAimProMapId(String(rawMapId)) ?? String(rawMapId).toLowerCase().trim();
-  let draco: DRACOLoader | null = null;
+  let disposeLoader: (() => void) | null = null;
   let progressPollTimer: number | null = null;
   const metaUrl = withBaseUrl(`models/maps/drive_${mapId}.meta.json`);
   let activeUrl = metaUrl;
@@ -5335,9 +5383,8 @@ export async function loadDriveMapArena(
     }
 
     onProgress?.(`DRACO / Meshopt デコード＆ワールド行列確定中...`, 80);
-    await MeshoptDecoder.ready;
-    const created = createGltfLoader();
-    draco = created.draco;
+    const created = await createGltfLoaderAsync();
+    disposeLoader = created.dispose;
     const baseDir = glbUrl.slice(0, glbUrl.lastIndexOf('/') + 1);
     const gltf = await created.loader.parseAsync(buffer, baseDir);
 
@@ -5481,7 +5528,7 @@ export async function loadDriveMapArena(
       window.clearInterval(progressPollTimer);
       progressPollTimer = null;
     }
-    draco?.dispose();
+    disposeLoader?.();
   }
 }
 
@@ -5496,12 +5543,12 @@ export async function buildCustomGlbCombatArena(
   maxAniso: number,
   isSoftwareGl: boolean
 ): Promise<DriveMapArena> {
-  const { loader, draco } = createGltfLoader();
+  const { loader, dispose: disposeLoader } = await createGltfLoaderAsync();
   let gltf;
   try {
     gltf = await loader.parseAsync(buffer, '');
   } finally {
-    draco.dispose();
+    disposeLoader();
   }
   // Finalize all Blender Empty/parent transforms first, guard against double Z-up -> Y-up rotation,
   // and normalize scale & floor grounding on an outer wrapper (never overwriting gltf.scene's root transform!)

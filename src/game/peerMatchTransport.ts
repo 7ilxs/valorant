@@ -27,6 +27,12 @@ import type {
   RoomSnapshot,
   ServerToClientMessage,
 } from './netTypes';
+import {
+  computeParticipantLoadoutValue,
+  ROUND_OUTCOME_META,
+  RoundAccoladeTracker,
+  TeamLoadoutEntry,
+} from './roundAccolades';
 import { getSupabaseClient } from './supabaseConfig';
 import {
   isRankedQueueType,
@@ -194,11 +200,7 @@ interface HostRoomState {
   spikeFuseRemaining: number;
   spikeHalfDefused: boolean;
   spikeCarrierId: string | null;
-  roundBanner: {
-    title: string;
-    subtitle: string;
-    tone: 'attackers' | 'defenders' | 'neutral';
-  } | null;
+  roundBanner: RoomSnapshot['roundBanner'];
   players: Map<string, NetPlayerState>;
   botBrains: Map<string, HostBotBrain>;
   killFeed: KillFeedEntry[];
@@ -568,6 +570,7 @@ export class PeerMatchTransport {
   private guestWelcomed = false;
   private manualBotSeq = 1;
   private hostSoundSystem = new BotSoundSystem();
+  private hostRoundAccoladeTracker = new RoundAccoladeTracker();
   private hostBlackboards: Record<Team, TeamTacticalBlackboard> = {
     attackers: createInitialTeamBlackboard(2, 0),
     defenders: createInitialTeamBlackboard(2, 0),
@@ -2014,7 +2017,51 @@ export class PeerMatchTransport {
       }
     });
 
+    this.hostRoundAccoladeTracker.reset(
+      Array.from(r.players.values())
+        .filter((p) => p.role === 'player')
+        .map((p) => ({ id: p.id, name: p.name, team: p.team }))
+    );
+
     this.broadcastSnapshot();
+  }
+
+  private getHostAliveIdsByTeam(): Record<Team, string[]> {
+    const attackers: string[] = [];
+    const defenders: string[] = [];
+    const r = this.hostState;
+    if (!r) return { attackers, defenders };
+    r.players.forEach((p) => {
+      if (p.role !== 'player' || !p.alive) return;
+      if (p.team === 'attackers') attackers.push(p.id);
+      else defenders.push(p.id);
+    });
+    return { attackers, defenders };
+  }
+
+  private collectHostLoadoutEntries(): TeamLoadoutEntry[] {
+    const r = this.hostState;
+    if (!r) return [];
+    const entries: TeamLoadoutEntry[] = [];
+    r.players.forEach((p) => {
+      if (p.role !== 'player') return;
+      const brain = r.botBrains.get(p.id);
+      const utilCount = brain?.utility
+        ? brain.utility.smoke + brain.utility.flash + brain.utility.recon + brain.utility.delay
+        : 0;
+      entries.push({
+        id: p.id,
+        team: p.team,
+        loadoutValue: computeParticipantLoadoutValue({
+          primaryWeapon: p.primaryWeapon,
+          secondaryWeapon: p.secondaryWeapon,
+          activeWeapon: p.weaponId,
+          shield: p.shield,
+          botUtilityCharges: p.isBot ? utilCount : 0,
+        }),
+      });
+    });
+    return entries;
   }
 
   private finishRound(winner: Team, reason: string): void {
@@ -2022,6 +2069,12 @@ export class PeerMatchTransport {
     if (!r || r.phase === 'roundEnd' || r.phase === 'matchEnd') return;
     if (winner === 'attackers') r.attackersScore += 1;
     else r.defendersScore += 1;
+
+    const roundEvaluation = this.hostRoundAccoladeTracker.evaluate({
+      winner,
+      aliveIdsByTeam: this.getHostAliveIdsByTeam(),
+      fallbackLoadouts: this.collectHostLoadoutEntries(),
+    });
 
     // Economy payout & save bot survival state for next-round weapon carryover
     r.players.forEach((p) => {
@@ -2050,6 +2103,8 @@ export class PeerMatchTransport {
         title: winner === 'attackers' ? 'ATTACKERS VICTORY' : 'DEFENDERS VICTORY',
         subtitle: `${r.attackersScore} - ${r.defendersScore} · ${reason}`,
         tone: winner,
+        reason,
+        roundEvaluation,
       };
     } else {
       r.phase = 'roundEnd';
@@ -2059,10 +2114,19 @@ export class PeerMatchTransport {
         r.customConfig.overtimeWinByTwo &&
         r.attackersScore >= otThreshold &&
         r.defendersScore >= otThreshold;
+      const topAccolade = roundEvaluation.winningTeamAccolades[0];
+      const nextRoundNotice = isOvertimeNext ? 'オーバータイム継続' : undefined;
       r.roundBanner = {
-        title: winner === 'attackers' ? 'ATTACKERS WIN' : 'DEFENDERS WIN',
-        subtitle: isOvertimeNext ? `${reason} · オーバータイム継続` : reason,
+        title: topAccolade
+          ? ROUND_OUTCOME_META[topAccolade].title
+          : winner === 'attackers'
+          ? 'ATTACKERS WON'
+          : 'DEFENDERS WON',
+        subtitle: nextRoundNotice ? `${reason} · ${nextRoundNotice}` : reason,
         tone: winner,
+        reason,
+        nextRoundNotice,
+        roundEvaluation,
       };
     }
     this.broadcastSnapshot();
@@ -2140,6 +2204,15 @@ export class PeerMatchTransport {
       victim.alive = false;
       victim.deaths += 1;
       attacker.kills += 1;
+      if (!isDm) {
+        this.hostRoundAccoladeTracker.recordKill({
+          killerId: attacker.id,
+          killerTeam: attacker.team,
+          victimId: victim.id,
+          victimTeam: victim.team,
+          aliveIdsByTeam: this.getHostAliveIdsByTeam(),
+        });
+      }
       attacker.credits = r.customConfig.infiniteCredits && !attacker.isBot
         ? 9000
         : Math.min(9000, attacker.credits + 200);
@@ -3008,6 +3081,7 @@ export class PeerMatchTransport {
       r.phaseTimer -= dt;
       if (r.phaseTimer <= 0) {
         r.phase = 'combat';
+        this.hostRoundAccoladeTracker.snapshotLoadouts(this.collectHostLoadoutEntries());
         r.phaseTimer = r.customConfig.roundTimeSec || 95;
         r.roundBanner = null;
         this.broadcastSnapshot();
@@ -3028,6 +3102,10 @@ export class PeerMatchTransport {
                 p.hp = 0;
                 p.shield = 0;
                 p.deaths += 1;
+                this.hostRoundAccoladeTracker.recordNonPlayerDeath({
+                  victimTeam: p.team,
+                  aliveIdsByTeam: this.getHostAliveIdsByTeam(),
+                });
                 const kf: KillFeedEntry = {
                   id: now * 100 + Math.floor(Math.random() * 100),
                   killerName: 'SPIKE',

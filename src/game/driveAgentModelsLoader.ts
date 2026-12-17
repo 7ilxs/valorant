@@ -3,6 +3,8 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { AgentId } from './types';
 import { AGENT_IDS } from './agentsData';
 import { getDriveAccessToken, googleSignInForDrive } from './driveTerrainLoader';
+import { optimizeTextureInPlace } from './textureOptimizer';
+import { recordStaticOptimizationMetrics } from './staticMeshOptimizer';
 
 export const DRIVE_CUSTOM_MODELS_FOLDER_ID = '1EF7NxU5cV86oSHhLKCf3OMxJ7TSjxZNt';
 export const DRIVE_CUSTOM_MODELS_FOLDER_URL =
@@ -160,19 +162,36 @@ function classifyImageRole(name: string): DriveTextureRole {
   return 'other';
 }
 
+const driveUrlTextureCache = new Map<string, THREE.Texture>();
+
 function makeTextureFromUrl(url: string, isSrgb: boolean, flipY: boolean): THREE.Texture {
+  const cacheKey = `${url}|${isSrgb ? 'srgb' : 'lin'}|${flipY ? 1 : 0}`;
+  const cached = driveUrlTextureCache.get(cacheKey);
+  if (cached) return cached;
+
   const tex = new THREE.Texture();
+  tex.name = url;
   tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   tex.flipY = flipY;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 8;
+  tex.anisotropy = 4;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.userData.sharedCache = true;
+  driveUrlTextureCache.set(cacheKey, tex);
 
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
     tex.image = img;
-    tex.needsUpdate = true;
+    optimizeTextureInPlace(tex, {
+      role: isSrgb ? 'char_body' : 'char_data',
+      nameOrUrl: url,
+      isColorTexture: isSrgb,
+      maxAnisotropy: 4,
+    });
   };
   img.src = url;
   return tex;
@@ -264,6 +283,66 @@ function normalizeCharacterGroup(rawObj: THREE.Object3D): {
 
   let triangleCount = 0;
   let hasSkinnedMesh = false;
+  // Shared material cache per model prevents redundant material clones & duplicate shader programs
+  const upgradedMatCache = new Map<THREE.Material, THREE.MeshStandardMaterial>();
+  let sharedFallbackMat: THREE.MeshStandardMaterial | null = null;
+
+  const upgradeMat = (m: THREE.Material): THREE.MeshStandardMaterial => {
+    const cached = upgradedMatCache.get(m);
+    if (cached) {
+      recordStaticOptimizationMetrics({ dedupedMaterialsCount: 1 });
+      return cached;
+    }
+    const std =
+      m instanceof THREE.MeshStandardMaterial
+        ? m.clone()
+        : new THREE.MeshStandardMaterial({
+            name: m.name,
+            color: 0xffffff,
+            map: (m as THREE.MeshBasicMaterial).map || null,
+          });
+    std.side = THREE.DoubleSide;
+    std.color.setHex(0xffffff);
+    std.userData.isCharacterMaterial = true;
+    const matHint = std.name || m.name || '';
+    if (std.map) {
+      optimizeTextureInPlace(std.map, {
+        role: 'char_body',
+        nameOrUrl: `${matHint} ${std.map.name || ''}`,
+        isColorTexture: true,
+        maxAnisotropy: 4,
+      });
+    }
+    if (std.emissiveMap) {
+      optimizeTextureInPlace(std.emissiveMap, {
+        role: 'char_body',
+        nameOrUrl: `${matHint} ${std.emissiveMap.name || ''}`,
+        isColorTexture: true,
+        maxAnisotropy: 4,
+      });
+    }
+    for (const dm of [std.normalMap, std.roughnessMap, std.metalnessMap, std.aoMap]) {
+      if (dm) {
+        optimizeTextureInPlace(dm, {
+          role: 'char_data',
+          nameOrUrl: `${matHint} ${dm.name || ''} normal`,
+          isColorTexture: false,
+          maxAnisotropy: 4,
+        });
+      }
+    }
+    if (!std.roughnessMap) {
+      std.roughness = Math.max(0.55, Math.min(0.92, std.roughness || 0.78));
+    }
+    if (!std.metalnessMap) {
+      std.metalness = Math.min(0.25, std.metalness || 0.05);
+    }
+    std.envMapIntensity = 0.56;
+    std.needsUpdate = true;
+    upgradedMatCache.set(m, std);
+    return std;
+  };
+
   rawObj.traverse((child) => {
     if (child instanceof THREE.Mesh) {
       if ((child as THREE.SkinnedMesh).isSkinnedMesh) {
@@ -280,58 +359,23 @@ function normalizeCharacterGroup(rawObj: THREE.Object3D): {
           ? Math.floor(geo.index.count / 3)
           : Math.floor((geo.attributes.position?.count || 0) / 3);
       }
-      // Ensure clean non-metallic Sketchfab-like double-sided standard materials
-      const upgradeMat = (m: THREE.Material): THREE.MeshStandardMaterial => {
-        const std =
-          m instanceof THREE.MeshStandardMaterial
-            ? m.clone()
-            : new THREE.MeshStandardMaterial({
-                name: m.name,
-                color: 0xffffff,
-                map: (m as THREE.MeshBasicMaterial).map || null,
-              });
-        std.side = THREE.DoubleSide;
-        std.color.setHex(0xffffff);
-        if (std.map) {
-          std.map.colorSpace = THREE.SRGBColorSpace;
-          std.map.anisotropy = Math.max(std.map.anisotropy || 1, 8);
-          std.map.needsUpdate = true;
-        }
-        if (std.emissiveMap) {
-          std.emissiveMap.colorSpace = THREE.SRGBColorSpace;
-          std.emissiveMap.anisotropy = Math.max(std.emissiveMap.anisotropy || 1, 8);
-          std.emissiveMap.needsUpdate = true;
-        }
-        for (const dm of [std.normalMap, std.roughnessMap, std.metalnessMap, std.aoMap]) {
-          if (dm) {
-            dm.colorSpace = THREE.NoColorSpace;
-            dm.anisotropy = Math.max(dm.anisotropy || 1, 8);
-            dm.needsUpdate = true;
-          }
-        }
-        if (!std.roughnessMap) {
-          std.roughness = Math.max(0.55, Math.min(0.92, std.roughness || 0.78));
-        }
-        if (!std.metalnessMap) {
-          std.metalness = Math.min(0.25, std.metalness || 0.05);
-        }
-        std.envMapIntensity = 0.56;
-        std.needsUpdate = true;
-        return std;
-      };
 
       if (Array.isArray(child.material)) {
         child.material = child.material.map(upgradeMat);
       } else if (child.material) {
         child.material = upgradeMat(child.material);
       } else {
-        child.material = new THREE.MeshStandardMaterial({
-          color: 0xe2e8f0,
-          roughness: 0.78,
-          metalness: 0.05,
-          side: THREE.DoubleSide,
-          envMapIntensity: 0.34,
-        });
+        if (!sharedFallbackMat) {
+          sharedFallbackMat = new THREE.MeshStandardMaterial({
+            color: 0xe2e8f0,
+            roughness: 0.78,
+            metalness: 0.05,
+            side: THREE.DoubleSide,
+            envMapIntensity: 0.34,
+          });
+          sharedFallbackMat.userData.isCharacterMaterial = true;
+        }
+        child.material = sharedFallbackMat;
       }
     }
   });
@@ -430,14 +474,14 @@ async function parseModelBuffer(
   ext: string
 ): Promise<{ object: THREE.Object3D; flipY: boolean; animations: THREE.AnimationClip[] }> {
   if (ext === 'glb' || ext === 'gltf' || ext === 'vrm') {
-    const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
-    const loader = new GLTFLoader();
-    const gltf = await new Promise<{ scene: THREE.Group; animations?: THREE.AnimationClip[] }>(
-      (resolve, reject) => {
-        loader.parse(buffer, '', resolve, reject);
-      }
-    );
-    return { object: gltf.scene, flipY: false, animations: gltf.animations ?? [] };
+    const { createConfiguredGltfLoaderAsync } = await import('./gltfLoaderFactory');
+    const { loader, dispose: disposeLoader } = await createConfiguredGltfLoaderAsync();
+    try {
+      const gltf = await loader.parseAsync(buffer, '');
+      return { object: gltf.scene, flipY: false, animations: gltf.animations ?? [] };
+    } finally {
+      disposeLoader();
+    }
   }
   if (ext === 'fbx') {
     const { FBXLoader } = await import('three/addons/loaders/FBXLoader.js');

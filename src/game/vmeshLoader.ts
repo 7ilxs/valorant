@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { assetManager, AssetPriority, resolvePublicAssetUrl } from './assetManager';
+import { optimizeTextureInPlace } from './textureOptimizer';
 
 export interface VmeshData {
   fullGeometry: THREE.BufferGeometry;
@@ -90,40 +91,60 @@ export const WEAPON_TARGET_LENGTH_M: Record<string, number> = {
   odin: 1.00,
 };
 
-function applyPbrTextureDefaults(mat: THREE.Material, anisotropy = 8): void {
+function applyPbrTextureDefaults(
+  mat: THREE.Material,
+  anisotropy = 4,
+  isWeapon = false
+): void {
+  const colorRole = isWeapon ? 'weapon_albedo' : 'char_body';
+  const dataRole = isWeapon ? 'weapon_data' : 'char_data';
+  const boundedAniso = Math.min(4, Math.max(1, anisotropy));
+
   if (
     mat instanceof THREE.MeshStandardMaterial ||
     mat instanceof THREE.MeshPhysicalMaterial
   ) {
     if (mat.map) {
-      mat.map.colorSpace = THREE.SRGBColorSpace;
-      mat.map.anisotropy = Math.max(mat.map.anisotropy || 1, anisotropy);
+      optimizeTextureInPlace(mat.map, {
+        role: colorRole,
+        nameOrUrl: `${mat.name || ''} ${mat.map.name || ''}`,
+        isColorTexture: true,
+        maxAnisotropy: boundedAniso,
+      });
       mat.map.userData.sharedCache = true;
-      mat.map.needsUpdate = true;
     }
     if (mat.emissiveMap) {
-      mat.emissiveMap.colorSpace = THREE.SRGBColorSpace;
-      mat.emissiveMap.anisotropy = Math.max(mat.emissiveMap.anisotropy || 1, anisotropy);
+      optimizeTextureInPlace(mat.emissiveMap, {
+        role: colorRole,
+        nameOrUrl: `${mat.name || ''} ${mat.emissiveMap.name || ''}`,
+        isColorTexture: true,
+        maxAnisotropy: boundedAniso,
+      });
       mat.emissiveMap.userData.sharedCache = true;
-      mat.emissiveMap.needsUpdate = true;
     }
     const dataMaps = [mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.aoMap];
     for (const dm of dataMaps) {
       if (dm) {
-        dm.colorSpace = THREE.NoColorSpace;
-        dm.anisotropy = Math.max(dm.anisotropy || 1, anisotropy);
+        optimizeTextureInPlace(dm, {
+          role: dataRole,
+          nameOrUrl: `${mat.name || ''} ${dm.name || ''} normal`,
+          isColorTexture: false,
+          maxAnisotropy: boundedAniso,
+        });
         dm.userData.sharedCache = true;
-        dm.needsUpdate = true;
       }
     }
     if (!Number.isFinite(mat.envMapIntensity) || mat.envMapIntensity < 0.1) {
       mat.envMapIntensity = 0.86;
     }
   } else if (mat instanceof THREE.MeshBasicMaterial && mat.map) {
-    mat.map.colorSpace = THREE.SRGBColorSpace;
-    mat.map.anisotropy = Math.max(mat.map.anisotropy || 1, anisotropy);
+    optimizeTextureInPlace(mat.map, {
+      role: colorRole,
+      nameOrUrl: `${mat.name || ''} ${mat.map.name || ''}`,
+      isColorTexture: true,
+      maxAnisotropy: boundedAniso,
+    });
     mat.map.userData.sharedCache = true;
-    mat.map.needsUpdate = true;
   }
 }
 
@@ -989,19 +1010,14 @@ export function loadOptionalAgentGlb(
         return null;
       }
 
-      const [{ GLTFLoader }, { DRACOLoader }, { MeshoptDecoder }] = await Promise.all([
-        import('three/addons/loaders/GLTFLoader.js'),
-        import('three/addons/loaders/DRACOLoader.js'),
-        import('three/addons/libs/meshopt_decoder.module.js'),
-      ]);
+      const { createConfiguredGltfLoaderAsync } = await import('./gltfLoaderFactory');
       if (taskSignal.aborted) return null;
 
-      await MeshoptDecoder.ready;
-      const loader = new GLTFLoader();
-      const draco = new DRACOLoader();
-      draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
-      loader.setDRACOLoader(draco);
-      loader.setMeshoptDecoder(MeshoptDecoder);
+      const { loader, dispose: disposeLoader } = await createConfiguredGltfLoaderAsync();
+      if (taskSignal.aborted) {
+        disposeLoader();
+        return null;
+      }
 
       try {
         const gltf = await loader.parseAsync(buf, '');
@@ -1021,7 +1037,7 @@ export function loadOptionalAgentGlb(
         agentGlbUnavailable.add(slug);
         return null;
       } finally {
-        draco.dispose();
+        disposeLoader();
       }
     },
   });
@@ -1336,20 +1352,17 @@ export function loadWeaponGlb(
         return null;
       }
 
-      const [{ GLTFLoader }, { DRACOLoader }, { MeshoptDecoder }, metadata] = await Promise.all([
-        import('three/addons/loaders/GLTFLoader.js'),
-        import('three/addons/loaders/DRACOLoader.js'),
-        import('three/addons/libs/meshopt_decoder.module.js'),
+      const [{ createConfiguredGltfLoaderAsync }, metadata] = await Promise.all([
+        import('./gltfLoaderFactory'),
         loadOptionalWeaponGlbMetadata(resolvedSlug, taskSignal),
       ]);
       if (taskSignal.aborted) return null;
 
-      await MeshoptDecoder.ready;
-      const loader = new GLTFLoader();
-      const draco = new DRACOLoader();
-      draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
-      loader.setDRACOLoader(draco);
-      loader.setMeshoptDecoder(MeshoptDecoder);
+      const { loader, dispose: disposeLoader } = await createConfiguredGltfLoaderAsync();
+      if (taskSignal.aborted) {
+        disposeLoader();
+        return null;
+      }
 
       try {
         const gltf = await loader.parseAsync(buf, '');
@@ -1373,7 +1386,7 @@ export function loadWeaponGlb(
         weaponGlbUnavailable.add(resolvedSlug);
         return null;
       } finally {
-        draco.dispose();
+        disposeLoader();
       }
     },
   });

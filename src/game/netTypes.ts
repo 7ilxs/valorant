@@ -92,6 +92,27 @@ export interface RoomSnapshot {
     title: string;
     subtitle: string;
     tone: 'attackers' | 'defenders' | 'neutral';
+    reason?: string;
+    nextRoundNotice?: string;
+    roundEvaluation?: {
+      winner: Team;
+      loser: Team;
+      isAce: boolean;
+      acePlayerId: string | null;
+      acePlayerName: string | null;
+      aceTeam: Team | null;
+      isTeamAce: boolean;
+      isPerfect: boolean;
+      isClutch: boolean;
+      clutchPlayerId: string | null;
+      clutchPlayerName: string | null;
+      clutchEnemyCount: number;
+      isThrifty: boolean;
+      winningTeamAvgLoadout: number;
+      losingTeamAvgLoadout: number;
+      loadoutDiffCredits: number;
+      winningTeamAccolades: Array<'ACE' | 'TEAM_ACE' | 'PERFECT' | 'CLUTCH' | 'THRIFTY'>;
+    };
   } | null;
   visibility?: 'open' | 'closed';
   loadingHold?: boolean;
