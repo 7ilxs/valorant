@@ -1108,7 +1108,10 @@ export default function App() {
       }
 
       if (
-        e.code === 'KeyN' &&
+        kb.fullMap &&
+        e.code === kb.fullMap &&
+        e.code !== kb.equipSpike &&
+        e.code !== kb.dropWeapon &&
         hasStarted &&
         !menuOpen &&
         !inLobby &&
@@ -1131,8 +1134,10 @@ export default function App() {
 
       // Ping Wheel moved to KeyV so default [G] Drop Weapon works cleanly without opening Ping Wheel
       if (
-        e.code === 'KeyV' &&
+        kb.ping &&
+        e.code === kb.ping &&
         e.code !== kb.dropWeapon &&
+        e.code !== kb.equipSpike &&
         hasStarted &&
         !menuOpen &&
         !inLobby &&
@@ -1156,6 +1161,8 @@ export default function App() {
 
       if (
         e.code === 'KeyT' &&
+        e.code !== kb.equipSpike &&
+        e.code !== kb.dropWeapon &&
         hasStarted &&
         !menuOpen &&
         !inLobby &&

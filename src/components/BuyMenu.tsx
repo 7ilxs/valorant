@@ -75,7 +75,7 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
 
   const [inspect, setInspect] = useState<InspectTarget>(() => ({
     kind: 'weapon',
-    id: hud.primaryWeapon || hud.secondaryWeapon || 'vandal',
+    id: hud.primaryWeapon || (hud.hasSecondaryWeapon !== false ? hud.secondaryWeapon : null) || 'vandal',
   }));
   const [statusNotice, setStatusNotice] = useState<{ text: string; tone: 'info' | 'ok' | 'error' }>({
     text: isDm
@@ -175,7 +175,9 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
 
   const renderWeaponCard = (wId: WeaponId, heightClass = 'h-[68px]') => {
     const w = WEAPONS[wId];
-    const owned = hud.primaryWeapon === wId || hud.secondaryWeapon === wId;
+    const owned =
+      hud.primaryWeapon === wId ||
+      (hud.hasSecondaryWeapon !== false && hud.secondaryWeapon === wId);
     const refundable = owned && isWeaponRefundable(wId);
     const cost = isFreeBuy ? 0 : w.cost;
     const affordable = canBuy && hud.credits >= cost;
@@ -362,12 +364,16 @@ const BuyMenuInner: React.FC<BuyMenuProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-2 border border-white/10 bg-white/[0.04] px-2.5 py-1">
-                <OfficialWeaponIcon
-                  weaponId={hud.secondaryWeapon}
-                  variant="display"
-                  invertToWhite
-                  className="h-4 w-auto max-w-[46px] text-white"
-                />
+                {hud.hasSecondaryWeapon !== false ? (
+                  <OfficialWeaponIcon
+                    weaponId={hud.secondaryWeapon}
+                    variant="display"
+                    invertToWhite
+                    className="h-4 w-auto max-w-[46px] text-white"
+                  />
+                ) : (
+                  <span className="font-mono text-[10px] text-white/35">—</span>
+                )}
                 {hud.primaryWeapon && (
                   <>
                     <span className="text-white/25">|</span>
@@ -1047,6 +1053,7 @@ export const BuyMenu = React.memo(BuyMenuInner, (prev, next) => {
     Math.ceil(a.phaseTimer) !== Math.ceil(b.phaseTimer) ||
     a.primaryWeapon !== b.primaryWeapon ||
     a.secondaryWeapon !== b.secondaryWeapon ||
+    a.hasSecondaryWeapon !== b.hasSecondaryWeapon ||
     a.shield !== b.shield ||
     a.maxShield !== b.maxShield ||
     a.playerAgent !== b.playerAgent ||

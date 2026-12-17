@@ -49,9 +49,13 @@ export type DeployableVisualKind =
   | 'harbor_cove_shield'
   | 'custom_bug_trap'
   | 'custom_happy_campus'
+  | 'custom_system_recovery'
   | 'custom_tailwind_cheer'
+  | 'custom_voice_sonar'
   | 'custom_live_broadcast'
-  | 'custom_tpose_dome';
+  | 'custom_tpose_dome'
+  | 'custom_solution_pitch'
+  | 'custom_intimidating_smile';
 
 export type AbilityWallVisualKind =
   | 'sage_ice'
@@ -1507,93 +1511,414 @@ export function buildDeployableModel(
     }
 
     case 'custom_bug_trap': {
-      const hex = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.12, 6), steel);
-      hex.position.y = 0.06;
-      const chip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, 0.18), glowMat(0x38bdf8, 1.1));
-      chip.position.y = 0.13;
+      // Yuri C: Stealth cyber-spider EMP sensor with angled legs, optic turret, and low-glare perimeter ring
+      const chassisMat = darkMetalMat(0x0f172a, 0.34, 0.78);
+      const trimMat = matteChassisMat(0x164e63, 0.42, 0.38);
+      const cyanCore = glowMat(0x22d3ee, 1.15);
+      const baseHex = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.31, 0.11, 6), chassisMat);
+      baseHex.position.y = 0.055;
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.23, 0.06, 6), trimMat);
+      collar.position.y = 0.13;
+      const coreChip = new THREE.Mesh(new THREE.OctahedronGeometry(0.095, 0), cyanCore);
+      coreChip.position.y = 0.21;
+      coreChip.userData.animSpinY = 3.8;
+      coreChip.userData.animPulseScale = 4.5;
+      coreChip.userData.animAmp = 0.14;
+      coreChip.userData.isAlertCore = true;
+      const opticRing = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.018, 8, 18), glowMat(0x67e8f9, 1.0, 0.85));
+      opticRing.rotation.x = Math.PI / 2;
+      opticRing.position.y = 0.18;
+      opticRing.userData.animSpinZ = 4.2;
       for (let i = 0; i < 6; i++) {
         const a = (i * Math.PI * 2) / 6;
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.18), slate);
-        leg.position.set(Math.sin(a) * 0.28, 0.05, Math.cos(a) * 0.28);
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.04, 0.22), steel);
+        leg.position.set(Math.sin(a) * 0.29, 0.055, Math.cos(a) * 0.29);
         leg.rotation.y = a;
-        root.add(leg);
+        leg.rotation.x = 0.24;
+        const foot = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.025, 0.055), trimMat);
+        foot.position.set(Math.sin(a) * 0.38, 0.014, Math.cos(a) * 0.38);
+        root.add(leg, foot);
       }
-      const scanRing = new THREE.Mesh(new THREE.RingGeometry(0.36, 0.48, 24), glowMat(0x38bdf8, 0.95, 0.72, THREE.DoubleSide));
+      for (let i = 0; i < 3; i++) {
+        const a = (i * Math.PI * 2) / 3 + Math.PI / 6;
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.11, 0.06), slate);
+        fin.position.set(Math.sin(a) * 0.19, 0.16, Math.cos(a) * 0.19);
+        fin.rotation.y = a;
+        root.add(fin);
+      }
+      const scanRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.42, 0.49, 28),
+        glowMat(0x22d3ee, 0.85, 0.48, THREE.DoubleSide)
+      );
       scanRing.rotation.x = -Math.PI / 2;
-      scanRing.position.y = 0.03;
-      root.add(hex, chip, scanRing);
+      scanRing.position.y = 0.025;
+      scanRing.userData.animPulseScale = 3.2;
+      scanRing.userData.animAmp = 0.12;
+      root.add(baseHex, collar, coreChip, opticRing, scanRing);
+      break;
+    }
+
+    case 'custom_system_recovery': {
+      // Yuri E: Ascending emerald-cyan nano-recovery rings & holographic mend sigils
+      const ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.032, 8, 28), glowMat(0x34d399, 1.15, 0.86));
+      ring1.rotation.x = Math.PI / 2;
+      ring1.position.y = 0.45;
+      ring1.userData.animSpinZ = 5.5;
+      ring1.userData.animBobY = 4.2;
+      ring1.userData.animAmp = 0.18;
+      const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.48, 0.024, 8, 24), glowMat(0x67e8f9, 1.1, 0.78));
+      ring2.rotation.x = Math.PI / 2;
+      ring2.position.y = 1.15;
+      ring2.userData.animSpinZ = -6.5;
+      ring2.userData.animBobY = 4.2;
+      ring2.userData.animPhase = 1.5;
+      ring2.userData.animAmp = 0.22;
+      const aura = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.56, 0.56, 1.8, 20, 1, true),
+        glowMat(0x34d399, 0.8, 0.14, THREE.DoubleSide)
+      );
+      aura.position.y = 0.9;
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2;
+        const barV = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.02), glowMat(0xa7f3d0, 1.2, 0.85));
+        barV.position.set(Math.cos(a) * 0.58, 0.85 + (i % 2) * 0.4, Math.sin(a) * 0.58);
+        barV.rotation.y = -a;
+        barV.userData.animBobY = 5.0;
+        barV.userData.animPhase = i * 1.1;
+        barV.userData.animAmp = 0.2;
+        const barH = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.02), glowMat(0xa7f3d0, 1.2, 0.85));
+        barH.position.copy(barV.position);
+        barH.rotation.y = -a;
+        barH.userData.animBobY = 5.0;
+        barH.userData.animPhase = i * 1.1;
+        barH.userData.animAmp = 0.2;
+        root.add(barV, barH);
+      }
+      root.add(ring1, ring2, aura);
       break;
     }
 
     case 'custom_happy_campus': {
-      const r = opts?.radius ?? 5;
-      const disc = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.04, 32), crystalMat(0x34d399, 0x059669, 0.2, 0.55));
-      disc.position.y = 0.02;
-      const ring = new THREE.Mesh(new THREE.RingGeometry(r - 0.25, r, 36), glowMat(0x6ee7b7, 1.0, 0.85, THREE.DoubleSide));
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.06;
-      const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.45, 8), steel);
-      pylon.position.y = 0.22;
-      const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), glowMat(0x34d399, 1.2));
-      crystal.position.y = 0.68;
-      crystal.userData.animSpinY = 3.5;
-      crystal.userData.animBobY = 3.0;
-      root.add(disc, ring, pylon, crystal);
+      // Yuri X (System Overdrive): Cybernetic core spire pylon + clean readable domain rings + 6 hex nodes
+      const r = opts?.radius ?? 12;
+      const disc = new THREE.Mesh(
+        new THREE.CylinderGeometry(r, r, 0.03, 44),
+        crystalMat(0x10b981, 0x059669, 0.13, 0.45)
+      );
+      disc.position.y = 0.015;
+      disc.material.depthWrite = false;
+      const outerRing = new THREE.Mesh(
+        new THREE.RingGeometry(r - 0.22, r, 48),
+        glowMat(0x34d399, 1.0, 0.78, THREE.DoubleSide)
+      );
+      outerRing.rotation.x = -Math.PI / 2;
+      outerRing.position.y = 0.05;
+      const innerRing = new THREE.Mesh(
+        new THREE.RingGeometry(r * 0.52 - 0.08, r * 0.52, 40),
+        glowMat(0x22d3ee, 0.85, 0.42, THREE.DoubleSide)
+      );
+      innerRing.rotation.x = -Math.PI / 2;
+      innerRing.position.y = 0.045;
+      // Central cyber-server spire on tripod
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.44, 0.18, 6), steel);
+      base.position.y = 0.09;
+      for (let i = 0; i < 3; i++) {
+        const a = (i * Math.PI * 2) / 3;
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.76, 0.16), darkMetalMat(0x0f172a, 0.35, 0.8));
+        strut.position.set(Math.sin(a) * 0.26, 0.46, Math.cos(a) * 0.26);
+        strut.rotation.y = a;
+        strut.rotation.x = -0.18;
+        const conduit = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.68, 0.03), glowMat(0x22d3ee, 1.1));
+        conduit.position.set(Math.sin(a) * 0.21, 0.48, Math.cos(a) * 0.21);
+        root.add(strut, conduit);
+      }
+      const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), glowMat(0x34d399, 1.25));
+      core.position.y = 1.15;
+      core.userData.animSpinY = 3.2;
+      core.userData.animBobY = 2.8;
+      core.userData.animAmp = 0.08;
+      const haloA = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.028, 8, 28), glowMat(0x6ee7b7, 1.1, 0.85));
+      haloA.position.y = 1.15;
+      haloA.rotation.x = Math.PI / 2;
+      haloA.userData.animSpinZ = 4.0;
+      const haloB = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.022, 8, 24), glowMat(0x22d3ee, 1.1, 0.82));
+      haloB.position.y = 1.15;
+      haloB.rotation.x = Math.PI / 3;
+      haloB.userData.animSpinY = -4.5;
+      // 6 perimeter hex beacon markers around the domain edge
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI * 2) / 6;
+        const stake = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 0.46, 6), steel);
+        stake.position.set(Math.cos(a) * (r - 0.14), 0.23, Math.sin(a) * (r - 0.14));
+        const tip = new THREE.Mesh(new THREE.OctahedronGeometry(0.08, 0), glowMat(0x6ee7b7, 1.15));
+        tip.position.set(Math.cos(a) * (r - 0.14), 0.54, Math.sin(a) * (r - 0.14));
+        tip.userData.animSpinY = 3.5;
+        root.add(stake, tip);
+      }
+      // Expanding data-sweep pulse ring (animated by CustomAbilityManager)
+      const sweepRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.85, 1.0, 40),
+        glowMat(0x22d3ee, 1.05, 0.55, THREE.DoubleSide)
+      );
+      sweepRing.rotation.x = -Math.PI / 2;
+      sweepRing.position.y = 0.08;
+      sweepRing.userData.isOverdriveSweep = true;
+      root.add(disc, outerRing, innerRing, base, core, haloA, haloB, sweepRing);
       break;
     }
 
     case 'custom_tailwind_cheer': {
-      const w = opts?.width ?? 4;
-      const l = opts?.length ?? 14;
-      const lane = new THREE.Mesh(new THREE.BoxGeometry(w, 0.05, l), crystalMat(0x38bdf8, 0x0284c7, 0.28, 0.7));
-      lane.position.set(0, 0.04, -l / 2);
+      // Shinpei E (Tailwind Boost): Aerodynamic wind corridor with anchor emitters & scrolling glowing chevrons
+      const w = opts?.width ?? 3.8;
+      const l = opts?.length ?? 16;
+      const laneMat = crystalMat(0x38bdf8, 0x0284c7, 0.17, 0.5);
+      laneMat.depthWrite = false;
+      const lane = new THREE.Mesh(new THREE.BoxGeometry(w, 0.04, l), laneMat);
+      lane.position.set(0, 0.025, -l / 2);
       root.add(lane);
+      // Origin & far-end turbine anchor gates
+      for (const gz of [-0.15, -l + 0.15]) {
+        for (const side of [-1, 1]) {
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.11, 0.65, 6), steel);
+          post.position.set(side * (w * 0.52), 0.32, gz);
+          const cap = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 0), glowMat(0x7dd3fc, 1.15));
+          cap.position.set(side * (w * 0.52), 0.72, gz);
+          cap.userData.animSpinY = 5.0;
+          root.add(post, cap);
+        }
+      }
+      // Side airflow rails & subtle translucent curved wind-ribbons
       for (const side of [-1, 1]) {
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.16, l), glowMat(0x7dd3fc, 1.0, 0.82));
-        rail.position.set(side * (w * 0.5), 0.1, -l / 2);
-        root.add(rail);
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, l), glowMat(0x7dd3fc, 0.95, 0.72));
+        rail.position.set(side * (w * 0.5), 0.07, -l / 2);
+        const ribbonMat = glowMat(0xbae6fd, 0.8, 0.16, THREE.DoubleSide);
+        ribbonMat.depthWrite = false;
+        const ribbon = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.42, l * 0.94), ribbonMat);
+        ribbon.position.set(side * (w * 0.48), 0.55, -l / 2);
+        root.add(rail, ribbon);
       }
-      const chevCount = Math.max(3, Math.floor(l / 2.8));
+      // Animated scrolling directional chevron arrows (scrolled forward in CustomAbilityManager)
+      const chevCount = Math.max(5, Math.floor(l / 2.4));
       for (let i = 0; i < chevCount; i++) {
-        const cz = -1.4 - i * (l / chevCount);
-        const chevL = new THREE.Mesh(new THREE.BoxGeometry(w * 0.36, 0.08, 0.18), glowMat(0xe0f2fe, 1.15, 0.85));
-        chevL.position.set(-w * 0.15, 0.12, cz);
-        chevL.rotation.y = 0.45;
-        const chevR = chevL.clone();
-        chevR.position.x = w * 0.15;
-        chevR.rotation.y = -0.45;
-        root.add(chevL, chevR);
+        const chevGroup = new THREE.Group();
+        const cz = -(i / chevCount) * l;
+        chevGroup.position.set(0, 0.12, cz);
+        chevGroup.userData.windChevronIndex = i;
+        chevGroup.userData.windChevronCount = chevCount;
+        chevGroup.userData.windTunnelLength = l;
+        const chevMat = glowMat(0xe0f2fe, 1.1, 0.78);
+        const chevL = new THREE.Mesh(new THREE.BoxGeometry(w * 0.34, 0.06, 0.14), chevMat);
+        chevL.position.set(-w * 0.14, 0, 0);
+        chevL.rotation.y = 0.46;
+        const chevR = new THREE.Mesh(new THREE.BoxGeometry(w * 0.34, 0.06, 0.14), chevMat);
+        chevR.position.set(w * 0.14, 0, 0);
+        chevR.rotation.y = -0.46;
+        chevGroup.add(chevL, chevR);
+        root.add(chevGroup);
       }
+      break;
+    }
+
+    case 'custom_voice_sonar': {
+      // Shinpei Q (Voice Sonar): Layered 3D directional acoustic wave arc with equalizer ribs & ground echo
+      const arcSpan = 1.25;
+      const midArc = new THREE.Mesh(
+        new THREE.TorusGeometry(1.0, 0.042, 8, 28, arcSpan),
+        glowMat(0x38bdf8, 1.2, 0.85)
+      );
+      midArc.rotation.x = Math.PI / 2;
+      midArc.rotation.z = -Math.PI / 2 - arcSpan * 0.5;
+      midArc.position.y = 1.15;
+
+      const upperArc = new THREE.Mesh(
+        new THREE.TorusGeometry(0.92, 0.025, 8, 24, arcSpan * 0.88),
+        glowMat(0xbae6fd, 1.1, 0.65)
+      );
+      upperArc.rotation.x = Math.PI / 2;
+      upperArc.rotation.z = -Math.PI / 2 - arcSpan * 0.44;
+      upperArc.position.y = 1.65;
+
+      const groundArc = new THREE.Mesh(
+        new THREE.RingGeometry(0.88, 1.0, 28, 1, -Math.PI / 2 - arcSpan * 0.5, arcSpan),
+        glowMat(0x38bdf8, 0.95, 0.52, THREE.DoubleSide)
+      );
+      groundArc.rotation.x = -Math.PI / 2;
+      groundArc.position.y = 0.08;
+
+      // Vertical acoustic harmonic ribs along the expanding front
+      for (let i = -2; i <= 2; i++) {
+        const ang = i * 0.24;
+        const h = 0.95 - Math.abs(i) * 0.14;
+        const bar = new THREE.Mesh(
+          new THREE.BoxGeometry(0.028, h, 0.028),
+          glowMat(0x7dd3fc, 1.15, 0.68)
+        );
+        bar.position.set(Math.sin(ang) * 0.98, 1.15, -Math.cos(ang) * 0.98);
+        root.add(bar);
+      }
+      root.add(midArc, upperArc, groundArc);
       break;
     }
 
     case 'custom_live_broadcast': {
-      const r = opts?.radius ?? 6;
-      const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 3.4, 32, 1, true), crystalMat(0xf43f5e, 0xe11d48, 0.18, 0.75));
-      cyl.position.y = 1.7;
-      const ring = new THREE.Mesh(new THREE.RingGeometry(r - 0.28, r, 36), glowMat(0xfb7185, 1.05, 0.85, THREE.DoubleSide));
+      // Shinpei X (Live Broadcast): Towering crimson-gold broadcast transmitter + low-glare jam perimeter + radar sweep
+      const r = opts?.radius ?? 15;
+      const wallMat = crystalMat(0xf43f5e, 0xe11d48, 0.12, 0.65);
+      wallMat.side = THREE.DoubleSide;
+      wallMat.depthWrite = false;
+      const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 3.6, 44, 1, true), wallMat);
+      cyl.position.y = 1.8;
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(r - 0.26, r, 48),
+        glowMat(0xfb7185, 1.05, 0.82, THREE.DoubleSide)
+      );
       ring.rotation.x = -Math.PI / 2;
       ring.position.y = 0.06;
-      const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 1.1, 8), steel);
-      tower.position.y = 0.55;
-      const dish = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.04, 8, 18), glowMat(0xf43f5e, 1.2));
-      dish.position.y = 1.22;
-      dish.rotation.x = Math.PI / 2;
-      dish.userData.animPulseScale = 6.0;
-      root.add(cyl, ring, tower, dish);
+      const topRim = new THREE.Mesh(new THREE.TorusGeometry(r, 0.055, 8, 48), glowMat(0xfbbf24, 1.05, 0.72));
+      topRim.rotation.x = Math.PI / 2;
+      topRim.position.y = 3.55;
+      // Central broadcast lattice tower
+      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.48, 0.22, 8), steel);
+      pedestal.position.y = 0.11;
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.2, 1.95, 8), darkMetalMat(0x1e293b, 0.35, 0.82));
+      mast.position.y = 1.08;
+      for (let i = 0; i < 3; i++) {
+        const a = (i * Math.PI * 2) / 3;
+        const brace = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.9, 0.12), slate);
+        brace.position.set(Math.sin(a) * 0.28, 0.45, Math.cos(a) * 0.28);
+        brace.rotation.y = a;
+        brace.rotation.x = -0.32;
+        root.add(brace);
+      }
+      const dishA = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.036, 8, 22), glowMat(0xf43f5e, 1.2));
+      dishA.position.y = 1.72;
+      dishA.rotation.x = Math.PI / 2;
+      dishA.userData.animSpinZ = 4.2;
+      const dishB = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.028, 8, 20), glowMat(0xfbbf24, 1.2));
+      dishB.position.y = 2.02;
+      dishB.rotation.x = Math.PI / 2;
+      dishB.userData.animSpinZ = -5.8;
+      const onAirOrb = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), glowMat(0xfef08a, 1.35));
+      onAirOrb.position.y = 2.24;
+      onAirOrb.userData.animPulseScale = 6.5;
+      onAirOrb.userData.animAmp = 0.18;
+      // 8 perimeter broadcast relay stakes
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI * 2) / 8;
+        const stake = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.075, 0.58, 6), steel);
+        stake.position.set(Math.cos(a) * (r - 0.1), 0.29, Math.sin(a) * (r - 0.1));
+        const led = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 6), glowMat(i % 2 === 0 ? 0xf43f5e : 0xfbbf24, 1.2));
+        led.position.set(Math.cos(a) * (r - 0.1), 0.64, Math.sin(a) * (r - 0.1));
+        root.add(stake, led);
+      }
+      // Expanding radar sweep ring (animated by CustomAbilityManager)
+      const sweepRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.9, 1.0, 44),
+        glowMat(0xfbbf24, 1.15, 0.62, THREE.DoubleSide)
+      );
+      sweepRing.rotation.x = -Math.PI / 2;
+      sweepRing.position.y = 0.1;
+      sweepRing.userData.isBroadcastSweep = true;
+      root.add(cyl, ring, topRim, pedestal, mast, dishA, dishB, onAirOrb, sweepRing);
       break;
     }
 
     case 'custom_tpose_dome': {
-      const r = opts?.radius ?? 5;
-      const dome = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 2), crystalMat(0x312e81, 0x4f46e5, 1.0, 0.65));
-      dome.material.side = THREE.DoubleSide;
-      const cage = new THREE.Mesh(new THREE.IcosahedronGeometry(r * 1.01, 1), glowMat(0x818cf8, 1.05, 0.75));
-      cage.material.wireframe = true;
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.09, 8, 36), glowMat(0xa5b4fc, 1.1));
-      ring.rotation.x = Math.PI / 2;
-      ring.position.y = -1.2;
-      root.add(dome, cage, ring);
+      // Ube X (Absolute T-Pose): Hollow monolith dome — opaque indigo exterior, clear low-glare interior, floating T-crest!
+      const r = opts?.radius ?? 10.5;
+      const outerShellMat = crystalMat(0x312e81, 0x4338ca, 0.94, 0.55);
+      outerShellMat.side = THREE.FrontSide;
+      const outerDome = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 2), outerShellMat);
+
+      const innerShellMat = crystalMat(0x1e1b4b, 0x6366f1, 0.18, 0.35);
+      innerShellMat.side = THREE.BackSide;
+      innerShellMat.depthWrite = false;
+      const innerDome = new THREE.Mesh(new THREE.IcosahedronGeometry(r * 0.985, 2), innerShellMat);
+
+      const cageMat = glowMat(0x818cf8, 0.95, 0.48, THREE.FrontSide);
+      cageMat.wireframe = true;
+      const cage = new THREE.Mesh(new THREE.IcosahedronGeometry(r * 1.008, 1), cageMat);
+      cage.userData.animSpinY = 0.18;
+
+      const groundRing = new THREE.Mesh(
+        new THREE.RingGeometry(r - 0.28, r, 48),
+        glowMat(0xa5b4fc, 1.1, 0.84, THREE.DoubleSide)
+      );
+      groundRing.rotation.x = -Math.PI / 2;
+      groundRing.position.y = -1.12;
+
+      const equator = new THREE.Mesh(new THREE.TorusGeometry(r * 0.995, 0.065, 8, 44), glowMat(0x818cf8, 1.05, 0.72));
+      equator.rotation.x = Math.PI / 2;
+      equator.position.y = -0.35;
+      equator.userData.animSpinZ = 0.45;
+
+      // Iconic floating holographic T-Pose Crest suspended high inside the dome apex
+      const tCrest = new THREE.Group();
+      tCrest.position.set(0, Math.min(3.8, r * 0.42), 0);
+      tCrest.userData.animSpinY = 1.4;
+      tCrest.userData.animBobY = 2.4;
+      tCrest.userData.animAmp = 0.16;
+      const crestMat = glowMat(0xc7d2fe, 1.25, 0.88);
+      const tStem = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.65, 0.22), crestMat);
+      const tCross = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.28, 0.22), crestMat);
+      tCross.position.y = 0.56;
+      const tHead = new THREE.Mesh(new THREE.OctahedronGeometry(0.26, 0), glowMat(0xf472b6, 1.25));
+      tHead.position.y = 1.02;
+      const tHalo = new THREE.Mesh(new THREE.TorusGeometry(1.25, 0.04, 8, 28), glowMat(0x818cf8, 1.1, 0.72));
+      tHalo.rotation.x = Math.PI / 2;
+      tHalo.position.y = 0.56;
+      tCrest.add(tStem, tCross, tHead, tHalo);
+
+      root.add(outerDome, innerDome, cage, groundRing, equator, tCrest);
+      break;
+    }
+
+    case 'custom_solution_pitch': {
+      // Shinpei C (Flash Pitch): Beveled golden-white broadcast flash prism with dual spinning halo rings
+      const frameMat = darkMetalMat(0x0f172a, 0.3, 0.8);
+      const body = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), glowMat(0xfef08a, 1.35));
+      body.scale.set(1.1, 0.85, 1.35);
+      body.userData.animPulseScale = 12.0;
+      body.userData.animAmp = 0.14;
+      const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.08, 0.26), frameMat);
+      const haloA = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.022, 8, 20), glowMat(0x38bdf8, 1.2));
+      haloA.userData.animSpinZ = 10.0;
+      const haloB = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.018, 8, 18), glowMat(0xfef9c3, 1.25));
+      haloB.rotation.x = Math.PI / 2;
+      haloB.userData.animSpinY = -12.0;
+      const wake = new THREE.Mesh(
+        new THREE.ConeGeometry(0.13, 0.55, 8),
+        glowMat(0xfef08a, 1.0, 0.45)
+      );
+      wake.rotation.x = -Math.PI / 2;
+      wake.position.z = 0.32;
+      root.add(body, bezel, haloA, haloB, wake);
+      break;
+    }
+
+    case 'custom_intimidating_smile': {
+      // Ube Q (Pressure Smile): Menacing magenta-violet psychic pressure orb with obsidian band & crescent rings
+      const core = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 12), glowMat(0xf472b6, 1.25));
+      core.userData.animPulseScale = 9.0;
+      core.userData.animAmp = 0.14;
+      const shell = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(0.27, 1),
+        crystalMat(0x6366f1, 0xa855f7, 0.42, 0.9)
+      );
+      shell.userData.animSpinY = 7.0;
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.032, 8, 22), darkMetalMat(0x312e81, 0.25, 0.85));
+      band.rotation.x = Math.PI / 2.4;
+      band.userData.animSpinZ = 9.5;
+      const arc = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.022, 8, 20, Math.PI * 1.2), glowMat(0xf9a8d4, 1.2));
+      arc.rotation.y = Math.PI / 4;
+      arc.userData.animSpinY = -8.5;
+      const wake = new THREE.Mesh(
+        new THREE.ConeGeometry(0.16, 0.62, 8),
+        glowMat(0x818cf8, 0.95, 0.38)
+      );
+      wake.rotation.x = -Math.PI / 2;
+      wake.position.z = 0.38;
+      root.add(core, shell, band, arc, wake);
       break;
     }
 
@@ -1691,22 +2016,86 @@ export function buildAbilityWallModel(
     return root;
   }
 
-  if (kind === 'custom_firewall' || kind === 'custom_wide_block') {
-    const steel = darkMetalMat(0x1e293b);
-    const panel = new THREE.Mesh(
-      new THREE.BoxGeometry(length, height, thickness),
-      crystalMat(color, accent, kind === 'custom_firewall' ? 0.52 : 0.78, 0.6)
-    );
-    const topRail = new THREE.Mesh(new THREE.BoxGeometry(length + 0.1, 0.14, thickness + 0.08), glowMat(color, 1.1));
-    topRail.position.y = height * 0.5;
-    const botRail = topRail.clone();
-    botRail.position.y = -height * 0.5;
-    for (const s of [-1, 1]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.15, height + 0.16, 8), steel);
+  if (kind === 'custom_firewall') {
+    // Yuri Q (Firewall): Segmented one-way cybernetic hex-shield with floor emitters, holographic ribs & live hit-flash panels
+    const steel = darkMetalMat(0x0f172a, 0.34, 0.8);
+    const panelMat = crystalMat(color, accent, isPreview ? 0.28 : 0.42, 0.65);
+    panelMat.depthWrite = false;
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(length, height * 0.94, thickness * 0.55), panelMat);
+    panel.userData.barrierPanel = true;
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(length + 0.14, 0.11, thickness * 0.9), glowMat(0x67e8f9, 1.15));
+    topRail.position.y = height * 0.48;
+    const botPlinth = new THREE.Mesh(new THREE.BoxGeometry(length + 0.18, 0.22, thickness * 1.35), steel);
+    botPlinth.position.y = -height * 0.5 + 0.11;
+    const botGlow = new THREE.Mesh(new THREE.BoxGeometry(length + 0.08, 0.07, thickness * 1.45), glowMat(color, 1.15));
+    botGlow.position.y = -height * 0.5 + 0.23;
+
+    const segCount = Math.max(3, Math.round(length / 1.9));
+    for (let i = 0; i <= segCount; i++) {
+      const px = -length * 0.5 + (i / segCount) * length;
+      const isEdge = i === 0 || i === segCount;
+      const post = new THREE.Mesh(
+        new THREE.CylinderGeometry(isEdge ? 0.11 : 0.055, isEdge ? 0.14 : 0.07, height + 0.12, 6),
+        steel
+      );
+      post.position.x = px;
+      root.add(post);
+      if (isEdge) {
+        const cap = new THREE.Mesh(new THREE.OctahedronGeometry(0.13, 0), glowMat(0x67e8f9, 1.2));
+        cap.position.set(px, height * 0.5 + 0.12, 0);
+        cap.userData.animSpinY = 3.5;
+        root.add(cap);
+      }
+    }
+    // Horizontal digital scanline bars across the cyber shield
+    for (const ry of [-height * 0.18, height * 0.16]) {
+      const scanBar = new THREE.Mesh(
+        new THREE.BoxGeometry(length * 0.98, 0.05, thickness * 0.72),
+        glowMat(0xa5f3fc, 0.95, 0.62)
+      );
+      scanBar.position.y = ry;
+      root.add(scanBar);
+    }
+    root.add(panel, topRail, botPlinth, botGlow);
+    return root;
+  }
+
+  if (kind === 'custom_wide_block') {
+    // Ube C (Wide Block): Imposing segmented T-Pose monolith barrier with embossed T-emblem & armored pillars
+    const steel = darkMetalMat(0x1e1b4b, 0.32, 0.82);
+    const slabMat = crystalMat(0x312e81, color, isPreview ? 0.36 : 0.9, 0.52);
+    const segCount = 4;
+    const segW = length / segCount;
+    for (let i = 0; i < segCount; i++) {
+      const sx = -length * 0.5 + segW * (i + 0.5);
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(segW * 0.94, height * 0.9, thickness * 0.82), slabMat);
+      slab.position.set(sx, -height * 0.02, 0);
+      slab.userData.barrierPanel = true;
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(segW * 0.97, 0.24, thickness * 1.15), steel);
+      plinth.position.set(sx, -height * 0.5 + 0.12, 0);
+      root.add(slab, plinth);
+    }
+    // Heavy outer + mid titanium posts
+    for (const s of [-1, -0.5, 0.5, 1]) {
+      const isEdge = Math.abs(s) === 1;
+      const post = new THREE.Mesh(
+        new THREE.BoxGeometry(isEdge ? 0.26 : 0.14, height + 0.18, thickness * 1.1),
+        steel
+      );
       post.position.x = s * (length * 0.5);
       root.add(post);
     }
-    root.add(panel, topRail, botRail);
+    // Glowing top T-crossbar crest + embossed central T-Pose monolith emblem
+    const topCrest = new THREE.Mesh(new THREE.BoxGeometry(length + 0.24, 0.18, thickness * 1.05), glowMat(0x818cf8, 1.15));
+    topCrest.position.y = height * 0.48;
+    const emblemStem = new THREE.Mesh(new THREE.BoxGeometry(0.24, height * 0.64, thickness * 0.98), glowMat(0xc7d2fe, 1.2));
+    emblemStem.position.y = -height * 0.05;
+    const emblemArm = new THREE.Mesh(new THREE.BoxGeometry(Math.min(2.6, length * 0.32), 0.24, thickness * 0.98), glowMat(0xc7d2fe, 1.2));
+    emblemArm.position.y = height * 0.2;
+    const emblemCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), glowMat(0xf472b6, 1.25));
+    emblemCore.position.y = height * 0.36;
+    emblemCore.userData.animSpinY = 2.8;
+    root.add(topCrest, emblemStem, emblemArm, emblemCore);
     return root;
   }
 

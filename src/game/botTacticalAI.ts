@@ -1415,30 +1415,8 @@ export class BotTacticalDecisionEngine {
     }
 
     // ---------------------------------------------------------------------
-    // PHASE B: DROPPED SPIKE RECOVERY
+    // PHASE B: DROPPED SPIKE RECOVERY (Disabled — bots must never pick up the Spike)
     // ---------------------------------------------------------------------
-    if (ctx.spikeState === 'dropped') {
-      const aliveBotAllies = aliveAllies.filter((a) => a.isBot !== false);
-      const pool = aliveBotAllies.length > 0 ? aliveBotAllies : aliveAllies;
-      const closestToSpike = pool
-        .slice()
-        .sort((a, b) => distXZ(a.pos, ctx.spikePos) - distXZ(b.pos, ctx.spikePos))[0];
-      if (closestToSpike && closestToSpike.id === bot.id) {
-        const dSpike = distXZ(bot.pos, ctx.spikePos);
-        return {
-          state: BotTacticalState.ATK_RETRIEVE_SPIKE,
-          goalPos: { ...ctx.spikePos },
-          lookAtPos: { ...ctx.spikePos },
-          holdPosition: false,
-          shouldWalk: dSpike < 10 && ctx.visibleEnemies.length === 0,
-          wantUtility: null,
-          utilityTargetPos: null,
-          wantPlant: false,
-          wantDefuse: false,
-          wantFakeDefuseRelease: false,
-        };
-      }
-    }
 
     // ---------------------------------------------------------------------
     // PHASE C: EARLY DEFAULT / INFO GATHERING -> SITE EXECUTE

@@ -146,10 +146,25 @@ import {
   buildAgentModel,
   CharacterActionKind,
   buildSpikeModel,
+  buildSpikeViewModel,
   buildWeaponViewModel,
+  updateSpikeViewModelAnimation,
   updateWeaponViewModelSkinAnimation,
   WeaponViewModel,
 } from './models';
+import {
+  canActorAutoPickupDroppedSpike,
+  computeAttackerSpawnSpikeDropPos,
+  EquipmentSlot,
+  INITIAL_SPIKE_SPAWN_OFFSET_METERS,
+  isHoldingStrictSpikePlantKey,
+  isKeybindActionHeld,
+  isStrictSpikePlantKey,
+  matchesKeybindAction,
+  resolveAvailableSlots,
+  resolveDropIntent,
+  resolveFallbackSlot,
+} from './equipmentControls';
 import {
   buildJettBladeStormViewModel,
   getConsumedKunaiSlotIndex,
@@ -771,6 +786,7 @@ export class TacticalGameEngine {
   private viewModels: Partial<Record<WeaponId, WeaponViewModel>> = {};
   private chamberViewModels: Partial<Record<ChamberSkillWeaponKind, WeaponViewModel>> = {};
   private jettBladeStormViewModel: WeaponViewModel | null = null;
+  private spikeViewModel: WeaponViewModel | null = null;
   private jettKunaiThrowTimer = 0;
   private jettKunaiThrowDuration = 0.2;
   private jettKunaiThrowHand: 'left' | 'right' | 'both' = 'right';
@@ -947,16 +963,17 @@ export class TacticalGameEngine {
   private roundBannerTimer = 0;
 
   // Spike state
-  private spikeState: HudSnapshot['spikeState'] = 'carried';
+  private spikeState: HudSnapshot['spikeState'] = 'dropped';
   private spikePos = new THREE.Vector3(0, 0, 23);
   private spikeSite: SiteId | null = null;
   private spikeFuseRemaining = 45;
   private spikeHalfDefused = false;
-  private spikeCarrierId: string | null = 'player';
+  private spikeCarrierId: string | null = null;
   private actionProgress = 0;
   private actionLabel: string | null = null;
   private isPlantingSpike = false;
   private activePlantKeyCode: string | null = null;
+  private spikeDropPickupBlockTimer = 0;
   private playerActionSoundTimer = 0;
 
   // VALORANT Tactical Bot AI Coordinators (spatial sound & team blackboards)
@@ -992,9 +1009,10 @@ export class TacticalGameEngine {
   private deathmatchTarget = 20;
 
   // Player weapons & ammo
-  private activeSlot: 1 | 2 | 3 = 2;
+  private activeSlot: EquipmentSlot = 2;
   private primaryWeapon: WeaponId | null = null;
   private secondaryWeapon: WeaponId = 'classic';
+  private hasSecondary = true;
   private magAmmo: Record<WeaponId, number> = {
     classic: 12,
     shorty: 2,
@@ -2437,6 +2455,39 @@ export class TacticalGameEngine {
     this.jettBladeStormViewModel = null;
   }
 
+  private isPlayerCarryingSpike(): boolean {
+    if (this.mode !== 'tactical' || this.spikeState !== 'carried') return false;
+    return this.isMultiplayer
+      ? this.spikeCarrierId === this.myClientId
+      : this.spikeCarrierId === 'player';
+  }
+
+  private ensureSpikeViewModel(): WeaponViewModel | null {
+    if (!this.weaponCameraGroup) return null;
+    if (this.spikeViewModel) return this.spikeViewModel;
+
+    const vm = buildSpikeViewModel(this.viewModelAgentId || this.playerAgent);
+    vm.group.visible = false;
+    vm.group.position.set(vm.restPos[0], vm.restPos[1], vm.restPos[2]);
+    vm.group.rotation.set(vm.restRot[0], vm.restRot[1], vm.restRot[2]);
+    this.weaponCameraGroup.add(vm.group);
+    this.spikeViewModel = vm;
+    return vm;
+  }
+
+  private hideSpikeViewModel(): void {
+    if (this.spikeViewModel) {
+      this.spikeViewModel.group.visible = false;
+    }
+  }
+
+  private disposeSpikeViewModel(): void {
+    if (!this.spikeViewModel) return;
+    this.weaponCameraGroup?.remove(this.spikeViewModel.group);
+    disposeObject3D(this.spikeViewModel.group);
+    this.spikeViewModel = null;
+  }
+
   private rebuildViewModels(agentId: AgentId) {
     if (!this.weaponCameraGroup) return;
     this.viewModelLoadController?.abort();
@@ -2451,11 +2502,16 @@ export class TacticalGameEngine {
     this.viewModels = {};
     this.disposeChamberViewModels();
     this.disposeJettBladeStormViewModel();
+    this.disposeSpikeViewModel();
     this.viewModelAgentId = agentId;
 
-    // P0: Build ONLY the currently equipped weapon immediately; prefetch secondary/knife at P1/P2
-    const curWId = this.getCurrentWeaponId();
-    this.activeViewModel = this.ensureViewModel(curWId, AssetPriority.CRITICAL);
+    // P0: Build ONLY the currently equipped weapon/spike immediately; prefetch secondary/knife at P1/P2
+    if (this.activeSlot === 4 && this.isPlayerCarryingSpike()) {
+      this.activeViewModel = this.ensureSpikeViewModel();
+    } else {
+      const curWId = this.getCurrentWeaponId();
+      this.activeViewModel = this.ensureViewModel(curWId, AssetPriority.CRITICAL);
+    }
     this.applyViewModelHandedness();
     if (this.activeViewModel && this.playerAlive && !this.isSpectating()) {
       this.activeViewModel.group.visible = !this.isScoped && this.isViewModelEnabled();
@@ -3298,6 +3354,50 @@ export class TacticalGameEngine {
       bot.lastWaypointId = null;
       bot.model.root.position.copy(bot.pos);
     });
+
+    if (this.mode === 'tactical' && this.phase === 'buy' && this.spikeState === 'dropped') {
+      const initialSpikePos = this.computeInitialAttackerSpikePos();
+      this.spikePos.copy(initialSpikePos);
+      this.spikeMesh.position.copy(this.spikePos);
+      this.spikeMesh.visible = true;
+    }
+  }
+
+  private computeInitialAttackerSpikePos(): THREE.Vector3 {
+    const attSpawns = this.map.attackerSpawns;
+    const defSpawns = this.map.defenderSpawns;
+    let anchor: THREE.Vector3;
+    let forwardYaw: number;
+
+    if (this.playerTeam === 'attackers') {
+      anchor = this.playerPos.clone();
+      forwardYaw = this.playerYaw;
+    } else {
+      const rawAtt = attSpawns[Math.min(1, attSpawns.length - 1)] || attSpawns[0] || new THREE.Vector3(0, 0, 22);
+      anchor = this.resolveSafeArenaSpawn(rawAtt, [], 1.2);
+      const defRef = defSpawns[0] || new THREE.Vector3(0, 0, 0);
+      forwardYaw = this.driveArena
+        ? Math.atan2(-(defRef.x - anchor.x), -(defRef.z - anchor.z))
+        : 0;
+    }
+
+    const eyeOrigin = new THREE.Vector3(anchor.x, anchor.y + 0.9, anchor.z);
+    for (const frac of [1.0, 0.88, 0.76]) {
+      const raw = computeAttackerSpawnSpikeDropPos(
+        anchor,
+        forwardYaw,
+        INITIAL_SPIKE_SPAWN_OFFSET_METERS * frac
+      );
+      const candEye = new THREE.Vector3(raw.x, anchor.y + 0.9, raw.z);
+      if (this.hasLineOfSight(eyeOrigin, candEye)) {
+        const groundY = this.resolveSpikeGroundY(raw.x, anchor.y, raw.z);
+        return new THREE.Vector3(raw.x, groundY, raw.z);
+      }
+    }
+
+    const fallback = computeAttackerSpawnSpikeDropPos(anchor, forwardYaw, 1.85);
+    const groundY = this.resolveSpikeGroundY(fallback.x, anchor.y, fallback.z);
+    return new THREE.Vector3(fallback.x, groundY, fallback.z);
   }
 
   public ensureDriveMapLoadedForActiveMatch() {
@@ -3844,6 +3944,8 @@ export class TacticalGameEngine {
     this.credits = 9999;
     this.primaryWeapon = this.primaryWeapon || 'vandal';
     this.secondaryWeapon = 'classic';
+    this.hasSecondary = true;
+    this.spikeDropPickupBlockTimer = 0;
     this.setBarriersVisible(false);
     this.spikeMesh.visible = false;
     this.spikeState = 'carried';
@@ -4158,6 +4260,7 @@ export class TacticalGameEngine {
       this.equipSlot(1);
     } else if (cfg.slot === 2) {
       this.secondaryWeapon = wId;
+      this.hasSecondary = true;
       this.ensureViewModel(wId, AssetPriority.CRITICAL);
       this.equipSlot(2);
     } else {
@@ -5028,6 +5131,11 @@ export class TacticalGameEngine {
       }
       if (me.secondaryWeapon !== this.secondaryWeapon) {
         this.secondaryWeapon = me.secondaryWeapon;
+        this.hasSecondary = true;
+      }
+      if (isNewRound) {
+        this.hasSecondary = true;
+        this.spikeDropPickupBlockTimer = 0;
       }
 
       if (isNewRound || (!wasAlive && me.alive)) {
@@ -5319,6 +5427,11 @@ export class TacticalGameEngine {
       this.magAmmo[wId] = WEAPONS[wId].magSize;
       this.reserveAmmo[wId] = WEAPONS[wId].reserveAmmo;
     });
+    if (!this.hasSecondary) {
+      this.secondaryWeapon = 'classic';
+      this.hasSecondary = true;
+    }
+    this.spikeDropPickupBlockTimer = 0;
     this.isScoped = false;
     this.isAds = false;
     this.scopeZoomLevel = 1;
@@ -5330,7 +5443,8 @@ export class TacticalGameEngine {
     this.cameraRecoilRoll = 0;
     this.updateCameraFov();
     if (this.primaryWeapon) this.equipSlot(1);
-    else this.equipSlot(2);
+    else if (this.hasSecondary) this.equipSlot(2);
+    else this.equipSlot(3);
   }
 
   private getEffectiveHorizontalFov(): number {
@@ -5525,6 +5639,7 @@ export class TacticalGameEngine {
         }
       }
       this.secondaryWeapon = weaponId;
+      this.hasSecondary = true;
       this.ensureViewModel(weaponId, AssetPriority.CRITICAL);
       this.equipSlot(2);
     }
@@ -5603,7 +5718,7 @@ export class TacticalGameEngine {
         this.ensureViewModel(this.primaryWeapon, AssetPriority.CRITICAL);
         this.equipSlot(1);
       } else {
-        this.equipSlot(2);
+        this.equipSlot(this.hasSecondary ? 2 : 3);
       }
       audioEngine.playUiClick(true);
       this.emitHud();
@@ -5613,6 +5728,7 @@ export class TacticalGameEngine {
       const rec = this.roundPurchases.secondary;
       this.credits = Math.min(ECONOMY.maxCredits, this.credits + rec.paid);
       this.secondaryWeapon = rec.prevWeapon || 'classic';
+      this.hasSecondary = true;
       this.roundPurchases.secondary = null;
       this.ensureViewModel(this.secondaryWeapon, AssetPriority.CRITICAL);
       if (this.activeSlot === 2) this.equipSlot(2);
@@ -5839,6 +5955,7 @@ export class TacticalGameEngine {
       this.equipSlot(1);
     } else if (cfg.slot === 2) {
       this.secondaryWeapon = req.weaponId;
+      this.hasSecondary = true;
       this.ensureViewModel(req.weaponId, AssetPriority.CRITICAL);
       this.equipSlot(2);
     }
@@ -5894,6 +6011,8 @@ export class TacticalGameEngine {
     this.deathmatchKills = 0;
     this.primaryWeapon = mode === 'deathmatch' ? 'vandal' : null;
     this.secondaryWeapon = 'classic';
+    this.hasSecondary = true;
+    this.spikeDropPickupBlockTimer = 0;
     this.shield = mode === 'deathmatch' ? 50 : 0;
     this.maxShield = mode === 'deathmatch' ? 50 : 0;
     this.killFeed = [];
@@ -6294,6 +6413,7 @@ export class TacticalGameEngine {
     this.jettKunaiThrowTimer = 0;
     this.jettKunaiRefillPulse = 0;
     this.hideJettBladeStormViewModel();
+    this.hideSpikeViewModel();
     this.razeRocketTimer = 0;
     this.razeRocketEquipped = false;
     this.reynaSoulOrbs.forEach((o) => this.disposeObj(o.mesh));
@@ -6538,6 +6658,7 @@ export class TacticalGameEngine {
       this.credits = ECONOMY.startCredits;
       this.primaryWeapon = null;
       this.secondaryWeapon = 'classic';
+      this.hasSecondary = true;
       this.shield = 0;
       this.maxShield = 0;
       this.actors.forEach((b) => {
@@ -6567,6 +6688,7 @@ export class TacticalGameEngine {
         : ECONOMY.suddenDeathCredits;
       this.primaryWeapon = null;
       this.secondaryWeapon = 'classic';
+      this.hasSecondary = true;
       this.shield = 0;
       this.maxShield = 0;
       this.actors.forEach((b) => {
@@ -6711,18 +6833,20 @@ export class TacticalGameEngine {
     this.syncCameraToPlayerPose();
     this.ensureDriveMapLoadedForActiveMatch();
 
-    this.spikeState = 'carried';
     this.spikeSite = null;
     this.spikeFuseRemaining = 45;
     this.spikeHalfDefused = false;
-    this.spikeMesh.visible = false;
+    this.spikeDropPickupBlockTimer = 0;
+    this.spikeCarrierId = null;
     if (this.mode === 'tactical') {
-      this.spikeCarrierId =
-        this.playerTeam === 'attackers'
-          ? 'player'
-          : this.actors.find((b) => b.team === 'attackers')?.id || null;
+      this.spikeState = 'dropped';
+      const initialSpikePos = this.computeInitialAttackerSpikePos();
+      this.spikePos.copy(initialSpikePos);
+      this.spikeMesh.position.copy(this.spikePos);
+      this.spikeMesh.visible = true;
     } else {
-      this.spikeCarrierId = null;
+      this.spikeState = 'carried';
+      this.spikeMesh.visible = false;
     }
 
     // Reset spatial sound memory & per-team tactical blackboards for the new round
@@ -6943,12 +7067,14 @@ export class TacticalGameEngine {
 
   private getCurrentWeaponId(): WeaponId {
     if (this.activeSlot === 1 && this.primaryWeapon) return this.primaryWeapon;
-    if (this.activeSlot === 2) return this.secondaryWeapon;
+    if (this.activeSlot === 2 && this.hasSecondary) return this.secondaryWeapon;
     return 'knife';
   }
 
-  private equipSlot(slot: 1 | 2 | 3) {
+  private equipSlot(slot: EquipmentSlot) {
     if (slot === 1 && !this.primaryWeapon) return;
+    if (slot === 2 && !this.hasSecondary) return;
+    if (slot === 4 && !this.isPlayerCarryingSpike()) return;
     if (this.isReloading) {
       this.resetViewModelReloadPose(this.activeViewModel);
     }
@@ -6994,7 +7120,6 @@ export class TacticalGameEngine {
     this.vmKickRollVel = 0;
     this.updateCameraFov();
 
-    const wId = this.getCurrentWeaponId();
     const empressEquipMult =
       this.reynaEmpressTimer > 0
         ? DUELIST_CONSTANTS.reyna.empressHandlingMult
@@ -7003,6 +7128,30 @@ export class TacticalGameEngine {
         : this.brimstoneStimTimer > 0
         ? CONTROLLER_CONSTANTS.brimstone.stimHandlingMult
         : 1.0;
+
+    const vmEnabled = this.isViewModelEnabled();
+    this.hideChamberViewModels();
+    this.hideJettBladeStormViewModel();
+
+    if (slot === 4) {
+      this.equipTimer = Math.max(
+        0.42 * empressEquipMult,
+        wasTrapwireArmed ? TRAPWIRE_SPEC.unequipTimeSec : 0
+      );
+      (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
+        const vm = this.viewModels[k];
+        if (vm) vm.group.visible = false;
+      });
+      const spikeVm = this.ensureSpikeViewModel();
+      if (spikeVm) {
+        spikeVm.group.visible = vmEnabled && !this.isScoped;
+      }
+      this.activeViewModel = spikeVm;
+      return;
+    }
+
+    this.hideSpikeViewModel();
+    const wId = this.getCurrentWeaponId();
     this.equipTimer = Math.max(
       WEAPONS[wId].equipTime * empressEquipMult,
       wasTrapwireArmed ? TRAPWIRE_SPEC.unequipTimeSec : 0
@@ -7014,9 +7163,6 @@ export class TacticalGameEngine {
     const ensured = this.ensureViewModel(wId, AssetPriority.CRITICAL);
     this.resetViewModelReloadPose(ensured);
     ensured?.playGlbClip?.('draw', WEAPONS[wId].equipTime);
-    const vmEnabled = this.isViewModelEnabled();
-    this.hideChamberViewModels();
-    this.hideJettBladeStormViewModel();
     (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
       const vm = this.viewModels[k];
       if (vm) vm.group.visible = k === wId && !this.isScoped && vmEnabled;
@@ -7047,40 +7193,21 @@ export class TacticalGameEngine {
   };
 
   private isPlantKeyCode(code: string): boolean {
-    return (
-      this.matchesAction(code, 'equipSpike') ||
-      this.matchesAction(code, 'signatureAbility') ||
-      code === 'KeyF' ||
-      code === 'Digit4'
-    );
+    return isStrictSpikePlantKey(code, this.keybinds);
   }
 
   private isHoldingPlantKey(): boolean {
-    if (this.activePlantKeyCode) {
-      return Boolean(this.keys[this.activePlantKeyCode]);
-    }
-    return (
-      this.isActionHeld('equipSpike') ||
-      this.isActionHeld('signatureAbility') ||
-      Boolean(this.keys['KeyF']) ||
-      Boolean(this.keys['Digit4'])
-    );
+    return isHoldingStrictSpikePlantKey(this.keybinds, this.keys, this.activePlantKeyCode);
   }
 
   private beginSpikePlant(keyCode?: string) {
     if (!this.canPlayerPlant() || this.activeRope) return;
+    if (this.activeSlot !== 4 && this.isPlayerCarryingSpike()) {
+      this.equipSlot(4);
+    }
     this.isPlantingSpike = true;
     this.activePlantKeyCode =
-      keyCode ??
-      (this.keys['Digit4']
-        ? 'Digit4'
-        : this.keys['KeyF']
-        ? 'KeyF'
-        : this.isActionHeld('equipSpike')
-        ? this.keybinds.equipSpike || DEFAULT_KEYBINDS.equipSpike
-        : this.isActionHeld('signatureAbility')
-        ? this.keybinds.signatureAbility || DEFAULT_KEYBINDS.signatureAbility
-        : null);
+      keyCode ?? (this.isActionHeld('equipSpike') ? this.keybinds.equipSpike || null : null);
     this.isReloading = false;
     this.reloadTimer = 0;
     this.isScoped = false;
@@ -7125,8 +7252,12 @@ export class TacticalGameEngine {
     if (now - this.lastWheelSwitchMs < 85) return;
     this.lastWheelSwitchMs = now;
 
-    // Build available slots list (Primary if owned + Secondary + Knife)
-    const slots: Array<1 | 2 | 3> = this.primaryWeapon ? [1, 2, 3] : [2, 3];
+    // Build available slots list (Primary if owned + Secondary if owned + Knife + Spike if carried)
+    const slots = resolveAvailableSlots({
+      hasPrimary: Boolean(this.primaryWeapon),
+      hasSecondary: this.hasSecondary,
+      isCarryingSpike: this.isPlayerCarryingSpike(),
+    });
     const curIdx = slots.indexOf(this.activeSlot);
     const step = e.deltaY > 0 ? 1 : -1;
     const nextIdx = ((curIdx < 0 ? 0 : curIdx) + step + slots.length) % slots.length;
@@ -7146,22 +7277,11 @@ export class TacticalGameEngine {
   };
 
   private isActionHeld(action: KeybindActionId): boolean {
-    const code = this.keybinds[action] || DEFAULT_KEYBINDS[action];
-    if (!code) return false;
-    if (this.keys[code]) return true;
-    // Convenience fallback: allow Right Ctrl/Shift when default Left Ctrl/Shift is still bound
-    if (code === 'ControlLeft' && this.keys['ControlRight']) return true;
-    if (code === 'ShiftLeft' && this.keys['ShiftRight']) return true;
-    return false;
+    return isKeybindActionHeld(action, this.keybinds, this.keys);
   }
 
   private matchesAction(code: string, action: KeybindActionId): boolean {
-    const bound = this.keybinds[action];
-    if (!bound) return false;
-    if (code === bound) return true;
-    if (bound === 'ControlLeft' && code === 'ControlRight') return true;
-    if (bound === 'ShiftLeft' && code === 'ShiftRight') return true;
-    return false;
+    return matchesKeybindAction(code, action, this.keybinds);
   }
 
   private clearDroppedWeapons() {
@@ -7171,13 +7291,30 @@ export class TacticalGameEngine {
     this.droppedWeapons = [];
   }
 
+  private computeSafeDropPosition(distance: number): THREE.Vector3 {
+    const fwdX = -Math.sin(this.playerYaw);
+    const fwdZ = -Math.cos(this.playerYaw);
+    const eyeOrigin = new THREE.Vector3(this.playerPos.x, this.playerPos.y + 0.9, this.playerPos.z);
+    for (const frac of [1.0, 0.72, 0.45, 0.2]) {
+      const cand = new THREE.Vector3(
+        this.playerPos.x + fwdX * distance * frac,
+        this.playerPos.y + 0.9,
+        this.playerPos.z + fwdZ * distance * frac
+      );
+      if (this.hasLineOfSight(eyeOrigin, cand)) {
+        return new THREE.Vector3(cand.x, this.playerPos.y, cand.z);
+      }
+    }
+    return this.playerPos.clone();
+  }
+
   private spawnDroppedWeapon(
     weaponId: WeaponId,
     pos: THREE.Vector3,
     ammoInMag: number,
     ammoReserve: number
   ) {
-    if (weaponId === 'knife' || weaponId === 'classic') return;
+    if (weaponId === 'knife') return;
     if (this.droppedWeapons.length >= 16) {
       const oldest = this.droppedWeapons.shift();
       if (oldest) this.disposeObj(oldest.mesh);
@@ -7256,9 +7393,7 @@ export class TacticalGameEngine {
     this.droppedWeapons.splice(idx, 1);
     this.disposeObj(picked.mesh);
 
-    const dropPos = this.playerPos.clone().add(
-      new THREE.Vector3(-Math.sin(this.playerYaw) * 0.75, 0, -Math.cos(this.playerYaw) * 0.75)
-    );
+    const dropPos = this.computeSafeDropPosition(0.75);
     if (info.slot === 1) {
       if (this.primaryWeapon) {
         this.spawnDroppedWeapon(
@@ -7273,7 +7408,7 @@ export class TacticalGameEngine {
       this.reserveAmmo[picked.weaponId] = picked.ammoReserve;
       this.equipSlot(1);
     } else {
-      if (this.secondaryWeapon !== 'classic') {
+      if (this.hasSecondary) {
         this.spawnDroppedWeapon(
           this.secondaryWeapon,
           dropPos,
@@ -7282,6 +7417,7 @@ export class TacticalGameEngine {
         );
       }
       this.secondaryWeapon = picked.weaponId;
+      this.hasSecondary = true;
       this.magAmmo[picked.weaponId] = picked.ammoInMag;
       this.reserveAmmo[picked.weaponId] = picked.ammoReserve;
       this.equipSlot(2);
@@ -7292,11 +7428,48 @@ export class TacticalGameEngine {
   }
 
   private dropCurrentWeapon() {
-    if (!this.playerAlive) return;
-    const dropPos = this.playerPos.clone().add(
-      new THREE.Vector3(-Math.sin(this.playerYaw) * 1.05, 0, -Math.cos(this.playerYaw) * 1.05)
-    );
-    if (this.activeSlot === 1 && this.primaryWeapon) {
+    if (!this.playerAlive || this.myRole !== 'player') return;
+    if (this.phase === 'lobby' || this.phase === 'agentSelect') return;
+
+    const intent = resolveDropIntent({
+      activeSlot: this.activeSlot,
+      hasPrimary: Boolean(this.primaryWeapon),
+      hasSecondary: this.hasSecondary,
+      isCarryingSpike: this.isPlayerCarryingSpike(),
+    });
+    if (intent === 'none') return;
+
+    if (intent === 'spike') {
+      if (this.phase !== 'buy' && this.phase !== 'combat') return;
+      if (this.isPlantingSpike) this.cancelSpikePlant(false);
+      const spikeDropPos = this.computeSafeDropPosition(1.35);
+      const dropY = this.resolveSpikeGroundY(spikeDropPos.x, this.playerPos.y, spikeDropPos.z);
+      this.spikeDropPickupBlockTimer = 1.25;
+      this.spikeState = 'dropped';
+      this.spikeCarrierId = null;
+      this.spikePos.set(spikeDropPos.x, dropY, spikeDropPos.z);
+      this.spikeMesh.position.copy(this.spikePos);
+      this.spikeMesh.visible = true;
+      if (this.isMultiplayer) {
+        this.netClient?.send({
+          type: 'spike:action',
+          action: 'drop',
+          pos: { x: spikeDropPos.x, y: dropY, z: spikeDropPos.z },
+        });
+      }
+      this.equipSlot(
+        resolveFallbackSlot({
+          hasPrimary: Boolean(this.primaryWeapon),
+          hasSecondary: this.hasSecondary,
+        })
+      );
+      audioEngine.playUiClick(false);
+      this.emitHud();
+      return;
+    }
+
+    const dropPos = this.computeSafeDropPosition(1.05);
+    if (intent === 'primary' && this.primaryWeapon) {
       const droppedId = this.primaryWeapon;
       this.spawnDroppedWeapon(
         droppedId,
@@ -7310,10 +7483,15 @@ export class TacticalGameEngine {
       this.isAds = false;
       this.scopeZoomLevel = 1;
       this.updateCameraFov();
-      this.equipSlot(2);
+      this.equipSlot(
+        resolveFallbackSlot({
+          hasPrimary: false,
+          hasSecondary: this.hasSecondary,
+        })
+      );
       audioEngine.playUiClick(false);
       this.emitHud();
-    } else if (this.activeSlot === 2 && this.secondaryWeapon !== 'classic') {
+    } else if (intent === 'secondary' && this.hasSecondary) {
       const droppedId = this.secondaryWeapon;
       this.spawnDroppedWeapon(
         droppedId,
@@ -7321,15 +7499,18 @@ export class TacticalGameEngine {
         this.magAmmo[droppedId],
         this.reserveAmmo[droppedId]
       );
-      this.secondaryWeapon = 'classic';
-      this.magAmmo.classic = WEAPONS.classic.magSize;
-      this.reserveAmmo.classic = WEAPONS.classic.reserveAmmo;
+      this.hasSecondary = false;
       this.isReloading = false;
       this.isScoped = false;
       this.isAds = false;
       this.scopeZoomLevel = 1;
       this.updateCameraFov();
-      this.equipSlot(this.primaryWeapon ? 1 : 2);
+      this.equipSlot(
+        resolveFallbackSlot({
+          hasPrimary: Boolean(this.primaryWeapon),
+          hasSecondary: false,
+        })
+      );
       audioEngine.playUiClick(false);
       this.emitHud();
     }
@@ -7436,6 +7617,8 @@ export class TacticalGameEngine {
     ) {
       return;
     }
+
+    if (this.activeSlot === 4) return;
 
     const wId = this.getCurrentWeaponId();
     const cfg = WEAPONS[wId];
@@ -7548,6 +7731,8 @@ export class TacticalGameEngine {
       return;
     }
 
+    if (this.activeSlot === 4) return;
+
     const wId = this.getCurrentWeaponId();
     const cfg = WEAPONS[wId];
 
@@ -7593,9 +7778,10 @@ export class TacticalGameEngine {
     if (this.matchesAction(code, 'equipSecondary')) this.equipSlot(2);
     if (this.matchesAction(code, 'equipMelee')) this.equipSlot(3);
     if (this.matchesAction(code, 'equipSpike')) {
-      // Equip spike context: plays click feedback when carrying spike; holding plants/defuses in updateSpikeInteraction
-      if (this.spikeCarrierId === 'player' && this.spikeState === 'carried') {
+      if (this.isPlayerCarryingSpike()) {
+        this.equipSlot(4);
         audioEngine.playUiClick(true);
+        this.emitHud();
       }
     }
     if (this.matchesAction(code, 'reload')) this.startReload();
@@ -7603,9 +7789,7 @@ export class TacticalGameEngine {
     if (this.matchesAction(code, 'ability1')) this.triggerAbility('C');
     if (this.matchesAction(code, 'ability2')) this.triggerAbility('Q');
     if (this.matchesAction(code, 'signatureAbility')) {
-      if (!this.canPlayerDefuse() && !this.canPlayerPlant()) {
-        this.triggerAbility('E');
-      }
+      this.triggerAbility('E');
     }
     if (this.matchesAction(code, 'ultimate')) this.triggerAbility('X');
     if (this.matchesAction(code, 'jump') && this.playerAlive) {
@@ -7864,7 +8048,7 @@ export class TacticalGameEngine {
             this.reserveAmmo[picked.weaponId] = picked.ammoReserve;
             this.equipSlot(1);
           } else {
-            if (this.secondaryWeapon !== 'classic') {
+            if (this.hasSecondary) {
               this.spawnDroppedWeapon(
                 this.secondaryWeapon,
                 dropPos,
@@ -7873,6 +8057,7 @@ export class TacticalGameEngine {
               );
             }
             this.secondaryWeapon = picked.weaponId;
+            this.hasSecondary = true;
             this.magAmmo[picked.weaponId] = picked.ammoInMag;
             this.reserveAmmo[picked.weaponId] = picked.ammoReserve;
             this.equipSlot(2);
@@ -8152,7 +8337,15 @@ export class TacticalGameEngine {
   };
 
   private startReload() {
-    if (!this.playerAlive || this.isReloading || this.controlledDrone || this.kayoDownedTimer > 0) return;
+    if (
+      !this.playerAlive ||
+      this.isReloading ||
+      this.controlledDrone ||
+      this.kayoDownedTimer > 0 ||
+      this.activeSlot === 4
+    ) {
+      return;
+    }
     const wId = this.getCurrentWeaponId();
     const cfg = WEAPONS[wId];
     if (cfg.magSize === 0) return;
@@ -12189,7 +12382,7 @@ export class TacticalGameEngine {
     } else if (mech === 'system_recovery') {
       const cfg = CUSTOM_ABILITY_CONFIG.oishi.systemRecovery;
       if (isLocal) {
-        // Prefer lowest-HP ally in sight; otherwise rapidly recover self HP + armor
+        // Prefer lowest-HP ally in sight; otherwise rapidly recover self HP + shield
         let targetAlly: ActorEntity | null = null;
         let lowestRatio = 0.99;
         for (const a of this.actors) {
@@ -12205,14 +12398,18 @@ export class TacticalGameEngine {
         if (targetAlly) {
           targetAlly.hp = Math.min(targetAlly.maxHp, targetAlly.hp + cfg.healHp);
           targetAlly.shield = Math.min(50, targetAlly.shield + cfg.healShield);
+          this.customAbilities?.spawnSystemRecoveryVfx(targetAlly.pos, pos, targetAlly, false);
           this.spawnImpact(targetAlly.pos.clone().setY(1.2), spec.color);
         } else {
           this.healMaxCap = 100;
           this.healRemaining = cfg.healHp;
           this.shield = Math.min(50, this.shield + cfg.healShield);
           this.maxShield = Math.max(this.maxShield, this.shield);
+          this.customAbilities?.spawnSystemRecoveryVfx(this.playerPos, undefined, undefined, true);
         }
         this.healFlash = 0.95;
+      } else {
+        this.customAbilities?.spawnSystemRecoveryVfx(pos);
       }
       audioEngine.playAbility('heal');
     } else if (mech === 'happy_campus') {
@@ -12966,14 +13163,14 @@ export class TacticalGameEngine {
     ) {
       return;
     }
-    if (this.actionLabel || this.isPlantingSpike) return;
+    if (this.actionLabel || this.isPlantingSpike || this.activeSlot === 4) return;
     if (this.phase === 'lobby' || this.phase === 'agentSelect') return;
 
     // Ube's Absolute T-Pose dome restricts enemies inside to melee only; Vyse Steel Garden disarms primary
     if (this.customModsCache.disarmedToMelee && this.activeSlot !== 3) {
       this.equipSlot(3);
     } else if (this.playerDisarmPrimaryTimer > 0 && this.activeSlot === 1) {
-      this.equipSlot(2);
+      this.equipSlot(this.hasSecondary ? 2 : 3);
     }
 
     const wId = this.getCurrentWeaponId();
@@ -13671,7 +13868,10 @@ export class TacticalGameEngine {
       hitDist = barrierHit.dist ?? candidateMaxDist;
       impactMaterial = 'metal';
       didHitWorldOrActor = true;
-      this.spawnImpact(endPoint, 0x38bdf8);
+      this.spawnImpact(endPoint, barrierHit.color ?? 0x38bdf8);
+      if (barrierHit.destroyed) {
+        audioEngine.playAbility('wall');
+      }
     } else if (driveCloser && driveWorldHit) {
       endPoint = driveWorldHit.point.clone();
       hitDist = driveWorldHit.dist;
@@ -16066,12 +16266,31 @@ export class TacticalGameEngine {
 
     if (this.customAbilities) {
       this.customAbilities.update(dt, this.actors, this.playerPos, this.playerTeam, {
-        onBugTrapAlert: () => audioEngine.playPingSound(true),
+        onBugTrapAlert: (p) => {
+          audioEngine.playPingSound(true);
+          this.spawnImpact(p.clone().setY(p.y + 0.5), 0x22d3ee);
+        },
         onSolutionFlash: (p) => this.detonateFlash(p, 0xfef08a, CUSTOM_ABILITY_CONFIG.ito.solutionPitch.blindSec, undefined, 'ito'),
         onSonarPulse: () => audioEngine.playAbility('recon'),
         onSmileImpact: (p) => {
           this.spawnImpact(p, 0xf472b6);
           audioEngine.playAbility('smoke');
+        },
+        onDamageActor: (actorRef, amount, sourceName, ownerTeam) => {
+          const target = this.actors.find((a) => a.id === actorRef.id);
+          if (target && target.alive) {
+            const attackerName = ownerTeam === this.playerTeam ? 'YOU' : sourceName;
+            this.applyDamageToActor(target, amount, false, attackerName, ownerTeam, 'ability', 'body');
+          }
+        },
+        onDamagePlayer: (amount, _sourcePos, sourceName) => {
+          const enemyTeam: Team = this.playerTeam === 'attackers' ? 'defenders' : 'attackers';
+          this.applyDamageToPlayer(amount, false, sourceName, enemyTeam, 'ability', 'body');
+        },
+        onHealPlayer: (amount) => {
+          if (this.playerAlive && this.hp < 100) {
+            this.hp = Math.min(100, this.hp + amount);
+          }
         },
       });
       this.customModsCache = this.customAbilities.getEntityModifiers(
@@ -22146,11 +22365,26 @@ export class TacticalGameEngine {
       }
     }
 
+    if (this.spikeDropPickupBlockTimer > 0) {
+      this.spikeDropPickupBlockTimer = Math.max(0, this.spikeDropPickupBlockTimer - dt);
+      if (
+        this.spikeState === 'dropped' &&
+        Math.hypot(this.playerPos.x - this.spikePos.x, this.playerPos.z - this.spikePos.z) > 2.2
+      ) {
+        this.spikeDropPickupBlockTimer = 0;
+      }
+    }
+
     if (
-      this.mode === 'tactical' &&
-      this.playerTeam === 'attackers' &&
-      this.spikeState === 'dropped' &&
-      Math.hypot(this.playerPos.x - this.spikePos.x, this.playerPos.z - this.spikePos.z) < 1.6
+      canActorAutoPickupDroppedSpike({
+        isBot: false,
+        team: this.playerTeam,
+        mode: this.mode,
+        phase: this.phase,
+        spikeState: this.spikeState,
+        distanceMeters: Math.hypot(this.playerPos.x - this.spikePos.x, this.playerPos.z - this.spikePos.z),
+        pickupBlockTimerSec: this.spikeDropPickupBlockTimer,
+      })
     ) {
       if (this.isMultiplayer) {
         this.netClient?.send({
@@ -22841,11 +23075,21 @@ export class TacticalGameEngine {
       }
     }
 
+    if (this.activeSlot === 4 && !this.isPlayerCarryingSpike()) {
+      this.equipSlot(
+        resolveFallbackSlot({
+          hasPrimary: Boolean(this.primaryWeapon),
+          hasSecondary: this.hasSecondary,
+        })
+      );
+    }
+
     const vmEnabled = this.isViewModelEnabled();
     if (this.jettKnivesEquipped && this.jettKnivesRemaining > 0) {
       const jettVm = this.ensureJettBladeStormViewModel();
       this.activeViewModel = jettVm;
       this.hideChamberViewModels();
+      this.hideSpikeViewModel();
       (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
         const vm = this.viewModels[k];
         if (vm) vm.group.visible = false;
@@ -22857,6 +23101,7 @@ export class TacticalGameEngine {
       const chamberVm = this.ensureChamberViewModel(this.chamberWeaponEquipped);
       this.activeViewModel = chamberVm;
       this.hideJettBladeStormViewModel();
+      this.hideSpikeViewModel();
       (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
         const vm = this.viewModels[k];
         if (vm) vm.group.visible = false;
@@ -22865,11 +23110,24 @@ export class TacticalGameEngine {
         const vm = this.chamberViewModels[k];
         if (vm) vm.group.visible = k === this.chamberWeaponEquipped && !this.isScoped && vmEnabled;
       });
+    } else if (this.activeSlot === 4 && this.isPlayerCarryingSpike()) {
+      const spikeVm = this.ensureSpikeViewModel();
+      this.activeViewModel = spikeVm;
+      this.hideChamberViewModels();
+      this.hideJettBladeStormViewModel();
+      (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
+        const vm = this.viewModels[k];
+        if (vm) vm.group.visible = false;
+      });
+      if (spikeVm) {
+        spikeVm.group.visible = !this.isScoped && vmEnabled;
+      }
     } else {
       const ensuredActive = this.ensureViewModel(wId, AssetPriority.CRITICAL);
       this.activeViewModel = ensuredActive;
       this.hideChamberViewModels();
       this.hideJettBladeStormViewModel();
+      this.hideSpikeViewModel();
       (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
         const vm = this.viewModels[k];
         if (vm) vm.group.visible = k === wId && !this.isScoped && vmEnabled;
@@ -23278,6 +23536,9 @@ export class TacticalGameEngine {
           refillPulse: this.jettKunaiRefillPulse,
         });
       }
+      if (this.activeSlot === 4 && vm === this.spikeViewModel) {
+        updateSpikeViewModelAnimation(vm, dt, performance.now() * 0.001, this.isPlantingSpike);
+      }
     }
   }
 
@@ -23286,12 +23547,8 @@ export class TacticalGameEngine {
       if (this.isPlantingSpike) this.cancelSpikePlant(false);
       return;
     }
-    const holdingInteract =
-      this.isActionHeld('equipSpike') ||
-      this.isActionHeld('signatureAbility') ||
-      Boolean(this.keys['KeyF']) ||
-      Boolean(this.keys['Digit4']);
-    const holdingPlant = this.isPlantingSpike ? this.isHoldingPlantKey() : holdingInteract;
+    const holdingSpikeKey = this.isActionHeld('equipSpike');
+    const holdingPlant = this.isPlantingSpike ? this.isHoldingPlantKey() : holdingSpikeKey;
 
     if (holdingPlant && this.canPlayerPlant() && !this.activeRope) {
       if (!this.isPlantingSpike) {
@@ -23320,6 +23577,8 @@ export class TacticalGameEngine {
             this.playerPos.y,
             this.playerPos.z
           );
+          this.spikeState = 'planted';
+          this.spikeCarrierId = null;
           this.spikePos.set(this.playerPos.x, groundY, this.playerPos.z);
           this.spikeMesh.position.copy(this.spikePos);
           this.spikeMesh.visible = true;
@@ -23337,6 +23596,14 @@ export class TacticalGameEngine {
             kind: 'plant',
             description: `YOU が サイト ${site ? site.id : 'A'} にスパイクを設置`,
           });
+          if (this.activeSlot === 4) {
+            this.equipSlot(
+              resolveFallbackSlot({
+                hasPrimary: Boolean(this.primaryWeapon),
+                hasSecondary: this.hasSecondary,
+              })
+            );
+          }
         } else {
           this.matchSpikePlants += 1;
           this.completeSoloSpikePlant(this.playerPos.clone(), 'YOU');
@@ -23344,7 +23611,7 @@ export class TacticalGameEngine {
       }
     } else if (this.isPlantingSpike) {
       this.cancelSpikePlant(false);
-    } else if (holdingInteract && this.canPlayerDefuse()) {
+    } else if (holdingSpikeKey && this.canPlayerDefuse()) {
       if (this.spikeHalfDefused && this.actionProgress < 0.5) {
         this.actionProgress = 0.5;
       }
@@ -23427,6 +23694,14 @@ export class TacticalGameEngine {
     this.spikeBeepTimer = 0.1;
     this.actionProgress = 0;
     this.actionLabel = null;
+    if (this.activeSlot === 4) {
+      this.equipSlot(
+        resolveFallbackSlot({
+          hasPrimary: Boolean(this.primaryWeapon),
+          hasSecondary: this.hasSecondary,
+        })
+      );
+    }
 
     // Task 1: All Attackers receive +300 credits on Spike plant
     if (this.playerTeam === 'attackers') {
@@ -24219,17 +24494,7 @@ export class TacticalGameEngine {
         this.executeBotTacticalUtility(bot, decision.wantUtility, decision.utilityTargetPos, nowSec);
       }
 
-      // Pick up dropped spike when attacker reaches it
-      if (
-        this.mode === 'tactical' &&
-        bot.team === 'attackers' &&
-        this.spikeState === 'dropped' &&
-        Math.hypot(bot.pos.x - this.spikePos.x, bot.pos.z - this.spikePos.z) < 1.85
-      ) {
-        this.spikeState = 'carried';
-        this.spikeCarrierId = bot.id;
-        this.spikeMesh.visible = false;
-      }
+      // Bots are strictly forbidden from picking up a dropped Spike.
 
       const target = scannedBestTarget ?? null;
       const diff = this.customMatchConfig?.botDifficulty ?? this.settings.botDifficulty ?? 'normal';
@@ -28304,6 +28569,7 @@ export class TacticalGameEngine {
       activeSlot: this.activeSlot,
       primaryWeapon: this.primaryWeapon,
       secondaryWeapon: this.secondaryWeapon,
+      hasSecondaryWeapon: this.hasSecondary,
       currentWeapon: wId,
       ammoInMag: this.magAmmo[wId],
       ammoReserve: this.reserveAmmo[wId],
@@ -28922,6 +29188,7 @@ export class TacticalGameEngine {
     this.viewModels = {};
     this.disposeChamberViewModels();
     this.disposeJettBladeStormViewModel();
+    this.disposeSpikeViewModel();
     this.activeViewModel = null;
 
     if (this.spikeMesh) {

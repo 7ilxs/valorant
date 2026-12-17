@@ -18,6 +18,10 @@ import {
   Vec3Like,
 } from './botTacticalAI';
 import { AGENT_IDS, AGENTS, WEAPONS } from './constants';
+import {
+  computeAttackerSpawnSpikeDropPos,
+  INITIAL_SPIKE_SPAWN_OFFSET_METERS,
+} from './equipmentControls';
 import { MAP_IDS, MAPS_DATA, pickRandomMapId } from './mapsData';
 import type {
   ChatMessage,
@@ -736,6 +740,54 @@ export class PeerMatchTransport {
         r.spikePos = { x: p.x, y: p.y, z: p.z };
       }
     });
+    if (r.mode === 'tactical' && r.phase === 'buy' && r.spikeState === 'dropped') {
+      r.spikePos = this.computeHostInitialAttackerSpikePos();
+    }
+  }
+
+  private computeHostInitialAttackerSpikePos(): { x: number; y: number; z: number } {
+    const r = this.hostState;
+    if (!r) return { x: 0, y: 0, z: 0 };
+    const players = Array.from(r.players.values());
+    const humanAttacker = players.find(
+      (p) => p.role === 'player' && p.team === 'attackers' && !p.isBot
+    );
+    const anyAttacker = players.find((p) => p.role === 'player' && p.team === 'attackers');
+    let anchor: { x: number; y: number; z: number; yaw: number };
+    if (humanAttacker) {
+      anchor = { x: humanAttacker.x, y: humanAttacker.y, z: humanAttacker.z, yaw: humanAttacker.yaw };
+    } else if (anyAttacker) {
+      anchor = { x: anyAttacker.x, y: anyAttacker.y, z: anyAttacker.z, yaw: anyAttacker.yaw };
+    } else {
+      anchor = this.pickSpawnForPlayer('attackers', 0, 'tactical', []);
+    }
+
+    const adapter = this.getActiveAdapter();
+    for (const frac of [1.0, 0.88, 0.76]) {
+      const raw = computeAttackerSpawnSpikeDropPos(
+        anchor,
+        anchor.yaw,
+        INITIAL_SPIKE_SPAWN_OFFSET_METERS * frac
+      );
+      const clear =
+        !adapter ||
+        adapter.hasLineOfSight(
+          anchor.x,
+          anchor.y + 0.9,
+          anchor.z,
+          raw.x,
+          anchor.y + 0.9,
+          raw.z
+        );
+      if (clear) {
+        const groundY = this.resolveHostSpikeGroundY(raw.x, anchor.y, raw.z);
+        return { x: raw.x, y: groundY, z: raw.z };
+      }
+    }
+
+    const fallback = computeAttackerSpawnSpikeDropPos(anchor, anchor.yaw, 1.85);
+    const groundY = this.resolveHostSpikeGroundY(fallback.x, anchor.y, fallback.z);
+    return { x: fallback.x, y: groundY, z: fallback.z };
   }
 
   public getNetworkStats(): {
@@ -1177,7 +1229,7 @@ export class PeerMatchTransport {
       attackersScore: 0,
       defendersScore: 0,
       phaseTimer: 0,
-      spikeState: 'carried',
+      spikeState: 'dropped',
       spikePos: { x: 0, y: 0, z: 0 },
       spikeSite: null,
       spikeFuseRemaining: 45,
@@ -1855,7 +1907,7 @@ export class PeerMatchTransport {
       r.loadingHold = false;
       r.loadingHoldElapsedSec = 0;
     }
-    r.spikeState = 'carried';
+    r.spikeState = r.mode === 'tactical' ? 'dropped' : 'carried';
     r.spikeSite = null;
     r.spikeFuseRemaining = 45;
     r.spikeHalfDefused = false;
@@ -2011,11 +2063,13 @@ export class PeerMatchTransport {
       } else {
         p.weaponId = p.primaryWeapon || p.secondaryWeapon || 'classic';
       }
-      if (r.mode === 'tactical' && p.team === 'attackers' && !r.spikeCarrierId) {
-        r.spikeCarrierId = p.id;
-        r.spikePos = { x: p.x, y: p.y, z: p.z };
-      }
     });
+
+    if (r.mode === 'tactical') {
+      r.spikeState = 'dropped';
+      r.spikeCarrierId = null;
+      r.spikePos = this.computeHostInitialAttackerSpikePos();
+    }
 
     this.hostRoundAccoladeTracker.reset(
       Array.from(r.players.values())
@@ -2920,9 +2974,12 @@ export class PeerMatchTransport {
       }
 
       case 'spike:action': {
-        if (r.mode !== 'tactical' || (r.phase !== 'combat' && r.phase !== 'planted')) return;
+        if (r.mode !== 'tactical') return;
+        const canDropOrPickup = r.phase === 'buy' || r.phase === 'combat';
+        const canPlantOrDefuse = r.phase === 'combat' || r.phase === 'planted';
         if (
           msg.action === 'plant_complete' &&
+          r.phase === 'combat' &&
           sender.team === 'attackers' &&
           r.spikeState !== 'planted'
         ) {
@@ -2951,6 +3008,7 @@ export class PeerMatchTransport {
           this.broadcastSnapshot();
         } else if (
           msg.action === 'defuse_half' &&
+          canPlantOrDefuse &&
           sender.team === 'defenders' &&
           r.spikeState === 'planted'
         ) {
@@ -2958,6 +3016,7 @@ export class PeerMatchTransport {
           this.broadcastSnapshot();
         } else if (
           msg.action === 'defuse_complete' &&
+          canPlantOrDefuse &&
           sender.team === 'defenders' &&
           r.spikeState === 'planted'
         ) {
@@ -2965,11 +3024,27 @@ export class PeerMatchTransport {
           this.finishRound('defenders', 'スパイク解除成功');
         } else if (
           msg.action === 'pickup' &&
+          canDropOrPickup &&
+          !sender.isBot &&
           sender.team === 'attackers' &&
           r.spikeState === 'dropped'
         ) {
           r.spikeState = 'carried';
           r.spikeCarrierId = sender.id;
+          this.broadcastSnapshot();
+        } else if (
+          msg.action === 'drop' &&
+          canDropOrPickup &&
+          sender.team === 'attackers' &&
+          r.spikeState === 'carried' &&
+          r.spikeCarrierId === sender.id
+        ) {
+          r.spikeState = 'dropped';
+          r.spikeCarrierId = null;
+          const dropX = Number.isFinite(msg.pos.x) ? msg.pos.x : sender.x;
+          const dropZ = Number.isFinite(msg.pos.z) ? msg.pos.z : sender.z;
+          const dropY = this.resolveHostSpikeGroundY(dropX, msg.pos.y || sender.y, dropZ);
+          r.spikePos = { x: dropX, y: dropY, z: dropZ };
           this.broadcastSnapshot();
         }
         break;
@@ -3506,16 +3581,7 @@ export class PeerMatchTransport {
         this.hostSoundSystem.emit('ability', bot.id, bot.team, targetPt, nowSec);
       }
 
-      // Dropped spike pickup
-      if (
-        r.mode === 'tactical' &&
-        bot.team === 'attackers' &&
-        r.spikeState === 'dropped' &&
-        Math.hypot(bot.x - r.spikePos.x, bot.z - r.spikePos.z) < 1.9
-      ) {
-        r.spikeState = 'carried';
-        r.spikeCarrierId = bot.id;
-      }
+      // Bots are strictly forbidden from picking up a dropped Spike.
 
       if (nearest && bot.blindTimer <= 0) {
         brain.tacticalState = BotTacticalState.COMBAT_STOP_AND_SHOOT;

@@ -1105,7 +1105,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               className="border border-[#ff4655] px-4 py-1.5 text-xs font-bold text-[#ece8e1]"
               style={{ backgroundColor: 'rgba(13, 21, 31, 0.9)' }}
             >
-              [{formatKeyCode(kb.equipSpike, true)}] または [{formatKeyCode(kb.signatureAbility, true)}] 長押しでスパイクを設置
+              [{formatKeyCode(kb.equipSpike, true)}] 長押しでスパイクを設置
             </div>
           )}
 
@@ -1114,7 +1114,7 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               className="border border-[#4fd1c5] px-4 py-1.5 text-xs font-bold text-[#ece8e1]"
               style={{ backgroundColor: 'rgba(13, 21, 31, 0.9)' }}
             >
-              [{formatKeyCode(kb.equipSpike, true)}] または [{formatKeyCode(kb.signatureAbility, true)}] 長押しでスパイクを解除 {hud.spikeHalfDefused ? '(ハーフ済 · 残り3.5s)' : ''}
+              [{formatKeyCode(kb.equipSpike, true)}] 長押しでスパイクを解除 {hud.spikeHalfDefused ? '(ハーフ済 · 残り3.5s)' : ''}
             </div>
           )}
 
@@ -2985,7 +2985,14 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                     : undefined
                 }
               >
-                {weapon.magSize > 0 ? (
+                {hud.activeSlot === 4 && isCarryingSpike ? (
+                  <div className="flex items-center gap-2 text-[#ECE8A1]">
+                    <SpikeIconSvg className="h-6 w-6 val-icon-shadow" />
+                    <span className="font-valorant text-[24px] font-bold leading-none tracking-[0.12em]">
+                      SPIKE
+                    </span>
+                  </div>
+                ) : weapon.magSize > 0 ? (
                   <div className="flex items-end gap-1.5">
                     <span
                       className={`font-valorant text-[44px] font-bold leading-[0.78] tracking-tight tabular-nums ${
@@ -3066,33 +3073,35 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
                 </div>
               )}
 
-              <div
-                className={`relative flex flex-col items-end transition-opacity ${
-                  hud.activeSlot === 2 ? 'opacity-100' : 'opacity-35'
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <OfficialWeaponIcon
-                    weaponId={hud.secondaryWeapon}
-                    variant="display"
-                    invertToWhite
-                    className="h-6 w-auto max-w-[78px] text-white val-icon-shadow"
-                  />
-                </div>
-                {hud.activeSlot === 2 && (
-                  <span className="mt-0.5 font-sans text-[10px] font-bold uppercase tracking-[0.18em] text-white">
-                    {WEAPONS[hud.secondaryWeapon].name}
-                  </span>
-                )}
-                <span
-                  className={`absolute -right-[14px] top-2 h-[7px] w-[7px] rotate-45 ${
-                    hud.activeSlot === 2 ? 'bg-white shadow-[0_0_6px_#fff]' : 'bg-white/40'
+              {hud.hasSecondaryWeapon !== false && (
+                <div
+                  className={`relative flex flex-col items-end transition-opacity ${
+                    hud.activeSlot === 2 ? 'opacity-100' : 'opacity-35'
                   }`}
-                />
-                <span className="absolute -right-[23px] top-1 font-mono text-[9px] font-bold text-white/75">
-                  {formatKeyCode(kb.equipSecondary, true)}
-                </span>
-              </div>
+                >
+                  <div className="flex items-center gap-2">
+                    <OfficialWeaponIcon
+                      weaponId={hud.secondaryWeapon}
+                      variant="display"
+                      invertToWhite
+                      className="h-6 w-auto max-w-[78px] text-white val-icon-shadow"
+                    />
+                  </div>
+                  {hud.activeSlot === 2 && (
+                    <span className="mt-0.5 font-sans text-[10px] font-bold uppercase tracking-[0.18em] text-white">
+                      {WEAPONS[hud.secondaryWeapon].name}
+                    </span>
+                  )}
+                  <span
+                    className={`absolute -right-[14px] top-2 h-[7px] w-[7px] rotate-45 ${
+                      hud.activeSlot === 2 ? 'bg-white shadow-[0_0_6px_#fff]' : 'bg-white/40'
+                    }`}
+                  />
+                  <span className="absolute -right-[23px] top-1 font-mono text-[9px] font-bold text-white/75">
+                    {formatKeyCode(kb.equipSecondary, true)}
+                  </span>
+                </div>
+              )}
 
               <div
                 className={`relative flex flex-col items-end transition-opacity ${
@@ -3123,10 +3132,27 @@ const HudOverlayInner: React.FC<HudOverlayProps> = ({
               </div>
 
               {isCarryingSpike && (
-                <div className="relative flex items-center gap-1.5 text-[#ECE8A1]">
-                  <SpikeIconSvg className="h-4 w-4 val-icon-shadow" />
-                  <span className="font-sans text-[10px] font-bold tracking-[0.16em]">SPIKE</span>
-                  <span className="absolute -right-[14px] top-1 h-[7px] w-[7px] rotate-45 bg-[#ECE8A1]" />
+                <div
+                  className={`relative flex flex-col items-end text-[#ECE8A1] transition-opacity ${
+                    hud.activeSlot === 4 ? 'opacity-100' : 'opacity-50'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <SpikeIconSvg className="h-4 w-4 val-icon-shadow" />
+                    <span className="font-sans text-[10px] font-bold tracking-[0.16em]">SPIKE</span>
+                  </div>
+                  {hud.activeSlot === 4 && (
+                    <span className="mt-0.5 font-mono text-[9px] font-semibold tracking-wider text-[#ECE8A1]/90">
+                      [{formatKeyCode(kb.dropWeapon, true)}] ドロップ
+                    </span>
+                  )}
+                  <span
+                    className={`absolute -right-[14px] top-1 h-[7px] w-[7px] rotate-45 ${
+                      hud.activeSlot === 4
+                        ? 'bg-[#ECE8A1] shadow-[0_0_7px_#ECE8A1]'
+                        : 'bg-[#ECE8A1]/50'
+                    }`}
+                  />
                   <span className="absolute -right-[23px] top-0 font-mono text-[9px] font-bold text-[#ECE8A1]">
                     {formatKeyCode(kb.equipSpike, true)}
                   </span>

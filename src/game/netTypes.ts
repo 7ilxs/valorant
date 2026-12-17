@@ -240,7 +240,7 @@ export type ClientToServerMessage =
     }
   | {
       type: 'spike:action';
-      action: 'plant_complete' | 'defuse_half' | 'defuse_complete' | 'pickup';
+      action: 'plant_complete' | 'defuse_half' | 'defuse_complete' | 'pickup' | 'drop';
       pos: { x: number; y: number; z: number };
       site?: SiteId;
     }

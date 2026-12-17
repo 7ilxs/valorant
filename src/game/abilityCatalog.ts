@@ -308,20 +308,20 @@ export const ABILITY_SPECS: Record<string, AbilitySpec> = {
   // =========================================================================
   // 5. CUSTOM PLAYABLE AGENTS (3 — ユリ / シンペイ / ウベ)
   // =========================================================================
-  oishi_c: { mechanic: 'bug_trap', color: 0x38bdf8, radius: 4.5, duration: 28, slowFactor: 0.45, applyRecon: 2.5 },
-  oishi_q: { mechanic: 'firewall_barrier', color: 0x22d3ee, secondaryColor: 0x0891b2, wallWidth: 7.4, wallHeight: 3.0, duration: 14 },
-  oishi_e: { mechanic: 'system_recovery', color: 0x34d399, damage: 60, shieldAmount: 30 },
-  oishi_x: { mechanic: 'happy_campus', color: 0x34d399, radius: 10.5, duration: 10 },
+  oishi_c: { mechanic: 'bug_trap', color: 0x22d3ee, secondaryColor: 0x0891b2, radius: 4.8, duration: 40, damage: 25, slowFactor: 0.45, applyRecon: 3.0, applyVulnerable: 3.0 },
+  oishi_q: { mechanic: 'firewall_barrier', color: 0x22d3ee, secondaryColor: 0x06b6d4, wallWidth: 7.6, wallHeight: 3.1, duration: 15 },
+  oishi_e: { mechanic: 'system_recovery', color: 0x34d399, secondaryColor: 0x6ee7b7, damage: 70, shieldAmount: 30, range: 24 },
+  oishi_x: { mechanic: 'happy_campus', color: 0x34d399, secondaryColor: 0x22d3ee, radius: 12.0, duration: 12 },
 
-  ito_c: { mechanic: 'solution_pitch', color: 0xfef08a, radius: 22, speed: 24, applyBlind: 2.4 },
-  ito_q: { mechanic: 'voice_sonar', color: 0x38bdf8, radius: 26, duration: 3.4, piercesWalls: true, applyRecon: 2.8 },
-  ito_e: { mechanic: 'tailwind_cheer', color: 0x38bdf8, range: 14, duration: 9 },
-  ito_x: { mechanic: 'live_broadcast', color: 0xf43f5e, radius: 13, duration: 10 },
+  ito_c: { mechanic: 'solution_pitch', color: 0xfef08a, secondaryColor: 0x38bdf8, radius: 24, speed: 26, applyBlind: 2.4 },
+  ito_q: { mechanic: 'voice_sonar', color: 0x38bdf8, secondaryColor: 0x7dd3fc, radius: 30, duration: 4.2, piercesWalls: true, applyRecon: 3.0 },
+  ito_e: { mechanic: 'tailwind_cheer', color: 0x38bdf8, secondaryColor: 0xe0f2fe, range: 16, duration: 10 },
+  ito_x: { mechanic: 'live_broadcast', color: 0xf43f5e, secondaryColor: 0xfbbf24, radius: 15, duration: 11, applyRecon: 2.5 },
 
-  ube_c: { mechanic: 'wide_block', color: 0x38bdf8, secondaryColor: 0x1d4ed8, wallWidth: 9.2, wallHeight: 3.3, duration: 15 },
-  ube_q: { mechanic: 'intimidating_smile', color: 0xf472b6, radius: 5.2, speed: 22, duration: 4.5 },
-  ube_e: { mechanic: 'horizon_smoke', color: 0x6366f1, secondaryColor: 0x1e1b4b, radius: 2.7, duration: 10.5 },
-  ube_x: { mechanic: 'absolute_tpose', color: 0x4f46e5, radius: 9.5, duration: 11 },
+  ube_c: { mechanic: 'wide_block', color: 0x6366f1, secondaryColor: 0x38bdf8, wallWidth: 9.6, wallHeight: 3.4, duration: 16 },
+  ube_q: { mechanic: 'intimidating_smile', color: 0xf472b6, secondaryColor: 0x818cf8, radius: 5.8, speed: 25, damage: 25, duration: 5.0 },
+  ube_e: { mechanic: 'horizon_smoke', color: 0x6366f1, secondaryColor: 0x1e1b4b, radius: 3.0, duration: 12.0 },
+  ube_x: { mechanic: 'absolute_tpose', color: 0x4f46e5, secondaryColor: 0xa5b4fc, radius: 10.5, duration: 12 },
 };
 
 export function getAbilitySpec(abilityId: string, fallbackEffect?: AbilityEffect): AbilitySpec {

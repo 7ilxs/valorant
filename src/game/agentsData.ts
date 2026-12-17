@@ -2120,52 +2120,61 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
     "accentHex": "#22d3ee",
     "iconUrl": "/images/agents/oishi_icon.png?v=7",
     "portraitUrl": "/images/agents/oishi_portrait.png?v=7",
-    "tagline": "元SEの堅牢なシステム防衛とサポートを担うセンチネル「ユリ」。バグトラップとファイアウォールで侵攻を封じ、味方を支える。",
+    "tagline": "元SEの堅牢なシステム防衛とチーム支援を担うセンチネル「ユリ」。ステルス型バグトラップと一方通行ファイアウォールで侵攻を封じ、システム・オーバードライブで戦局を掌握する。",
     "abilities": [
       {
         "key": "C",
         "id": "oishi_c",
         "name": "Bug Trap",
         "nameJa": "バグトラップ",
-        "description": "小型センサーを設置。敵を検知すると警告音と共に2秒間のスロウと壁越しハイライトを付与する。",
+        "description": "ステルス型サイバーセンサーを設置（耐久60・遠距離では敵から不可視）。接近した敵にEMPグリッチ爆発を起爆し、25ダメージ・3秒間のスロウ＆脆弱・壁越しハイライトを付与する。",
         "iconUrl": "https://media.valorant-api.com/agents/117ed9e3-49f3-6512-3ccf-0cada7e3823b/abilities/ability1/displayicon.png",
         "effect": "slow",
-        "cooldown": 14,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 2,
+        "initialCharges": 0,
+        "creditCost": 200
       },
       {
         "key": "Q",
         "id": "oishi_q",
         "name": "Firewall",
         "nameJa": "ファイアウォール",
-        "description": "直線上に半透明のデジタル障壁を展開（耐久値制）。敵の弾丸と視線を遮断し、味方の弾丸は通過させる。",
+        "description": "前方に耐久420の一方通行ヘキサゴン障壁を15秒間展開。敵の弾丸と視線を遮断しつつ味方の射撃はそのまま通過させ、接触した敵を短時間スロウ＆検知する。",
         "iconUrl": "https://media.valorant-api.com/agents/569fdd95-4d10-43ab-ca70-79becc718b46/abilities/grenade/displayicon.png",
         "effect": "wall",
-        "cooldown": 16,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "initialCharges": 0,
+        "creditCost": 300
       },
       {
         "key": "E",
         "id": "oishi_e",
         "name": "System Recovery",
         "nameJa": "システムリカバリ",
-        "description": "自身または視界内の味方1人のHPとアーマーを急速回復する固有スキル。",
+        "description": "固有スキル（CD35秒）。自身または視界内（24m）の味方1人にナノ回復リンクを接続し、HPを最大70・シールドを最大30急速回復する。",
         "iconUrl": "https://media.valorant-api.com/agents/569fdd95-4d10-43ab-ca70-79becc718b46/abilities/ability2/displayicon.png",
         "effect": "heal",
-        "cooldown": 16,
+        "cooldown": 35,
         "maxCharges": 1,
-        "rechargeType": "cooldown"
+        "initialCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "creditCost": 0
       },
       {
         "key": "X",
         "id": "oishi_x",
-        "name": "Happy Campus",
-        "nameJa": "楽しい学校生活！",
-        "description": "広範囲のサポートフィールドを展開。範囲内の味方の射撃速度・リロード・移動速度を強化しデバフを無効化（ULT 7pt）。",
+        "name": "System Overdrive",
+        "nameJa": "システム・オーバードライブ",
+        "description": "半径12mのサイバー支援ドメインを12秒間展開。範囲内の味方の射撃速度・リロード・移動速度を大幅強化し継続回復＋デバフ無効化、侵入した敵は周期スキャン＆スロウする（ULT 7pt）。",
         "iconUrl": "https://media.valorant-api.com/agents/9f0d8ba9-4140-b941-57d3-a7ad57c6b417/abilities/ability1/displayicon.png",
         "effect": "overclock",
-        "cooldown": 26,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "initialCharges": 0,
+        "ultCost": 7
       }
     ],
     "ultPoints": 7
@@ -2179,52 +2188,61 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
     "accentHex": "#6366f1",
     "iconUrl": "/images/agents/ube_icon.png?v=7",
     "portraitUrl": "/images/agents/ube_portrait.png?v=7",
-    "tagline": "両手を真横に広げたTポーズによる圧倒的な空間制圧と視線遮断を操るコントローラー「ウベ」。戦場の射線を一挙に封鎖する。",
+    "tagline": "両手を真横に広げたTポーズによる空間制圧と視線遮断を操るコントローラー「ウベ」。超広幅モノリス障壁と3連スモークで戦場の射線を一挙に封鎖する。",
     "abilities": [
       {
         "key": "C",
         "id": "ube_c",
         "name": "Wide Block",
         "nameJa": "ワイドブロック",
-        "description": "超広幅のTポーズ・ホログラム障壁を前方に展開し、敵の移動と射線を物理的に遮断する。",
+        "description": "耐久500・幅9.6mの超広幅Tポーズ・ホログラム障壁を16秒間展開。敵の移動・射撃・視線を物理的に遮断し、展開時の衝撃波で近接した敵を減速させる。",
         "iconUrl": "https://media.valorant-api.com/agents/569fdd95-4d10-43ab-ca70-79becc718b46/abilities/grenade/displayicon.png",
         "effect": "wall",
-        "cooldown": 16,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "initialCharges": 0,
+        "creditCost": 300
       },
       {
         "key": "Q",
         "id": "ube_q",
-        "name": "Intimidating Smile",
-        "nameJa": "威圧のスマイル",
-        "description": "前方にオーラ弾を放ち、命中範囲の敵に数秒間、武器の拡散と反動を大幅に悪化させるデバフを付与する。",
+        "name": "Pressure Smile",
+        "nameJa": "プレッシャー・スマイル",
+        "description": "前方にサイキック・オーラ弾を放つ。着弾時に半径5.8mの衝撃波を広げ、25ダメージと共に5秒間の武器拡散・反動悪化と短時間スロウを付与する。",
         "iconUrl": "https://media.valorant-api.com/agents/8e253930-4c05-31dd-1b6c-968525494517/abilities/ability1/displayicon.png",
         "effect": "slow",
-        "cooldown": 12,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 2,
+        "initialCharges": 0,
+        "creditCost": 250
       },
       {
         "key": "E",
         "id": "ube_e",
         "name": "Horizon Smoke",
         "nameJa": "ホライゾンスモーク",
-        "description": "横に3連連結したスモークを同時に展開し、広範囲の視線を一挙に遮断する固有スキル。",
+        "description": "固有スキル（最大2チャージ・CD35秒）。横一列に3連連結した中空・不透明スモークを12秒間同時展開し、広大なサイトの射線を一挙に遮断する。",
         "iconUrl": "https://media.valorant-api.com/agents/8e253930-4c05-31dd-1b6c-968525494517/abilities/ability2/displayicon.png",
         "effect": "smoke",
-        "cooldown": 15,
+        "cooldown": 35,
         "maxCharges": 2,
-        "rechargeType": "cooldown"
+        "initialCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "creditCost": 150
       },
       {
         "key": "X",
         "id": "ube_x",
         "name": "Absolute T-Pose",
-        "nameJa": "絶対領域・Tポーズ",
-        "description": "自身を中心に巨大ドームを展開。外部からの視線を遮断し、範囲内の敵を近接武器のみに制限する（ULT 7pt）。",
+        "nameJa": "アブソリュート・ティーポーズ",
+        "description": "半径10.5mの中空モノリス・ドームを12秒間展開。外部からの視線を完全遮断し、範囲内の敵を近接武器のみに制限＆減速させ、味方の機動力と連射速度を強化する（ULT 7pt）。",
         "iconUrl": "https://media.valorant-api.com/agents/707eab51-4836-f488-046a-cda6bf494859/abilities/ultimate/displayicon.png",
         "effect": "smoke",
-        "cooldown": 28,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "initialCharges": 0,
+        "ultCost": 7
       }
     ],
     "ultPoints": 7
@@ -2238,52 +2256,61 @@ export const AGENTS_DATA: Record<AgentId, AgentConfig> = {
     "accentHex": "#38bdf8",
     "iconUrl": "/images/agents/ito_icon.png?v=7",
     "portraitUrl": "/images/agents/ito_portrait.png?v=7",
-    "tagline": "元アナウンサーの「声（索敵・音波）」と「風（エントリー加速）」で戦況を動かすイニシエーター「シンペイ」。",
+    "tagline": "元アナウンサーの「声（索敵・音波）」と「風（エントリー加速）」で戦況を切り開くイニシエーター「シンペイ」。高速フラッシュと広域音波で敵陣を崩す。",
     "abilities": [
       {
         "key": "C",
         "id": "ito_c",
-        "name": "Solution Pitch",
-        "nameJa": "ソリューション提案",
-        "description": "前方にホログラム資料を投擲。着弾起爆で視界内の敵にフラッシュ（盲目効果）を与える。",
+        "name": "Flash Pitch",
+        "nameJa": "フラッシュ・ピッチ",
+        "description": "前方にホログラム・フラッシュプリズムを投擲。着弾または短時間後に金白色の閃光を炸裂させ、視界内の敵に2.4秒の盲目と短時間スロウを与える。",
         "iconUrl": "https://media.valorant-api.com/agents/eb93336a-449b-9c1b-0a54-a891f7921d69/abilities/ability2/displayicon.png",
         "effect": "flash",
-        "cooldown": 12,
-        "maxCharges": 2
+        "cooldown": 2,
+        "maxCharges": 2,
+        "initialCharges": 0,
+        "creditCost": 250
       },
       {
         "key": "Q",
         "id": "ito_q",
         "name": "Voice Sonar",
         "nameJa": "ボイスソナー",
-        "description": "壁を貫通する指向性音波パルスを放ち、2回のパルスで範囲内の敵シルエットをハイライトする。",
+        "description": "壁を貫通する指向性の音波アークを3回連続で放つ（射程30m）。捉えた敵全員を3秒間壁越しハイライトし、音波の衝撃で短時間減速させる。",
         "iconUrl": "https://media.valorant-api.com/agents/320b2a48-4d9b-a075-30f1-1f93a9b638fa/abilities/ability2/displayicon.png",
         "effect": "recon",
-        "cooldown": 15,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "initialCharges": 0,
+        "creditCost": 300
       },
       {
         "key": "E",
         "id": "ito_e",
-        "name": "Tailwind Cheer",
-        "nameJa": "追い風エール",
-        "description": "指定方向へ気流トンネルを生成（2チャージ）。気流に乗った味方の移動速度を大幅に加速する。",
+        "name": "Tailwind Boost",
+        "nameJa": "テイルウィンド・ブースト",
+        "description": "固有スキル（最大2チャージ・CD35秒）。全長16mの高速気流トンネルを10秒間生成し、内部の味方の移動速度・連射速度・リロード速度を大幅に強化する。",
         "iconUrl": "https://media.valorant-api.com/agents/add6443a-41bd-e414-f6ad-e58d267f4e95/abilities/ability2/displayicon.png",
         "effect": "dash",
-        "cooldown": 14,
+        "cooldown": 35,
         "maxCharges": 2,
-        "rechargeType": "cooldown"
+        "initialCharges": 1,
+        "isSignature": true,
+        "rechargeType": "cooldown",
+        "creditCost": 200
       },
       {
         "key": "X",
         "id": "ito_x",
         "name": "Live Broadcast",
-        "nameJa": "緊急生放送",
-        "description": "広範囲ジャミング領域を展開。範囲内の敵のミニマップを無効化し、被ダメージを増加させる（ULT 8pt）。",
+        "nameJa": "ライブ・ブロードキャスト",
+        "description": "半径15mのブロードキャスト・ジャミング領域を11秒間展開。範囲内の敵のミニマップと音声を妨害し、被ダメージ1.45倍の脆弱化＋周期レーダー索敵を行う（ULT 8pt）。",
         "iconUrl": "https://media.valorant-api.com/agents/dade69b4-4f5a-8528-247b-219e5a1facd6/abilities/ultimate/displayicon.png",
         "effect": "recon",
-        "cooldown": 30,
-        "maxCharges": 1
+        "cooldown": 2,
+        "maxCharges": 1,
+        "initialCharges": 0,
+        "ultCost": 8
       }
     ],
     "ultPoints": 8

@@ -764,9 +764,10 @@ export interface HudSnapshot {
   shield: number;
   maxShield: number;
   credits: number;
-  activeSlot: 1 | 2 | 3;
+  activeSlot: 1 | 2 | 3 | 4;
   primaryWeapon: WeaponId | null;
   secondaryWeapon: WeaponId;
+  hasSecondaryWeapon?: boolean;
   currentWeapon: WeaponId;
   ammoInMag: number;
   ammoReserve: number;

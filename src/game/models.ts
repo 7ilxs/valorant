@@ -8332,3 +8332,157 @@ export function buildSpikeModel(): THREE.Group {
 
   return spike;
 }
+
+export function buildSpikeViewModel(agentId: AgentId = 'jett'): WeaponViewModel {
+  const traits = AGENT_VISUAL_TRAITS[agentId] || AGENT_VISUAL_TRAITS.jett;
+  const group = new THREE.Group();
+  group.name = 'spike_first_person_vm';
+
+  const weaponBodyGroup = new THREE.Group();
+  const magazineGroup = new THREE.Group();
+  const boltGroup = new THREE.Group();
+  weaponBodyGroup.add(magazineGroup, boltGroup);
+  group.add(weaponBodyGroup);
+
+  const spikeModel = buildSpikeModel();
+  spikeModel.scale.setScalar(0.46);
+  spikeModel.position.set(0.0, -0.145, -0.02);
+  spikeModel.rotation.set(0.24, 0.35, -0.06);
+  weaponBodyGroup.add(spikeModel);
+
+  const isFullGloveAgent =
+    traits.build === 'robot' ||
+    agentId === 'viper' ||
+    agentId === 'omen' ||
+    agentId === 'cypher' ||
+    agentId === 'vyse';
+
+  const rightSleeveMat = new THREE.MeshStandardMaterial({
+    color: traits.sleeveHex,
+    roughness: 0.62,
+    metalness: traits.build === 'robot' ? 0.55 : 0.14,
+  });
+  const leftSleeveMat = rightSleeveMat.clone();
+  const cuffMat = new THREE.MeshStandardMaterial({
+    color: traits.secondaryHex,
+    roughness: 0.45,
+    metalness: 0.36,
+  });
+  const gloveMat = new THREE.MeshStandardMaterial({
+    color: traits.gloveHex,
+    roughness: 0.52,
+    metalness: traits.build === 'robot' ? 0.62 : 0.22,
+  });
+  const padMat = new THREE.MeshStandardMaterial({
+    color: traits.jacketHex,
+    roughness: 0.48,
+    metalness: 0.32,
+  });
+  const knuckleTrimMat = new THREE.MeshStandardMaterial({
+    color: traits.signatureGlowHex,
+    roughness: 0.34,
+    metalness: 0.52,
+    emissive: traits.signatureGlowHex,
+    emissiveIntensity: 0.22,
+  });
+  const skinMat = new THREE.MeshStandardMaterial({
+    color: traits.skinHex,
+    roughness: 0.56,
+    metalness: 0.04,
+  });
+  const accessoryMat = new THREE.MeshStandardMaterial({
+    color: 0xdbe4f0,
+    roughness: 0.24,
+    metalness: 0.82,
+  });
+
+  const builtArms = buildValorantFirstPersonArms({
+    archetype: 'rifle',
+    rightGripPos: [0.09, -0.08, 0.055],
+    leftSupportPos: [-0.09, -0.055, -0.03],
+    materials: {
+      rightSleeveMat,
+      leftSleeveMat,
+      cuffMat,
+      gloveMat,
+      padMat,
+      knuckleTrimMat,
+      skinMat,
+      accessoryMat,
+      fingerlessGloves: !isFullGloveAgent,
+      bareKnifeLeftHand: false,
+      shadowStraps: traits.armTrait === 'shadow_straps',
+    },
+  });
+
+  const rightArmGroup = builtArms.rightArmGroup;
+  const leftArmGroup = builtArms.leftArmGroup;
+  group.add(rightArmGroup);
+  if (leftArmGroup) {
+    group.add(leftArmGroup);
+  }
+
+  const muzzleFlash = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  muzzleFlash.visible = false;
+  weaponBodyGroup.add(muzzleFlash);
+
+  group.userData.isSpikeViewModel = true;
+  group.userData.spikeModel = spikeModel;
+  group.userData.spikeCore = spikeModel.getObjectByName('spikeCore') ?? null;
+  group.userData.spikeRing = spikeModel.getObjectByName('spikeRing') ?? null;
+
+  const restPos: [number, number, number] = [0.14, -0.22, -0.44];
+  const restRot: [number, number, number] = [0.06, -0.22, 0.03];
+  const adsPos: [number, number, number] = [0.0, -0.25, -0.37];
+  const adsRot: [number, number, number] = [0.24, 0.0, 0.0];
+
+  group.position.set(restPos[0], restPos[1], restPos[2]);
+  group.rotation.set(restRot[0], restRot[1], restRot[2]);
+
+  return {
+    group,
+    muzzleFlash,
+    weaponBodyGroup,
+    rightArmGroup,
+    leftArmGroup,
+    magazineGroup,
+    boltGroup,
+    weaponCategory: 'melee',
+    skinId: 'default',
+    skinPattern: 'standard',
+    restPos,
+    restRot,
+    adsPos,
+    adsRot,
+    leftArmBasePos: leftArmGroup ? leftArmGroup.position.clone() : new THREE.Vector3(),
+    rightArmBasePos: rightArmGroup.position.clone(),
+  };
+}
+
+export function updateSpikeViewModelAnimation(
+  vm: WeaponViewModel,
+  dt: number,
+  timeSec: number,
+  isPlanting: boolean
+): void {
+  const spikeCore = vm.group.userData.spikeCore as THREE.Object3D | null | undefined;
+  const spikeRing = vm.group.userData.spikeRing as THREE.Object3D | null | undefined;
+  const spinRate = isPlanting ? 7.5 : 1.8;
+  if (spikeCore) {
+    spikeCore.rotation.y += dt * spinRate;
+    spikeCore.rotation.x = Math.sin(timeSec * (isPlanting ? 8 : 2.2)) * 0.16;
+  }
+  if (spikeRing) {
+    spikeRing.rotation.z -= dt * spinRate * 1.3;
+  }
+  const targetBodyY = isPlanting ? -0.055 + Math.sin(timeSec * 16) * 0.008 : 0;
+  const targetBodyZ = isPlanting ? -0.06 : 0;
+  const targetBodyRotX = isPlanting ? 0.34 : 0;
+  vm.weaponBodyGroup.position.y = THREE.MathUtils.damp(vm.weaponBodyGroup.position.y, targetBodyY, 12, dt);
+  vm.weaponBodyGroup.position.z = THREE.MathUtils.damp(vm.weaponBodyGroup.position.z, targetBodyZ, 12, dt);
+  vm.weaponBodyGroup.rotation.x = THREE.MathUtils.damp(vm.weaponBodyGroup.rotation.x, targetBodyRotX, 12, dt);
+}
+
