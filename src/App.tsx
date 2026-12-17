@@ -197,7 +197,7 @@ export default function App() {
   const prevHudPhaseRef = useRef<HudSnapshot['phase'] | null>(null);
   const sawAgentSelectRef = useRef(false);
   const [menuNavTab, setMenuNavTab] = useState<string>('play');
-  const [tacticalQueueType, setTacticalQueueType] = useState<TacticalQueueType>('swiftplay');
+  const [tacticalQueueType, setTacticalQueueType] = useState<TacticalQueueType>('swift_competitive');
   const tacticalRoundsToWin: 5 | 13 = isSwiftLengthQueueType(tacticalQueueType) ? 5 : 13;
   const wasPointerLockedRef = useRef(false);
 

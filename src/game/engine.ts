@@ -1146,7 +1146,7 @@ export class TacticalGameEngine {
   private customAbilities: CustomAbilityManager | null = null;
   private practiceController = new PracticeRangeController();
   private customMatchConfig: CustomMatchConfig | null = null;
-  private queueType: MatchQueueType = 'swiftplay';
+  private queueType: MatchQueueType = 'swift_competitive';
   private soloMatchRules: {
     maxRoundsToWin: number;
     overtimeWinByTwo: boolean;

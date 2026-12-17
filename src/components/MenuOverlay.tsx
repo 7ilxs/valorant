@@ -625,7 +625,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
     PLAYER_TITLES.find((t) => t.id === progression.equippedTitleId) || PLAYER_TITLES[0];
   const rankInfo = getRankInfoFromRr(progression.totalRr, progression.isRankedPlaced);
   const effectiveTacticalQueue: TacticalQueueType =
-    tacticalQueueType ?? (tacticalRoundsToWin === 13 ? 'unrated' : 'swiftplay');
+    tacticalQueueType ?? (tacticalRoundsToWin === 13 ? 'unrated' : 'swift_competitive');
 
   const selectTacticalQueue = (q: TacticalQueueType) => {
     onSelectPlayCategory('solo');
