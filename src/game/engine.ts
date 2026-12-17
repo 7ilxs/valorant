@@ -270,7 +270,7 @@ import {
   stepBlindFlashState,
   triggerBlindFlashState,
 } from './systems/statusEffects';
-import { MATCH_RULE_CONSTANTS } from './systems/matchRules';
+import { MATCH_RULE_CONSTANTS, TacticalMatchRulesEngine } from './systems/matchRules';
 import { globalMapMarkerRegistry } from './systems/mapMarkers';
 import {
   computePhoenixCurveballVelocity,
@@ -846,6 +846,7 @@ export class TacticalGameEngine {
   // Input state
   private keys: Record<string, boolean> = {};
   private mouseDownLeft = false;
+  private suppressPrimaryFireUntilMouseUp = false;
   private pointerLocked = false;
   private uiInputBlocked = false;
 
@@ -3552,6 +3553,7 @@ export class TacticalGameEngine {
     // Release pointer & clear all input flags
     this.keys = {};
     this.mouseDownLeft = false;
+    this.suppressPrimaryFireUntilMouseUp = false;
     this.mouseDownRight = false;
     this.uiInputBlocked = false;
     this.mapRevealHold = false;
@@ -3832,8 +3834,7 @@ export class TacticalGameEngine {
       overtimeWinByTwo: options?.overtimeWinByTwo ?? inferredQueue === 'competitive',
       roundTimeSec: options?.roundTimeSec ?? (isLongMatch ? 100 : 85),
       buyTimeSec:
-        options?.buyTimeSec ??
-        (isLongMatch ? 25 : MATCH_RULE_CONSTANTS.BUY_PHASE_DURATION_SEC),
+        options?.buyTimeSec ?? MATCH_RULE_CONSTANTS.BUY_PHASE_STANDARD_SEC,
     };
     this.practiceController.stop();
     this.myRole = 'player';
@@ -4719,6 +4720,7 @@ export class TacticalGameEngine {
     this.uiInputBlocked = blocked;
     if (blocked) {
       this.mouseDownLeft = false;
+      this.suppressPrimaryFireUntilMouseUp = false;
       this.mouseDownRight = false;
       this.keys = {};
       this.cancelSpikePlant(false);
@@ -6727,7 +6729,10 @@ export class TacticalGameEngine {
       this.phase = 'buy';
       this.phaseTimer = this.customMatchConfig
         ? this.customMatchConfig.buyTimeSec
-        : this.soloMatchRules.buyTimeSec;
+        : TacticalMatchRulesEngine.getBuyPhaseDurationSec(
+            this.roundNumber,
+            isHalftime || isOvertimeWinByTwo
+          );
       this.setBarriersVisible(true);
       const isMatchPointRound =
         this.attackersScore === this.maxRoundsToWin - 1 ||
@@ -7188,6 +7193,7 @@ export class TacticalGameEngine {
   private onWindowBlur = () => {
     this.keys = {};
     this.mouseDownLeft = false;
+    this.suppressPrimaryFireUntilMouseUp = false;
     this.mouseDownRight = false;
     this.cancelSpikePlant(true);
   };
@@ -7214,6 +7220,7 @@ export class TacticalGameEngine {
     this.isAds = false;
     this.scopeZoomLevel = 1;
     this.mouseDownLeft = false;
+    this.suppressPrimaryFireUntilMouseUp = false;
     this.mouseDownRight = false;
     this.armedAbility = null;
     this.inspectTimer = 0;
@@ -7233,6 +7240,7 @@ export class TacticalGameEngine {
     this.actionLabel = null;
     this.playerActionSoundTimer = 0;
     this.mouseDownLeft = false;
+    this.suppressPrimaryFireUntilMouseUp = false;
     this.mouseDownRight = false;
     if (emitImmediately) {
       this.emitHud();
@@ -7516,49 +7524,90 @@ export class TacticalGameEngine {
     }
   }
 
+  private hasActiveHoldFireAbilityControl(): boolean {
+    if (
+      this.initiatorChargeState ||
+      this.skyeRegrowthActive ||
+      this.smoke3dPlacementState ||
+      this.controlledDrone ||
+      this.tejoMapState ||
+      this.controllerMapState ||
+      this.astraAstralForm ||
+      this.cypherSpycamState?.viewing ||
+      this.chamberWeaponEquipped ||
+      this.sovaFuryTimer > 0
+    ) {
+      return true;
+    }
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
+      if (p.ownerIsLocal && p.holdKeyToGuide === 'fire' && p.life > 0) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.seekers.length; i++) {
+      const sk = this.seekers[i];
+      if (sk.ownerIsLocal && sk.holdFireToSteer && sk.life > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private triggerPrimaryFirePress() {
     this.mouseDownLeft = true;
+    this.suppressPrimaryFireUntilMouseUp = false;
     this.inspectTimer = 0;
     // Allow dead Clove to click inside Ruse tactical map
-    if ((!this.playerAlive && !this.controllerMapState) || this.kayoDownedTimer > 0) return;
+    if ((!this.playerAlive && !this.controllerMapState) || this.kayoDownedTimer > 0) {
+      this.suppressPrimaryFireUntilMouseUp = true;
+      return;
+    }
 
     // 0. Controlled Initiator Drone / Creature POV -> LMB triggers drone action (dart / lunge / pulse)
     if (this.controlledDrone) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       this.triggerControlledDroneAction();
       return;
     }
 
     // 0b. Tejo AR Target / Tactical Map Overlay -> LMB pins target or sets Start/End point
     if (this.tejoMapState) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       this.handleTejoMapClick('primary');
       return;
     }
 
     // 0c. Controller Tactical Map Overlay (Brimstone E/X, Omen X, Clove E, Miks E)
     if (this.controllerMapState) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       this.handleControllerMapClick('primary');
       return;
     }
 
     // 0d. Astra Astral Form -> LMB places Star on ground OR sets Cosmic Divide wall points
     if (this.astraAstralForm) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       this.handleAstraAstralClick('primary');
       return;
     }
 
     // 0e. Sova X Hunter's Fury active window -> LMB fires wall-piercing laser (up to 3 shots)
     if (this.sovaFuryTimer > 0 && this.sovaFuryShotsLeft > 0) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       this.fireSovaHuntersFury();
       return;
     }
 
     // 0f. Omen E / Harbor E 3D smoke placement -> holding LMB pushes smoke marker farther (handled in updateControllerStates)
     if (this.smoke3dPlacementState) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       return;
     }
 
     // 0g. Cypher Spycam POV -> LMB fires tracking dart
     if (this.cypherSpycamState?.viewing) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       this.fireCypherSpycamDart();
       return;
     }
@@ -7567,13 +7616,16 @@ export class TacticalGameEngine {
     if (this.playerAgent === 'hush') {
       const flyingOrb = this.projectiles.find((p) => p.kind === 'levitate_orb' && p.ownerIsLocal);
       if (flyingOrb) {
+        this.suppressPrimaryFireUntilMouseUp = true;
         flyingOrb.life = 0;
         return;
       }
     }
 
     // 2. Armed ability -> LMB executes primary cast (Duelist, Initiator, Controller, or Sentinel)
+    // Suppress gun auto-fire for the entire hold duration so hold-to-steer/charge/channel skills never fire the weapon!
     if (this.armedAbility) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       if (isInitiatorAgent(this.playerAgent)) {
         this.handleArmedInitiatorFire('primary');
       } else if (isControllerAgent(this.playerAgent)) {
@@ -7588,37 +7640,46 @@ export class TacticalGameEngine {
 
     // 2b. Chamber Q Headhunter / X Tour De Force custom weapon fire
     if (this.chamberWeaponEquipped) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       this.fireChamberCustomWeapon();
       return;
     }
 
     // 3. Active Duelist ultimate weapon modes
     if (this.jettKnivesEquipped && this.jettKnivesRemaining > 0) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       this.fireJettBladeStorm(false);
       return;
     }
     if (this.razeRocketEquipped && this.razeRocketTimer > 0) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       this.fireRazeShowstopper();
       return;
     }
     if (this.neonOverdriveTimer > 0) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       this.fireNeonOverdriveBeam();
       return;
     }
 
-    // 4. Cannot fire normal weapons during Reyna Dismiss, Yoru Dimensional Drift, Neon High Gear, Levitation, Omen Shadow, or Clove Ghost
+    // 4. Cannot fire normal weapons during Reyna Dismiss, Yoru Dimensional Drift, Neon High Gear, Levitation, Omen Shadow, Clove Ghost, or active hold-to-steer skills
     if (
       this.reynaDismissTimer > 0 ||
       this.yoruDriftTimer > 0 ||
       this.neonHighGearActive ||
       this.playerLevitateTimer > 0 ||
       this.omenShadowState !== null ||
-      this.cloveGhostTimer > 0
+      this.cloveGhostTimer > 0 ||
+      this.hasActiveHoldFireAbilityControl()
     ) {
+      this.suppressPrimaryFireUntilMouseUp = true;
       return;
     }
 
-    if (this.activeSlot === 4) return;
+    if (this.activeSlot === 4) {
+      this.suppressPrimaryFireUntilMouseUp = true;
+      return;
+    }
 
     const wId = this.getCurrentWeaponId();
     const cfg = WEAPONS[wId];
@@ -7820,6 +7881,7 @@ export class TacticalGameEngine {
     this.pointerLocked = document.pointerLockElement === this.renderer?.domElement;
     if (!this.pointerLocked) {
       this.mouseDownLeft = false;
+      this.suppressPrimaryFireUntilMouseUp = false;
       this.mouseDownRight = false;
       this.keys = {};
       this.cancelSpikePlant(false);
@@ -8082,6 +8144,14 @@ export class TacticalGameEngine {
     this.keys[e.code] = false;
     if (this.matchesAction(e.code, 'fire')) {
       this.mouseDownLeft = false;
+      this.suppressPrimaryFireUntilMouseUp = false;
+      if (this.initiatorChargeState) {
+        this.releaseChargedInitiatorAbility();
+      }
+      if (this.skyeRegrowthActive) {
+        this.skyeRegrowthActive = false;
+        this.emitHud();
+      }
     }
     // Instant cancellation the moment the held spike plant key is released
     if (
@@ -8326,6 +8396,7 @@ export class TacticalGameEngine {
       this.mouseDownRight = false;
     }
     if (releasedFire) {
+      this.suppressPrimaryFireUntilMouseUp = false;
       if (this.initiatorChargeState) {
         this.releaseChargedInitiatorAbility();
       }
@@ -13159,7 +13230,11 @@ export class TacticalGameEngine {
       this.omenShadowState !== null ||
       this.cloveGhostTimer > 0 ||
       this.sovaFuryTimer > 0 ||
-      this.kayoDownedTimer > 0
+      this.kayoDownedTimer > 0 ||
+      this.initiatorChargeState ||
+      this.skyeRegrowthActive ||
+      this.cypherSpycamState?.viewing ||
+      this.chamberWeaponEquipped
     ) {
       return;
     }
@@ -14914,6 +14989,7 @@ export class TacticalGameEngine {
       this.shield = 0;
       this.armedAbility = null;
       this.mouseDownLeft = false;
+      this.suppressPrimaryFireUntilMouseUp = false;
       this.spawnImpact(this.playerPos.clone().setY(1.0), 0x38bdf8);
       audioEngine.playAbility('recon');
       this.initiatorIntelAlert = {
@@ -14963,6 +15039,7 @@ export class TacticalGameEngine {
       this.playerDeaths += 1;
       this.ultPoints = Math.min(this.ultMaxPoints, this.ultPoints + 1);
       this.mouseDownLeft = false;
+      this.suppressPrimaryFireUntilMouseUp = false;
       this.isReloading = false;
       this.reloadTimer = 0;
       const killer = this.actors.find((b) => b.name === attackerName);
@@ -22948,6 +23025,7 @@ export class TacticalGameEngine {
       this.fireNeonOverdriveBeam();
     } else if (
       this.mouseDownLeft &&
+      !this.suppressPrimaryFireUntilMouseUp &&
       cfg.fireMode === 'auto' &&
       this.pointerLocked &&
       !this.armedAbility &&
@@ -22956,7 +23034,8 @@ export class TacticalGameEngine {
       !this.neonHighGearActive &&
       this.reynaDismissTimer <= 0 &&
       this.yoruDriftTimer <= 0 &&
-      this.playerLevitateTimer <= 0
+      this.playerLevitateTimer <= 0 &&
+      !this.hasActiveHoldFireAbilityControl()
     ) {
       this.tryPlayerFire(false);
     }
@@ -24391,6 +24470,7 @@ export class TacticalGameEngine {
         team: bot.team,
         agentId: bot.agentId,
         alive: bot.alive,
+        isBot: true,
         hp: bot.hp,
         pos: { x: bot.pos.x, y: bot.pos.y, z: bot.pos.z },
         botRole: bot.botRole,
@@ -24494,7 +24574,23 @@ export class TacticalGameEngine {
         this.executeBotTacticalUtility(bot, decision.wantUtility, decision.utilityTargetPos, nowSec);
       }
 
-      // Bots are strictly forbidden from picking up a dropped Spike.
+      // Bots pick up a dropped Spike only when the attacking team consists solely of bots.
+      const attackersHaveHuman = this.mode === 'tactical' && this.playerTeam === 'attackers';
+      if (
+        canActorAutoPickupDroppedSpike({
+          isBot: true,
+          team: bot.team,
+          mode: this.mode,
+          phase: this.phase,
+          spikeState: this.spikeState,
+          distanceMeters: Math.hypot(bot.pos.x - this.spikePos.x, bot.pos.z - this.spikePos.z),
+          teamHasHumanPlayers: bot.team === 'attackers' ? attackersHaveHuman : true,
+        })
+      ) {
+        this.spikeState = 'carried';
+        this.spikeCarrierId = bot.id;
+        this.spikeMesh.visible = false;
+      }
 
       const target = scannedBestTarget ?? null;
       const diff = this.customMatchConfig?.botDifficulty ?? this.settings.botDifficulty ?? 'normal';
@@ -25767,7 +25863,14 @@ export class TacticalGameEngine {
     }
 
     // Staggered round-start departure so teammates leave spawn naturally instead of as a single clump
-    if (bot.startDelayTimer > 0 && this.phase !== 'planted' && bot.alertTimer <= 0) {
+    if (
+      bot.startDelayTimer > 0 &&
+      this.phase !== 'planted' &&
+      bot.alertTimer <= 0 &&
+      decision.state !== BotTacticalState.ATK_RETRIEVE_SPIKE &&
+      !decision.wantPlant &&
+      !decision.wantDefuse
+    ) {
       bot.startDelayTimer = Math.max(0, bot.startDelayTimer - dt);
       const scan = Math.sin(nowSec * 1.8 + bot.scanPhase) * 0.35;
       applyHeadlinePreAim(bot.scanBaseYaw + scan, decision.lookAtPos);

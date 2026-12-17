@@ -175,3 +175,68 @@ test('Reworked CustomAbilityManager mechanics: Bug Trap EMP/destructibility, Fir
 
   mgr.dispose();
 });
+
+test('Ube, Yuri, and Shinpei icons have clean alpha transparency in previously opaque background pockets', async () => {
+  const { default: sharp } = await import('sharp');
+  const checkTransparent = async (file: string, coords: Array<[number, number]>) => {
+    const { data, info } = await sharp(file).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    for (const [x, y] of coords) {
+      const alpha = data[(y * info.width + x) * 4 + 3];
+      assert.equal(alpha, 0, `${file} pixel (${x},${y}) should be fully transparent (got alpha=${alpha})`);
+    }
+  };
+  await checkTransparent('public/images/agents/ube_icon.png', [
+    [180, 180],
+    [191, 191],
+    [169, 90],
+  ]);
+  await checkTransparent('public/images/agents/oishi_icon.png', [
+    [158, 125],
+    [171, 104],
+    [24, 107],
+  ]);
+  await checkTransparent('public/images/agents/ito_icon.png', [
+    [183, 84],
+    [185, 100],
+  ]);
+});
+
+test('computeMeshDequantTransform restores exact pre-quantization bounds for ube.glb and ito.glb frontal projection', async () => {
+  const [{ NodeIO }, { ALL_EXTENSIONS }, { MeshoptDecoder }, { CUSTOM_GLB_AGENTS, computeMeshDequantTransform }] =
+    await Promise.all([
+      import('@gltf-transform/core'),
+      import('@gltf-transform/extensions'),
+      import('meshoptimizer'),
+      import('../src/game/assetManager'),
+    ]);
+  await MeshoptDecoder.ready;
+  const io = new NodeIO()
+    .registerExtensions(ALL_EXTENSIONS)
+    .registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
+
+  for (const id of ['ube', 'ito'] as const) {
+    const spec = CUSTOM_GLB_AGENTS[id];
+    assert.ok(spec?.projCalib, `${id} should define projCalib`);
+    const doc = await io.read(`public/models/agents/${id}.glb`);
+    const node = doc.getRoot().listNodes()[0];
+    const dummy = new THREE.Object3D();
+    dummy.position.fromArray(node.getTranslation());
+    dummy.quaternion.fromArray(node.getRotation());
+    dummy.scale.fromArray(node.getScale());
+
+    const dequant = computeMeshDequantTransform(dummy);
+    const posAttr = node.getMesh()!.listPrimitives()[0].getAttribute('POSITION')!;
+    let minZ = Infinity;
+    const v = [0, 0, 0];
+    for (let i = 0; i < posAttr.getCount(); i++) {
+      posAttr.getElement(i, v);
+      const oz = v[2] * dequant.scale.z + dequant.offset.z;
+      if (oz < minZ) minZ = oz;
+    }
+    assert.ok(
+      Math.abs(minZ - spec.projCalib.zmin) < 0.002,
+      `${id} dequantized minZ (${minZ.toFixed(5)}) must match projCalib.zmin (${spec.projCalib.zmin})`
+    );
+  }
+});
+

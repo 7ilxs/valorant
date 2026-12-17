@@ -1742,7 +1742,7 @@ export default function App() {
                     maxRoundsToWin: res.mode === 'deathmatch' ? 1 : isLongMatch ? 13 : 5,
                     overtimeWinByTwo: finalQueueType === 'competitive',
                     roundTimeSec: isLongMatch ? 100 : 85,
-                    buyTimeSec: isLongMatch ? 25 : 12,
+                    buyTimeSec: 15,
                   }
                 );
               });

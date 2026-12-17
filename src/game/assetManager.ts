@@ -851,11 +851,29 @@ function createHighResFaceTexture(
   }
 }
 
+export interface MeshDequantTransform {
+  scale: THREE.Vector3;
+  offset: THREE.Vector3;
+}
+
+/**
+ * Reconstructs pre-quantization mesh-local coordinates from a glTF mesh node's TRS
+ * (KHR_mesh_quantization stores scale S and translation T on the node while keeping rotation R:
+ *  R * origPos = T + R * (S * quantPos)  =>  origPos = R^-1 * T + S * quantPos).
+ */
+export function computeMeshDequantTransform(obj: THREE.Object3D): MeshDequantTransform {
+  const invQuat = obj.quaternion.clone().invert();
+  const offset = obj.position.clone().applyQuaternion(invQuat);
+  const scale = obj.scale.clone();
+  return { scale, offset };
+}
+
 function applyHighResFrontalProjection(
   material: THREE.MeshStandardMaterial,
   projTexture: THREE.Texture,
   calib: CustomGlbProjCalib,
-  faceBundle?: HighResFaceTextureBundle | null
+  faceBundle?: HighResFaceTextureBundle | null,
+  dequant?: MeshDequantTransform | null
 ): void {
   const bodyProjParams = new THREE.Vector4(
     calib.uOffset,
@@ -869,6 +887,8 @@ function applyHighResFrontalProjection(
     calib.faceVOffset,
     calib.faceVScale
   );
+  const dequantScale = dequant ? dequant.scale.clone() : new THREE.Vector3(1, 1, 1);
+  const dequantOffset = dequant ? dequant.offset.clone() : new THREE.Vector3(0, 0, 0);
   const faceMap = faceBundle?.texture ?? projTexture;
   const faceCropRect = faceBundle?.cropRect ?? new THREE.Vector4(0, 0, 1, 1);
 
@@ -880,11 +900,12 @@ function applyHighResFrontalProjection(
   material.metalness = 0.0;
   material.envMapIntensity = 0.34;
 
-  const cacheKey = `rp_face_proj_v4_${calib.zmin.toFixed(4)}_${faceBundle ? 'hi' : 'std'}`;
+  const cacheKey = `rp_face_proj_v5_${calib.zmin.toFixed(4)}_${faceBundle ? 'hi' : 'std'}`;
   material.customProgramCacheKey = () => cacheKey;
   material.userData.rpProjTexture = projTexture;
   material.userData.rpProjCalib = calib;
   material.userData.rpFaceCropRect = faceCropRect;
+  material.userData.rpDequant = { scale: dequantScale.clone(), offset: dequantOffset.clone() };
   if (faceBundle?.texture) {
     material.userData.rpFaceTexture = faceBundle.texture;
   }
@@ -898,19 +919,23 @@ function applyHighResFrontalProjection(
     shader.uniforms.uRpProjParams = { value: bodyProjParams };
     shader.uniforms.uRpFaceProjParams = { value: faceProjParams };
     shader.uniforms.uRpZMin = { value: calib.zmin };
+    shader.uniforms.uRpDequantScale = { value: dequantScale };
+    shader.uniforms.uRpDequantOffset = { value: dequantOffset };
 
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
+uniform vec3 uRpDequantScale;
+uniform vec3 uRpDequantOffset;
 varying vec3 vRpLocalPos;
 varying vec3 vRpLocalNormal;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-vRpLocalPos = position;
-vRpLocalNormal = normalize(normal);`
+vRpLocalPos = position * uRpDequantScale + uRpDequantOffset;
+vRpLocalNormal = normalize(normal / max(abs(uRpDequantScale), vec3(0.0001)));`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -1075,6 +1100,7 @@ function normalizeGlbAgentScene(
           : Math.floor((obj.geometry.attributes.position?.count || 0) / 3);
       }
 
+      const meshDequant = computeMeshDequantTransform(obj);
       const tuneMat = (m: THREE.Material): THREE.Material => {
         if (m instanceof THREE.MeshStandardMaterial) {
           m.side = THREE.DoubleSide;
@@ -1091,7 +1117,7 @@ function normalizeGlbAgentScene(
           if (m.aoMap) m.aoMap.userData.sharedCache = true;
           if (m.emissiveMap) m.emissiveMap.userData.sharedCache = true;
           if (projTexture && projCalib) {
-            applyHighResFrontalProjection(m, projTexture, projCalib, faceBundle);
+            applyHighResFrontalProjection(m, projTexture, projCalib, faceBundle, meshDequant);
           } else {
             m.needsUpdate = true;
           }
@@ -1298,6 +1324,7 @@ export async function instantiateCustomGlbAgent(
     const origProjTex = orig.userData?.rpProjTexture as THREE.Texture | undefined;
     const origFaceTex = orig.userData?.rpFaceTexture as THREE.Texture | undefined;
     const faceCropRect = orig.userData?.rpFaceCropRect as THREE.Vector4 | undefined;
+    const origDequant = orig.userData?.rpDequant as MeshDequantTransform | undefined;
 
     if (projCalib && origProjTex && next instanceof THREE.MeshStandardMaterial) {
       const clonedProj = cloneContextSafeTexture(origProjTex)!;
@@ -1306,7 +1333,8 @@ export async function instantiateCustomGlbAgent(
         next,
         clonedProj,
         projCalib,
-        clonedFace && faceCropRect ? { texture: clonedFace, cropRect: faceCropRect } : null
+        clonedFace && faceCropRect ? { texture: clonedFace, cropRect: faceCropRect } : null,
+        origDequant
       );
     } else {
       if (orig.onBeforeCompile) {

@@ -130,7 +130,8 @@ export function computeAttackerSpawnSpikeDropPos(
 
 /**
  * Determines whether an actor touching a dropped Spike should automatically pick it up.
- * Bots are strictly prohibited from picking up the Spike.
+ * Bots are prohibited from picking up the Spike when their team includes any human player,
+ * but may pick it up when their team consists solely of bots (`teamHasHumanPlayers === false`).
  */
 export function canActorAutoPickupDroppedSpike(opts: {
   isBot: boolean;
@@ -140,8 +141,9 @@ export function canActorAutoPickupDroppedSpike(opts: {
   spikeState: string;
   distanceMeters: number;
   pickupBlockTimerSec?: number;
+  teamHasHumanPlayers?: boolean;
 }): boolean {
-  if (opts.isBot) return false;
+  if (opts.isBot && opts.teamHasHumanPlayers !== false) return false;
   if (opts.mode !== 'tactical') return false;
   if (opts.phase !== 'buy' && opts.phase !== 'combat') return false;
   if (opts.team !== 'attackers') return false;

@@ -26,6 +26,7 @@ import {
   type WeaponId,
 } from '../game/types';
 import { OfficialAgentImg, OfficialWeaponIcon, RankBadgeIcon } from './ValorantArt';
+import { RankProgressionRevealScreen } from './RankProgressionRevealScreen';
 
 const ModelPreview3D = lazy(() =>
   import('./ModelPreview3D').then((m) => ({ default: m.ModelPreview3D }))
@@ -86,6 +87,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
   const [selectedRoundNum, setSelectedRoundNum] = useState<number>(1);
   const [show3dMvpModal, setShow3dMvpModal] = useState<boolean>(false);
+  const [showRankReveal, setShowRankReveal] = useState<boolean>(false);
   const [showIntroCurtain, setShowIntroCurtain] = useState<boolean>(() => {
     if (isStoredReview || (initialTab && initialTab !== 'mvp')) return false;
     if (
@@ -444,6 +446,10 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   };
   const handleNextStep = () => {
     audioEngine.playUiClick(true);
+    if (tab === 'mvp' && !isStoredReview) {
+      setShowRankReveal(true);
+      return;
+    }
     if (currentStepIdx < TAB_SEQUENCE.length - 1) {
       setTab(TAB_SEQUENCE[currentStepIdx + 1]);
     } else {
@@ -465,6 +471,22 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
     roundHistory.find((r) => r.round === selectedRoundNum) ||
     roundHistory[roundHistory.length - 1] ||
     null;
+
+  if (showRankReveal && !isStoredReview) {
+    return (
+      <RankProgressionRevealScreen
+        reward={reward}
+        progression={prog}
+        isCompetitiveMatch={isCompetitiveMatch}
+        result={result}
+        onReturnToLobby={onReturnToLobby}
+        onViewMatchDetails={() => {
+          setShowRankReveal(false);
+          setTab('scoreboard');
+        }}
+      />
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#080e16] text-[#ece8e1] rp-screen-enter">
@@ -773,14 +795,14 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
               </div>
             </div>
 
-            {/* Bottom Center Off-White CONTINUE CTA Button */}
+            {/* Bottom Center Off-White Next CTA Button */}
             <div className="relative z-30 flex flex-col items-center">
               <button
                 type="button"
                 onClick={handleNextStep}
-                className="cursor-pointer bg-[#d5d4ce] px-14 py-2.5 font-display text-xs font-extrabold tracking-[0.26em] text-[#0f1923] uppercase outline outline-1 outline-offset-4 outline-white/35 transition-colors hover:bg-white sm:px-16 sm:py-3 sm:text-sm"
+                className="cursor-pointer bg-[#d5d4ce] px-14 py-2.5 text-xs font-extrabold tracking-[0.24em] text-[#0f1923] outline outline-1 outline-offset-4 outline-white/35 transition-colors hover:bg-white sm:px-16 sm:py-3 sm:text-sm"
               >
-                CONTINUE
+                {isStoredReview ? 'スコアボードへ' : '次へ'}
               </button>
             </div>
           </div>

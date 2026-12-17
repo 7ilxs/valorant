@@ -1,4 +1,5 @@
 import { AGENTS, ECONOMY, SHIELD_OPTIONS, WEAPONS } from './constants';
+import { isPointInSitePlantZone } from './officialMinimap';
 import { globalMapMarkerRegistry } from './systems/mapMarkers';
 import type { AgentId, GameMode, MapId, RoundPhase, SiteId, Team, WeaponId } from './types';
 
@@ -17,6 +18,7 @@ export interface SitePoint {
   y?: number;
   z: number;
   radius: number;
+  plantRects?: Array<[number, number, number, number]>;
 }
 
 /**
@@ -1415,8 +1417,31 @@ export class BotTacticalDecisionEngine {
     }
 
     // ---------------------------------------------------------------------
-    // PHASE B: DROPPED SPIKE RECOVERY (Disabled — bots must never pick up the Spike)
+    // PHASE B: DROPPED SPIKE RECOVERY (Bot-only attacking team only)
+    // When the attacking team has at least one human player, bots never pick up the Spike.
+    // When the attacking team consists solely of bots, the closest alive bot retrieves it.
     // ---------------------------------------------------------------------
+    const teamHasHuman = ctx.allies.some((a) => a.isBot === false);
+    if (!teamHasHuman && ctx.spikeState === 'dropped' && ctx.phase === 'combat') {
+      const retriever = aliveAllies
+        .filter((a) => a.isBot !== false)
+        .slice()
+        .sort((a, b) => distXZ(a.pos, ctx.spikePos) - distXZ(b.pos, ctx.spikePos))[0];
+      if (retriever && retriever.id === bot.id) {
+        return {
+          state: BotTacticalState.ATK_RETRIEVE_SPIKE,
+          goalPos: { ...ctx.spikePos },
+          lookAtPos: { ...ctx.spikePos },
+          holdPosition: false,
+          shouldWalk: false,
+          wantUtility: null,
+          utilityTargetPos: null,
+          wantPlant: false,
+          wantDefuse: false,
+          wantFakeDefuseRelease: false,
+        };
+      }
+    }
 
     // ---------------------------------------------------------------------
     // PHASE C: EARLY DEFAULT / INFO GATHERING -> SITE EXECUTE
@@ -1567,7 +1592,9 @@ export class BotTacticalDecisionEngine {
     // PHASE E: SPIKE PLANTING (Carrier plants once inside site radius)
     // ---------------------------------------------------------------------
     const plantRadius = Math.max(3.2, targetSite.radius - 0.4);
-    const onTargetSite = distToSite <= plantRadius;
+    const onTargetSite =
+      isPointInSitePlantZone(bot.pos.x, bot.pos.z, targetSite, 0.0) ||
+      distToSite <= plantRadius;
     if (isCarrier) {
       const siteSafeToPlant =
         onTargetSite &&

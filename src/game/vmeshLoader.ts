@@ -1592,8 +1592,8 @@ export function extractNormalizedArmGeometry(
   const gripOrigin = handCenter.clone().addScaledVector(basisZ, armLength * 0.16);
 
   // Step 3: Filter triangles strictly belonging to the forearm + cuff + hand + lower bicep cylinder
-  const maxPerpRadius = 0.122;
-  const maxBackZ = Math.min(0.50, armLength + 0.16);
+  const maxPerpRadius = 0.112;
+  const maxBackZ = Math.min(0.48, armLength + 0.15);
   const minForwardZ = -0.14;
 
   const retainedGroups: Array<{ materialIndex: number; indices: number[] }> = [];
@@ -1701,14 +1701,15 @@ export function extractNormalizedArmGeometry(
   }
 
   // Step 4b: Seamlessly continue the rear sleeve ring back to targetRearZ (behind camera)
-  // using the actual rear-most sleeve vertices' exact UVs & material slot so wide knife swings never expose an open elbow cutoff!
+  // using a median-clamped, circularly smoothed anatomical forearm cross-section tucked cleanly
+  // inside the real sleeve opening so ZERO stretched spikes/wedges ever protrude!
   let maxOutZ = -Infinity;
   for (let i = 0; i < newVerts.length; i++) {
     const zVal = outPos[i * 3 + 2];
     if (zVal > maxOutZ) maxOutZ = zVal;
   }
   const targetRearZ = Math.max(maxOutZ + 0.44, 0.84);
-  const rearBandMinZ = maxOutZ - 0.065;
+  const rearBandMinZ = maxOutZ - 0.060;
   let rearCx = 0;
   let rearCy = 0;
   let rearCount = 0;
@@ -1750,14 +1751,22 @@ export function extractNormalizedArmGeometry(
       }
     });
 
+    // Compute robust median forearm radius in the rear band so jacket flaps/armor spikes cannot stretch the tube
+    const bandRadii: number[] = [];
+    for (let i = 0; i < newVerts.length; i++) {
+      if (outPos[i * 3 + 2] < rearBandMinZ) continue;
+      const r = Math.hypot(outPos[i * 3] - rearCx, outPos[i * 3 + 1] - rearCy);
+      if (r >= 0.016 && r <= 0.095) bandRadii.push(r);
+    }
+    bandRadii.sort((a, b) => a - b);
+    const rawMedR = bandRadii.length > 0 ? bandRadii[Math.floor(bandRadii.length * 0.5)] : 0.044;
+    const medR = THREE.MathUtils.clamp(rawMedR, 0.030, 0.056);
+
     interface RingSample {
-      x: number;
-      y: number;
-      z: number;
+      r: number;
       u: number;
       v: number;
-      r: number;
-      score: number;
+      err: number;
     }
     const sectors: Array<RingSample | null> = new Array(ringSegments).fill(null);
     for (let i = 0; i < newVerts.length; i++) {
@@ -1766,62 +1775,65 @@ export function extractNormalizedArmGeometry(
       const rx = outPos[i * 3] - rearCx;
       const ry = outPos[i * 3 + 1] - rearCy;
       const r = Math.hypot(rx, ry);
-      if (r < 0.012 || r > 0.115) continue;
+      if (r < medR * 0.55 || r > medR * 1.38) continue;
       let ang = Math.atan2(ry, rx);
       if (ang < 0) ang += Math.PI * 2;
       const bin = Math.min(ringSegments - 1, Math.floor((ang / (Math.PI * 2)) * ringSegments));
-      // Prefer outer perimeter vertices near the rear-most sleeve edge
-      const score = zVal * 1.4 + r * 0.45;
+      // Prefer vertices closest to the anatomical median sleeve contour near maxOutZ
+      const err = Math.abs(r - medR) + (maxOutZ - zVal) * 0.4;
       const cur = sectors[bin];
-      if (!cur || score > cur.score) {
+      if (!cur || err < cur.err) {
         sectors[bin] = {
-          x: outPos[i * 3],
-          y: outPos[i * 3 + 1],
-          z: zVal,
+          r: THREE.MathUtils.clamp(r, medR * 0.80, medR * 1.15),
           u: outUv ? outUv[i * 2] : 0.5,
           v: outUv ? outUv[i * 2 + 1] : 0.5,
-          r,
-          score,
+          err,
         };
       }
     }
 
-    // Fill any sparse angular bin by interpolating nearest populated neighbor
+    // Fill any sparse angular bin from nearest populated neighbor
     const populatedIndices: number[] = [];
     for (let b = 0; b < ringSegments; b++) {
       if (sectors[b]) populatedIndices.push(b);
     }
     if (populatedIndices.length >= 4) {
-      let avgR = 0;
-      for (const bi of populatedIndices) avgR += sectors[bi]!.r;
-      avgR /= populatedIndices.length;
+      const radii = new Float32Array(ringSegments);
+      const uArr = new Float32Array(ringSegments);
+      const vArr = new Float32Array(ringSegments);
 
       for (let b = 0; b < ringSegments; b++) {
-        if (sectors[b]) continue;
-        let nearest: RingSample | null = null;
-        let bestDist = ringSegments;
-        for (const bi of populatedIndices) {
-          const d = Math.min(Math.abs(b - bi), ringSegments - Math.abs(b - bi));
-          if (d < bestDist) {
-            bestDist = d;
-            nearest = sectors[bi];
+        let s = sectors[b];
+        if (!s) {
+          let bestDist = ringSegments;
+          for (const bi of populatedIndices) {
+            const d = Math.min(Math.abs(b - bi), ringSegments - Math.abs(b - bi));
+            if (d < bestDist) {
+              bestDist = d;
+              s = sectors[bi];
+            }
           }
         }
-        const ang = ((b + 0.5) / ringSegments) * Math.PI * 2;
-        const rad = nearest ? nearest.r : avgR;
-        sectors[b] = {
-          x: rearCx + Math.cos(ang) * rad,
-          y: rearCy + Math.sin(ang) * rad,
-          z: nearest ? nearest.z : maxOutZ - 0.01,
-          u: nearest ? nearest.u : 0.5,
-          v: nearest ? nearest.v : 0.5,
-          r: rad,
-          score: 0,
-        };
+        radii[b] = s ? s.r : medR;
+        uArr[b] = s ? s.u : 0.5;
+        vArr[b] = s ? s.v : 0.5;
       }
 
-      // Build 3 smooth rings: tucked start (overlaps real arm by 1.8cm), mid upper-arm, and far rear off-camera end
-      const ringCount = 3;
+      // Circular Laplacian smoothing (3 passes) so the sleeve extension is a clean anatomical cylinder
+      for (let pass = 0; pass < 3; pass++) {
+        const prevR = radii.slice();
+        for (let b = 0; b < ringSegments; b++) {
+          const bPrev = (b + ringSegments - 1) % ringSegments;
+          const bNext = (b + 1) % ringSegments;
+          radii[b] = prevR[bPrev] * 0.25 + prevR[b] * 0.5 + prevR[bNext] * 0.25;
+        }
+      }
+
+      // Build 4 smooth rings with a uniform Z start tucked cleanly inside the rear sleeve opening
+      const ringZFracs = [0.0, 0.14, 0.52, 1.0];
+      const ringRadMults = [0.92, 0.99, 1.05, 1.10];
+      const ringStartZ = maxOutZ - 0.022;
+      const ringCount = ringZFracs.length;
       extVertCount = ringSegments * ringCount;
       extPos = new Float32Array(extVertCount * 3);
       extNorm = new Float32Array(extVertCount * 3);
@@ -1829,25 +1841,23 @@ export function extractNormalizedArmGeometry(
       const baseV = newVerts.length;
 
       for (let rIdx = 0; rIdx < ringCount; rIdx++) {
-        const t = rIdx / (ringCount - 1);
-        const radMult = 1.0 + t * 0.14;
+        const zCur = THREE.MathUtils.lerp(ringStartZ, targetRearZ, ringZFracs[rIdx]);
+        const radMult = ringRadMults[rIdx];
         for (let b = 0; b < ringSegments; b++) {
-          const s = sectors[b]!;
+          const ang = ((b + 0.5) / ringSegments) * Math.PI * 2;
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          const rr = radii[b] * radMult;
           const vIdx = rIdx * ringSegments + b;
-          const dx = s.x - rearCx;
-          const dy = s.y - rearCy;
-          const dLen = Math.hypot(dx, dy) || 1;
-          const zStart = Math.max(rearBandMinZ, s.z - 0.018);
-          const zCur = THREE.MathUtils.lerp(zStart, targetRearZ, t);
-          extPos[vIdx * 3] = rearCx + dx * radMult;
-          extPos[vIdx * 3 + 1] = rearCy + dy * radMult;
+          extPos[vIdx * 3] = rearCx + ca * rr;
+          extPos[vIdx * 3 + 1] = rearCy + sa * rr;
           extPos[vIdx * 3 + 2] = zCur;
-          extNorm[vIdx * 3] = dx / dLen;
-          extNorm[vIdx * 3 + 1] = dy / dLen;
-          extNorm[vIdx * 3 + 2] = 0.08;
+          extNorm[vIdx * 3] = ca;
+          extNorm[vIdx * 3 + 1] = sa;
+          extNorm[vIdx * 3 + 2] = 0.06;
           if (extUv) {
-            extUv[vIdx * 2] = s.u;
-            extUv[vIdx * 2 + 1] = s.v;
+            extUv[vIdx * 2] = uArr[b];
+            extUv[vIdx * 2 + 1] = vArr[b];
           }
         }
       }

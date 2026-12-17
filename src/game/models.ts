@@ -961,14 +961,15 @@ interface WeaponVmeshPose {
 function getFirstPersonWeaponPose(weaponId: WeaponId): WeaponVmeshPose {
   switch (weaponId) {
     case 'knife':
-      // Matches Reference Image 3: right hand grips handle in bottom-right with blade sweeping diagonally up-left
-      // below the crosshair (~50% X, ~66% Y), while left open guard hand enters cleanly from bottom-left.
+      // Matches VALORANT knife reference screenshot: right hand grips handle cleanly in bottom-right
+      // with knuckles facing up and blade sweeping diagonally up-left below crosshair,
+      // while left open guard hand angles diagonally up-right from bottom-left corner.
       return {
-        pos: [-0.068, -0.008, -0.130],
-        rot: [-0.36, 0.44, 1.24],
+        pos: [-0.046, -0.022, -0.128],
+        rot: [-0.30, 0.42, 1.18],
         scale: [1.18, 1.18, 1.18],
-        rightGripPos: [0.080, -0.052, -0.022],
-        leftSupportPos: [-0.455, 0.012, -0.135],
+        rightGripPos: [0.068, -0.026, -0.016],
+        leftSupportPos: [-0.382, -0.008, -0.092],
       };
     case 'classic':
     case 'frenzy':
@@ -4103,21 +4104,23 @@ export function buildWeaponViewModel(
         armMeshR.userData.isExtractedAgentArm = true;
         armMeshR.userData.extractedAgentId = agentId;
 
+        armMeshR.rotation.order = 'YXZ';
         if (isCuppingSidearm) {
-          // Reference Image 2 Right Arm: seated snugly on pistol grip, forearm angling cleanly down-right
-          armMeshR.position.set(rgX + 0.010, rgY - 0.002, rgZ + 0.024);
-          armMeshR.rotation.set(-0.24, 0.26, 0.34);
-          armMeshR.scale.setScalar(1.08);
+          // Two-handed sidearm right hand: palm (-X) grips right side of grip, elbow angles cleanly down-right (+X pitch, +Y yaw)
+          armMeshR.position.set(rgX + 0.018, rgY - 0.016, rgZ + 0.030);
+          armMeshR.rotation.set(0.28, 0.24, 0.42);
+          armMeshR.scale.setScalar(1.04);
         } else if (weaponCategory === 'melee') {
-          // Reference Image 3 Right Arm: grips knife handle at bottom-right corner, sleeve extending far behind camera
-          armMeshR.position.set(rgX + 0.008, rgY - 0.004, rgZ + 0.010);
-          armMeshR.rotation.set(-0.20, 0.40, 0.24);
-          armMeshR.scale.setScalar(1.12);
+          // Knife right fist matching reference screenshot: enters cleanly from bottom-right (+X pitch, +Y yaw),
+          // rolled ~+95 deg around forearm axis so knuckles/back-of-hand (+X) face UP over handle and fingers tuck under grip
+          armMeshR.position.set(rgX + 0.016, rgY - 0.006, rgZ + 0.012);
+          armMeshR.rotation.set(0.18, 0.70, 1.66);
+          armMeshR.scale.setScalar(1.08);
         } else {
-          // Reference Image 1 Right Arm: grips rifle/LMG pistol grip behind receiver, exiting cleanly bottom-right
-          armMeshR.position.set(rgX + 0.010, rgY - 0.012, rgZ + 0.020);
-          armMeshR.rotation.set(-0.22, 0.26, 0.24);
-          armMeshR.scale.setScalar(1.06);
+          // Rifle/SMG/sniper right firing hand: palm (-X) seated behind pistol grip, forearm exits down-right
+          armMeshR.position.set(rgX + 0.026, rgY - 0.014, rgZ + 0.032);
+          armMeshR.rotation.set(0.26, 0.28, 0.24);
+          armMeshR.scale.setScalar(1.04);
         }
         rightArmGroup.add(armMeshR);
         hideProceduralRightArm();
@@ -4143,21 +4146,24 @@ export function buildWeaponViewModel(
         armMeshL.userData.isExtractedAgentArm = true;
         armMeshL.userData.extractedAgentId = agentId;
 
+        armMeshL.rotation.order = 'YXZ';
         if (isCuppingSidearm) {
-          // Reference Image 2 Left Arm: cupped snugly around right hand on pistol grip, exiting down-right
-          armMeshL.position.set(lsX - 0.010, lsY - 0.002, lsZ + 0.028);
-          armMeshL.rotation.set(-0.26, -0.42, -0.48);
-          armMeshL.scale.setScalar(1.04);
+          // Sidearm left support hand: palm (+X) cups left flank of grip, thumb (+Y) rides up-forward along slide
+          armMeshL.position.set(lsX - 0.016, lsY - 0.018, lsZ + 0.028);
+          armMeshL.rotation.set(0.30, -0.42, 0.50);
+          armMeshL.scale.setScalar(1.02);
         } else if (weaponCategory === 'melee') {
-          // Reference Image 3 Left Guard Arm: enters cleanly from bottom-left corner with open fingers angling up-right
-          armMeshL.position.set(lsX, lsY + 0.002, lsZ);
-          armMeshL.rotation.set(-0.32, -0.76, -1.16);
-          armMeshL.scale.setScalar(1.12);
+          // Knife left guard hand matching reference screenshot: enters steeply up-right from bottom-left corner
+          // (+X pitch puts elbow down-left, -Y yaw points fingers up-right, roll ~-1.44 puts back-of-hand up-left & thumb lower-right)
+          armMeshL.position.set(lsX, lsY, lsZ);
+          armMeshL.rotation.set(0.44, -0.74, -1.44);
+          armMeshL.scale.setScalar(1.08);
         } else {
-          // Reference Image 1 Left Support Arm: enters from bottom-center-left cradling handguard underside
-          armMeshL.position.set(lsX - 0.012, lsY - 0.012, lsZ + 0.020);
-          armMeshL.rotation.set(-0.18, -0.44, -1.02);
-          armMeshL.scale.setScalar(1.06);
+          // Rifle/SMG left support hand: palm (+X) rolled +0.96 rad to face UP-RIGHT cradling underside of handguard,
+          // thumb (+Y) along left flank, forearm angling down-left off screen
+          armMeshL.position.set(lsX - 0.002, lsY - 0.008, lsZ + 0.020);
+          armMeshL.rotation.set(0.32, -0.46, 0.96);
+          armMeshL.scale.setScalar(1.04);
         }
         leftArmGroup.add(armMeshL);
         hideProceduralLeftArm();

@@ -146,7 +146,67 @@ describe('VALORANT-style 1P Arms, Lowered Gun Seat, and Zero-Cutoff Knife Stance
       (knifeVm.group.userData.rightSleeveRearZ as number) >= 0.65,
       'Mounted real 3D knife right arm sleeve must extend far behind camera'
     );
-    const knifeTopSy = measureTopSy(knifeVm, loadWeapon('knife'), [-0.068, -0.008, -0.130], [-0.36, 0.44, 1.24], [1.18, 1.18, 1.18]);
+    const knifeTopSy = measureTopSy(knifeVm, loadWeapon('knife'), [-0.046, -0.022, -0.128], [-0.30, 0.42, 1.18], [1.18, 1.18, 1.18]);
     assert.ok(knifeTopSy >= 62, `Knife blade must sit well below crosshair (got ${knifeTopSy.toFixed(1)}% from top)`);
+
+    // Verify mounted arms use decoupled YXZ orientation with downward-angled elbows and authentic palm/knuckle rolls
+    const knifeArmR = knifeVm.rightArmGroup.getObjectByName('extractedAgentRightArm') as THREE.Mesh;
+    const knifeArmL = knifeVm.leftArmGroup?.getObjectByName('extractedAgentLeftArm') as THREE.Mesh;
+    assert.equal(knifeArmR.rotation.order, 'YXZ');
+    assert.equal(knifeArmL.rotation.order, 'YXZ');
+    assert.ok(knifeArmR.rotation.x > 0 && knifeArmL.rotation.x > 0, 'Knife forearms must angle downward toward bottom screen corners');
+    assert.ok(knifeArmR.rotation.z > 1.2, 'Knife right hand must roll knuckles upward over handle');
+    assert.ok(knifeArmL.rotation.z < -1.1, 'Knife left guard hand must orient back-of-hand upward-left with thumb on inner-right');
+
+    const vandalArmL = vandalVm.leftArmGroup?.getObjectByName('extractedAgentLeftArm') as THREE.Mesh;
+    assert.equal(vandalArmL.rotation.order, 'YXZ');
+    assert.ok(vandalArmL.rotation.x > 0 && vandalArmL.rotation.z > 0.6, 'Rifle left hand must cradle underside of handguard palm-up');
+
+    // Verify rear sleeve extensions have smooth anatomical cross-sections with zero stretched protruding spikes
+    for (const slug of ['jett', 'clove', 'sage']) {
+      const agent = loadAgent(slug);
+      for (const geo of [agent.rightArmGeometry, agent.leftArmGeometry]) {
+        assert.ok(geo, `${slug} arm geometry must exist`);
+        const pos = geo.getAttribute('position');
+        let sumX = 0, sumY = 0, cnt = 0;
+        for (let i = 0; i < pos.count; i++) {
+          if (pos.getZ(i) > 0.45) {
+            sumX += pos.getX(i);
+            sumY += pos.getY(i);
+            cnt++;
+          }
+        }
+        assert.ok(cnt >= 24, `${slug} must contain extended sleeve vertices`);
+        const cx = sumX / cnt;
+        const cy = sumY / cnt;
+        let maxR = 0;
+        for (let i = 0; i < pos.count; i++) {
+          if (pos.getZ(i) > 0.45) {
+            const r = Math.hypot(pos.getX(i) - cx, pos.getY(i) - cy);
+            if (r > maxR) maxR = r;
+          }
+        }
+        assert.ok(maxR <= 0.085, `${slug} rear sleeve extension must stay smooth without stretched spikes (got maxR=${maxR.toFixed(3)})`);
+      }
+    }
+  });
+
+  it('suppresses automatic gun firing while holding LMB to steer/charge/control abilities until button release', async () => {
+    const fs = await import('node:fs');
+    const engineSrc = fs.readFileSync('src/game/engine.ts', 'utf8');
+    assert.ok(
+      engineSrc.includes('private suppressPrimaryFireUntilMouseUp = false;'),
+      'GameEngine must track suppressPrimaryFireUntilMouseUp state'
+    );
+    assert.ok(
+      engineSrc.includes('private hasActiveHoldFireAbilityControl(): boolean'),
+      'GameEngine must detect active hold-to-steer/charge/channel ability controls'
+    );
+    assert.ok(
+      engineSrc.includes('!this.suppressPrimaryFireUntilMouseUp') &&
+        engineSrc.includes('!this.hasActiveHoldFireAbilityControl()'),
+      'updatePlayerCombat auto-fire loop must block gun firing during hold-LMB skill control'
+    );
   });
 });
+

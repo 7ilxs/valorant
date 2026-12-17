@@ -2,6 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_KEYBINDS, normalizeKeybinds } from '../src/game/keybinds';
 import {
+  BotEntityView,
+  BotSoundSystem,
+  BotTacticalDecisionEngine,
+  BotTacticalState,
+  BotWorldContext,
+  createInitialTeamBlackboard,
+} from '../src/game/botTacticalAI';
+import {
   canActorAutoPickupDroppedSpike,
   computeAttackerSpawnSpikeDropPos,
   INITIAL_SPIKE_SPAWN_OFFSET_METERS,
@@ -172,7 +180,7 @@ test('human attackers auto-pickup dropped Spike on touch, while bots are strictl
     true
   );
 
-  // Bot attacker standing directly on top of dropped Spike -> strictly forbidden
+  // Bot attacker when team has human players (or flag omitted) -> strictly forbidden
   assert.equal(
     canActorAutoPickupDroppedSpike({
       isBot: true,
@@ -194,6 +202,36 @@ test('human attackers auto-pickup dropped Spike on touch, while bots are strictl
       spikeState: 'dropped',
       distanceMeters: 0.0,
       pickupBlockTimerSec: 0,
+      teamHasHumanPlayers: true,
+    }),
+    false
+  );
+
+  // Bot attacker on a bot-only team (`teamHasHumanPlayers: false`) touching dropped Spike -> picks up
+  assert.equal(
+    canActorAutoPickupDroppedSpike({
+      isBot: true,
+      team: 'attackers',
+      mode: 'tactical',
+      phase: 'combat',
+      spikeState: 'dropped',
+      distanceMeters: 0.8,
+      pickupBlockTimerSec: 0,
+      teamHasHumanPlayers: false,
+    }),
+    true
+  );
+
+  // Defender bot even with teamHasHumanPlayers: false -> never picks up
+  assert.equal(
+    canActorAutoPickupDroppedSpike({
+      isBot: true,
+      team: 'defenders',
+      mode: 'tactical',
+      phase: 'combat',
+      spikeState: 'dropped',
+      distanceMeters: 0.2,
+      teamHasHumanPlayers: false,
     }),
     false
   );
@@ -222,5 +260,81 @@ test('human attackers auto-pickup dropped Spike on touch, while bots are strictl
     }),
     false
   );
+});
+
+test('bot-only attacking team retrieves dropped Spike and plants it at site, while mixed team leaves it for humans', () => {
+  const makeBot = (id: string, x: number, z: number, isBot = true): BotEntityView => ({
+    id,
+    team: 'attackers',
+    agentId: 'jett',
+    alive: true,
+    isBot,
+    hp: 100,
+    pos: { x, y: 0, z },
+    botRole: 'entry',
+    assignedSiteIdx: 0,
+    laneBias: 0,
+    utility: { smoke: 0, flash: 0, recon: 0, delay: 0 },
+    utilityCooldown: 5,
+    defusingProgress: 0,
+    plantingProgress: 0,
+  });
+
+  const siteA = { id: 'A' as const, x: 0, y: 0, z: -20, radius: 6 };
+  const baseCtx = (allies: BotEntityView[]): BotWorldContext => ({
+    mapId: 'ascent',
+    mode: 'tactical',
+    phase: 'combat',
+    nowSec: 12,
+    roundNumber: 1,
+    sites: [siteA],
+    waypoints: [],
+    mapMid: { x: 0, y: 0, z: 0 },
+    spikeState: 'dropped',
+    spikeCarrierId: null,
+    spikePos: { x: 0, y: 0, z: 18 },
+    spikeSite: null,
+    spikeFuseRemaining: 45,
+    spikeHalfDefused: false,
+    allies,
+    visibleEnemies: [],
+    aliveEnemyCount: 5,
+    heardEnemySounds: [],
+  });
+
+  // 1) Mixed team (one human on Attackers) -> bot must NOT retrieve dropped spike
+  const human = makeBot('player', 10, 22, false);
+  const botNear = makeBot('bot_1', 0, 20, true);
+  const botFar = makeBot('bot_2', 8, 25, true);
+  const mixedDec = BotTacticalDecisionEngine.decide(
+    botNear,
+    baseCtx([botNear, botFar, human]),
+    createInitialTeamBlackboard(1, 10),
+    new BotSoundSystem()
+  );
+  assert.notEqual(mixedDec.state, BotTacticalState.ATK_RETRIEVE_SPIKE);
+
+  // 2) Bot-only Attackers team -> closest bot retrieves dropped spike; farther bot does not
+  const botOnlyAllies = [botNear, botFar];
+  const bb = createInitialTeamBlackboard(1, 10);
+  const soundSys = new BotSoundSystem();
+  const nearDec = BotTacticalDecisionEngine.decide(botNear, baseCtx(botOnlyAllies), bb, soundSys);
+  assert.equal(nearDec.state, BotTacticalState.ATK_RETRIEVE_SPIKE);
+  assert.deepEqual(nearDec.goalPos, { x: 0, y: 0, z: 18 });
+
+  const farDec = BotTacticalDecisionEngine.decide(botFar, baseCtx(botOnlyAllies), bb, soundSys);
+  assert.notEqual(farDec.state, BotTacticalState.ATK_RETRIEVE_SPIKE);
+
+  // 3) Once bot_1 picks up spike and reaches site center, it plants (wantPlant: true)
+  const carrierOnSite = makeBot('bot_1', 0, -19, true);
+  const plantCtx: BotWorldContext = {
+    ...baseCtx([carrierOnSite, botFar]),
+    spikeState: 'carried',
+    spikeCarrierId: 'bot_1',
+    spikePos: { x: 0, y: 0, z: -19 },
+  };
+  const plantDec = BotTacticalDecisionEngine.decide(carrierOnSite, plantCtx, bb, soundSys);
+  assert.equal(plantDec.state, BotTacticalState.ATK_PLANT_SPIKE);
+  assert.equal(plantDec.wantPlant, true);
 });
 

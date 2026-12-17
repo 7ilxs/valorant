@@ -21,7 +21,9 @@ import type { RoundPhase, SiteId, Team, WeaponId } from '../types';
 
 export const MATCH_RULE_CONSTANTS = {
   TEAM_SIZE: 5,
-  BUY_PHASE_DURATION_SEC: 30,
+  BUY_PHASE_DURATION_SEC: 15,
+  BUY_PHASE_INITIAL_OR_HALFTIME_SEC: 30,
+  BUY_PHASE_STANDARD_SEC: 15,
   COMBAT_PHASE_DURATION_SEC: 100,
   SPIKE_PLANT_TIME_SEC: 4.0,
   SPIKE_FUSE_DURATION_SEC: 45.0,
@@ -105,6 +107,21 @@ export class TacticalMatchRulesEngine {
     halftimeRounds: number = MATCH_RULE_CONSTANTS.HALFTIME_SWAP_AFTER_ROUNDS
   ): boolean {
     return roundNumber === halftimeRounds + 1;
+  }
+
+  /**
+   * Returns pre-round buy phase wait time:
+   * - 30s on Round 1 and on any side-swap (Halftime / Overtime side swap) round
+   * - 15s on all other rounds
+   */
+  public static getBuyPhaseDurationSec(
+    roundNumber: number,
+    isSideSwapRound: boolean
+  ): number {
+    if (roundNumber <= 1 || isSideSwapRound) {
+      return MATCH_RULE_CONSTANTS.BUY_PHASE_INITIAL_OR_HALFTIME_SEC;
+    }
+    return MATCH_RULE_CONSTANTS.BUY_PHASE_STANDARD_SEC;
   }
 
   /**

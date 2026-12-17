@@ -19,10 +19,12 @@ import {
 } from './botTacticalAI';
 import { AGENT_IDS, AGENTS, WEAPONS } from './constants';
 import {
+  canActorAutoPickupDroppedSpike,
   computeAttackerSpawnSpikeDropPos,
   INITIAL_SPIKE_SPAWN_OFFSET_METERS,
 } from './equipmentControls';
 import { MAP_IDS, MAPS_DATA, pickRandomMapId } from './mapsData';
+import { TacticalMatchRulesEngine } from './systems/matchRules';
 import type {
   ChatMessage,
   ClientToServerMessage,
@@ -324,7 +326,7 @@ function applyModePresetToConfig(
       modePreset: 'swiftplay',
       maxRoundsToWin: 5,
       roundTimeSec: 95,
-      buyTimeSec: 12,
+      buyTimeSec: 15,
     },
   };
 }
@@ -365,7 +367,7 @@ function defaultCustomConfig(
     autoBalance: fillBots,
     roomVisibility: visibility,
     roundTimeSec: isLong ? 100 : 95,
-    buyTimeSec: isLong ? 25 : 12,
+    buyTimeSec: 15,
     deathmatchTarget: 40,
   };
 }
@@ -1886,7 +1888,9 @@ export class PeerMatchTransport {
 
     // Authentic VALORANT Halftime swap (after 12R in Standard 13R, after 4R in Swiftplay 5R)
     const halfRound = Math.max(2, r.maxRoundsToWin - 1);
-    if (r.mode === 'tactical' && !r.halftimeSwapped && r.roundNumber === halfRound + 1) {
+    const isHalftimeSwap =
+      r.mode === 'tactical' && !r.halftimeSwapped && r.roundNumber === halfRound + 1;
+    if (isHalftimeSwap) {
       r.halftimeSwapped = true;
       swapSides(r.customConfig.startCredits || 800);
     } else if (inOvertime) {
@@ -1896,7 +1900,14 @@ export class PeerMatchTransport {
 
     r.phase = r.mode === 'deathmatch' ? 'combat' : 'buy';
     r.phaseTimer =
-      r.mode === 'deathmatch' ? 300 : Math.max(5, r.customConfig.buyTimeSec || 12);
+      r.mode === 'deathmatch'
+        ? 300
+        : r.queueType === 'custom' && r.customConfig.buyTimeSec > 0
+          ? r.customConfig.buyTimeSec
+          : TacticalMatchRulesEngine.getBuyPhaseDurationSec(
+              r.roundNumber,
+              isHalftimeSwap || inOvertime
+            );
     if (r.roundNumber === 1) {
       r.loadingHold = true;
       r.loadingHoldElapsedSec = 0;
@@ -3417,8 +3428,9 @@ export class PeerMatchTransport {
       return true;
     };
 
+    const allTeamPlayers = Array.from(r.players.values()).filter((p) => p.role === 'player');
     const buildTeamView = (team: Team): BotEntityView[] =>
-      allPlayers
+      allTeamPlayers
         .filter((p) => p.team === team)
         .map((p) => {
           const br = r.botBrains.get(p.id);
@@ -3442,6 +3454,7 @@ export class PeerMatchTransport {
 
     const atkViews = buildTeamView('attackers');
     const defViews = buildTeamView('defenders');
+    const attackersHaveHuman = atkViews.some((v) => v.isBot === false);
 
     for (const bot of allPlayers) {
       if (!bot.isBot) continue;
@@ -3540,7 +3553,10 @@ export class PeerMatchTransport {
         spikeHalfDefused: r.spikeHalfDefused,
         allies: alliesView,
         visibleEnemies,
-        aliveEnemyCount: bot.team === 'attackers' ? defViews.length : atkViews.length,
+        aliveEnemyCount:
+          bot.team === 'attackers'
+            ? defViews.filter((v) => v.alive).length
+            : atkViews.filter((v) => v.alive).length,
         heardEnemySounds: heardSounds,
         allyHumanLeader,
         allySpottedEnemies,
@@ -3581,7 +3597,22 @@ export class PeerMatchTransport {
         this.hostSoundSystem.emit('ability', bot.id, bot.team, targetPt, nowSec);
       }
 
-      // Bots are strictly forbidden from picking up a dropped Spike.
+      // Bots pick up a dropped Spike only when the attacking team consists solely of bots.
+      if (
+        canActorAutoPickupDroppedSpike({
+          isBot: true,
+          team: bot.team,
+          mode: r.mode,
+          phase: r.phase,
+          spikeState: r.spikeState,
+          distanceMeters: Math.hypot(bot.x - r.spikePos.x, bot.z - r.spikePos.z),
+          teamHasHumanPlayers: bot.team === 'attackers' ? attackersHaveHuman : true,
+        })
+      ) {
+        r.spikeState = 'carried';
+        r.spikeCarrierId = bot.id;
+        this.broadcastSnapshot();
+      }
 
       if (nearest && bot.blindTimer <= 0) {
         brain.tacticalState = BotTacticalState.COMBAT_STOP_AND_SHOOT;
@@ -3740,12 +3771,14 @@ export class PeerMatchTransport {
       ) {
         bot.crouching = true;
         brain.plantingProgress += dt / 4.0;
+        selfView.plantingProgress = brain.plantingProgress;
         if (nowSec - brain.lastDefuseSoundSec >= 0.9) {
           brain.lastDefuseSoundSec = nowSec;
           this.hostSoundSystem.emit('plant', bot.id, bot.team, { x: bot.x, y: bot.y, z: bot.z }, nowSec);
         }
         if (brain.plantingProgress >= 1) {
           brain.plantingProgress = 0;
+          selfView.plantingProgress = 0;
           bot.crouching = false;
           const nearSite = findPlantSiteAt(bot.x, bot.z, sites);
           r.spikeState = 'planted';
@@ -3772,6 +3805,9 @@ export class PeerMatchTransport {
           this.broadcastSnapshot();
         }
         continue;
+      } else if (!decision.wantPlant && brain.plantingProgress > 0) {
+        brain.plantingProgress = 0;
+        selfView.plantingProgress = 0;
       }
 
       // Authentic 7.0s Defuse + 3.5s Half-Defuse Checkpoint + Half-Fake in Multiplayer

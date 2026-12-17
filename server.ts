@@ -655,7 +655,7 @@ function buildDefaultCustomConfig(
     infiniteAmmo: false,
     infiniteAbilities: false,
     roundTimeSec: 95,
-    buyTimeSec: 12,
+    buyTimeSec: 15,
     deathmatchTarget: 20,
   };
 }
@@ -887,12 +887,12 @@ function createRoom(
     baseCfg.maxRoundsToWin = 13;
     baseCfg.overtimeWinByTwo = true;
     baseCfg.roundTimeSec = 100;
-    baseCfg.buyTimeSec = 25;
+    baseCfg.buyTimeSec = 15;
   } else if (resolvedQueue === 'unrated') {
     baseCfg.maxRoundsToWin = 13;
     baseCfg.overtimeWinByTwo = false;
     baseCfg.roundTimeSec = 100;
-    baseCfg.buyTimeSec = 25;
+    baseCfg.buyTimeSec = 15;
   }
   const customConfig = sanitizeCustomConfig(
     {
@@ -1245,7 +1245,14 @@ function startRoundInRoom(room: RoomState) {
   broadcastTeamPings(room);
 
   room.phase = room.mode === 'deathmatch' ? 'combat' : 'buy';
-  room.phaseTimer = room.mode === 'deathmatch' ? 300 : room.customConfig.buyTimeSec;
+  room.phaseTimer =
+    room.mode === 'deathmatch'
+      ? 300
+      : room.queueType === 'custom'
+        ? room.customConfig.buyTimeSec
+        : room.roundNumber <= 1 || isHalftime
+          ? 30
+          : 15;
   room.spikeState = 'carried';
   room.spikeSite = null;
   room.spikeFuseRemaining = 40;

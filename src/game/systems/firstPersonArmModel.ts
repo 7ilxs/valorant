@@ -626,9 +626,9 @@ export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions):
   let rightSleeveRearZ = rgZ + 0.5;
 
   if (archetype === 'knife') {
-    // Reference Image 3 Right Hand: gripping the knife handle cleanly from bottom-right
-    const wristPos = new THREE.Vector3(rgX + 0.016, rgY - 0.008, rgZ + 0.022);
-    const backDir = new THREE.Vector3(0.46, -0.34, 0.82).normalize();
+    // Knife Right Hand matching reference screenshot: compact dorsal fist gripping knife handle in bottom-right
+    const wristPos = new THREE.Vector3(rgX + 0.014, rgY - 0.008, rgZ + 0.014);
+    const backDir = new THREE.Vector3(0.50, -0.36, 0.79).normalize();
     const { group: forearm, rearZ } = buildSeamlessForearmAssembly(
       wristPos,
       backDir,
@@ -637,13 +637,14 @@ export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions):
       materials.cuffMat,
       materials.bareKnifeLeftHand ? materials.skinMat : materials.gloveMat,
       materials.accessoryMat,
-      { wristRadius: 0.0285, midRadius: 0.044, elbowRadius: 0.058, showGauntletPlate: true, shadowStraps: materials.shadowStraps }
+      { wristRadius: 0.027, midRadius: 0.041, elbowRadius: 0.054, showGauntletPlate: true, shadowStraps: materials.shadowStraps }
     );
     rightSleeveRearZ = rearZ;
 
     const fist = buildKnifeRightFistHand(materials);
-    fist.position.set(rgX + 0.010, rgY - 0.004, rgZ + 0.020);
-    fist.rotation.set(0.14, 0.34, -0.18);
+    fist.position.set(rgX + 0.008, rgY - 0.004, rgZ + 0.014);
+    fist.rotation.order = 'YXZ';
+    fist.rotation.set(0.20, 0.56, 0.10);
 
     proceduralRightParts.push(forearm, fist);
     rightArmGroup.add(forearm, fist);
@@ -706,9 +707,9 @@ export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions):
     leftArmGroup.name = 'fp_left_arm_group';
 
     if (archetype === 'knife') {
-      // Reference Image 3 Left Guard Arm: enters cleanly from bottom-left with sleek gauntlet & open relaxed fingers
-      const wristPos = new THREE.Vector3(lsX - 0.008, lsY - 0.006, lsZ + 0.016);
-      const backDir = new THREE.Vector3(-0.62, -0.44, 0.65).normalize();
+      // Knife Left Guard Arm matching reference screenshot: enters steeply up-right from bottom-left corner
+      const wristPos = new THREE.Vector3(lsX - 0.004, lsY - 0.006, lsZ + 0.004);
+      const backDir = new THREE.Vector3(-0.56, -0.52, 0.65).normalize();
       const { group: forearm, rearZ } = buildSeamlessForearmAssembly(
         wristPos,
         backDir,
@@ -717,14 +718,15 @@ export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions):
         materials.cuffMat,
         materials.bareKnifeLeftHand ? materials.skinMat : materials.gloveMat,
         materials.accessoryMat,
-        { wristRadius: 0.0275, midRadius: 0.042, elbowRadius: 0.056, showGauntletPlate: true, shadowStraps: materials.shadowStraps }
+        { wristRadius: 0.0265, midRadius: 0.040, elbowRadius: 0.054, showGauntletPlate: true, shadowStraps: materials.shadowStraps }
       );
       leftSleeveRearZ = rearZ;
 
       const openHand = buildKnifeOpenLeftHand(materials);
       openHand.position.set(lsX, lsY, lsZ);
-      // Tilt gracefully toward center-right just like Reference Image 3
-      openHand.rotation.set(0.24, -0.58, -0.42);
+      openHand.rotation.order = 'YXZ';
+      // Angle back-of-hand toward camera/up-left with thumb on inner-right/bottom and 4 fingers arching forward-right
+      openHand.rotation.set(0.36, -0.68, -0.66);
 
       proceduralLeftParts.push(forearm, openHand);
       leftArmGroup.add(forearm, openHand);
