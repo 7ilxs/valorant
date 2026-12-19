@@ -476,6 +476,7 @@ export interface RpPlayerCardProps {
   emptyHint?: string;
   onInviteClick?: () => void;
   onEditProfileClick?: () => void;
+  onRankClick?: () => void;
   editableName?: boolean;
   onNameChange?: (name: string) => void;
   featured?: boolean;
@@ -508,6 +509,7 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
   emptyHint = 'パーティーに招待',
   onInviteClick,
   onEditProfileClick,
+  onRankClick,
   editableName = false,
   onNameChange,
   featured = false,
@@ -588,7 +590,7 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
 
       {/* Main Pointed V-Shaped VALORANT Player Banner */}
       <div
-        className={`val-banner-pointed relative flex w-full flex-1 flex-col overflow-hidden bg-[#120b12] shadow-[0_22px_54px_rgba(0,0,0,0.68)] ${
+        className={`val-banner-pointed relative flex w-full min-h-0 flex-1 flex-col overflow-hidden bg-[#120b12] shadow-[0_22px_54px_rgba(0,0,0,0.68)] ${
           featured ? 'ring-1 ring-[#ff6a78]/45' : ''
         }`}
       >
@@ -729,9 +731,13 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
               style={{ clipPath: 'polygon(0 25%, 100% 0, 75% 100%, 0 100%)' }}
             />
 
-            {/* Mic Mute / Rank Indicator Row at Apex */}
-            <div className="mt-auto mb-3.5 flex items-center justify-center gap-2">
-              {rankImageUrl && !isSelf && (
+            {/* Mic Mute / Side-Member Rank Indicator Row at Apex */}
+            <div
+              className={`mt-auto flex items-center justify-center gap-2 ${
+                rankImageUrl && (featured || isSelf) ? 'mb-6' : 'mb-3.5'
+              }`}
+            >
+              {rankImageUrl && !isSelf && !featured && (
                 <img
                   src={rankImageUrl}
                   alt={rankName || 'Rank'}
@@ -758,24 +764,50 @@ export const RpPlayerCard: React.FC<RpPlayerCardProps> = ({
                   </svg>
                 )}
               </button>
-              {rankImageUrl && isSelf && (
-                <button
-                  type="button"
-                  onClick={onEditProfileClick}
-                  title={rankName ? `${rankName}${rrText ? ` (${rrText})` : ''}` : 'ランク'}
-                  className="cursor-pointer transition-transform hover:scale-110"
-                >
-                  <img
-                    src={rankImageUrl}
-                    alt={rankName || 'Rank'}
-                    className="h-5 w-5 object-contain"
-                  />
-                </button>
-              )}
             </div>
           </div>
         </div>
       </div>
+
+      {/* Prominent Bottom Rank Display anchored at Banner Apex */}
+      {rankImageUrl && (featured || isSelf) && (
+        <button
+          type="button"
+          onMouseEnter={() => audioEngine.playUiHover()}
+          onClick={() => {
+            audioEngine.playUiClick(true);
+            (onRankClick ?? onEditProfileClick)?.();
+          }}
+          title={rankName ? `${rankName}${rrText ? ` (${rrText})` : ''}` : 'ランク詳細'}
+          className="group relative z-30 -mt-7 flex shrink-0 cursor-pointer flex-col items-center focus:outline-none"
+        >
+          <div className="relative flex items-center justify-center">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-1 rounded-full opacity-45 blur-md transition-opacity group-hover:opacity-80"
+              style={{ backgroundColor: rankColor }}
+            />
+            <img
+              src={rankImageUrl}
+              alt={rankName || 'Rank'}
+              className="relative h-14 w-14 object-contain drop-shadow-[0_6px_14px_rgba(0,0,0,0.9)] transition-transform duration-150 group-hover:scale-105 sm:h-16 sm:w-16"
+            />
+          </div>
+          {rankName && (
+            <span
+              className="mt-0.5 text-center font-valorant text-sm font-black tracking-[0.12em] uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] sm:text-base"
+              style={{ color: rankColor }}
+            >
+              {rankName}
+            </span>
+          )}
+          {rrText && (
+            <span className="font-mono text-[11px] font-bold tracking-wider text-[#ece8e1]/90 tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+              {rrText}
+            </span>
+          )}
+        </button>
+      )}
     </div>
   );
 };

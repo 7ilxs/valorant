@@ -453,17 +453,106 @@ export function isNativeExactUvAgent(agentId: string): boolean {
   ].includes(id);
 }
 
+const VIPER_HEAD_BLOCK_START = 55000;
+const VETO_NORMAL_ARM_VERT_END = 22581;
+
 /**
- * Identifies Viper's unmasked human head/face/neck/eye/mouth UV islands on ka_viper_body_df.jpg
- * (verified against viper.vmesh's disjoint head sub-mesh) so her Viper's Pit gas mask shell
- * can be cleanly separated into ultOverlayGeometry and toggled only while Viper's Pit is active.
+ * Classifies Viper's disjoint head/mask sub-mesh vertices (55,000+) into welded position+UV islands
+ * so her lower mouth respirator mask and normal emerald-green eyes remain permanently in fullGeometry,
+ * while only her upper Viper's Pit helmet/goggles and glowing yellow ULT eye slits go into ultOverlayGeometry.
  */
-function isViperNormalHeadUV(u: number, v: number): boolean {
-  if (u >= 0.895 && v >= 0.775) return true; // eyes, lashes, teeth, mouth
-  if (u >= 0.645 && u <= 0.912 && v >= 0.768) return true; // face, forehead, ears
-  if (u >= 0.672 && u <= 0.908 && v >= 0.718 && v <= 0.775) return true; // upper neck
-  if (u >= 0.765 && u <= 0.908 && v >= 0.575 && v <= 0.725) return true; // lower neck / scalp dome
-  return false;
+function buildViperUpperUltVertexMask(
+  vertexCount: number,
+  positions: Float32Array,
+  uvs: Float32Array,
+  indices: Uint32Array,
+  start: number,
+  count: number
+): Uint8Array {
+  const headVerts = Math.max(1, vertexCount - VIPER_HEAD_BLOCK_START);
+  const parent = new Int32Array(headVerts);
+  for (let i = 0; i < headVerts; i++) parent[i] = i;
+
+  const find = (x: number): number => {
+    let cur = x;
+    while (parent[cur] !== cur) {
+      parent[cur] = parent[parent[cur]];
+      cur = parent[cur];
+    }
+    return cur;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  const puvMap = new Map<string, number>();
+  const end = start + count;
+  for (let i = start; i + 2 < end; i += 3) {
+    const i0 = indices[i];
+    const i1 = indices[i + 1];
+    const i2 = indices[i + 2];
+    if (i0 < VIPER_HEAD_BLOCK_START || i1 < VIPER_HEAD_BLOCK_START || i2 < VIPER_HEAD_BLOCK_START) {
+      continue;
+    }
+    const local = [i0, i1, i2];
+    for (let m = 0; m < 3; m++) {
+      const vi = local[m];
+      const li = vi - VIPER_HEAD_BLOCK_START;
+      const pk = `${Math.round(positions[vi * 3] * 500)},${Math.round(positions[vi * 3 + 1] * 500)},${Math.round(positions[vi * 3 + 2] * 500)}|${Math.round(uvs[vi * 2] * 200)},${Math.round(uvs[vi * 2 + 1] * 200)}`;
+      const rep = puvMap.get(pk);
+      if (rep === undefined) {
+        puvMap.set(pk, li);
+      } else {
+        union(rep, li);
+      }
+    }
+    union(i0 - VIPER_HEAD_BLOCK_START, i1 - VIPER_HEAD_BLOCK_START);
+    union(i1 - VIPER_HEAD_BLOCK_START, i2 - VIPER_HEAD_BLOCK_START);
+  }
+
+  const minViByRoot = new Map<number, number>();
+  const maxViByRoot = new Map<number, number>();
+  for (let i = start; i + 2 < end; i += 3) {
+    const i0 = indices[i];
+    const i1 = indices[i + 1];
+    const i2 = indices[i + 2];
+    if (i0 < VIPER_HEAD_BLOCK_START || i1 < VIPER_HEAD_BLOCK_START || i2 < VIPER_HEAD_BLOCK_START) {
+      continue;
+    }
+    for (const vi of [i0, i1, i2]) {
+      const r = find(vi - VIPER_HEAD_BLOCK_START);
+      const prevMin = minViByRoot.get(r);
+      if (prevMin === undefined || vi < prevMin) minViByRoot.set(r, vi);
+      const prevMax = maxViByRoot.get(r);
+      if (prevMax === undefined || vi > prevMax) maxViByRoot.set(r, vi);
+    }
+  }
+
+  const upperUltVertMask = new Uint8Array(vertexCount);
+  for (let i = start; i + 2 < end; i += 3) {
+    const i0 = indices[i];
+    const i1 = indices[i + 1];
+    const i2 = indices[i + 2];
+    if (i0 < VIPER_HEAD_BLOCK_START || i1 < VIPER_HEAD_BLOCK_START || i2 < VIPER_HEAD_BLOCK_START) {
+      continue;
+    }
+    const r = find(i0 - VIPER_HEAD_BLOCK_START);
+    const minVi = minViByRoot.get(r) ?? i0;
+    const maxVi = maxViByRoot.get(r) ?? i0;
+    const isUpperUlt =
+      minVi < 57926 || // upper ULT helmet, goggles, brow armor
+      minVi === 58748 ||
+      minVi === 58763 || // upper visor ear studs
+      (minVi >= 88002 && maxVi <= 88065); // glowing yellow ULT eye-slit lenses
+    if (isUpperUlt) {
+      upperUltVertMask[i0] = 1;
+      upperUltVertMask[i1] = 1;
+      upperUltVertMask[i2] = 1;
+    }
+  }
+  return upperUltVertMask;
 }
 
 export function parseVmeshBuffer(
@@ -567,7 +656,7 @@ export function parseVmeshBuffer(
 
     for (const g of groups) {
       const isWholeGroupUlt =
-        (normalizedSlug === 'veto' && (g.matCategory === 5 || g.matCategory === 6)) ||
+        (normalizedSlug === 'veto' && g.matCategory === 6) ||
         (normalizedSlug === 'yoru' && g.matCategory === 5);
 
       if (isWholeGroupUlt) {
@@ -582,7 +671,7 @@ export function parseVmeshBuffer(
         continue;
       }
 
-      if (normalizedSlug === 'viper' && g.matCategory === 0) {
+      if (normalizedSlug === 'veto' && g.matCategory === 5) {
         const nList: number[] = [];
         const uList: number[] = [];
         const end = g.start + g.count;
@@ -590,18 +679,52 @@ export function parseVmeshBuffer(
           const i0 = indices[i];
           const i1 = indices[i + 1];
           const i2 = indices[i + 2];
-          // Viper's body suit & collar occupy vertices 3,174..43,779; her head+mask sub-mesh occupies 55,244..88,853.
-          // Filtering only the disjoint head sub-mesh preserves 100% of her body/collar while cleanly isolating the gas mask.
-          const inDisjointHeadBlock = i0 >= 48000 && i1 >= 48000 && i2 >= 48000;
-          if (inDisjointHeadBlock) {
-            const avgU = (uvs[i0 * 2] + uvs[i1 * 2] + uvs[i2 * 2]) / 3;
-            const avgV = (uvs[i0 * 2 + 1] + uvs[i1 * 2 + 1] + uvs[i2 * 2 + 1]) / 3;
-            if (!isViperNormalHeadUV(avgU, avgV)) {
-              uList.push(i0, i1, i2);
-              continue;
-            }
+          const maxVi = Math.max(i0, i1, i2);
+          const cx = (positions[i0 * 3] + positions[i1 * 3] + positions[i2 * 3]) / 3;
+          // Preserve Veto's permanent corrupted -X arm (viewer's right from front) in normal form;
+          // move his ULT Oni mask, chest carapace, +X arm, and ULT carapace layer to ultOverlayGeometry.
+          if (maxVi < VETO_NORMAL_ARM_VERT_END && cx < -0.15) {
+            nList.push(i0, i1, i2);
+          } else {
+            uList.push(i0, i1, i2);
           }
-          nList.push(i0, i1, i2);
+        }
+        if (nList.length > 0) {
+          normalGroupLists.push({ matCategory: g.matCategory, indices: nList });
+        }
+        if (uList.length > 0) {
+          ultGroupLists.push({ matCategory: g.matCategory, indices: uList });
+        }
+        continue;
+      }
+
+      // Viper's true green-iris eyeballs live in matCategory === 0 (88,398..88,759);
+      // omitting matCategory === 3 prevents opaque grey/black ka_core_eye_df from occluding her pupils.
+      if (normalizedSlug === 'viper' && g.matCategory === 3) {
+        continue;
+      }
+
+      if (normalizedSlug === 'viper' && g.matCategory === 0) {
+        const upperUltMask = buildViperUpperUltVertexMask(
+          vertexCount,
+          positions,
+          uvs,
+          indices,
+          g.start,
+          g.count
+        );
+        const nList: number[] = [];
+        const uList: number[] = [];
+        const end = g.start + g.count;
+        for (let i = g.start; i + 2 < end; i += 3) {
+          const i0 = indices[i];
+          const i1 = indices[i + 1];
+          const i2 = indices[i + 2];
+          if (upperUltMask[i0] && upperUltMask[i1] && upperUltMask[i2]) {
+            uList.push(i0, i1, i2);
+          } else {
+            nList.push(i0, i1, i2);
+          }
         }
         if (nList.length > 0) {
           normalGroupLists.push({ matCategory: g.matCategory, indices: nList });

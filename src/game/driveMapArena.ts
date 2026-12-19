@@ -10,6 +10,11 @@ import {
 } from './staticMeshOptimizer';
 import { MapId } from './types';
 import {
+  buildOfficialBuyBarriersGroup,
+  CompiledMapBuyBarriers,
+  compileOfficialBuyBarriers,
+} from './buyBarriers';
+import {
   VALTRAINER_MAP_CATALOG,
   buildValTrainerMapGroup,
   loadValTrainerMapData,
@@ -1329,6 +1334,13 @@ export class DriveMapPhysics {
       return innerNear;
     }
 
+    // On Abyss, never reach 0.44m–0.68m sideways past cliff edges to fabricate invisible air-floors over voids.
+    if (this.mapId === 'abyss') {
+      if (center.deep > -Infinity) return center.deep;
+      if (innerDeep > -Infinity) return innerDeep;
+      return null;
+    }
+
     // Secondary wider seam-bridge ring (only reached when neither center nor 0.22m ring hits a near floor)
     const fallbackOffsets: ReadonlyArray<readonly [number, number]> = [
       [0.44, 0],
@@ -1378,13 +1390,16 @@ export class DriveMapPhysics {
 
     const minSearchY = footY + 0.04;
     const maxSearchY = footY + Math.min(1.55, Math.max(0.95, playerHeight - 0.18));
-    const probeOffsets: ReadonlyArray<readonly [number, number]> = [
-      [0, 0],
-      [0.18, 0],
-      [-0.18, 0],
-      [0, 0.18],
-      [0, -0.18],
-    ];
+    const probeOffsets: ReadonlyArray<readonly [number, number]> =
+      this.mapId === 'abyss'
+        ? [[0, 0]]
+        : [
+            [0, 0],
+            [0.18, 0],
+            [-0.18, 0],
+            [0, 0.18],
+            [0, -0.18],
+          ];
 
     const candidateHeights: number[] = [];
     for (let s = 0; s < probeOffsets.length; s++) {
@@ -1674,15 +1689,18 @@ export class DriveMapPhysics {
       }
 
       // Enforce official playable map silhouette and flood-filled playable corridor boundary
-      const boundaryRes = this.constrainToPlayableArea(pos, prevX, prevZ, radius);
-      if (boundaryRes.clamped) {
-        hitWall = true;
-        accNx += boundaryRes.normalX;
-        accNz += boundaryRes.normalZ;
-        const remInto = remX * boundaryRes.normalX + remZ * boundaryRes.normalZ;
-        if (remInto < 0) {
-          remX -= remInto * boundaryRes.normalX;
-          remZ -= remInto * boundaryRes.normalZ;
+      // (skip on Abyss, where open chasm pits and outer cliff edges intentionally have no invisible walls)
+      if (this.mapId !== 'abyss') {
+        const boundaryRes = this.constrainToPlayableArea(pos, prevX, prevZ, radius);
+        if (boundaryRes.clamped) {
+          hitWall = true;
+          accNx += boundaryRes.normalX;
+          accNz += boundaryRes.normalZ;
+          const remInto = remX * boundaryRes.normalX + remZ * boundaryRes.normalZ;
+          if (remInto < 0) {
+            remX -= remInto * boundaryRes.normalX;
+            remZ -= remInto * boundaryRes.normalZ;
+          }
         }
       }
     }
@@ -3383,6 +3401,7 @@ export interface DriveMapArena {
   group: THREE.Group;
   physics: DriveMapPhysics;
   buyBarriersGroup?: THREE.Group;
+  buyBarriers?: CompiledMapBuyBarriers | null;
   ropes?: MapRopeDef[];
   teleporters?: TeleporterDef[];
   traversalVisuals?: MapTraversalVisuals;
@@ -5012,8 +5031,20 @@ function addSiteMarkersToGroup(
  */
 function createDriveBuyBarriersGroup(
   meta: DriveMapMeta,
-  physics?: DriveMapPhysics
+  physics?: DriveMapPhysics,
+  compiledBuyBarriers?: CompiledMapBuyBarriers | null
 ): THREE.Group {
+  if (compiledBuyBarriers) {
+    const officialGroup = buildOfficialBuyBarriersGroup(compiledBuyBarriers);
+    officialGroup.userData.__isCollidable = false;
+    officialGroup.traverse((obj) => {
+      obj.userData.__isCollidable = false;
+      obj.userData.isBuyBarrier = true;
+    });
+    officialGroup.visible = false;
+    return officialGroup;
+  }
+
   const barriersGroup = new THREE.Group();
   barriersGroup.name = 'ValorantBuyPhaseBarriers';
   barriersGroup.userData.__isCollidable = false;
@@ -5443,7 +5474,20 @@ export async function loadDriveMapArena(
     ]);
 
     addSiteMarkersToGroup(instancedGroup, groundedMeta, physics);
-    const buyBarriersGroup = createDriveBuyBarriersGroup(groundedMeta, physics);
+    const compiledBuyBarriers = compileOfficialBuyBarriers(
+      mapId as MapId,
+      groundedMeta.officialPlayableMask,
+      {
+        attackers: groundedMeta.attackerSpawns,
+        defenders: groundedMeta.defenderSpawns,
+      },
+      (x, z) => {
+        const y = physics.getGroundHeight(x, z, groundedMeta.bounds.floorY + 6.5, 4.0);
+        return y !== null && Number.isFinite(y) ? y : null;
+      },
+      groundedMeta.bounds.floorY
+    );
+    const buyBarriersGroup = createDriveBuyBarriersGroup(groundedMeta, physics, compiledBuyBarriers);
     instancedGroup.add(buyBarriersGroup);
 
     const visualGuides = physics.buildTacticalVisualGuides3D();
@@ -5497,6 +5541,7 @@ export async function loadDriveMapArena(
         group: instancedGroup,
         physics,
         buyBarriersGroup,
+        buyBarriers: compiledBuyBarriers,
         ropes: driveRopes,
         teleporters: driveTeleporters,
         traversalVisuals,

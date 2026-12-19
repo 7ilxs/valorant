@@ -208,5 +208,69 @@ describe('VALORANT-style 1P Arms, Lowered Gun Seat, and Zero-Cutoff Knife Stance
       'updatePlayerCombat auto-fire loop must block gun firing during hold-LMB skill control'
     );
   });
+
+  it('centers ADS optic reticles and .vmesh sights onto screen crosshair (50%, 50%) in right- and left-hand viewmodels', async () => {
+    const fs = await import('node:fs');
+    const { parseVmeshBuffer } = await import('../src/game/vmeshLoader');
+    const { buildChamberSkillViewModel } = await import('../src/game/systems/chamberWeaponModels');
+
+    const aspect = 16 / 9;
+    const vFovDeg = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(60) / 2) / aspect));
+    const cam = new THREE.PerspectiveCamera(vFovDeg, aspect, 0.02, 16);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    const handRoot = new THREE.Group();
+    cam.add(handRoot);
+
+    const adsWeapons = ['vandal', 'phantom', 'bulldog', 'guardian', 'stinger', 'spectre', 'ares', 'odin'] as const;
+    for (const wId of adsWeapons) {
+      const slug = wId === 'ares' ? 'odin' : wId;
+      const b = fs.readFileSync(`public/models/weapons/${slug}.vmesh`);
+      const parsed = parseVmeshBuffer(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), false, wId)!;
+
+      const vm = buildWeaponViewModel(wId, 'jett', undefined, undefined, undefined, 'standard', 'test_ads_align', false);
+      vm.mountWeaponVmesh?.(parsed.fullGeometry);
+      handRoot.add(vm.group);
+
+      for (const handSign of [1, -1] as const) {
+        handRoot.scale.set(handSign, 1, 1);
+        vm.group.position.set(...vm.adsPos);
+        vm.group.rotation.set(...vm.adsRot);
+        cam.updateMatrixWorld(true);
+
+        const opticObj = vm.weaponBodyGroup.getObjectByName('opticReticleGroup');
+        assert.ok(opticObj, `${wId} must contain opticReticleGroup`);
+        const worldPos = new THREE.Vector3();
+        opticObj.getWorldPosition(worldPos);
+        const ndc = worldPos.clone().project(cam);
+        assert.ok(
+          Math.abs(ndc.x) < 1e-4 && Math.abs(ndc.y) < 1e-4,
+          `${wId} (handSign=${handSign}) ADS reticle must project to crosshair center (0,0), got (${ndc.x.toFixed(5)}, ${ndc.y.toFixed(5)})`
+        );
+      }
+
+      handRoot.remove(vm.group);
+    }
+
+    // Also verify Chamber Headhunter holographic sight alignment
+    const hhVm = buildChamberSkillViewModel('headhunter');
+    handRoot.add(hhVm.group);
+    handRoot.scale.set(1, 1, 1);
+    hhVm.group.position.set(...hhVm.adsPos);
+    hhVm.group.rotation.set(...hhVm.adsRot);
+    cam.updateMatrixWorld(true);
+    const hhSight = hhVm.weaponBodyGroup.getObjectByName('chamber_headhunter_ads_sight');
+    assert.ok(hhSight, 'Headhunter must include unfolding 3D ADS sight');
+    const hhPos = new THREE.Vector3();
+    hhSight.getWorldPosition(hhPos);
+    hhPos.y += 0.024; // reticleGroup offset inside chamber_headhunter_ads_sight
+    const hhNdc = hhPos.clone().project(cam);
+    assert.ok(
+      Math.abs(hhNdc.x) < 1e-4 && Math.abs(hhNdc.y) < 1e-4,
+      `Headhunter ADS reticle must project to crosshair center (0,0), got (${hhNdc.x.toFixed(5)}, ${hhNdc.y.toFixed(5)})`
+    );
+  });
 });
+
 

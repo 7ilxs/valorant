@@ -20,6 +20,7 @@ import {
   resolveAvailableSlots,
   resolveDropIntent,
   resolveFallbackSlot,
+  resolveNextWheelSlot,
   SPIKE_AUTO_PICKUP_RADIUS_METERS,
 } from '../src/game/equipmentControls';
 
@@ -124,19 +125,27 @@ test('resolveDropIntent drops only the currently held weapon or equipped Spike',
   );
 });
 
-test('slot wheel availability and fallback slot handle dropped secondary and carried Spike', () => {
+test('slot wheel availability excludes carried Spike while fallback slot handles dropped weapons', () => {
   assert.deepEqual(
     resolveAvailableSlots({ hasPrimary: true, hasSecondary: true, isCarryingSpike: true }),
-    [1, 2, 3, 4]
+    [1, 2, 3]
   );
   assert.deepEqual(
     resolveAvailableSlots({ hasPrimary: false, hasSecondary: false, isCarryingSpike: true }),
-    [3, 4]
+    [3]
   );
   assert.deepEqual(
     resolveAvailableSlots({ hasPrimary: true, hasSecondary: false, isCarryingSpike: false }),
     [1, 3]
   );
+
+  // Scrolling down or up while holding Primary/Secondary/Knife never enters Spike (slot 4)
+  const fullSlots = resolveAvailableSlots({ hasPrimary: true, hasSecondary: true, isCarryingSpike: true });
+  assert.equal(resolveNextWheelSlot(3, fullSlots, 1), 1);
+  assert.equal(resolveNextWheelSlot(1, fullSlots, -1), 3);
+  // Scrolling while Spike (slot 4) is equipped switches cleanly to Primary (step +1) or Knife (step -1)
+  assert.equal(resolveNextWheelSlot(4, fullSlots, 1), 1);
+  assert.equal(resolveNextWheelSlot(4, fullSlots, -1), 3);
 
   assert.equal(resolveFallbackSlot({ hasPrimary: true, hasSecondary: true }), 1);
   assert.equal(resolveFallbackSlot({ hasPrimary: false, hasSecondary: true }), 2);

@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { AGENTS } from '../game/constants';
 import { MAP_BOUNDS, MAPS_DATA } from '../game/mapsData';
+import { OFFICIAL_BUY_BARRIERS } from '../game/buyBarriers';
 import {
   officialUVToWorld,
   worldRadiusToOfficialUV,
@@ -439,6 +440,60 @@ const MinimapInner: React.FC<MinimapProps> = ({
     return { floorSvgPath: floorPath, staticMapLayers: layers };
   }, [mapDef, realMap, officialTransform, svgW, svgH, activeBounds.minX, activeBounds.minZ, mapW, mapH, showCallouts]);
 
+  const officialBuyBarrierLayers = useMemo(() => {
+    if (hud.phase !== 'buy' || !officialTransform) return null;
+    const def = OFFICIAL_BUY_BARRIERS[mapDef.id];
+    if (!def) return null;
+    const groups =
+      hud.myRole === 'spectator'
+        ? [
+            { team: 'defenders' as const, segs: def.defenders, color: '#22d3ee', glow: 'rgba(34, 211, 238, 0.38)' },
+            { team: 'attackers' as const, segs: def.attackers, color: '#fb7185', glow: 'rgba(251, 113, 133, 0.34)' },
+          ]
+        : [
+            {
+              team: hud.playerTeam,
+              segs: hud.playerTeam === 'defenders' ? def.defenders : def.attackers,
+              color: '#22d3ee',
+              glow: 'rgba(34, 211, 238, 0.42)',
+            },
+          ];
+    return (
+      <g>
+        {groups.map((grp) =>
+          grp.segs.map((seg) => {
+            const x1 = seg.u1 * svgW;
+            const y1 = seg.v1 * svgH;
+            const x2 = seg.u2 * svgW;
+            const y2 = seg.v2 * svgH;
+            return (
+              <g key={`${grp.team}_${seg.id}`}>
+                <line
+                  x1={x1}
+                  y1={y1}
+                  x2={x2}
+                  y2={y2}
+                  stroke={grp.glow}
+                  strokeWidth="4.2"
+                  strokeLinecap="round"
+                />
+                <line
+                  x1={x1}
+                  y1={y1}
+                  x2={x2}
+                  y2={y2}
+                  stroke={grp.color}
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                />
+              </g>
+            );
+          })
+        )}
+      </g>
+    );
+  }, [hud.phase, hud.myRole, hud.playerTeam, officialTransform, mapDef.id, svgW, svgH]);
+
   // Frameless circular radar for in-game HUD
   if (!interactive) {
     const circleSize = Math.round((sizePx ?? 212) * scale);
@@ -499,6 +554,9 @@ const MinimapInner: React.FC<MinimapProps> = ({
 
             <g transform={radarGroupTransform}>
               <g opacity="0.82">{staticMapLayers}</g>
+
+            {/* Official VALORANT Buy Phase Barrier Lines */}
+            {officialBuyBarrierLayers}
 
             {/* Buy Phase Barrier Lines (procedural fallback maps only) */}
             {!realMap &&
@@ -765,6 +823,8 @@ const MinimapInner: React.FC<MinimapProps> = ({
           </defs>
 
           {staticMapLayers}
+
+          {officialBuyBarrierLayers}
 
           {!realMap &&
             hud.phase === 'buy' &&

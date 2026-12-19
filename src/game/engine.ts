@@ -39,6 +39,10 @@ import {
   type TrapwireVisualHandles,
 } from './systems/cypherTrapwire';
 import { assetManager, AssetPriority, isCustomGlbAgent } from './assetManager';
+import {
+  isPointInsideTeamBuyTerritory,
+  resolveBuyBarrierCollision,
+} from './buyBarriers';
 import { findPlantSiteAt, isPointInSitePlantZone } from './officialMinimap';
 import {
   audioEngine,
@@ -143,15 +147,21 @@ import { MAPS_DATA, pickRandomMapId } from './mapsData';
 import { VALTRAINER_MAP_CATALOG } from './valTrainerLoader';
 import {
   AgentModelBundle,
+  buildAbilityHandsViewModel,
   buildAgentModel,
   CharacterActionKind,
   buildSpikeModel,
   buildSpikeViewModel,
   buildWeaponViewModel,
+  updateAbilityHandsViewModelAnimation,
   updateSpikeViewModelAnimation,
   updateWeaponViewModelSkinAnimation,
   WeaponViewModel,
 } from './models';
+import {
+  FirstPersonAbilityViewMode,
+  resolveFirstPersonAbilityViewMode,
+} from './systems/abilityHolster';
 import {
   canActorAutoPickupDroppedSpike,
   computeAttackerSpawnSpikeDropPos,
@@ -164,6 +174,7 @@ import {
   resolveAvailableSlots,
   resolveDropIntent,
   resolveFallbackSlot,
+  resolveNextWheelSlot,
 } from './equipmentControls';
 import {
   buildJettBladeStormViewModel,
@@ -787,6 +798,8 @@ export class TacticalGameEngine {
   private chamberViewModels: Partial<Record<ChamberSkillWeaponKind, WeaponViewModel>> = {};
   private jettBladeStormViewModel: WeaponViewModel | null = null;
   private spikeViewModel: WeaponViewModel | null = null;
+  private abilityHandsViewModel: WeaponViewModel | null = null;
+  private wasGunHolsteredForAbility = false;
   private jettKunaiThrowTimer = 0;
   private jettKunaiThrowDuration = 0.2;
   private jettKunaiThrowHand: 'left' | 'right' | 'both' = 'right';
@@ -2489,6 +2502,58 @@ export class TacticalGameEngine {
     this.spikeViewModel = null;
   }
 
+  private ensureAbilityHandsViewModel(): WeaponViewModel | null {
+    if (!this.weaponCameraGroup) return null;
+    if (this.abilityHandsViewModel) return this.abilityHandsViewModel;
+
+    const vm = buildAbilityHandsViewModel(this.viewModelAgentId || this.playerAgent);
+    vm.group.visible = false;
+    vm.group.position.set(vm.restPos[0], vm.restPos[1], vm.restPos[2]);
+    vm.group.rotation.set(vm.restRot[0], vm.restRot[1], vm.restRot[2]);
+    this.weaponCameraGroup.add(vm.group);
+    this.abilityHandsViewModel = vm;
+    return vm;
+  }
+
+  private hideAbilityHandsViewModel(): void {
+    if (this.abilityHandsViewModel) {
+      this.abilityHandsViewModel.group.visible = false;
+    }
+  }
+
+  private disposeAbilityHandsViewModel(): void {
+    if (!this.abilityHandsViewModel) return;
+    this.weaponCameraGroup?.remove(this.abilityHandsViewModel.group);
+    disposeObject3D(this.abilityHandsViewModel.group);
+    this.abilityHandsViewModel = null;
+  }
+
+  private getCurrentAbilityViewMode(): FirstPersonAbilityViewMode {
+    return resolveFirstPersonAbilityViewMode({
+      armedAbilityId: this.armedAbility?.abilityId ?? null,
+      chamberWeaponEquipped: this.chamberWeaponEquipped,
+      jettKnivesEquipped: this.jettKnivesEquipped,
+      jettKnivesRemaining: this.jettKnivesRemaining,
+      razeRocketEquipped: this.razeRocketEquipped,
+      razeRocketTimer: this.razeRocketTimer,
+      neonHighGearActive: this.neonHighGearActive,
+      neonOverdriveTimer: this.neonOverdriveTimer,
+      sovaFuryTimer: this.sovaFuryTimer,
+      initiatorChargeActive: this.initiatorChargeState !== null,
+      skyeRegrowthActive: this.skyeRegrowthActive,
+      smoke3dPlacementActive: this.smoke3dPlacementState !== null,
+      controllerMapActive: this.controllerMapState !== null,
+      tejoMapActive: this.tejoMapState !== null,
+      astraAstralForm: this.astraAstralForm,
+      controlledDroneActive: this.controlledDrone !== null,
+      cypherSpycamViewing: Boolean(this.cypherSpycamState?.viewing),
+      omenShadowActive: this.omenShadowState !== null,
+      reynaDismissTimer: this.reynaDismissTimer,
+      yoruDriftTimer: this.yoruDriftTimer,
+      cloveGhostTimer: this.cloveGhostTimer,
+    });
+  }
+
   private rebuildViewModels(agentId: AgentId) {
     if (!this.weaponCameraGroup) return;
     this.viewModelLoadController?.abort();
@@ -2504,6 +2569,7 @@ export class TacticalGameEngine {
     this.disposeChamberViewModels();
     this.disposeJettBladeStormViewModel();
     this.disposeSpikeViewModel();
+    this.disposeAbilityHandsViewModel();
     this.viewModelAgentId = agentId;
 
     // P0: Build ONLY the currently equipped weapon/spike immediately; prefetch secondary/knife at P1/P2
@@ -3054,7 +3120,7 @@ export class TacticalGameEngine {
       this.applyBiomeLightingForMap(this.currentMapId);
       this.syncVisualGuides();
       if (arena.buyBarriersGroup) {
-        arena.buyBarriersGroup.visible = this.mode === 'tactical' && this.phase === 'buy';
+        this.setBarriersVisible(this.mode === 'tactical' && this.phase === 'buy');
       }
       this.scene.add(arena.group);
       this.visibilityCuller.rebuildFromRoot(arena.group);
@@ -5112,6 +5178,7 @@ export class TacticalGameEngine {
     if (me) {
       this.myRole = me.role;
       this.playerTeam = me.team;
+      this.setBarriersVisible(this.mode === 'tactical' && this.phase === 'buy');
       this.playerAgent = me.agentId;
       if (me.agentId !== this.viewModelAgentId) {
         this.rebuildViewModels(me.agentId);
@@ -7067,6 +7134,12 @@ export class TacticalGameEngine {
     });
     if (this.driveArena?.buyBarriersGroup) {
       this.driveArena.buyBarriersGroup.visible = visible;
+      for (const child of this.driveArena.buyBarriersGroup.children) {
+        const bTeam = child.userData?.barrierTeam as Team | undefined;
+        if (bTeam) {
+          child.visible = visible && (this.myRole === 'spectator' || bTeam === this.playerTeam);
+        }
+      }
     }
   }
 
@@ -7260,16 +7333,14 @@ export class TacticalGameEngine {
     if (now - this.lastWheelSwitchMs < 85) return;
     this.lastWheelSwitchMs = now;
 
-    // Build available slots list (Primary if owned + Secondary if owned + Knife + Spike if carried)
+    // Build selectable weapon slots list (Primary + Secondary + Knife; Spike is excluded from wheel cycling)
     const slots = resolveAvailableSlots({
       hasPrimary: Boolean(this.primaryWeapon),
       hasSecondary: this.hasSecondary,
       isCarryingSpike: this.isPlayerCarryingSpike(),
     });
-    const curIdx = slots.indexOf(this.activeSlot);
-    const step = e.deltaY > 0 ? 1 : -1;
-    const nextIdx = ((curIdx < 0 ? 0 : curIdx) + step + slots.length) % slots.length;
-    const nextSlot = slots[nextIdx];
+    const step: 1 | -1 = e.deltaY > 0 ? 1 : -1;
+    const nextSlot = resolveNextWheelSlot(this.activeSlot, slots, step);
     if (nextSlot !== this.activeSlot) {
       this.equipSlot(nextSlot);
       audioEngine.playUiClick(true);
@@ -14916,18 +14987,21 @@ export class TacticalGameEngine {
     hitZone: 'head' | 'body' | 'limb' = headshot ? 'head' : 'body'
   ) {
     if (!this.playerAlive || this.phase === 'roundEnd' || this.phase === 'matchEnd') return;
-    if (this.mode === 'practice' && this.practiceController.getConfig().godMode) return;
-    if (this.customMatchConfig?.allowCheats && this.customMatchConfig?.invulnerable) return;
-    // Brief invulnerability (Reyna Dismiss / Yoru Drift / Waylay Refract / Clove Self-Revive)
-    if (this.playerInvulnTimer > 0) return;
-    // Veto Evolution: complete immunity to enemy ability damage (only gunshots deal damage)
-    if (this.playerAbilityImmuneTimer > 0 && weaponId === 'ability') return;
-    // Iso Double Tap: 1-hit full damage nullification shield
-    if (this.isoDoubleTapShield) {
-      this.isoDoubleTapShield = false;
-      this.healFlash = 0.45;
-      audioEngine.playAbility('wall');
-      return;
+    const isAbyssFall = attackerName === 'ABYSS';
+    if (!isAbyssFall) {
+      if (this.mode === 'practice' && this.practiceController.getConfig().godMode) return;
+      if (this.customMatchConfig?.allowCheats && this.customMatchConfig?.invulnerable) return;
+      // Brief invulnerability (Reyna Dismiss / Yoru Drift / Waylay Refract / Clove Self-Revive)
+      if (this.playerInvulnTimer > 0) return;
+      // Veto Evolution: complete immunity to enemy ability damage (only gunshots deal damage)
+      if (this.playerAbilityImmuneTimer > 0 && weaponId === 'ability') return;
+      // Iso Double Tap: 1-hit full damage nullification shield
+      if (this.isoDoubleTapShield) {
+        this.isoDoubleTapShield = false;
+        this.healFlash = 0.45;
+        audioEngine.playAbility('wall');
+        return;
+      }
     }
 
     const vulnMult = this.playerVulnerableTimer > 0 && this.playerAbilityImmuneTimer <= 0 ? 2.0 : 1.0;
@@ -14981,7 +15055,7 @@ export class TacticalGameEngine {
     }
 
     // KAY/O NULL/cmd (X): lethal damage enters 15s Downed state (850HP pool; allies can revive with F hold 3s)
-    if (this.hp <= 0 && this.playerAgent === 'kayo' && this.kayoCommandTimer > 0 && this.kayoDownedTimer <= 0) {
+    if (!isAbyssFall && this.hp <= 0 && this.playerAgent === 'kayo' && this.kayoCommandTimer > 0 && this.kayoDownedTimer <= 0) {
       this.kayoCommandTimer = 0;
       this.kayoDownedTimer = INITIATOR_CONSTANTS.kayo.nullCmdDownedSec;
       this.kayoReviveProgress = 0;
@@ -15023,7 +15097,11 @@ export class TacticalGameEngine {
     if (this.hp <= 0) {
       // Clove death: record death position for post-death E (Ruse) and start 3.8s grace window for X (Not Dead Yet)
       if (this.playerAgent === 'clove') {
-        this.cloveDeathPos.copy(this.playerPos);
+        if (isAbyssFall && this.hasLastSafePlayerPos) {
+          this.cloveDeathPos.copy(this.lastSafePlayerPos);
+        } else {
+          this.cloveDeathPos.copy(this.playerPos);
+        }
         this.cloveDeadSmokeUsed = false;
         const xSt = this.abilities.find((a) => a.key === 'X');
         const infAbil =
@@ -15076,8 +15154,14 @@ export class TacticalGameEngine {
       if (this.spikeCarrierId === 'player' && this.spikeState === 'carried') {
         this.spikeState = 'dropped';
         this.spikeCarrierId = null;
-        const dropY = this.resolveSpikeGroundY(this.playerPos.x, this.playerPos.y, this.playerPos.z);
-        this.spikePos.set(this.playerPos.x, dropY, this.playerPos.z);
+        const dropSource =
+          isAbyssFall && this.hasLastSafePlayerPos
+            ? this.lastSafePlayerPos
+            : isAbyssFall && this.map.attackerSpawns[0]
+            ? this.map.attackerSpawns[0]
+            : this.playerPos;
+        const dropY = this.resolveSpikeGroundY(dropSource.x, dropSource.y, dropSource.z);
+        this.spikePos.set(dropSource.x, dropY, dropSource.z);
         this.spikeMesh.position.copy(this.spikePos);
         this.spikeMesh.visible = true;
       }
@@ -15116,6 +15200,30 @@ export class TacticalGameEngine {
             this.respawnPlayerDeathmatch();
           }
         }, 1800);
+      } else if (this.mode === 'practice') {
+        if (this.deathmatchRespawnTimer !== null) {
+          window.clearTimeout(this.deathmatchRespawnTimer);
+        }
+        this.deathmatchRespawnTimer = window.setTimeout(() => {
+          this.deathmatchRespawnTimer = null;
+          if (!this.disposed && this.mode === 'practice') {
+            const sp =
+              this.playerTeam === 'attackers'
+                ? this.map.attackerSpawns[0]
+                : this.map.defenderSpawns[0];
+            if (sp) {
+              const safe = this.resolveSafeArenaSpawn(sp, [], 1.2);
+              this.playerPos.copy(safe);
+              this.lastSafePlayerPos.copy(safe);
+              this.hasLastSafePlayerPos = true;
+            }
+            this.playerVel.set(0, 0, 0);
+            this.playerGrounded = true;
+            this.playerAlive = true;
+            this.hp = 100;
+            this.shield = this.maxShield;
+          }
+        }, 1400);
       } else {
         this.cycleSpectateTarget(1);
         this.checkSoloRoundEnd();
@@ -18107,13 +18215,32 @@ export class TacticalGameEngine {
       },
       isPointInPlayableArea: (x, y, z) => {
         if (drivePhys) {
-          return drivePhys.isPointInPlayableArea(x, y, z, false);
+          if (!drivePhys.isPointInPlayableArea(x, y, z, false)) return false;
+          if (isBuyLocked && this.driveArena?.buyBarriers) {
+            return isPointInsideTeamBuyTerritory(this.driveArena.buyBarriers, this.playerTeam, x, z);
+          }
+          return true;
         }
         return isPointInPlayableProceduralMap(x, z, this.map.definition);
       },
       constrainToPlayableArea: (pos, prevX, prevZ, radius) => {
         if (drivePhys) {
-          return drivePhys.constrainToPlayableArea(pos, prevX, prevZ, radius).clamped;
+          let clamped = drivePhys.constrainToPlayableArea(pos, prevX, prevZ, radius).clamped;
+          if (isBuyLocked && this.driveArena?.buyBarriers) {
+            if (
+              resolveBuyBarrierCollision(
+                pos,
+                prevX,
+                prevZ,
+                radius,
+                this.playerTeam,
+                this.driveArena.buyBarriers
+              )
+            ) {
+              clamped = true;
+            }
+          }
+          return clamped;
         }
         if (!isPointInPlayableProceduralMap(pos.x, pos.z, this.map.definition)) {
           if (isPointInPlayableProceduralMap(pos.x, prevZ, this.map.definition)) {
@@ -18128,8 +18255,8 @@ export class TacticalGameEngine {
         }
         return false;
       },
-      buyPhaseOrigin: spawnOrigin,
-      buyPhaseMaxRadius: isBuyLocked ? 14.5 : undefined,
+      buyPhaseOrigin: isBuyLocked && !this.driveArena?.buyBarriers ? spawnOrigin : undefined,
+      buyPhaseMaxRadius: isBuyLocked && !this.driveArena?.buyBarriers ? 14.5 : undefined,
     };
   }
 
@@ -22346,16 +22473,18 @@ export class TacticalGameEngine {
     // Lift capsule back onto walkable surface if it sank into floor slab thickness,
     // and track last validated grounded position as fallback against polygon seams/voids.
     if (this.driveArena) {
-      const sunkTopY = this.driveArena.physics.recoverSunkSurfaceY(
-        this.playerPos.x,
-        this.playerPos.z,
-        this.playerPos.y,
-        activePlayerHeight
-      );
-      if (sunkTopY !== null) {
-        this.playerPos.y = sunkTopY + 0.02;
-        if (this.playerVel.y < 0) this.playerVel.y = 0;
-        this.playerGrounded = true;
+      if (this.currentMapId !== 'abyss' || this.playerVel.y > -2.5) {
+        const sunkTopY = this.driveArena.physics.recoverSunkSurfaceY(
+          this.playerPos.x,
+          this.playerPos.z,
+          this.playerPos.y,
+          activePlayerHeight
+        );
+        if (sunkTopY !== null) {
+          this.playerPos.y = sunkTopY + 0.02;
+          if (this.playerVel.y < 0) this.playerVel.y = 0;
+          this.playerGrounded = true;
+        }
       }
 
       if (this.playerGrounded) {
@@ -22420,8 +22549,12 @@ export class TacticalGameEngine {
     }
 
     // Chasm / Out-of-bounds Drop handling
-    const minDropY = this.driveArena ? this.driveArena.meta.bounds.floorY - 9.0 : -4.5;
-    if (this.playerPos.y < minDropY) {
+    const minDropY = this.driveArena
+      ? this.currentMapId === 'abyss'
+        ? this.driveArena.meta.bounds.floorY - 8.5
+        : this.driveArena.meta.bounds.floorY - 9.0
+      : -4.5;
+    if (this.playerAlive && this.playerPos.y < minDropY) {
       if (this.currentMapId === 'abyss') {
         const enemyTeam: Team = this.playerTeam === 'attackers' ? 'defenders' : 'attackers';
         this.applyDamageToPlayer(999, false, 'ABYSS', enemyTeam, 'ability');
@@ -22667,6 +22800,40 @@ export class TacticalGameEngine {
         }
       }
       phys.constrainToPlayableArea(dest, origin.x, origin.z, radius);
+      if (
+        this.phase === 'buy' &&
+        this.mode === 'tactical' &&
+        this.driveArena.buyBarriers &&
+        !isPointInsideTeamBuyTerritory(this.driveArena.buyBarriers, this.playerTeam, dest.x, dest.z)
+      ) {
+        let foundSafe = false;
+        for (let step = 7; step >= 0; step--) {
+          const t = step / 8;
+          const tx = origin.x + (dest.x - origin.x) * t;
+          const tz = origin.z + (dest.z - origin.z) * t;
+          if (
+            phys.isPointInPlayableArea(tx, origin.y, tz, false) &&
+            isPointInsideTeamBuyTerritory(this.driveArena.buyBarriers, this.playerTeam, tx, tz)
+          ) {
+            dest.x = tx;
+            dest.z = tz;
+            foundSafe = true;
+            break;
+          }
+        }
+        if (!foundSafe) {
+          dest.x = origin.x;
+          dest.z = origin.z;
+        }
+        resolveBuyBarrierCollision(
+          dest,
+          origin.x,
+          origin.z,
+          radius,
+          this.playerTeam,
+          this.driveArena.buyBarriers
+        );
+      }
       return;
     }
 
@@ -22696,6 +22863,8 @@ export class TacticalGameEngine {
     isGrounded = true
   ) {
     if (this.driveArena) {
+      const prevX = pos.x;
+      const prevZ = pos.z;
       const slide = this.driveArena.physics.resolveCapsuleSlide(
         pos,
         dx,
@@ -22715,20 +22884,40 @@ export class TacticalGameEngine {
         }
       }
 
-      // Keep teams within their spawn staging perimeter during Buy Phase
+      // Enforce official VALORANT Buy-Phase barriers (Defenders have full access to sites up to site entrances;
+      // Attackers can advance up to front entry chokepoints). Falls back to 14.5m perimeter only on non-official maps.
       if (this.phase === 'buy' && this.mode === 'tactical') {
-        const refSpawn =
-          pos === this.playerPos
-            ? this.playerTeam === 'attackers'
+        const compiledBarriers = this.driveArena.buyBarriers;
+        let entityTeam: Team | null = null;
+        if (pos === this.playerPos) {
+          entityTeam = this.playerTeam;
+        } else {
+          const matchedActor = this.actors.find((a) => a.pos === pos);
+          if (matchedActor) entityTeam = matchedActor.team;
+        }
+
+        if (compiledBarriers && entityTeam) {
+          resolveBuyBarrierCollision(
+            pos,
+            prevX,
+            prevZ,
+            radius,
+            entityTeam,
+            compiledBarriers,
+            velToSlide
+          );
+        } else if (pos === this.playerPos) {
+          const refSpawn =
+            this.playerTeam === 'attackers'
               ? this.map.attackerSpawns[0]
-              : this.map.defenderSpawns[0]
-            : null;
-        if (refSpawn) {
-          const dSpawn = Math.hypot(pos.x - refSpawn.x, pos.z - refSpawn.z);
-          if (dSpawn > 14.5) {
-            const scale = 14.5 / dSpawn;
-            pos.x = refSpawn.x + (pos.x - refSpawn.x) * scale;
-            pos.z = refSpawn.z + (pos.z - refSpawn.z) * scale;
+              : this.map.defenderSpawns[0];
+          if (refSpawn) {
+            const dSpawn = Math.hypot(pos.x - refSpawn.x, pos.z - refSpawn.z);
+            if (dSpawn > 14.5) {
+              const scale = 14.5 / dSpawn;
+              pos.x = refSpawn.x + (pos.x - refSpawn.x) * scale;
+              pos.z = refSpawn.z + (pos.z - refSpawn.z) * scale;
+            }
           }
         }
       }
@@ -22897,6 +23086,10 @@ export class TacticalGameEngine {
           lowY
         );
         if (gentleStepRetry !== null) return gentleStepRetry;
+      }
+      // On Abyss, open voids & chasms have NO floor collision — let players fall cleanly into the abyss!
+      if (this.currentMapId === 'abyss') {
+        return this.driveArena.meta.bounds.floorY - 30.0;
       }
       // Hold safe grounded elevation across tiny mesh seams so player never falls through the world
       if (this.hasLastSafePlayerPos) {
@@ -23164,53 +23357,84 @@ export class TacticalGameEngine {
     }
 
     const vmEnabled = this.isViewModelEnabled();
-    if (this.jettKnivesEquipped && this.jettKnivesRemaining > 0) {
-      const jettVm = this.ensureJettBladeStormViewModel();
-      this.activeViewModel = jettVm;
-      this.hideChamberViewModels();
-      this.hideSpikeViewModel();
-      (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
-        const vm = this.viewModels[k];
-        if (vm) vm.group.visible = false;
-      });
-      if (jettVm) {
-        jettVm.group.visible = !this.isScoped && vmEnabled;
+    const abilityVmMode = this.getCurrentAbilityViewMode();
+    if (abilityVmMode === 'hidden_overlay' || abilityVmMode === 'ability_hands') {
+      if (this.isAds || this.isScoped) {
+        this.isAds = false;
+        this.isScoped = false;
       }
-    } else if (this.chamberWeaponEquipped) {
-      const chamberVm = this.ensureChamberViewModel(this.chamberWeaponEquipped);
-      this.activeViewModel = chamberVm;
+      this.wasGunHolsteredForAbility = true;
+      this.hideChamberViewModels();
       this.hideJettBladeStormViewModel();
       this.hideSpikeViewModel();
       (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
         const vm = this.viewModels[k];
         if (vm) vm.group.visible = false;
       });
-      (Object.keys(this.chamberViewModels) as ChamberSkillWeaponKind[]).forEach((k) => {
-        const vm = this.chamberViewModels[k];
-        if (vm) vm.group.visible = k === this.chamberWeaponEquipped && !this.isScoped && vmEnabled;
-      });
-    } else if (this.activeSlot === 4 && this.isPlayerCarryingSpike()) {
-      const spikeVm = this.ensureSpikeViewModel();
-      this.activeViewModel = spikeVm;
-      this.hideChamberViewModels();
-      this.hideJettBladeStormViewModel();
-      (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
-        const vm = this.viewModels[k];
-        if (vm) vm.group.visible = false;
-      });
-      if (spikeVm) {
-        spikeVm.group.visible = !this.isScoped && vmEnabled;
+      if (abilityVmMode === 'ability_hands') {
+        const abilityVm = this.ensureAbilityHandsViewModel();
+        this.activeViewModel = abilityVm;
+        if (abilityVm) {
+          abilityVm.group.visible = !this.isScoped && vmEnabled;
+        }
+      } else {
+        this.hideAbilityHandsViewModel();
+        this.activeViewModel = null;
       }
     } else {
-      const ensuredActive = this.ensureViewModel(wId, AssetPriority.CRITICAL);
-      this.activeViewModel = ensuredActive;
-      this.hideChamberViewModels();
-      this.hideJettBladeStormViewModel();
-      this.hideSpikeViewModel();
-      (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
-        const vm = this.viewModels[k];
-        if (vm) vm.group.visible = k === wId && !this.isScoped && vmEnabled;
-      });
+      this.hideAbilityHandsViewModel();
+      if (this.wasGunHolsteredForAbility) {
+        this.wasGunHolsteredForAbility = false;
+        this.equipTimer = Math.max(this.equipTimer, 0.16);
+      }
+      if (abilityVmMode === 'jett_knives') {
+        const jettVm = this.ensureJettBladeStormViewModel();
+        this.activeViewModel = jettVm;
+        this.hideChamberViewModels();
+        this.hideSpikeViewModel();
+        (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
+          const vm = this.viewModels[k];
+          if (vm) vm.group.visible = false;
+        });
+        if (jettVm) {
+          jettVm.group.visible = !this.isScoped && vmEnabled;
+        }
+      } else if (abilityVmMode === 'chamber_weapon' && this.chamberWeaponEquipped) {
+        const chamberVm = this.ensureChamberViewModel(this.chamberWeaponEquipped);
+        this.activeViewModel = chamberVm;
+        this.hideJettBladeStormViewModel();
+        this.hideSpikeViewModel();
+        (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
+          const vm = this.viewModels[k];
+          if (vm) vm.group.visible = false;
+        });
+        (Object.keys(this.chamberViewModels) as ChamberSkillWeaponKind[]).forEach((k) => {
+          const vm = this.chamberViewModels[k];
+          if (vm) vm.group.visible = k === this.chamberWeaponEquipped && !this.isScoped && vmEnabled;
+        });
+      } else if (this.activeSlot === 4 && this.isPlayerCarryingSpike()) {
+        const spikeVm = this.ensureSpikeViewModel();
+        this.activeViewModel = spikeVm;
+        this.hideChamberViewModels();
+        this.hideJettBladeStormViewModel();
+        (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
+          const vm = this.viewModels[k];
+          if (vm) vm.group.visible = false;
+        });
+        if (spikeVm) {
+          spikeVm.group.visible = !this.isScoped && vmEnabled;
+        }
+      } else {
+        const ensuredActive = this.ensureViewModel(wId, AssetPriority.CRITICAL);
+        this.activeViewModel = ensuredActive;
+        this.hideChamberViewModels();
+        this.hideJettBladeStormViewModel();
+        this.hideSpikeViewModel();
+        (Object.keys(this.viewModels) as WeaponId[]).forEach((k) => {
+          const vm = this.viewModels[k];
+          if (vm) vm.group.visible = k === wId && !this.isScoped && vmEnabled;
+        });
+      }
     }
 
     if (this.inspectTimer > 0) {
@@ -23250,13 +23474,13 @@ export class TacticalGameEngine {
           ? 0.0
           : Math.min(1.22, horizSpeed / 5.4) *
             (isCrouching ? 0.36 : isWalking ? 0.44 : isKnifeSprint ? 1.18 : 1.0) *
-            (1 - easedAds * 0.9);
+            (1 - easedAds * 0.96);
       this.vmBobAmp = THREE.MathUtils.damp(this.vmBobAmp, targetBobAmp, 11, dt);
       const bobX = Math.sin(this.weaponBobPhase) * 0.015 * this.vmBobAmp;
       const bobY = Math.sin(this.weaponBobPhase * 2) * 0.0098 * this.vmBobAmp;
       const bobRoll = Math.sin(this.weaponBobPhase) * 0.025 * this.vmBobAmp;
 
-      // A/D Strafe Tilt: crisp lateral roll & micro counter-shift (suppressed cleanly during ADS)
+      // A/D Strafe Tilt: crisp lateral roll & micro counter-shift (locked on sightline during ADS)
       const camRightX = Math.cos(this.playerYaw);
       const camRightZ = -Math.sin(this.playerYaw);
       const lateralSpeedNorm = THREE.MathUtils.clamp(
@@ -23266,7 +23490,7 @@ export class TacticalGameEngine {
       );
       const strafeAdsMult = 1 - easedAds * 0.88;
       const targetStrafeRoll = -lateralSpeedNorm * 0.050 * strafeAdsMult;
-      const targetStrafeX = -lateralSpeedNorm * 0.016 * strafeAdsMult;
+      const targetStrafeX = -lateralSpeedNorm * 0.016 * (1 - easedAds);
       this.strafeTiltRoll = THREE.MathUtils.damp(this.strafeTiltRoll, targetStrafeRoll, 12, dt);
       this.strafeTiltX = THREE.MathUtils.damp(this.strafeTiltX, targetStrafeX, 12, dt);
 
@@ -23278,7 +23502,7 @@ export class TacticalGameEngine {
       this.vmAirAlpha = THREE.MathUtils.damp(this.vmAirAlpha, this.playerGrounded ? 0 : 1, 14, dt);
       this.vmLandDip = THREE.MathUtils.damp(this.vmLandDip, 0, 18, dt);
 
-      const crouchCompressionY = -this.vmCrouchAlpha * 0.020 * (1 - easedAds * 0.88);
+      const crouchCompressionY = -this.vmCrouchAlpha * 0.020 * (1 - easedAds);
       const crouchRollTilt = this.vmCrouchAlpha * 0.028 * (1 - easedAds);
       const airOffsetY =
         (THREE.MathUtils.clamp(-this.playerVel.y * 0.0028, -0.026, 0.020) * this.vmAirAlpha - this.vmLandDip) *
@@ -23286,8 +23510,8 @@ export class TacticalGameEngine {
       const airPitchTilt = this.vmAirAlpha * -0.036 * (1 - easedAds * 0.82);
 
       // RK4 spring mouse-look offset + secondary lag (strongly suppressed in ADS)
-      const springAdsPosMult = 1 - easedAds * 0.84;
-      const springAdsRotMult = 1 - easedAds * 0.86;
+      const springAdsPosMult = 1 - easedAds * 0.94;
+      const springAdsRotMult = 1 - easedAds * 0.90;
       const springX = THREE.MathUtils.clamp(-this.vmSpringPrimary.yaw * 0.0028, -0.034, 0.034) * springAdsPosMult;
       const springY = THREE.MathUtils.clamp(-this.vmSpringPrimary.pitch * 0.0022, -0.028, 0.028) * springAdsPosMult;
       const springYawRot = THREE.MathUtils.clamp(-this.vmSpringSecondary.yaw * 0.0052, -0.068, 0.068) * springAdsRotMult;
@@ -23618,6 +23842,15 @@ export class TacticalGameEngine {
       if (this.activeSlot === 4 && vm === this.spikeViewModel) {
         updateSpikeViewModelAnimation(vm, dt, performance.now() * 0.001, this.isPlantingSpike);
       }
+      if (vm === this.abilityHandsViewModel) {
+        const isChargingAbility = Boolean(
+          this.initiatorChargeState ||
+            this.skyeRegrowthActive ||
+            this.neonOverdriveTimer > 0 ||
+            this.sovaFuryTimer > 0
+        );
+        updateAbilityHandsViewModelAnimation(vm, dt, performance.now() * 0.001, isChargingAbility);
+      }
     }
   }
 
@@ -23907,6 +24140,10 @@ export class TacticalGameEngine {
         );
       }
       if (groundY === null) {
+        if (this.currentMapId === 'abyss') {
+          bot.pos.set(prevX, prevY, prevZ);
+          return false;
+        }
         return true;
       }
       if (refY - groundY > 2.4 || groundY - prevY > DRIVE_3D_STEP_HEIGHT + 0.38) {
@@ -29292,6 +29529,7 @@ export class TacticalGameEngine {
     this.disposeChamberViewModels();
     this.disposeJettBladeStormViewModel();
     this.disposeSpikeViewModel();
+    this.disposeAbilityHandsViewModel();
     this.activeViewModel = null;
 
     if (this.spikeMesh) {

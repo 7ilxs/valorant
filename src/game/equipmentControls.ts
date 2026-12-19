@@ -65,19 +65,38 @@ export function isHoldingStrictSpikePlantKey(
 }
 
 /**
- * Returns the currently selectable equipment slots in wheel-cycle order.
+ * Returns the currently selectable weapon slots in mouse-wheel cycle order.
+ * Spike (slot 4) is intentionally excluded so mouse scroll never switches to the Spike.
  */
 export function resolveAvailableSlots(opts: {
   hasPrimary: boolean;
   hasSecondary: boolean;
-  isCarryingSpike: boolean;
+  isCarryingSpike?: boolean;
 }): EquipmentSlot[] {
   const slots: EquipmentSlot[] = [];
   if (opts.hasPrimary) slots.push(1);
   if (opts.hasSecondary) slots.push(2);
   slots.push(3);
-  if (opts.isCarryingSpike) slots.push(4);
   return slots;
+}
+
+/**
+ * Picks the next weapon slot when cycling with the mouse scroll wheel.
+ * If the player is currently holding the Spike (slot 4, outside `slots`),
+ * scrolling selects the first/last weapon slot cleanly without returning to slot 4.
+ */
+export function resolveNextWheelSlot(
+  activeSlot: EquipmentSlot,
+  slots: EquipmentSlot[],
+  step: 1 | -1
+): EquipmentSlot {
+  if (slots.length === 0) return 3;
+  const curIdx = slots.indexOf(activeSlot);
+  if (curIdx < 0) {
+    return step > 0 ? slots[0] : slots[slots.length - 1];
+  }
+  const nextIdx = (curIdx + step + slots.length) % slots.length;
+  return slots[nextIdx];
 }
 
 /**

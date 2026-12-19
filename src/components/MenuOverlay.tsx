@@ -1507,7 +1507,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                         {renderSideBanner(0, 'mt-9 h-[min(43vh,390px)] min-h-[260px]')}
                         {renderSideBanner(1, 'mt-4 h-[min(47vh,425px)] min-h-[280px]')}
 
-                        <div className="col-span-5 h-[min(51vh,460px)] min-h-[300px] w-[166px] sm:col-span-1 sm:w-full sm:max-w-[176px]">
+                        <div className="col-span-5 h-[min(56vh,512px)] min-h-[340px] w-[170px] sm:col-span-1 sm:w-full sm:max-w-[180px]">
                           <RpPlayerCard
                             featured
                             isSelf
@@ -1519,6 +1519,7 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                             onNameChange={onChangePlayerName}
                             tag={myDisplayTag}
                             onEditProfileClick={onEditProfile}
+                            onRankClick={() => setNavTab('career')}
                             level={progression.level}
                             rankName={rankInfo.tier.nameJa}
                             rankColor={rankInfo.tier.color}
@@ -1571,20 +1572,6 @@ export const MenuOverlay: React.FC<MenuOverlayProps> = ({
                           ランダム選出 (全{MAP_IDS.length}マップ 3Dプール)
                         </span>
                       </div>
-
-                      {selectedMode === 'tactical' && isRankedQueueType(effectiveTacticalQueue) && (
-                        <div className="flex items-center gap-1.5">
-                          <RankBadgeIcon
-                            imageUrl={rankInfo.tier.imageUrl}
-                            alt={rankInfo.tier.nameJa}
-                            className="h-4 w-4"
-                          />
-                          <span className="font-bold text-[#f5d16c]">{rankInfo.tier.nameJa}</span>
-                          <span className="font-mono text-[10px] text-white tabular-nums">
-                            {rankInfo.isUnranked ? '1戦プレイで認定' : `${rankInfo.rrInTier} RR`}
-                          </span>
-                        </div>
-                      )}
 
                       {selectedMode === 'tactical' && (
                         <div className="flex items-center gap-1.5">

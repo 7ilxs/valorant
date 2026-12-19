@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 
-export type FirstPersonArmArchetype = 'rifle' | 'pistol' | 'knife';
+export type FirstPersonArmArchetype = 'rifle' | 'pistol' | 'knife' | 'ability';
+
+export type FirstPersonCuffStyle =
+  | 'tactical'
+  | 'dress_shirt'
+  | 'rolled_shirt'
+  | 'short_sleeve_bare';
+
+export type FirstPersonWatchStyle = 'none' | 'sport_black' | 'smartwatch_cyan';
 
 export interface FirstPersonArmMaterials {
   rightSleeveMat: THREE.Material;
@@ -13,6 +21,20 @@ export interface FirstPersonArmMaterials {
   accessoryMat: THREE.Material;
   fingerlessGloves: boolean;
   bareKnifeLeftHand: boolean;
+  /** Render completely bare skin hands (palm + fingers + wrist) without tactical gloves or knuckle pads. */
+  bareHands?: boolean;
+  /** Suppress the dorsal tactical gauntlet armor plate on the forearms. */
+  suppressGauntletPlate?: boolean;
+  /** Suppress the default decorative ring on the knife left index finger. */
+  suppressKnifeIndexRing?: boolean;
+  /** Sleeve / cuff silhouette style (default 'tactical'). */
+  cuffStyle?: FirstPersonCuffStyle;
+  /** Shirt material used for the upper rolled/short sleeve when cuffStyle is 'rolled_shirt' or 'short_sleeve_bare'. */
+  rolledSleeveMat?: THREE.Material;
+  /** Optional wristwatch rendered on the left wrist. */
+  watchStyle?: FirstPersonWatchStyle;
+  /** Optional silver ring placed on the left ring finger. */
+  leftRingFingerRing?: boolean;
   shadowStraps?: boolean;
 }
 
@@ -221,6 +243,85 @@ function buildArticulatedThumb(
   return thumbRoot;
 }
 
+function buildWristWatch(
+  style: FirstPersonWatchStyle,
+  wristR: number
+): THREE.Group | null {
+  if (style === 'none') return null;
+  const watchGroup = new THREE.Group();
+  watchGroup.name = `fp_watch_${style}`;
+
+  const strapMat = new THREE.MeshStandardMaterial({
+    color: 0x16191f,
+    roughness: 0.72,
+    metalness: 0.14,
+  });
+  const caseMat = new THREE.MeshStandardMaterial({
+    color: style === 'sport_black' ? 0x1d222b : 0x111827,
+    roughness: style === 'sport_black' ? 0.56 : 0.28,
+    metalness: style === 'sport_black' ? 0.24 : 0.62,
+  });
+
+  // Wrap-around watch strap
+  const strap = new THREE.Mesh(
+    new THREE.CylinderGeometry(wristR * 1.13, wristR * 1.11, 0.022, 18),
+    strapMat
+  );
+  strap.scale.set(1.06, 1.0, 0.86);
+  watchGroup.add(strap);
+
+  if (style === 'sport_black') {
+    // Rugged matte-black sports watch (G-Shock style) on dorsal wrist
+    const bezel = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0175, 0.0185, 0.011, 8),
+      caseMat
+    );
+    bezel.rotation.x = Math.PI / 2;
+    bezel.position.set(0, 0, wristR * 0.94);
+    watchGroup.add(bezel);
+
+    const dialMat = new THREE.MeshStandardMaterial({
+      color: 0x0b0f14,
+      roughness: 0.22,
+      metalness: 0.35,
+    });
+    const dial = new THREE.Mesh(new THREE.CylinderGeometry(0.0125, 0.0125, 0.002, 14), dialMat);
+    dial.rotation.x = Math.PI / 2;
+    dial.position.set(0, 0, wristR * 0.94 + 0.0055);
+    watchGroup.add(dial);
+
+    // Subtle steel side pushers
+    const pusherMat = new THREE.MeshStandardMaterial({
+      color: 0x64748b,
+      roughness: 0.32,
+      metalness: 0.78,
+    });
+    for (const sx of [-1, 1]) {
+      const pusher = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.006, 0.004), pusherMat);
+      pusher.position.set(sx * 0.018, 0.005, wristR * 0.92);
+      watchGroup.add(pusher);
+    }
+  } else {
+    // Sleek black rectangular tech smartwatch with glowing cyan face
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.032, 0.009), caseMat);
+    body.position.set(0, 0, wristR * 0.93);
+    watchGroup.add(body);
+
+    const screenMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 0.95,
+      roughness: 0.14,
+      metalness: 0.12,
+    });
+    const screen = new THREE.Mesh(new THREE.BoxGeometry(0.020, 0.024, 0.002), screenMat);
+    screen.position.set(0, 0, wristR * 0.93 + 0.0048);
+    watchGroup.add(screen);
+  }
+
+  return watchGroup;
+}
+
 /**
  * Builds a seamless forearm + angled cuff + wrist joint anchored at `wristPos`
  * extending straight along `backDir` (normalized wrist -> shoulder vector) by `sleeveLength`.
@@ -239,6 +340,11 @@ function buildSeamlessForearmAssembly(
     elbowRadius?: number;
     showGauntletPlate?: boolean;
     shadowStraps?: boolean;
+    cuffStyle?: FirstPersonCuffStyle;
+    rolledSleeveMat?: THREE.Material;
+    skinMat?: THREE.Material;
+    watchStyle?: FirstPersonWatchStyle;
+    isLeftArm?: boolean;
   }
 ): { group: THREE.Group; rearZ: number } {
   const armAssembly = new THREE.Group();
@@ -246,6 +352,7 @@ function buildSeamlessForearmAssembly(
   const wristR = opts?.wristRadius ?? 0.028;
   const midR = opts?.midRadius ?? 0.043;
   const elbowR = opts?.elbowRadius ?? 0.056;
+  const cuffStyle = opts?.cuffStyle ?? 'tactical';
 
   // Orient local +Y along `dir` (from wrist back toward elbow/shoulder behind camera)
   const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
@@ -258,74 +365,204 @@ function buildSeamlessForearmAssembly(
   wristBridge.position.y = 0.004;
   armAssembly.add(wristBridge);
 
-  // 2. Tapered glove/skin wrist collar
-  const wristCollar = new THREE.Mesh(
-    new THREE.CylinderGeometry(wristR * 1.04, wristR * 0.92, 0.058, 16),
-    wristMat
-  );
-  wristCollar.scale.set(1.04, 1.0, 0.82);
-  wristCollar.position.y = 0.028;
-  armAssembly.add(wristCollar);
+  if (cuffStyle === 'dress_shirt') {
+    // Crisp tailored dress shirt (Ube): bare wrist leading into folded white dress-shirt cuff & sleeve
+    const bareWrist = new THREE.Mesh(
+      new THREE.CylinderGeometry(wristR * 1.01, wristR * 0.92, 0.044, 16),
+      wristMat
+    );
+    bareWrist.scale.set(1.04, 1.0, 0.82);
+    bareWrist.position.y = 0.020;
+    armAssembly.add(bareWrist);
 
-  // 3. Long continuous forearm + elbow + upper-arm sleeve (extends deep behind camera!)
-  const forearmMesh = new THREE.Mesh(
-    createContinuousForearmGeometry(wristR * 1.06, midR, elbowR, sleeveLength),
-    sleeveMat
-  );
-  forearmMesh.position.y = 0.048;
-  armAssembly.add(forearmMesh);
+    const forearmMesh = new THREE.Mesh(
+      createContinuousForearmGeometry(wristR * 1.12, midR * 1.03, elbowR * 1.04, sleeveLength),
+      sleeveMat
+    );
+    forearmMesh.position.y = 0.046;
+    armAssembly.add(forearmMesh);
 
-  // 4. Sculpted tactical cuff rim wrapping seamlessly over wrist-to-sleeve transition
-  const cuffRing = new THREE.Mesh(
-    new THREE.TorusGeometry(wristR * 1.12, 0.0068, 8, 20),
-    cuffMat
-  );
-  cuffRing.rotation.x = Math.PI / 2;
-  cuffRing.scale.set(1.06, 0.84, 1.0);
-  cuffRing.position.y = 0.056;
-  armAssembly.add(cuffRing);
+    // Tailored double-layered white dress shirt cuff band
+    const shirtCuff = new THREE.Mesh(
+      new THREE.CylinderGeometry(wristR * 1.20, wristR * 1.15, 0.058, 20),
+      cuffMat
+    );
+    shirtCuff.scale.set(1.06, 1.0, 0.86);
+    shirtCuff.position.y = 0.068;
+    armAssembly.add(shirtCuff);
 
-  const cuffBand = new THREE.Mesh(
-    new THREE.CylinderGeometry(wristR * 1.16, wristR * 1.08, 0.032, 18),
-    cuffMat
-  );
-  cuffBand.scale.set(1.05, 1.0, 0.84);
-  cuffBand.position.y = 0.068;
-  armAssembly.add(cuffBand);
+    // Subtle crisp folded cuff lip
+    const cuffEdge = new THREE.Mesh(
+      new THREE.TorusGeometry(wristR * 1.16, 0.0036, 8, 20),
+      cuffMat
+    );
+    cuffEdge.rotation.x = Math.PI / 2;
+    cuffEdge.scale.set(1.06, 0.86, 1.0);
+    cuffEdge.position.y = 0.041;
+    armAssembly.add(cuffEdge);
 
-  // Optional VALORANT-style angled dorsal gauntlet armor plate (seen clearly in knife & rifle references)
-  if (opts?.showGauntletPlate) {
-    const plateShape = new THREE.Shape();
-    plateShape.moveTo(0, 0.034);
-    plateShape.lineTo(0.017, 0.010);
-    plateShape.lineTo(0.012, -0.024);
-    plateShape.lineTo(-0.012, -0.024);
-    plateShape.lineTo(-0.017, 0.010);
-    plateShape.closePath();
-    const plateGeo = new THREE.ExtrudeGeometry(plateShape, {
-      depth: 0.005,
-      bevelEnabled: true,
-      bevelThickness: 0.002,
-      bevelSize: 0.002,
-      bevelSegments: 2,
+    // Small pearlescent cuff button on the outer lateral edge
+    const btnMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      roughness: 0.25,
+      metalness: 0.15,
     });
-    plateGeo.center();
-    const plateMesh = new THREE.Mesh(plateGeo, accessoryMat);
-    plateMesh.position.set(0, 0.062, wristR * 0.92);
-    plateMesh.rotation.x = -0.14;
-    armAssembly.add(plateMesh);
+    const button = new THREE.Mesh(new THREE.CylinderGeometry(0.0042, 0.0042, 0.0024, 12), btnMat);
+    button.rotation.z = Math.PI / 2;
+    button.position.set(opts?.isLeftArm ? -wristR * 1.24 : wristR * 1.24, 0.064, 0.004);
+    armAssembly.add(button);
+  } else if (cuffStyle === 'rolled_shirt') {
+    // Rolled-up white dress shirt (Shinpei): bare lower forearm skin -> thick rolled shirt cuff -> white upper sleeve
+    const bareMat = opts?.skinMat ?? wristMat;
+    const shirtMat = opts?.rolledSleeveMat ?? sleeveMat;
+    const bareLen = 0.175;
+
+    const bareLowerForearm = new THREE.Mesh(
+      createContinuousForearmGeometry(wristR * 0.97, midR * 0.94, midR * 1.02, bareLen),
+      bareMat
+    );
+    bareLowerForearm.position.y = 0.004;
+    armAssembly.add(bareLowerForearm);
+
+    const upperShirtForearm = new THREE.Mesh(
+      createContinuousForearmGeometry(midR * 1.04, midR * 1.12, elbowR * 1.08, Math.max(0.32, sleeveLength - bareLen + 0.04)),
+      shirtMat
+    );
+    upperShirtForearm.position.y = bareLen - 0.008;
+    armAssembly.add(upperShirtForearm);
+
+    // Rolled shirt cuff fold (2 stacked soft fabric rolls)
+    const lowerRoll = new THREE.Mesh(
+      new THREE.TorusGeometry(midR * 1.03, 0.0115, 10, 22),
+      cuffMat
+    );
+    lowerRoll.rotation.x = Math.PI / 2;
+    lowerRoll.scale.set(1.06, 0.88, 1.0);
+    lowerRoll.position.y = bareLen;
+    armAssembly.add(lowerRoll);
+
+    const rollBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(midR * 1.14, midR * 1.09, 0.052, 20),
+      cuffMat
+    );
+    rollBand.scale.set(1.06, 1.0, 0.88);
+    rollBand.position.y = bareLen + 0.024;
+    armAssembly.add(rollBand);
+  } else if (cuffStyle === 'short_sleeve_bare') {
+    // Short-sleeve white T-shirt + fingerless gloves (Yuri):
+    // Black glove wrist wrap -> exposed bare forearm skin -> subtle white T-shirt hem high on upper arm
+    const bareMat = opts?.skinMat ?? sleeveMat;
+    const teeMat = opts?.rolledSleeveMat ?? sleeveMat;
+
+    const gloveWristStrap = new THREE.Mesh(
+      new THREE.CylinderGeometry(wristR * 1.06, wristR * 0.95, 0.044, 18),
+      wristMat
+    );
+    gloveWristStrap.scale.set(1.05, 1.0, 0.84);
+    gloveWristStrap.position.y = 0.020;
+    armAssembly.add(gloveWristStrap);
+
+    const strapTrim = new THREE.Mesh(
+      new THREE.TorusGeometry(wristR * 1.07, 0.0034, 8, 20),
+      cuffMat
+    );
+    strapTrim.rotation.x = Math.PI / 2;
+    strapTrim.scale.set(1.05, 0.84, 1.0);
+    strapTrim.position.y = 0.042;
+    armAssembly.add(strapTrim);
+
+    // Bare forearm & elbow skin extending well past the visible frame
+    const bareForearmLen = 0.34;
+    const bareArmMesh = new THREE.Mesh(
+      createContinuousForearmGeometry(wristR * 1.01, midR * 0.94, elbowR * 0.96, bareForearmLen),
+      bareMat
+    );
+    bareArmMesh.position.y = 0.040;
+    armAssembly.add(bareArmMesh);
+
+    // White T-shirt sleeve high up the upper arm behind the elbow
+    const upperTeeMesh = new THREE.Mesh(
+      createContinuousForearmGeometry(elbowR * 1.04, elbowR * 1.12, elbowR * 1.18, Math.max(0.28, sleeveLength - bareForearmLen + 0.06)),
+      teeMat
+    );
+    upperTeeMesh.position.y = bareForearmLen + 0.025;
+    armAssembly.add(upperTeeMesh);
+  } else {
+    // Default VALORANT tactical forearm sleeve + cuff + optional gauntlet plate
+    const wristCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(wristR * 1.04, wristR * 0.92, 0.058, 16),
+      wristMat
+    );
+    wristCollar.scale.set(1.04, 1.0, 0.82);
+    wristCollar.position.y = 0.028;
+    armAssembly.add(wristCollar);
+
+    const forearmMesh = new THREE.Mesh(
+      createContinuousForearmGeometry(wristR * 1.06, midR, elbowR, sleeveLength),
+      sleeveMat
+    );
+    forearmMesh.position.y = 0.048;
+    armAssembly.add(forearmMesh);
+
+    const cuffRing = new THREE.Mesh(
+      new THREE.TorusGeometry(wristR * 1.12, 0.0068, 8, 20),
+      cuffMat
+    );
+    cuffRing.rotation.x = Math.PI / 2;
+    cuffRing.scale.set(1.06, 0.84, 1.0);
+    cuffRing.position.y = 0.056;
+    armAssembly.add(cuffRing);
+
+    const cuffBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(wristR * 1.16, wristR * 1.08, 0.032, 18),
+      cuffMat
+    );
+    cuffBand.scale.set(1.05, 1.0, 0.84);
+    cuffBand.position.y = 0.068;
+    armAssembly.add(cuffBand);
+
+    if (opts?.showGauntletPlate) {
+      const plateShape = new THREE.Shape();
+      plateShape.moveTo(0, 0.034);
+      plateShape.lineTo(0.017, 0.010);
+      plateShape.lineTo(0.012, -0.024);
+      plateShape.lineTo(-0.012, -0.024);
+      plateShape.lineTo(-0.017, 0.010);
+      plateShape.closePath();
+      const plateGeo = new THREE.ExtrudeGeometry(plateShape, {
+        depth: 0.005,
+        bevelEnabled: true,
+        bevelThickness: 0.002,
+        bevelSize: 0.002,
+        bevelSegments: 2,
+      });
+      plateGeo.center();
+      const plateMesh = new THREE.Mesh(plateGeo, accessoryMat);
+      plateMesh.position.set(0, 0.062, wristR * 0.92);
+      plateMesh.rotation.x = -0.14;
+      armAssembly.add(plateMesh);
+    }
+
+    if (opts?.shadowStraps) {
+      for (let s = 0; s < 3; s++) {
+        const band = new THREE.Mesh(
+          new THREE.TorusGeometry(wristR * (1.16 + s * 0.12), 0.0046, 6, 18),
+          cuffMat
+        );
+        band.rotation.x = Math.PI / 2;
+        band.scale.set(1.04, 0.84, 1.0);
+        band.position.y = 0.095 + s * 0.058;
+        armAssembly.add(band);
+      }
+    }
   }
 
-  if (opts?.shadowStraps) {
-    for (let s = 0; s < 3; s++) {
-      const band = new THREE.Mesh(
-        new THREE.TorusGeometry(wristR * (1.16 + s * 0.12), 0.0046, 6, 18),
-        cuffMat
-      );
-      band.rotation.x = Math.PI / 2;
-      band.scale.set(1.04, 0.84, 1.0);
-      band.position.y = 0.095 + s * 0.058;
-      armAssembly.add(band);
+  // Optional wristwatch on the left forearm/wrist
+  if (opts?.isLeftArm && opts?.watchStyle && opts.watchStyle !== 'none') {
+    const watch = buildWristWatch(opts.watchStyle, wristR);
+    if (watch) {
+      watch.position.y = cuffStyle === 'short_sleeve_bare' ? 0.072 : 0.058;
+      armAssembly.add(watch);
     }
   }
 
@@ -339,9 +576,11 @@ function buildSeamlessForearmAssembly(
  */
 function buildRifleLeftHand(mats: FirstPersonArmMaterials): THREE.Group {
   const hand = new THREE.Group();
-  const palmMat = mats.gloveMat;
-  const fingerTipMat = mats.fingerlessGloves ? mats.skinMat : mats.padMat;
-  const fingerMidMat = mats.fingerlessGloves ? mats.gloveMat : mats.gloveMat;
+  const isBare = Boolean(mats.bareHands);
+  const palmMat = isBare ? mats.skinMat : mats.gloveMat;
+  const fingerTipMat = isBare || mats.fingerlessGloves ? mats.skinMat : mats.padMat;
+  const fingerMidMat = isBare ? mats.skinMat : mats.gloveMat;
+  const knuckleMat = isBare ? mats.skinMat : mats.knuckleTrimMat;
 
   // Palm cradles underside & left flank of handguard (tilted upward-inward)
   const palm = new THREE.Mesh(createContouredPalmGeometry(0.068, 0.072, 0.017), palmMat);
@@ -349,11 +588,13 @@ function buildRifleLeftHand(mats: FirstPersonArmMaterials): THREE.Group {
   palm.rotation.set(0.16, 0.12, -0.68);
   hand.add(palm);
 
-  // Subtle dorsal knuckle pad
-  const knuckleRidge = new THREE.Mesh(new THREE.CapsuleGeometry(0.0085, 0.044, 6, 10), mats.knuckleTrimMat);
-  knuckleRidge.rotation.set(0.12, 0.14, Math.PI / 2 - 0.68);
-  knuckleRidge.position.set(-0.022, -0.005, -0.036);
-  hand.add(knuckleRidge);
+  if (!isBare) {
+    // Subtle dorsal knuckle pad (tactical gloves only)
+    const knuckleRidge = new THREE.Mesh(new THREE.CapsuleGeometry(0.0085, 0.044, 6, 10), knuckleMat);
+    knuckleRidge.rotation.set(0.12, 0.14, Math.PI / 2 - 0.68);
+    knuckleRidge.position.set(-0.022, -0.005, -0.036);
+    hand.add(knuckleRidge);
+  }
 
   // 4 fingers curling cleanly underneath the handguard (+X/+Y side)
   const specs: FingerCurlSpec[] = [
@@ -362,9 +603,16 @@ function buildRifleLeftHand(mats: FirstPersonArmMaterials): THREE.Group {
     { xOffset: 0.007, yOffset: -0.026, zOffset: -0.015, lengthScale: 0.96, radius: 0.0072, splayY: -0.10, rollZ: 1.28, mcpPitch: -0.72, pipPitch: -0.85, dipPitch: -0.48 },
     { xOffset: 0.006, yOffset: -0.028, zOffset: -0.004, lengthScale: 0.80, radius: 0.0064, splayY: -0.05, rollZ: 1.32, mcpPitch: -0.76, pipPitch: -0.88, dipPitch: -0.45 },
   ];
-  for (const sp of specs) {
-    hand.add(buildArticulatedFinger(sp, palmMat, fingerMidMat, fingerTipMat, mats.knuckleTrimMat));
-  }
+  specs.forEach((sp, idx) => {
+    const fGroup = buildArticulatedFinger(sp, palmMat, fingerMidMat, fingerTipMat, knuckleMat);
+    if (idx === 2 && mats.leftRingFingerRing) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.0079, 0.0017, 8, 16), mats.accessoryMat);
+      ring.position.set(0, -0.004, -0.014);
+      ring.rotation.x = -0.32;
+      fGroup.add(ring);
+    }
+    hand.add(fGroup);
+  });
 
   // Iconic Image-1 Left Thumb pressing upward & forward along the left side of the handguard!
   const thumb = buildArticulatedThumb(
@@ -373,7 +621,7 @@ function buildRifleLeftHand(mats: FirstPersonArmMaterials): THREE.Group {
     [0.34, -0.14, -0.22],
     -0.22,
     -0.12,
-    mats.fingerlessGloves ? mats.skinMat : palmMat,
+    isBare || mats.fingerlessGloves ? mats.skinMat : palmMat,
     fingerTipMat,
     1.12
   );
@@ -389,8 +637,10 @@ function buildRifleLeftHand(mats: FirstPersonArmMaterials): THREE.Group {
  */
 function buildPistolLeftSupportHand(mats: FirstPersonArmMaterials): THREE.Group {
   const hand = new THREE.Group();
-  const palmMat = mats.gloveMat;
-  const tipMat = mats.fingerlessGloves ? mats.skinMat : mats.padMat;
+  const isBare = Boolean(mats.bareHands);
+  const palmMat = isBare ? mats.skinMat : mats.gloveMat;
+  const tipMat = isBare || mats.fingerlessGloves ? mats.skinMat : mats.padMat;
+  const knuckleMat = isBare ? mats.skinMat : mats.knuckleTrimMat;
 
   // Cupped left palm hugging the left side of the pistol grip
   const palm = new THREE.Mesh(createContouredPalmGeometry(0.068, 0.072, 0.017), palmMat);
@@ -398,10 +648,12 @@ function buildPistolLeftSupportHand(mats: FirstPersonArmMaterials): THREE.Group 
   palm.rotation.set(0.24, -0.18, -1.12);
   hand.add(palm);
 
-  const knuckleBar = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.044, 6, 10), mats.knuckleTrimMat);
-  knuckleBar.position.set(-0.014, -0.014, -0.032);
-  knuckleBar.rotation.set(0.22, -0.12, 0.34);
-  hand.add(knuckleBar);
+  if (!isBare) {
+    const knuckleBar = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.044, 6, 10), knuckleMat);
+    knuckleBar.position.set(-0.014, -0.014, -0.032);
+    knuckleBar.rotation.set(0.22, -0.12, 0.34);
+    hand.add(knuckleBar);
+  }
 
   // 4 fingers wrapping cleanly across the front of the grip over the right hand
   const specs: FingerCurlSpec[] = [
@@ -410,9 +662,16 @@ function buildPistolLeftSupportHand(mats: FirstPersonArmMaterials): THREE.Group 
     { xOffset: -0.007, yOffset: -0.021, zOffset: -0.028, lengthScale: 0.95, radius: 0.0072, splayY: -0.42, rollZ: 1.46, mcpPitch: -0.84, pipPitch: -0.88, dipPitch: -0.48 },
     { xOffset: -0.006, yOffset: -0.033, zOffset: -0.022, lengthScale: 0.80, radius: 0.0064, splayY: -0.38, rollZ: 1.44, mcpPitch: -0.86, pipPitch: -0.88, dipPitch: -0.46 },
   ];
-  for (const sp of specs) {
-    hand.add(buildArticulatedFinger(sp, palmMat, palmMat, tipMat, mats.knuckleTrimMat));
-  }
+  specs.forEach((sp, idx) => {
+    const fGroup = buildArticulatedFinger(sp, palmMat, palmMat, tipMat, knuckleMat);
+    if (idx === 2 && mats.leftRingFingerRing) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.0079, 0.0017, 8, 16), mats.accessoryMat);
+      ring.position.set(0, -0.004, -0.014);
+      ring.rotation.x = -0.36;
+      fGroup.add(ring);
+    }
+    hand.add(fGroup);
+  });
 
   // Iconic Image-2 Forward Thumb along the left frame right below the slide!
   const thumb = buildArticulatedThumb(
@@ -421,7 +680,7 @@ function buildPistolLeftSupportHand(mats: FirstPersonArmMaterials): THREE.Group 
     [0.24, -0.10, -0.26],
     -0.14,
     -0.08,
-    mats.fingerlessGloves ? mats.skinMat : palmMat,
+    isBare || mats.fingerlessGloves ? mats.skinMat : palmMat,
     tipMat,
     1.14
   );
@@ -438,8 +697,10 @@ function buildRightGunGripHand(
   isPistol: boolean
 ): THREE.Group {
   const hand = new THREE.Group();
-  const palmMat = mats.gloveMat;
-  const tipMat = mats.fingerlessGloves ? mats.skinMat : mats.padMat;
+  const isBare = Boolean(mats.bareHands);
+  const palmMat = isBare ? mats.skinMat : mats.gloveMat;
+  const tipMat = isBare || mats.fingerlessGloves ? mats.skinMat : mats.padMat;
+  const knuckleMat = isBare ? mats.skinMat : mats.knuckleTrimMat;
 
   // Sculpted dorsal palm on the right flank of the pistol grip
   const palm = new THREE.Mesh(createContouredPalmGeometry(0.068, 0.072, 0.017), palmMat);
@@ -447,10 +708,12 @@ function buildRightGunGripHand(
   palm.rotation.set(isPistol ? 0.14 : 0.18, isPistol ? 0.16 : 0.12, isPistol ? 1.18 : 1.24);
   hand.add(palm);
 
-  const knuckleBar = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.042, 6, 10), mats.knuckleTrimMat);
-  knuckleBar.position.set(0.018, -0.006, -0.030);
-  knuckleBar.rotation.set(0.18, 0.14, -0.28);
-  hand.add(knuckleBar);
+  if (!isBare) {
+    const knuckleBar = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.042, 6, 10), knuckleMat);
+    knuckleBar.position.set(0.018, -0.006, -0.030);
+    knuckleBar.rotation.set(0.18, 0.14, -0.28);
+    hand.add(knuckleBar);
+  }
 
   // Trigger finger extended along receiver frame / trigger guard
   const triggerFinger = buildArticulatedFinger(
@@ -469,7 +732,7 @@ function buildRightGunGripHand(
     palmMat,
     palmMat,
     tipMat,
-    mats.knuckleTrimMat
+    knuckleMat
   );
   hand.add(triggerFinger);
 
@@ -480,7 +743,7 @@ function buildRightGunGripHand(
     { xOffset: 0.010, yOffset: -0.029, zOffset: -0.020, lengthScale: 0.78, radius: 0.0064, splayY: 0.36, rollZ: -1.40, mcpPitch: -0.90, pipPitch: -0.94, dipPitch: -0.52 },
   ];
   for (const sp of gripSpecs) {
-    hand.add(buildArticulatedFinger(sp, palmMat, palmMat, tipMat, mats.knuckleTrimMat));
+    hand.add(buildArticulatedFinger(sp, palmMat, palmMat, tipMat, knuckleMat));
   }
 
   // Right thumb seated high on rear-left tang
@@ -490,7 +753,7 @@ function buildRightGunGripHand(
     [0.14, 0.28, 0.38],
     -0.28,
     0.16,
-    mats.fingerlessGloves ? mats.skinMat : palmMat,
+    isBare || mats.fingerlessGloves ? mats.skinMat : palmMat,
     tipMat,
     1.08
   );
@@ -500,16 +763,14 @@ function buildRightGunGripHand(
 }
 
 /**
- * Builds the Knife LEFT Open/Relaxed Tactical Guard Hand
- * (directly modeled after Reference Image 3: sleek dorsal hand angling right-upward from bottom-left,
- * 4 graduated gently curved fingers with natural relaxation cascade, abducted curved thumb below,
- * optional metallic ring accent on index/middle finger).
+ * Builds an open/poised LEFT hand used for Knife Guard AND Ability Casting.
  */
 function buildKnifeOpenLeftHand(mats: FirstPersonArmMaterials): THREE.Group {
   const hand = new THREE.Group();
-  const handMat = mats.bareKnifeLeftHand ? mats.skinMat : mats.gloveMat;
-  const knuckleMat = mats.bareKnifeLeftHand ? mats.skinMat : mats.knuckleTrimMat;
-  const tipMat = mats.bareKnifeLeftHand || mats.fingerlessGloves ? mats.skinMat : mats.padMat;
+  const isBare = Boolean(mats.bareHands) || mats.bareKnifeLeftHand;
+  const handMat = isBare ? mats.skinMat : mats.gloveMat;
+  const knuckleMat = isBare ? mats.skinMat : mats.knuckleTrimMat;
+  const tipMat = isBare || mats.fingerlessGloves ? mats.skinMat : mats.padMat;
 
   // Sculpted anatomical dorsal palm facing upward-right like Reference Image 3
   const palm = new THREE.Mesh(createContouredPalmGeometry(0.074, 0.080, 0.017), handMat);
@@ -523,9 +784,7 @@ function buildKnifeOpenLeftHand(mats: FirstPersonArmMaterials): THREE.Group {
   heelPad.position.set(0.004, -0.004, -0.008);
   hand.add(heelPad);
 
-  // 4 gracefully graduated relaxed fingers (index slightly straighter & forward -> pinky curled more inward, exact Image 3 silhouette!)
-  // Remember on LEFT hand with dorsal side facing +Y and fingertips toward -Z:
-  //   +X is the thumb/index (radial) side, -X is the pinky (ulnar) side!
+  // 4 gracefully graduated relaxed fingers
   const openSpecs: FingerCurlSpec[] = [
     // Index finger (+X side, closest to thumb & viewer's center)
     { xOffset: 0.027, yOffset: 0.003, zOffset: -0.072, lengthScale: 1.02, radius: 0.0076, splayY: -0.10, rollZ: -0.06, mcpPitch: -0.26, pipPitch: -0.44, dipPitch: -0.26 },
@@ -539,24 +798,29 @@ function buildKnifeOpenLeftHand(mats: FirstPersonArmMaterials): THREE.Group {
 
   openSpecs.forEach((sp, idx) => {
     const fGroup = buildArticulatedFinger(sp, handMat, handMat, tipMat, knuckleMat);
-    // Subtle metallic tactical ring on the index finger (inspired by Image 3's crisp silhouette!)
-    if (idx === 0) {
+    if (idx === 0 && !mats.suppressKnifeIndexRing) {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.0084, 0.0019, 8, 16), mats.accessoryMat);
       ring.position.set(0, -0.004, -0.015);
+      ring.rotation.x = -0.24;
+      fGroup.add(ring);
+    }
+    if (idx === 2 && mats.leftRingFingerRing) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.0081, 0.0018, 8, 16), mats.accessoryMat);
+      ring.position.set(0, -0.004, -0.014);
       ring.rotation.x = -0.24;
       fGroup.add(ring);
     }
     hand.add(fGroup);
   });
 
-  // Relaxed opposable thumb angling downward & inward on the +X radial side (exact Image 3 pose!)
+  // Relaxed opposable thumb angling downward & inward on the +X radial side
   const thumb = buildArticulatedThumb(
     'left',
     [0.032, -0.006, -0.026],
     [-0.24, -0.54, -0.42],
     -0.28,
     0.26,
-    handMat,
+    isBare || mats.fingerlessGloves ? mats.skinMat : handMat,
     tipMat,
     1.12
   );
@@ -566,15 +830,60 @@ function buildKnifeOpenLeftHand(mats: FirstPersonArmMaterials): THREE.Group {
 }
 
 /**
- * Builds the Knife RIGHT Combat Fist gripping the knife handle tightly
- * (directly modeled after Reference Image 3: sculpted dorsal knuckles visible in bottom-right,
- * 4 curled fingers locked under handle, thumb locked over top of grip/index knuckle).
+ * Builds an open/poised RIGHT casting hand for Ability-Ready Stance (no gun).
+ */
+function buildAbilityOpenRightHand(mats: FirstPersonArmMaterials): THREE.Group {
+  const hand = new THREE.Group();
+  const isBare = Boolean(mats.bareHands) || mats.bareKnifeLeftHand;
+  const handMat = isBare ? mats.skinMat : mats.gloveMat;
+  const knuckleMat = isBare ? mats.skinMat : mats.knuckleTrimMat;
+  const tipMat = isBare || mats.fingerlessGloves ? mats.skinMat : mats.padMat;
+
+  const palm = new THREE.Mesh(createContouredPalmGeometry(0.074, 0.080, 0.017), handMat);
+  palm.position.set(-0.002, 0.002, -0.036);
+  palm.rotation.set(0.04, 0.0, 0.0);
+  hand.add(palm);
+
+  const heelPad = new THREE.Mesh(new THREE.SphereGeometry(0.021, 10, 8), handMat);
+  heelPad.scale.set(1.22, 0.62, 1.05);
+  heelPad.position.set(-0.004, -0.004, -0.008);
+  hand.add(heelPad);
+
+  // Mirror of open left hand: on RIGHT hand with dorsal +Y, -X is index/thumb side, +X is pinky side
+  const openSpecs: FingerCurlSpec[] = [
+    { xOffset: -0.027, yOffset: 0.003, zOffset: -0.072, lengthScale: 1.02, radius: 0.0076, splayY: 0.10, rollZ: 0.06, mcpPitch: -0.28, pipPitch: -0.46, dipPitch: -0.28 },
+    { xOffset: -0.009, yOffset: 0.005, zOffset: -0.076, lengthScale: 1.10, radius: 0.0078, splayY: 0.04, rollZ: 0.0, mcpPitch: -0.36, pipPitch: -0.54, dipPitch: -0.32 },
+    { xOffset: 0.009, yOffset: 0.003, zOffset: -0.072, lengthScale: 1.00, radius: 0.0072, splayY: -0.04, rollZ: -0.05, mcpPitch: -0.44, pipPitch: -0.62, dipPitch: -0.36 },
+    { xOffset: 0.025, yOffset: -0.001, zOffset: -0.064, lengthScale: 0.80, radius: 0.0063, splayY: -0.12, rollZ: -0.10, mcpPitch: -0.52, pipPitch: -0.68, dipPitch: -0.38 },
+  ];
+  for (const sp of openSpecs) {
+    hand.add(buildArticulatedFinger(sp, handMat, handMat, tipMat, knuckleMat));
+  }
+
+  const thumb = buildArticulatedThumb(
+    'right',
+    [-0.032, -0.006, -0.026],
+    [-0.24, 0.54, 0.42],
+    -0.28,
+    -0.26,
+    isBare || mats.fingerlessGloves ? mats.skinMat : handMat,
+    tipMat,
+    1.12
+  );
+  hand.add(thumb);
+
+  return hand;
+}
+
+/**
+ * Builds the Knife RIGHT Combat Fist gripping the knife handle tightly.
  */
 function buildKnifeRightFistHand(mats: FirstPersonArmMaterials): THREE.Group {
   const hand = new THREE.Group();
-  const handMat = mats.bareKnifeLeftHand ? mats.skinMat : mats.gloveMat;
-  const knuckleMat = mats.bareKnifeLeftHand ? mats.skinMat : mats.knuckleTrimMat;
-  const tipMat = mats.bareKnifeLeftHand || mats.fingerlessGloves ? mats.skinMat : mats.padMat;
+  const isBare = Boolean(mats.bareHands) || mats.bareKnifeLeftHand;
+  const handMat = isBare ? mats.skinMat : mats.gloveMat;
+  const knuckleMat = isBare ? mats.skinMat : mats.knuckleTrimMat;
+  const tipMat = isBare || mats.fingerlessGloves ? mats.skinMat : mats.padMat;
 
   // Sculpted dorsal fist body angled slightly toward viewer-left
   const palm = new THREE.Mesh(createContouredPalmGeometry(0.074, 0.076, 0.020), handMat);
@@ -583,7 +892,6 @@ function buildKnifeRightFistHand(mats: FirstPersonArmMaterials): THREE.Group {
   hand.add(palm);
 
   // 4 curled fist fingers wrapping tightly around the combat knife handle
-  // On RIGHT hand with dorsal facing +Y, -X is radial (index/thumb) and +X is ulnar (pinky)
   const fistSpecs: FingerCurlSpec[] = [
     { xOffset: -0.022, yOffset: 0.004, zOffset: -0.062, lengthScale: 0.98, radius: 0.0080, splayY: 0.14, rollZ: 0.32, mcpPitch: -1.12, pipPitch: -1.18, dipPitch: -0.68 },
     { xOffset: -0.006, yOffset: 0.005, zOffset: -0.066, lengthScale: 1.04, radius: 0.0082, splayY: 0.12, rollZ: 0.34, mcpPitch: -1.18, pipPitch: -1.20, dipPitch: -0.68 },
@@ -601,7 +909,7 @@ function buildKnifeRightFistHand(mats: FirstPersonArmMaterials): THREE.Group {
     [0.06, 0.42, 0.42],
     -0.46,
     -0.18,
-    handMat,
+    isBare || mats.fingerlessGloves ? mats.skinMat : handMat,
     tipMat,
     1.14
   );
@@ -612,12 +920,17 @@ function buildKnifeRightFistHand(mats: FirstPersonArmMaterials): THREE.Group {
 
 /**
  * Builds complete, VALORANT-authentic first-person right & left arms + sculpted hands
- * tailored to the 3 weapon archetypes (rifle, pistol, knife) with extended rear sleeves
- * so NO wrist gaps or elbow cutoff seams ever appear even during aggressive knife slashes.
+ * tailored to the 4 archetypes (rifle, pistol, knife, ability) with extended rear sleeves
+ * so NO wrist gaps or elbow cutoff seams ever appear.
  */
 export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions): BuiltFirstPersonArms {
   const { archetype, rightGripPos, leftSupportPos, materials } = opts;
   const [rgX, rgY, rgZ] = rightGripPos;
+  const allowGauntlet = !materials.suppressGauntletPlate;
+  const wristHandMat =
+    materials.bareHands || (archetype === 'knife' && materials.bareKnifeLeftHand) || (archetype === 'ability' && materials.bareKnifeLeftHand)
+      ? materials.skinMat
+      : materials.gloveMat;
 
   const rightArmGroup = new THREE.Group();
   rightArmGroup.name = 'fp_right_arm_group';
@@ -625,7 +938,39 @@ export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions):
 
   let rightSleeveRearZ = rgZ + 0.5;
 
-  if (archetype === 'knife') {
+  if (archetype === 'ability') {
+    const wristPos = new THREE.Vector3(rgX + 0.010, rgY - 0.008, rgZ + 0.012);
+    const backDir = new THREE.Vector3(0.46, -0.44, 0.77).normalize();
+    const { group: forearm, rearZ } = buildSeamlessForearmAssembly(
+      wristPos,
+      backDir,
+      0.86,
+      materials.rightSleeveMat,
+      materials.cuffMat,
+      wristHandMat,
+      materials.accessoryMat,
+      {
+        wristRadius: 0.0265,
+        midRadius: 0.040,
+        elbowRadius: 0.054,
+        showGauntletPlate: allowGauntlet,
+        shadowStraps: materials.shadowStraps,
+        cuffStyle: materials.cuffStyle,
+        rolledSleeveMat: materials.rolledSleeveMat,
+        skinMat: materials.skinMat,
+        isLeftArm: false,
+      }
+    );
+    rightSleeveRearZ = rearZ;
+
+    const castRight = buildAbilityOpenRightHand(materials);
+    castRight.position.set(rgX, rgY, rgZ);
+    castRight.rotation.order = 'YXZ';
+    castRight.rotation.set(0.32, 0.56, 0.62);
+
+    proceduralRightParts.push(forearm, castRight);
+    rightArmGroup.add(forearm, castRight);
+  } else if (archetype === 'knife') {
     // Knife Right Hand matching reference screenshot: compact dorsal fist gripping knife handle in bottom-right
     const wristPos = new THREE.Vector3(rgX + 0.014, rgY - 0.008, rgZ + 0.014);
     const backDir = new THREE.Vector3(0.50, -0.36, 0.79).normalize();
@@ -635,9 +980,19 @@ export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions):
       0.86,
       materials.rightSleeveMat,
       materials.cuffMat,
-      materials.bareKnifeLeftHand ? materials.skinMat : materials.gloveMat,
+      wristHandMat,
       materials.accessoryMat,
-      { wristRadius: 0.027, midRadius: 0.041, elbowRadius: 0.054, showGauntletPlate: true, shadowStraps: materials.shadowStraps }
+      {
+        wristRadius: 0.027,
+        midRadius: 0.041,
+        elbowRadius: 0.054,
+        showGauntletPlate: allowGauntlet,
+        shadowStraps: materials.shadowStraps,
+        cuffStyle: materials.cuffStyle,
+        rolledSleeveMat: materials.rolledSleeveMat,
+        skinMat: materials.skinMat,
+        isLeftArm: false,
+      }
     );
     rightSleeveRearZ = rearZ;
 
@@ -658,9 +1013,19 @@ export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions):
       0.74,
       materials.rightSleeveMat,
       materials.cuffMat,
-      materials.gloveMat,
+      materials.bareHands ? materials.skinMat : materials.gloveMat,
       materials.accessoryMat,
-      { wristRadius: 0.0275, midRadius: 0.042, elbowRadius: 0.055, showGauntletPlate: false, shadowStraps: materials.shadowStraps }
+      {
+        wristRadius: 0.0275,
+        midRadius: 0.042,
+        elbowRadius: 0.055,
+        showGauntletPlate: false,
+        shadowStraps: materials.shadowStraps,
+        cuffStyle: materials.cuffStyle,
+        rolledSleeveMat: materials.rolledSleeveMat,
+        skinMat: materials.skinMat,
+        isLeftArm: false,
+      }
     );
     rightSleeveRearZ = rearZ;
 
@@ -678,9 +1043,19 @@ export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions):
       0.72,
       materials.rightSleeveMat,
       materials.cuffMat,
-      materials.gloveMat,
+      materials.bareHands ? materials.skinMat : materials.gloveMat,
       materials.accessoryMat,
-      { wristRadius: 0.028, midRadius: 0.043, elbowRadius: 0.056, showGauntletPlate: false, shadowStraps: materials.shadowStraps }
+      {
+        wristRadius: 0.028,
+        midRadius: 0.043,
+        elbowRadius: 0.056,
+        showGauntletPlate: false,
+        shadowStraps: materials.shadowStraps,
+        cuffStyle: materials.cuffStyle,
+        rolledSleeveMat: materials.rolledSleeveMat,
+        skinMat: materials.skinMat,
+        isLeftArm: false,
+      }
     );
     rightSleeveRearZ = rearZ;
 
@@ -706,7 +1081,40 @@ export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions):
     leftArmGroup = new THREE.Group();
     leftArmGroup.name = 'fp_left_arm_group';
 
-    if (archetype === 'knife') {
+    if (archetype === 'ability') {
+      const wristPos = new THREE.Vector3(lsX - 0.010, lsY - 0.008, lsZ + 0.012);
+      const backDir = new THREE.Vector3(-0.48, -0.46, 0.75).normalize();
+      const { group: forearm, rearZ } = buildSeamlessForearmAssembly(
+        wristPos,
+        backDir,
+        0.86,
+        materials.leftSleeveMat,
+        materials.cuffMat,
+        wristHandMat,
+        materials.accessoryMat,
+        {
+          wristRadius: 0.0265,
+          midRadius: 0.040,
+          elbowRadius: 0.054,
+          showGauntletPlate: allowGauntlet,
+          shadowStraps: materials.shadowStraps,
+          cuffStyle: materials.cuffStyle,
+          rolledSleeveMat: materials.rolledSleeveMat,
+          skinMat: materials.skinMat,
+          watchStyle: materials.watchStyle,
+          isLeftArm: true,
+        }
+      );
+      leftSleeveRearZ = rearZ;
+
+      const castLeft = buildKnifeOpenLeftHand(materials);
+      castLeft.position.set(lsX, lsY, lsZ);
+      castLeft.rotation.order = 'YXZ';
+      castLeft.rotation.set(0.32, -0.58, -0.66);
+
+      proceduralLeftParts.push(forearm, castLeft);
+      leftArmGroup.add(forearm, castLeft);
+    } else if (archetype === 'knife') {
       // Knife Left Guard Arm matching reference screenshot: enters steeply up-right from bottom-left corner
       const wristPos = new THREE.Vector3(lsX - 0.004, lsY - 0.006, lsZ + 0.004);
       const backDir = new THREE.Vector3(-0.56, -0.52, 0.65).normalize();
@@ -716,16 +1124,26 @@ export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions):
         0.88,
         materials.leftSleeveMat,
         materials.cuffMat,
-        materials.bareKnifeLeftHand ? materials.skinMat : materials.gloveMat,
+        wristHandMat,
         materials.accessoryMat,
-        { wristRadius: 0.0265, midRadius: 0.040, elbowRadius: 0.054, showGauntletPlate: true, shadowStraps: materials.shadowStraps }
+        {
+          wristRadius: 0.0265,
+          midRadius: 0.040,
+          elbowRadius: 0.054,
+          showGauntletPlate: allowGauntlet,
+          shadowStraps: materials.shadowStraps,
+          cuffStyle: materials.cuffStyle,
+          rolledSleeveMat: materials.rolledSleeveMat,
+          skinMat: materials.skinMat,
+          watchStyle: materials.watchStyle,
+          isLeftArm: true,
+        }
       );
       leftSleeveRearZ = rearZ;
 
       const openHand = buildKnifeOpenLeftHand(materials);
       openHand.position.set(lsX, lsY, lsZ);
       openHand.rotation.order = 'YXZ';
-      // Angle back-of-hand toward camera/up-left with thumb on inner-right/bottom and 4 fingers arching forward-right
       openHand.rotation.set(0.36, -0.68, -0.66);
 
       proceduralLeftParts.push(forearm, openHand);
@@ -740,9 +1158,20 @@ export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions):
         0.76,
         materials.leftSleeveMat,
         materials.cuffMat,
-        materials.gloveMat,
+        materials.bareHands ? materials.skinMat : materials.gloveMat,
         materials.accessoryMat,
-        { wristRadius: 0.027, midRadius: 0.042, elbowRadius: 0.055, showGauntletPlate: true, shadowStraps: materials.shadowStraps }
+        {
+          wristRadius: 0.027,
+          midRadius: 0.042,
+          elbowRadius: 0.055,
+          showGauntletPlate: allowGauntlet,
+          shadowStraps: materials.shadowStraps,
+          cuffStyle: materials.cuffStyle,
+          rolledSleeveMat: materials.rolledSleeveMat,
+          skinMat: materials.skinMat,
+          watchStyle: materials.watchStyle,
+          isLeftArm: true,
+        }
       );
       leftSleeveRearZ = rearZ;
 
@@ -761,9 +1190,20 @@ export function buildValorantFirstPersonArms(opts: BuildFirstPersonArmsOptions):
         0.76,
         materials.leftSleeveMat,
         materials.cuffMat,
-        materials.gloveMat,
+        materials.bareHands ? materials.skinMat : materials.gloveMat,
         materials.accessoryMat,
-        { wristRadius: 0.0275, midRadius: 0.043, elbowRadius: 0.056, showGauntletPlate: true, shadowStraps: materials.shadowStraps }
+        {
+          wristRadius: 0.0275,
+          midRadius: 0.043,
+          elbowRadius: 0.056,
+          showGauntletPlate: allowGauntlet,
+          shadowStraps: materials.shadowStraps,
+          cuffStyle: materials.cuffStyle,
+          rolledSleeveMat: materials.rolledSleeveMat,
+          skinMat: materials.skinMat,
+          watchStyle: materials.watchStyle,
+          isLeftArm: true,
+        }
       );
       leftSleeveRearZ = rearZ;
 
